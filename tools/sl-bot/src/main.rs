@@ -13,7 +13,7 @@ fn usage() -> ! {
   sl-bot join --data DIR [--binary PATH] [--seed N] [--nick NAME] [--seconds N]
   sl-bot load --data DIR [--binary PATH] [--clients N] [--seconds N] [--seed N]
               [--profile smoke|stress] [--metrics] [--churn] [--restart] [--report DIR] [--distinct-loopback] [--tickrate N] [--voice-speakers N]
-              [--runtime-mode sequential|fixed|auto|bounded_hybrid] [--runtime-workers N] [--rapier-workers N] [--physics-min-queries N] [--settle-seconds N]
+              [--runtime-mode sequential|fixed|auto|bounded_hybrid] [--runtime-workers N] [--rapier-workers N] [--physics-min-queries N] [--motor-min-players N] [--settle-seconds N] [--dummies N]
 
 All modes start a private offline server on loopback (or join --server ADDR).
 The bot is a protocol test client, not a game client: no rendering, no physics,
@@ -32,6 +32,8 @@ struct Args {
     seconds: f64,
     settle_seconds: f64,
     clients: usize,
+    dummies: usize,
+    dummy_follow: bool,
     churn: bool,
     distinct_loopback: bool,
     tickrate: Option<u32>,
@@ -40,6 +42,7 @@ struct Args {
     runtime_workers: Option<usize>,
     rapier_workers: Option<usize>,
     physics_min_queries: Option<usize>,
+    motor_min_players: Option<usize>,
     restart: bool,
     server_addr: Option<String>,
     files: Vec<PathBuf>,
@@ -58,6 +61,8 @@ fn parse_args() -> Args {
         seconds: 30.0,
         settle_seconds: 0.0,
         clients: 1,
+        dummies: 0,
+        dummy_follow: false,
         churn: false,
         distinct_loopback: false,
         tickrate: None,
@@ -66,6 +71,7 @@ fn parse_args() -> Args {
         runtime_workers: None,
         rapier_workers: None,
         physics_min_queries: None,
+        motor_min_players: None,
         restart: false,
         server_addr: None,
         files: Vec::new(),
@@ -112,6 +118,13 @@ fn parse_args() -> Args {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or_else(|| usage())
             }
+            "--dummies" => {
+                args.dummies = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+            }
+            "--dummy-follow" => args.dummy_follow = true,
             "--churn" => args.churn = true,
             "--distinct-loopback" => args.distinct_loopback = true,
             "--voice-speakers" => {
@@ -141,6 +154,13 @@ fn parse_args() -> Args {
                         .and_then(|v| v.parse().ok())
                         .unwrap_or_else(|| usage()),
                 )
+            }
+            "--motor-min-players" => {
+                args.motor_min_players = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or_else(|| usage()),
+                );
             }
             "--tickrate" => {
                 args.tickrate = Some(
@@ -193,7 +213,10 @@ fn parse_args() -> Args {
     if (args.runtime_mode.is_some()
         || args.runtime_workers.is_some()
         || args.rapier_workers.is_some()
-        || args.physics_min_queries.is_some())
+        || args.physics_min_queries.is_some()
+        || args.motor_min_players.is_some()
+        || args.dummies > 0
+        || args.dummy_follow)
         && args.mode != "load"
     {
         usage();
@@ -203,6 +226,7 @@ fn parse_args() -> Args {
         args.runtime_workers,
         args.rapier_workers,
         args.physics_min_queries,
+        args.motor_min_players,
     )
     .is_err()
     {
@@ -214,15 +238,21 @@ fn parse_args() -> Args {
             || args.voice_speakers > args.clients
             || args.churn
             || args.restart
+            || args.dummies > 0
             || args.seconds > 60.0)
     {
+        usage();
+    }
+    if args.dummy_follow && (args.dummies == 0 || args.clients != 1) {
         usage();
     }
     if !valid_settle_seconds(args.settle_seconds)
         || !args.seconds.is_finite()
         || args.seconds < 0.0
         || Duration::try_from_secs_f64(args.seconds).is_err()
-        || (args.mode == "load" && (args.clients == 0 || args.clients > (u32::MAX as usize - 2)))
+        || (args.mode == "load"
+            && (args.clients == 0
+                || args.clients.saturating_add(args.dummies) > (u32::MAX as usize - 2)))
     {
         usage();
     }
@@ -254,22 +284,31 @@ fn runtime_settings(
     workers: Option<usize>,
     rapier: Option<usize>,
     physics_min_queries: Option<usize>,
+    motor_min_players: Option<usize>,
 ) -> Result<String, &'static str> {
-    if mode.is_none() && workers.is_none() && rapier.is_none() && physics_min_queries.is_none() {
+    if mode.is_none()
+        && workers.is_none()
+        && rapier.is_none()
+        && physics_min_queries.is_none()
+        && motor_min_players.is_none()
+    {
         return Ok(String::new());
     }
     let mode = mode.unwrap_or("sequential");
     if !matches!(mode, "sequential" | "fixed" | "auto" | "bounded_hybrid")
         || workers.unwrap_or(0) > 64
         || rapier.unwrap_or(0) > 64
+        || physics_min_queries.unwrap_or(0) > 128
+        || motor_min_players.unwrap_or(0) > 128
     {
         return Err("invalid runtime settings");
     }
     Ok(format!(
-        "\n[runtime]\nmode = \"{mode}\"\nworkers = {}\nrapier_workers = {}\nphysics_min_queries = {}\n",
+        "\n[runtime]\nmode = \"{mode}\"\nworkers = {}\nrapier_workers = {}\nphysics_min_queries = {}\nmotor_min_players = {}\n",
         workers.unwrap_or(0),
         rapier.unwrap_or(0),
-        physics_min_queries.unwrap_or(0)
+        physics_min_queries.unwrap_or(0),
+        motor_min_players.unwrap_or(0)
     ))
 }
 
@@ -395,9 +434,12 @@ fn main() {
             let (schema, templates) = load_data(&args.data);
             let mut options = ServerOptions::new(&args.data);
             options.seed = args.seed;
-            options.slots = (args.clients + 2) as u32;
+            options.slots = (args.clients + args.dummies + 2) as u32;
             options.tickrate = args.tickrate;
             options.binary = args.binary.clone();
+            if args.dummy_follow {
+                options.ra_password = Some("SLBotLocalFixture2026".to_owned());
+            }
             options.settings = load_fixture_settings(args.voice_speakers > 0);
             options.settings.push_str(
                 &runtime_settings(
@@ -405,6 +447,7 @@ fn main() {
                     args.runtime_workers,
                     args.rapier_workers,
                     args.physics_min_queries,
+                    args.motor_min_players,
                 )
                 .unwrap_or_else(|_| usage()),
             );
@@ -510,8 +553,57 @@ fn main() {
                     }
                 }
             }
+            if args.dummy_follow {
+                let bot = bots
+                    .first_mut()
+                    .expect("dummy-follow requires one joined bot");
+                bot.password_login("SLBotLocalFixture2026")
+                    .expect("start local RA login");
+                assert!(
+                    bot.wait_until(Duration::from_secs(15), |bot| bot.ra_granted)
+                        .expect("poll local RA login"),
+                    "local RA login was not granted"
+                );
+            }
+            for i in 0..args.dummies {
+                server
+                    .console(&format!("/dummies spawn LoadDummy{i}"))
+                    .expect("send dummy spawn command");
+            }
             if args.voice_speakers == 0 {
+                if args.dummies > 0 {
+                    server
+                        .console("/roundlock enable")
+                        .expect("lock the fixture round");
+                }
                 server.console("forcestart").unwrap();
+                if args.dummies > 0 {
+                    for start in (0..args.dummies).step_by(25) {
+                        let targets = (start..(start + 25).min(args.dummies))
+                            .map(|i| format!("LoadDummy{i}"))
+                            .collect::<Vec<_>>()
+                            .join(".");
+                        server
+                            .console(&format!("/forceclass {targets} ClassD"))
+                            .expect("send dummy role command");
+                    }
+                    if let Some(id) = bots.first().and_then(|bot| bot.player_id) {
+                        server
+                            .console(&format!("/forceclass {id} ClassD"))
+                            .expect("send bot role command");
+                        if args.dummy_follow {
+                            for start in (0..args.dummies).step_by(25) {
+                                let targets = (start..(start + 25).min(args.dummies))
+                                    .map(|i| format!("LoadDummy{i}"))
+                                    .collect::<Vec<_>>()
+                                    .join(".");
+                                server
+                                    .console(&format!("/executeas {id} dummies follow {targets}"))
+                                    .expect("send dummy follow command");
+                            }
+                        }
+                    }
+                }
             }
             eprintln!(
                 "{joins}/{} clients joined, {}",
@@ -544,11 +636,30 @@ fn main() {
             let mut restart_at = Instant::now() + Duration::from_secs(10);
             let mut voice_at = Instant::now();
             let mut voice_waves = 0u32;
+            let mut movement_at = Instant::now();
+            let mut movement_wave = 0i16;
             while Instant::now() < deadline {
                 for bot in &mut bots {
                     if let Err(e) = bot.poll() {
                         eprintln!("poll: {e}");
                         poll_errors += 1;
+                    }
+                }
+                if args.dummy_follow && Instant::now() >= movement_at {
+                    movement_at = Instant::now() + Duration::from_millis(100);
+                    if let Some(bot) = bots.first_mut()
+                        && let Some(mut position) = bot.role.as_ref().and_then(|role| role.position)
+                    {
+                        let phase = movement_wave % 40;
+                        let offset = if phase < 20 { phase } else { 40 - phase };
+                        position.x = position.x.saturating_add(offset * 16);
+                        bot.send_fpc(&sl_game::fpc::SyncData {
+                            movement_state: sl_game::motor::state::WALKING,
+                            position: Some(position),
+                            rotation: Some((0, 0)),
+                            custom: false,
+                        });
+                        movement_wave = (movement_wave + 1) % 40;
                     }
                 }
                 if args.voice_speakers > 0 && Instant::now() >= voice_at {
@@ -609,7 +720,11 @@ fn main() {
                     }
                 }
                 // Bounded role-change activity: cycle one bot's role every few seconds.
-                if args.voice_speakers == 0 && Instant::now() >= activity_at && !bots.is_empty() {
+                if args.voice_speakers == 0
+                    && args.dummies == 0
+                    && Instant::now() >= activity_at
+                    && !bots.is_empty()
+                {
                     activity_at = Instant::now() + Duration::from_secs(4);
                     let bot = &bots[role_changes % bots.len()];
                     if let Some(id) = bot.player_id {
@@ -801,6 +916,10 @@ fn main() {
             }
             let voice_round_started =
                 args.voice_speakers > 0 && server.log_text().contains("the round has started");
+            let dummy_spawned = server
+                .log_text()
+                .matches("DUMMIES#A dummy has been spawned.")
+                .count();
             let stop_error = server.stop().err();
             let failed = failures > 0
                 || poll_errors > 0
@@ -814,6 +933,7 @@ fn main() {
                 || voice_duplicates > 0
                 || voice_overflow > 0
                 || (args.voice_speakers > 0 && voice_waves == 0)
+                || (args.dummies > 0 && (dummy_spawned != args.dummies || roles == 0))
                 || voice_round_started
                 || stop_error.is_some()
                 || (args.metrics
@@ -840,6 +960,10 @@ fn main() {
                 "runtime_workers": args.runtime_workers,
                 "rapier_workers": args.rapier_workers,
                 "physics_min_queries": args.physics_min_queries,
+                "motor_min_players": args.motor_min_players,
+                "dummies_requested": args.dummies,
+                "dummies_spawned": dummy_spawned,
+                "dummy_follow_requested": args.dummy_follow,
                 "seconds": args.seconds,
                 "settle_seconds": args.settle_seconds,
                 "seed": args.seed,
@@ -895,8 +1019,9 @@ mod tests {
 
     #[test]
     fn runtime_fixture_settings_are_explicit_and_bounded() {
-        assert_eq!(runtime_settings(None, None, None, None).unwrap(), "");
-        let text = runtime_settings(Some("bounded_hybrid"), Some(3), Some(1), Some(16)).unwrap();
+        assert_eq!(runtime_settings(None, None, None, None, None).unwrap(), "");
+        let text =
+            runtime_settings(Some("bounded_hybrid"), Some(3), Some(1), Some(16), Some(16)).unwrap();
         let config: toml::Value = toml::from_str(&text).unwrap();
         assert_eq!(config["runtime"]["mode"].as_str(), Some("bounded_hybrid"));
         assert_eq!(config["runtime"]["workers"].as_integer(), Some(3));
@@ -904,8 +1029,12 @@ mod tests {
             config["runtime"]["physics_min_queries"].as_integer(),
             Some(16)
         );
-        assert!(runtime_settings(Some("fixed\"\nmalicious=1"), None, None, None).is_err());
-        assert!(runtime_settings(Some("auto"), Some(65), None, None).is_err());
+        assert_eq!(
+            config["runtime"]["motor_min_players"].as_integer(),
+            Some(16)
+        );
+        assert!(runtime_settings(Some("fixed\"\nmalicious=1"), None, None, None, None).is_err());
+        assert!(runtime_settings(Some("auto"), Some(65), None, None, None).is_err());
     }
 
     #[test]
