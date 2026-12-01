@@ -243,10 +243,16 @@ impl Default for PhysicsPolicyConfig {
             // The recorded 100-moving-body case spent 285 us in collision detection and 41 us
             // in the solver. Sleeping pickups cost tens of nanoseconds. These thresholds only
             // separate those two observed regimes; they are NOT_MEASURED on a live server.
+            //
+            // Round 4 measured the sequential/parallel break-even on the facility scene
+            // (`docs/round4-simulation-report.md`): at 32 awake bodies the two backends are
+            // within noise, at 64 parallel is ~1.4x faster and at 500+ it is ~2x. The entry
+            // threshold sits above the tie and the exit threshold keeps 1.5x of hysteresis, so
+            // a scene hovering at the boundary does not flap between pools.
             heavy_cost: Duration::from_micros(200),
-            heavy_awake: 64,
+            heavy_awake: 48,
             heavy_exit_cost: Duration::from_micros(120),
-            heavy_exit_awake: 32,
+            heavy_exit_awake: 28,
             light_cost: Duration::from_micros(50),
             light_awake: 8,
             light_exit_cost: Duration::from_micros(100),
@@ -461,7 +467,15 @@ impl PhysicsPolicy {
         }
 
         self.window = self.window.saturating_add(elapsed);
-        if self.window < self.config.decision_window {
+        // A scene that starts heavy must not spend its first decision window on the sequential
+        // backend: with 48+ awake bodies the measured parallel step is already cheaper, and the
+        // window would delay the switch by 250 ms of frames. The regression guard cannot help
+        // here because neither backend has a sample yet, so this only skips the *waiting*, not
+        // the safety checks.
+        let first_heavy = self.samples[0] == 0
+            && self.samples[1] == 0
+            && (load.awake >= self.config.heavy_awake || load.step_cost >= self.config.heavy_cost);
+        if self.window < self.config.decision_window && !first_heavy {
             self.reason = PhysicsDecisionReason::Collecting;
             return self.decision(false);
         }
@@ -920,6 +934,44 @@ mod tests {
         let final_decision = policy.update(light, Duration::from_millis(50));
         assert_eq!(final_decision.backend, PhysicsBackend::Sequential);
         assert_eq!(final_decision.rate, PhysicsRate::Stable);
+    }
+
+    #[test]
+    fn a_heavy_first_snapshot_skips_the_decision_window() {
+        // The scene spawns 200 bodies on its first frame. Waiting for the 250 ms window would
+        // run ~12 heavy steps on the sequential backend for no reason.
+        let config = PhysicsPolicyConfig {
+            enabled: true,
+            auto_backend: true,
+            decision_window: Duration::from_millis(250),
+            ..Default::default()
+        };
+        let mut policy = PhysicsPolicy::new(config);
+        let heavy = PhysicsLoad {
+            awake: 200,
+            ..Default::default()
+        };
+        let decision = policy.update(heavy, Duration::from_millis(1));
+        assert_eq!(decision.backend, PhysicsBackend::Parallel);
+        assert!(decision.changed);
+
+        // One cheap snapshot does not re-arm the skip: the samples now exist, so the normal
+        // decision window and cooldown apply again.
+        let mut policy = PhysicsPolicy::new(config);
+        let light = PhysicsLoad {
+            awake: 2,
+            step_cost: Duration::from_micros(10),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.update(light, Duration::from_millis(1)).reason,
+            PhysicsDecisionReason::Collecting
+        );
+        // A cheap first sample also records a sequential cost, so the immediate path is off even
+        // for a heavy snapshot until the window elapses.
+        let held = policy.update(heavy, Duration::from_millis(10));
+        assert_eq!(held.backend, PhysicsBackend::Sequential);
+        assert_eq!(held.reason, PhysicsDecisionReason::Collecting);
     }
 
     #[test]

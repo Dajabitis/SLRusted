@@ -17,6 +17,9 @@ use sl_physics::data::ColliderFile;
 use sl_physics::dynamics::{Dynamics, Motion, PhysicsMode};
 use sl_physics::{Filter, PhysicsWorld, math::Vec3};
 
+#[path = "physics_bench/round4.rs"]
+mod round4;
+
 #[cfg(feature = "profiling")]
 #[global_allocator]
 static ALLOC: sl_profiling::CountingAllocator = sl_profiling::CountingAllocator;
@@ -154,9 +157,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     sl_profiling::mark_counting_allocator_installed();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().cloned().unwrap_or_else(|| "hybrid".into());
-    if !matches!(mode.as_str(), "legacy" | "native" | "hybrid") {
+    if !matches!(mode.as_str(), "legacy" | "native" | "hybrid" | "round4") {
         return Err(
-            "usage: physics_bench [legacy|native|hybrid] [--doors] [--physics-mode seq|par[:N]] [--workers N]".into(),
+            "usage: physics_bench [legacy|native|hybrid|round4] [--doors] [--physics-mode seq|par[:N]] [--workers N]".into(),
         );
     }
     let physics_mode = requested_physics_mode(&args)?;
@@ -371,6 +374,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect(),
     );
     let floors = floor_positions(&world, &positions, natural);
+    if mode == "round4" {
+        let he = items["items"]
+            .as_array()
+            .ok_or("items.json has no items array")?
+            .iter()
+            .find(|i| i["item_type"].as_i64() == Some(item::GRENADE_HE as i64))
+            .and_then(|i| i["throwable"]["projectile"]["asset_id"].as_u64())
+            .ok_or("HE projectile asset id is missing")? as u32;
+        // A plain pickup prototype: `spawn_item` without an item variant uses the `(asset, None)`
+        // key, which exists only for assets that also have a `pickup:<asset>` prefab.
+        // Ordinary pickups are registered as item variants, so the bench spawns them with the
+        // item code that has a `pickup-item:<item>` prototype.
+        let (code, pickup) = kinds[0];
+        return round4::run(&mut world, &floors, &args, (he, code, pickup)).map_err(Into::into);
+    }
     if let Some(count) = dense_count {
         dense_he(
             &mut world,

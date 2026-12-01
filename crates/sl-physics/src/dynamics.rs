@@ -200,6 +200,8 @@ pub struct Dynamics {
     previously_active: Vec<r::RigidBodyHandle>,
     transported: HashSet<r::RigidBodyHandle>,
     pub(crate) skipped_shapes: usize,
+    #[cfg(feature = "physics-profiler")]
+    advance_phases: AdvancePhases,
 }
 
 #[derive(Clone)]
@@ -228,6 +230,9 @@ pub struct StepProfile {
     pub update: Duration,
     pub collision: Duration,
     pub broad_phase: Duration,
+    /// The end-of-step AABB refresh for colliders that moved during the step. Part of
+    /// `collision`, reported separately so a large awake population can be attributed.
+    pub final_broad_phase: Duration,
     pub narrow_phase: Duration,
     pub island_construction: Duration,
     pub island_constraints: Duration,
@@ -235,6 +240,19 @@ pub struct StepProfile {
     pub ccd: Duration,
     pub user_changes: Duration,
     pub contact_pairs: usize,
+}
+
+/// Where one `advance` update spent its time outside Rapier's own stage counters.
+/// Only recorded with the `physics-profiler` feature; every field stays zero otherwise.
+///
+/// `prescan + step + postscan` is the update's own wall time, so the remainder of the
+/// caller-measured wall clock is Rapier bookkeeping the stage counters do not attribute plus
+/// the caller's own work.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AdvancePhases {
+    pub prescan: Duration,
+    pub step: Duration,
+    pub postscan: Duration,
 }
 
 /// One diagnostic visit over Rapier's contact graph. `tracked` counts every pair the
@@ -301,6 +319,8 @@ impl Clone for Dynamics {
             previously_active: Vec::new(),
             transported: self.transported.clone(),
             skipped_shapes: self.skipped_shapes,
+            #[cfg(feature = "physics-profiler")]
+            advance_phases: self.advance_phases,
         }
     }
 }
@@ -397,6 +417,8 @@ impl Dynamics {
             previously_active: Vec::new(),
             transported: HashSet::new(),
             skipped_shapes: 0,
+            #[cfg(feature = "physics-profiler")]
+            advance_phases: AdvancePhases::default(),
         };
         for (id, body, placements) in pickups {
             let mut parts = Vec::new();
@@ -1310,6 +1332,8 @@ impl Dynamics {
             return;
         }
         self.accumulated = (self.accumulated - f64::from(steps) * self.fixed_step).max(0.0);
+        #[cfg(feature = "physics-profiler")]
+        let prescan_start = std::time::Instant::now();
         self.previously_active.clear();
         self.previously_active.extend(
             self.world
@@ -1317,6 +1341,8 @@ impl Dynamics {
                 .filter_map(|(handle, b)| b.is_dynamic().then_some(handle)),
         );
         self.select_adaptive_solver(steps);
+        #[cfg(feature = "physics-profiler")]
+        let prescan = prescan_start.elapsed();
         match self.pool.mode() {
             PhysicsMode::Sequential => self.step_counts.sequential += u64::from(steps),
             PhysicsMode::Parallel { .. } => self.step_counts.parallel += u64::from(steps),
@@ -1325,6 +1351,8 @@ impl Dynamics {
             .adaptive_solver
             .as_ref()
             .map(|_| std::time::Instant::now());
+        #[cfg(feature = "physics-profiler")]
+        let step_start = std::time::Instant::now();
         let trace = traced_item();
         for step in 1..=steps {
             let cabin_trace = trace
@@ -1367,6 +1395,8 @@ impl Dynamics {
                 self.trace_elevator_step(id, chamber, sleeping);
             }
         }
+        #[cfg(feature = "physics-profiler")]
+        let step_time = step_start.elapsed();
         if let (Some(adaptive), Some(start)) = (&mut self.adaptive_solver, started) {
             adaptive.step_cost = start.elapsed() / steps;
         }
@@ -1374,6 +1404,8 @@ impl Dynamics {
         // not need to release the graph again.
         self.removals_pending = false;
         self.dirty = false;
+        #[cfg(feature = "physics-profiler")]
+        let postscan_start = std::time::Instant::now();
         for chamber in self.chambers.values_mut() {
             chamber.previous = chamber.target;
             self.dirty |= *self.world.bodies[chamber.body].position() != chamber.target;
@@ -1393,6 +1425,14 @@ impl Dynamics {
             if let Some(body) = self.world.bodies.get(handle).filter(|b| b.is_sleeping()) {
                 updated.push((body.user_data as u32, Motion::read(body)));
             }
+        }
+        #[cfg(feature = "physics-profiler")]
+        {
+            self.advance_phases = AdvancePhases {
+                prescan,
+                step: step_time,
+                postscan: postscan_start.elapsed(),
+            };
         }
     }
 
@@ -1545,6 +1585,7 @@ impl Dynamics {
             update: stages.update_time.time(),
             collision: stages.collision_detection_time.time(),
             broad_phase: cd.broad_phase_time.time(),
+            final_broad_phase: cd.final_broad_phase_time.time(),
             narrow_phase: cd.narrow_phase_time.time(),
             island_construction: stages.island_construction_time.time(),
             island_constraints: stages.island_constraints_collection_time.time(),
@@ -1552,6 +1593,50 @@ impl Dynamics {
             ccd: stages.ccd_time.time(),
             user_changes: stages.user_changes.time(),
             contact_pairs: cd.ncontact_pairs,
+        }
+    }
+
+    /// Diagnostic for the parallel investigation: how many distinct persistent islands the
+    /// awake bodies occupy, and how many bodies share the largest one.
+    ///
+    /// Rapier 0.36 merges every awake body into a single awake island, so this normally returns
+    /// `(1, awake)` even for a scene of unconnected items. It is returned so a measurement can
+    /// show that island-level partitioning is not a lever the host can pull: the parallel solver
+    /// splits work by colouring constraints inside that island, not by island. Never call it per
+    /// tick; it walks every awake body.
+    pub fn awake_island_shape(&self) -> (usize, usize) {
+        use std::collections::HashMap;
+        let mut sizes: HashMap<u32, usize> = HashMap::new();
+        let mut unknown = 0usize;
+        for (handle, body) in self.world.active_bodies() {
+            if !body.is_dynamic() {
+                continue;
+            }
+            match self
+                .world
+                .islands
+                .persistent_island_of(&self.world.bodies, handle)
+            {
+                Some(island) => *sizes.entry(island).or_default() += 1,
+                None => unknown += 1,
+            }
+        }
+        (
+            sizes.len() + usize::from(unknown > 0),
+            sizes.values().copied().max().unwrap_or(0),
+        )
+    }
+
+    /// Time split of the last `advance` outside Rapier's stage counters. Zero unless the crate
+    /// is built with `physics-profiler`, and zero when the update took no fixed step.
+    pub fn advance_phases(&self) -> AdvancePhases {
+        #[cfg(feature = "physics-profiler")]
+        {
+            self.advance_phases
+        }
+        #[cfg(not(feature = "physics-profiler"))]
+        {
+            AdvancePhases::default()
         }
     }
 
@@ -1769,6 +1854,53 @@ mod tests {
             )
             .unwrap(),
         ));
+    }
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn a_small_awake_population_stays_sequential_with_a_parallel_executor() {
+        // Round 4 measured the break-even at ~32 awake bodies (`docs/round4-simulation-report.md`):
+        // below it the pool dispatch and cross-worker coordination cost more than they save, so
+        // the automatic backend must not engage. 16 bodies is safely inside the sequential region.
+        let executor = PhysicsExecutor::new(PhysicsMode::with_workers(2).unwrap()).unwrap();
+        let mut map = world_with_executor(Some(&executor));
+        let sim = map.dynamics_mut().unwrap();
+        for i in 0..16 {
+            let position = [(i % 4) as f32 - 1.5, 12.0, (i / 4) as f32 - 1.5];
+            assert!(sim.spawn(2000 + i, ASSET, Motion::at(position, ROTATION), None, false));
+        }
+        for _ in 0..40 {
+            advance(&mut map, 1);
+        }
+        let sim = map.dynamics().unwrap();
+        let counts = sim.step_counts();
+        assert_eq!(counts.parallel, 0);
+        assert_eq!(counts.sequential, 40);
+        assert_eq!(sim.physics_mode(), PhysicsMode::Sequential);
+        let decision = sim
+            .physics_decision()
+            .expect("the executor enables the policy");
+        assert_eq!(decision.backend, PhysicsBackend::Sequential);
+    }
+
+    #[cfg(feature = "physics-profiler")]
+    #[test]
+    fn advance_phases_are_recorded_for_a_stepped_update() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.spawn(
+            ID,
+            ASSET,
+            Motion::at([0.0, 3.0, 0.0], ROTATION),
+            None,
+            false
+        ));
+        advance(&mut map, 1);
+        let phases = map.dynamics().unwrap().advance_phases();
+        assert!(phases.step > Duration::ZERO);
+        // The bridge passes are cheap but must have been measured in the same update.
+        assert!(phases.prescan <= phases.step);
+        assert!(phases.postscan <= phases.step);
     }
 
     #[cfg(feature = "rapier-parallel")]
