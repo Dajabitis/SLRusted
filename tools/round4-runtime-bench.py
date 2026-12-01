@@ -7,6 +7,7 @@ are intentionally kept outside the repository. Run with Python -I on Windows.
 import argparse
 import ctypes
 from ctypes import wintypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -110,8 +111,19 @@ def run(binary, args, env):
     quantiles = dict(re.findall(r"\b(p50|p95|p99|max) ([0-9.]+)", line))
     wire = re.search(r"batched bytes total: (\d+)", text)
     runtime = next((line for line in text.splitlines() if line.startswith("worker runtime ")), "")
+    actual_workers = re.search(r"worker runtime .*?, (\d+) total/", runtime)
+    occupancy = re.search(r"worker occupied ns (\[[^]]*\]), elapsed (\d+) us, owner barrier (\d+) us", runtime)
+    worker_occupancy = None
+    owner_barrier_us = None
+    if occupancy:
+        elapsed_ns = max(1, int(occupancy[2]) * 1000)
+        worker_occupancy = [value / elapsed_ns for value in json.loads(occupancy[1])]
+        owner_barrier_us = int(occupancy[3])
     return {"wall_ns": wall, "process_cpu_ns": cpu, "other_cpu_ns_estimate": other_cpu,
             "quantiles_us": quantiles, "wire_bytes": int(wire[1]),
+            "actual_workers": int(actual_workers[1]) if actual_workers else 0,
+            "worker_occupied_wall_fraction": worker_occupancy,
+            "owner_barrier_us": owner_barrier_us,
             "competing_processes": sorted(found), "runtime": runtime, "output": text}
 
 
@@ -142,6 +154,8 @@ def main():
     if args.pool_candidate:
         variants.extend((f"pool-{workers}", args.pool_candidate, workers, "fixed")
                         for workers in (2, 4, 6))
+    binaries = {binary.resolve(strict=True) for _, binary, _, _ in variants}
+    hashes = {binary: hashlib.sha256(binary.read_bytes()).hexdigest() for binary in binaries}
     with args.out.open("x", encoding="utf-8") as output:
         for rate in args.rates:
             for players in args.players:
@@ -155,10 +169,12 @@ def main():
                                    SLRUSTED_BENCH_MOTOR_MIN_PLAYERS="16",
                                    SLRUSTED_BENCH_MODE=mode)
                         env.pop("SLRUSTED_PROFILE_OUT", None)
-                        result = run(binary.resolve(strict=True), cli, env)
+                        resolved = binary.resolve(strict=True)
+                        result = run(resolved, cli, env)
                         background = result["other_cpu_ns_estimate"] / max(1, result["wall_ns"])
                         row = {"rate": rate, "players": players, "repeat": repeat,
                                "variant": name, "requested_workers": workers,
+                               "binary_sha256": hashes[resolved],
                                "background_cores_estimate": background, **result}
                         output.write(json.dumps(row) + "\n")
                         output.flush()
