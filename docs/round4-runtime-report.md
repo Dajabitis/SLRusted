@@ -1,0 +1,36 @@
+# Round 4 runtime investigation — incomplete
+
+Baseline `572d7bb1f0ab8d1851190f61cbe0ec9d6c4694cf`, branch `optimization/round4-runtime`, worktree `D:/SLRusted-night/round4-runtime`. The worktree was clean at the start. Local `data/world` exists; this investigation did not consume or commit extracted data. No client was launched.
+
+## Findings
+
+The existing scoped pool is bounded, drains accepted work and has sequential execution. Pool metadata does not enforce dependencies: the graph owner must do so. In `TickRuntime::run_batch`, a non-worker owner waits for the scope, then processes uncompleted chunks. Thus independent owner work could potentially overlap worker work, but any change needs to preserve partial-failure semantics and account for the owner in the shared CPU budget. The current scheduler uses prior frame pressure and conservative worker wall time; the input reports zero lock wait and assumes an empty pool at scoped entry. Existing aggregate pool execution time includes inline execution and does not establish worker CPU utilization. Existing fallback count does not explain reasons. Rapier is not accounted by actual per-thread CPU measurements.
+
+The accompanying [contract proposal](round4-runtime-contract.md) is not an implemented or reviewed shared API. No production runtime optimization, new adaptive policy, owner assistance, or new monitor telemetry is accepted in this investigation. Sequential remains the default. The handoff requires review of shared contract changes and the requested proof of benefit is not yet available.
+
+## Diagnostic synthetic comparison
+
+Command: `CARGO_TARGET_DIR=D:/SLRusted-night/round4-target-runtime CARGO_BUILD_JOBS=2 cargo run --release -p sl-worker-pool --example round4_matrix --offline` (equivalent PowerShell environment assignments). Intel i5-11400F, 6 physical/12 logical cores. The harness computes 192 independent integer chains, 20 warmups plus 500 samples per row, verifies every output against sequential, and measures wall time around direct sequential work or scoped submission plus barrier. Values below are microseconds, nearest-rank percentiles. Queue wait and execution counters are averages per submitted task including warmup, not CPU utilization or separate barrier time.
+
+| rounds | mode / workers | p50 | p95 | p99 | mean queue wait | mean task wall |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: |
+| 16 | sequential | 1.7 | 3.9 | 4.0 | — | — |
+| 16 | parallel / 2 | 4.4 | 5.2 | 20.3 | 2.068 | 1.063 |
+| 16 | parallel / 4 | 10.5 | 19.5 | 35.7 | 2.894 | 0.709 |
+| 16 | parallel / 6 | 30.7 | 55.0 | 72.8 | 3.893 | 0.643 |
+| 512 | sequential | 115.1 | 118.7 | 132.8 | — | — |
+| 512 | parallel / 2 | 56.4 | 73.5 | 103.6 | 6.725 | 44.555 |
+| 512 | parallel / 4 | 31.0 | 50.7 | 111.7 | 2.714 | 22.958 |
+| 512 | parallel / 6 | 40.5 | 58.5 | 114.4 | 3.055 | 16.030 |
+| 8192 | sequential | 1917.6 | 2066.5 | 2293.9 | — | — |
+| 8192 | parallel / 2 | 772.1 | 910.4 | 1021.1 | 10.349 | 752.034 |
+| 8192 | parallel / 4 | 419.0 | 561.0 | 664.5 | 10.805 | 381.614 |
+| 8192 | parallel / 6 | 297.0 | 438.0 | 481.3 | 4.845 | 257.499 |
+
+No cargo, rustc or server process was observed immediately before the run, but continuous host-load monitoring and coordination of an exclusive window were not established. A competing physics release build was later observed; subsequent measurements were deferred. Therefore none of these numbers is an acceptance measurement. The test does not run ticks at 60/120/255 TPS, include scheduler or Rapier, measure CPU utilization or isolate barrier cost; its equality checks cover only this synthetic output. One fixed-order pass is susceptible to thermal, scheduling and background noise. It cannot justify a production crossover threshold. After this pass the harness gained an owner-assist experimental mode, which has not been measured.
+
+## Verification and remaining work
+
+`cargo fmt --all` completed. With the specified target and two build jobs, `cargo test --offline -p sl-worker-pool -p sl-scheduler -p sl-dependencies -p sl-multirate` and `cargo clippy --workspace --all-targets --offline -- -D warnings` passed. Clippy overlapped another physics build; it is a correctness check, not a timing result. The harness was edited while workspace Clippy was running, then checked separately with `cargo clippy --offline -p sl-worker-pool --example round4_matrix -- -D warnings`.
+
+Still required: coordinate and implement the shared telemetry and any execution contract changes; investigate an owner-assist candidate and adaptive CPU allocation including Rapier; instrument actual fallback reasons and barrier wait; establish isolated repeated paired tests for real small/medium/high workloads at all requested rates and worker counts; verify CPU utilization, determinism and tail latency; run applicable server regression tests and workspace checks. Do not accept an optimization from the synthetic pass above.
