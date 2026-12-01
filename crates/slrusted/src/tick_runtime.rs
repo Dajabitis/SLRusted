@@ -52,6 +52,80 @@ const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
     ResourceAccess::write(NETWORK),
 ];
 
+/// Cumulative owner-side batch diagnostics; all durations are wall time, not CPU time.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TickRuntimeMetrics {
+    pub pool: sl_worker_pool::RuntimeStats,
+    /// Detected total capacity and the static owner/Rapier reservations, in millionths of a core.
+    pub capacity_core_micros: u32,
+    pub owner_reserved_core_micros: u32,
+    pub rapier_reserved_core_micros: u32,
+    pub worker_capacity_core_micros: u32,
+    pub owner_assist_chunks: u64,
+    pub owner_assist_ns: u64,
+    pub fallback_small: u64,
+    pub fallback_timeline: u64,
+    pub fallback_admission: u64,
+    pub fallback_submission: u64,
+    pub fallback_scope: u64,
+    pub fallback_cost: u64,
+}
+
+/// Compares observations for the same preparation and input count. A periodic probe allows
+/// recovery when contention or workload cost changes; the interval is not a cost threshold.
+#[derive(Clone, Copy, Default)]
+struct BatchCost {
+    items: usize,
+    serial_ns: u64,
+    parallel_ns: u64,
+    skipped: u32,
+}
+
+impl BatchCost {
+    fn prefer_sequential(&mut self, items: usize) -> bool {
+        if self.items != items || self.parallel_ns == 0 || self.serial_ns == 0 {
+            return false;
+        }
+        if self.serial_ns >= self.parallel_ns {
+            return false;
+        }
+        self.skipped += 1;
+        if self.skipped >= 32 {
+            self.skipped = 0;
+            return false;
+        }
+        true
+    }
+
+    fn observe_parallel(&mut self, items: usize, serial_ns: u64, parallel_ns: u64) {
+        if self.items != items {
+            *self = Self {
+                items,
+                ..Self::default()
+            };
+        }
+        self.serial_ns = average(self.serial_ns, serial_ns);
+        self.parallel_ns = average(self.parallel_ns, parallel_ns);
+    }
+
+    fn observe_serial(&mut self, serial_ns: u64) {
+        self.serial_ns = average(self.serial_ns, serial_ns);
+    }
+}
+
+fn average(previous: u64, sample: u64) -> u64 {
+    let sample = sample.max(1);
+    if previous == 0 {
+        sample
+    } else {
+        previous / 2 + sample / 2 + (previous % 2 + sample % 2) / 2
+    }
+}
+
+fn duration_ns(duration: Duration) -> u64 {
+    duration.as_nanos().min(u128::from(u64::MAX)) as u64
+}
+
 fn declared_accesses(
     graph: &DependencyGraph,
     system: SystemId,
@@ -213,6 +287,8 @@ pub(crate) struct TickRuntime {
     fallback_batches: u64,
     pack_wall: Duration,
     last_pack_bytes: usize,
+    metrics: TickRuntimeMetrics,
+    cost: [BatchCost; 7],
 }
 
 impl TickRuntime {
@@ -238,7 +314,9 @@ impl TickRuntime {
         // Keep one slot for the owner and subtract Rapier's persistent reservation from the
         // same capacity before configuring the preparation scheduler.
         let reserved_cores = rapier_reserved_cores.saturating_add(1);
-        let reserved_micros = (reserved_cores as u32).saturating_mul(1_000_000);
+        let reserved_micros = u32::try_from(reserved_cores)
+            .unwrap_or(u32::MAX)
+            .saturating_mul(1_000_000);
         let worker_micros = detected
             .capacity
             .core_micros
@@ -437,6 +515,16 @@ impl TickRuntime {
             fallback_batches: 0,
             pack_wall: Duration::ZERO,
             last_pack_bytes: 0,
+            metrics: TickRuntimeMetrics {
+                capacity_core_micros: detected.capacity.core_micros,
+                owner_reserved_core_micros: 1_000_000,
+                rapier_reserved_core_micros: u32::try_from(rapier_reserved_cores)
+                    .unwrap_or(u32::MAX)
+                    .saturating_mul(1_000_000),
+                worker_capacity_core_micros: worker_micros,
+                ..TickRuntimeMetrics::default()
+            },
+            cost: [BatchCost::default(); 7],
         }))
     }
 
@@ -512,7 +600,8 @@ impl TickRuntime {
     }
 
     pub(crate) fn report(&self) -> String {
-        let workers = self.pool.handle().stats();
+        let metrics = self.metrics();
+        let workers = &metrics.pool;
         let mode = self.scheduler.mode();
         let decision = self
             .last_decision
@@ -527,7 +616,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, scope join {} us, fallback small/timeline/admission/submission/scope/cost {}/{}/{}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -544,9 +633,25 @@ impl TickRuntime {
             self.motor_accepted,
             self.motor_prepared,
             self.fallback_batches,
+            metrics.owner_assist_chunks,
+            metrics.owner_assist_ns / 1_000,
+            workers.scope_join_ns_total / 1_000,
+            metrics.fallback_small,
+            metrics.fallback_timeline,
+            metrics.fallback_admission,
+            metrics.fallback_submission,
+            metrics.fallback_scope,
+            metrics.fallback_cost,
             self.pack_wall.as_micros(),
             self.last_pack_bytes,
         )
+    }
+
+    /// Snapshot for the monitor. Pool gauges and counters are sampled independently.
+    pub(crate) fn metrics(&self) -> TickRuntimeMetrics {
+        let mut metrics = self.metrics.clone();
+        metrics.pool = self.pool.handle().stats();
+        metrics
     }
 
     /// Splits only batch-owned inputs/outputs. The graph describes the borrowed source and the
@@ -566,8 +671,21 @@ impl TickRuntime {
         let handle = self.pool.handle();
         let workers = handle.total_workers();
         if workers < 2 || items.len() < 2 {
+            self.metrics.fallback_small += 1;
             if !preparation.speculative {
                 work(items, 0);
+            }
+            return true;
+        }
+        let cost_index = usize::from(preparation.kind.get() - 1);
+        if self.settings.mode != RuntimeMode::Fixed
+            && self.cost[cost_index].prefer_sequential(items.len())
+        {
+            self.metrics.fallback_cost += 1;
+            self.fallback_batches += 1;
+            if !preparation.speculative {
+                work(items, 0);
+                self.cost[cost_index].observe_serial(duration_ns(started.elapsed()));
             }
             return true;
         }
@@ -595,6 +713,7 @@ impl TickRuntime {
             .is_err()
         {
             self.fallback_batches += 1;
+            self.metrics.fallback_timeline += 1;
             if !preparation.speculative {
                 work(items, 0);
             }
@@ -607,6 +726,7 @@ impl TickRuntime {
         }] if *system == preparation.clock && *payload == first)
         {
             self.fallback_batches += 1;
+            self.metrics.fallback_timeline += 1;
             if !preparation.speculative {
                 work(items, 0);
             }
@@ -660,11 +780,18 @@ impl TickRuntime {
                 ExecutionContext::Worker,
                 &[ResourceAccess::read(preparation.resource)],
             );
+        if !dispatch || decision.admissions.len() < count {
+            self.metrics.fallback_admission += 1;
+        }
         let mut admitted = [false; sl_worker_pool::MAX_WORKERS];
         for admission in &decision.admissions {
             admitted[(admission.request.id.0 - first) as usize] = true;
         }
         let mut samples = [None; sl_worker_pool::MAX_WORKERS];
+        // The owner has a separately reserved CPU slot. It handles one admitted chunk while
+        // workers execute disjoint chunks; it never commits authoritative state here.
+        let owner_index = admitted[..count].iter().rposition(|admit| *admit);
+        let mut rejected = false;
         let work = &work;
         #[cfg(feature = "profiling")]
         let scope_span = dispatch.then(|| sl_profiling::begin(sl_profiling::scopes::WORKER_SCOPE));
@@ -673,10 +800,16 @@ impl TickRuntime {
                 .scope(|scope| {
                     #[cfg(feature = "profiling")]
                     let _span = sl_profiling::begin(sl_profiling::scopes::WORKER_SUBMIT);
+                    let mut owner_chunk = None;
+                    let mut submitted = false;
                     for (index, (chunk, sample)) in
                         items.chunks_mut(size).zip(&mut samples).enumerate()
                     {
                         if !admitted[index] {
+                            continue;
+                        }
+                        if Some(index) == owner_index {
+                            owner_chunk = Some((index, chunk, sample));
                             continue;
                         }
                         let spec = TaskSpec {
@@ -685,20 +818,46 @@ impl TickRuntime {
                             // The dependency graph checked source access before dispatch.
                             ..TaskSpec::default()
                         };
-                        let _ = scope.spawn_with(spec, move || {
+                        let result = scope.spawn_with(spec, move || {
                             #[cfg(feature = "profiling")]
                             let _span = sl_profiling::begin(sl_profiling::scopes::WORKER_EXECUTE);
                             let start = Instant::now();
                             work(chunk, index * size);
-                            *sample = Some((start.elapsed(), start - started));
+                            *sample = Some((start.elapsed(), start - started, true));
                         });
+                        if result.is_ok() {
+                            submitted = true;
+                        } else {
+                            rejected = true;
+                        }
+                    }
+                    if submitted && let Some((index, chunk, sample)) = owner_chunk {
+                        let start = Instant::now();
+                        work(chunk, index * size);
+                        *sample = Some((start.elapsed(), start - started, false));
                     }
                 })
                 .is_ok();
         #[cfg(feature = "profiling")]
         drop(scope_span);
+        if rejected {
+            self.metrics.fallback_submission += 1;
+        }
+        if !scoped_ok {
+            self.metrics.fallback_scope += 1;
+        }
         if !scoped_ok || samples[..count].iter().any(Option::is_none) {
             self.fallback_batches += 1;
+        }
+        if dispatch && scoped_ok && samples[..count].iter().all(Option::is_some) {
+            let serial_ns = samples[..count].iter().flatten().fold(0u64, |sum, sample| {
+                sum.saturating_add(duration_ns(sample.0))
+            });
+            self.cost[cost_index].observe_parallel(
+                items.len(),
+                serial_ns,
+                duration_ns(started.elapsed()),
+            );
         }
         if samples.iter().any(Option::is_some) {
             self.parallel_batches += 1;
@@ -711,10 +870,14 @@ impl TickRuntime {
             }
         }
         for (index, (chunk, sample)) in items.chunks_mut(size).zip(samples).enumerate() {
-            let (duration, wait) = if let Some((duration, wait)) = sample {
-                self.spent_ns = self
-                    .spent_ns
-                    .saturating_add(duration.as_nanos().min(u128::from(u64::MAX)) as u64);
+            let (duration, wait) = if let Some((duration, wait, worker)) = sample {
+                let ns = duration.as_nanos().min(u128::from(u64::MAX)) as u64;
+                if worker {
+                    self.spent_ns = self.spent_ns.saturating_add(ns);
+                } else {
+                    self.metrics.owner_assist_chunks += 1;
+                    self.metrics.owner_assist_ns = self.metrics.owner_assist_ns.saturating_add(ns);
+                }
                 (duration, wait)
             } else {
                 if preparation.speculative {
@@ -919,6 +1082,57 @@ mod tests {
         world::{NetObject, World},
     };
 
+    #[test]
+    fn measured_cost_choice_probes_again_and_invalidates_changed_size() {
+        let mut cost = BatchCost::default();
+        assert!(!cost.prefer_sequential(64));
+        cost.observe_parallel(64, 100, 400);
+        for _ in 0..31 {
+            assert!(cost.prefer_sequential(64));
+        }
+        assert!(!cost.prefer_sequential(64));
+        assert!(!cost.prefer_sequential(65));
+        cost.observe_serial(1000);
+        assert!(!cost.prefer_sequential(64));
+    }
+
+    #[test]
+    fn measured_sequential_fallback_preserves_results_and_skips_speculation() {
+        let mut runtime = fixed_runtime();
+        runtime.settings.mode = RuntimeMode::Auto;
+        runtime.cost[usize::from(LOS.kind.get() - 1)].observe_parallel(64, 1, u64::MAX);
+        let mut values = [0; 64];
+        assert!(runtime.run_batch(
+            LOS,
+            &mut values,
+            |_| 0,
+            |chunk, offset| {
+                for (index, value) in chunk.iter_mut().enumerate() {
+                    *value = offset + index;
+                }
+            }
+        ));
+        assert!(
+            values
+                .iter()
+                .enumerate()
+                .all(|(index, value)| index == *value)
+        );
+        assert_eq!(runtime.metrics().fallback_cost, 1);
+        assert_eq!(runtime.metrics().pool.tasks_submitted, 0);
+
+        runtime.cost[usize::from(MOTOR_SWEEPS.kind.get() - 1)].observe_parallel(64, 1, u64::MAX);
+        let mut speculative = [false; 64];
+        assert!(runtime.run_batch(
+            MOTOR_SWEEPS,
+            &mut speculative,
+            |_| 0,
+            |chunk, _| chunk.fill(true)
+        ));
+        assert_eq!(speculative, [false; 64]);
+        assert_eq!(runtime.metrics().fallback_cost, 2);
+    }
+
     fn fixed_runtime() -> TickRuntime {
         TickRuntime::start(
             RuntimeSettings {
@@ -959,6 +1173,31 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(runtime.pool.total_workers(), 2);
+        let metrics = runtime.metrics();
+        assert_eq!(metrics.capacity_core_micros, 6_000_000);
+        assert_eq!(metrics.owner_reserved_core_micros, 1_000_000);
+        assert_eq!(metrics.rapier_reserved_core_micros, 3_000_000);
+        assert_eq!(metrics.worker_capacity_core_micros, 2_000_000);
+    }
+
+    #[test]
+    fn impossible_rapier_reservation_never_wraps_into_worker_capacity() {
+        let runtime = TickRuntime::start(
+            RuntimeSettings {
+                mode: RuntimeMode::Fixed,
+                workers: 4,
+                ..RuntimeSettings::default()
+            },
+            60,
+            usize::MAX,
+            sl_scheduler::DetectedCapacity {
+                capacity: sl_scheduler::CpuCapacity::new(8, 8_000_000),
+                limitations: Vec::new(),
+            },
+            Vec::new,
+        )
+        .unwrap();
+        assert!(runtime.is_none());
     }
 
     #[test]
@@ -1036,6 +1275,12 @@ mod tests {
                 .iter()
                 .any(|(_, (_, thread))| *thread != owner_thread)
         );
+        assert!(
+            results
+                .iter()
+                .any(|(_, (_, thread))| *thread == owner_thread)
+        );
+        assert_eq!(runtime.metrics().owner_assist_chunks, 1);
         for (expected, (index, (value, _))) in results.into_iter().enumerate() {
             assert_eq!((index, value), (expected, expected * 2));
         }
@@ -1053,12 +1298,53 @@ mod tests {
         ));
         assert!(runtime.pool.handle().stats().tasks_rejected > 0);
         assert!(runtime.fallback_batches > 0);
+        assert!(runtime.metrics().fallback_submission > 0);
         assert!(
             items
                 .into_iter()
                 .enumerate()
                 .all(|(index, item)| index == item)
         );
+    }
+
+    #[test]
+    fn owner_assists_disjoint_chunks_before_scope_joins() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut runtime = fixed_runtime();
+        let owner = std::thread::current().id();
+        let owner_started = AtomicBool::new(false);
+        let worker_started = AtomicBool::new(false);
+        let overlap = AtomicBool::new(false);
+        let mut values = [0; 128];
+        assert!(runtime.run_batch(
+            LOS,
+            &mut values,
+            |_| 0,
+            |chunk, offset| {
+                let (own, other) = if std::thread::current().id() == owner {
+                    (&owner_started, &worker_started)
+                } else {
+                    (&worker_started, &owner_started)
+                };
+                own.store(true, Ordering::Release);
+                let limit = Instant::now() + Duration::from_secs(2);
+                while !other.load(Ordering::Acquire) && Instant::now() < limit {
+                    std::thread::yield_now();
+                }
+                if other.load(Ordering::Acquire) {
+                    overlap.store(true, Ordering::Relaxed);
+                }
+                for (index, value) in chunk.iter_mut().enumerate() {
+                    *value = offset + index;
+                }
+            }
+        ));
+        assert!(overlap.load(Ordering::Relaxed));
+        assert!(values.iter().enumerate().all(|(i, value)| i == *value));
+        let metrics = runtime.metrics();
+        assert_eq!(metrics.owner_assist_chunks, 1);
+        assert!(metrics.owner_assist_ns > 0);
+        assert_eq!(metrics.pool.scope_joins, 1);
     }
 
     #[test]
