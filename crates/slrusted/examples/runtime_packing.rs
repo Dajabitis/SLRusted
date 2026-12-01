@@ -1,6 +1,9 @@
 //! Measures the production EntityState adapter with the existing synthetic replication workload.
-//! Run in release with `runtime_packing <workers> [objects] [observers] [min-bytes] [max-bytes]`.
-//! Zero workers uses the sequential path.
+//! Run in release with
+//! `runtime_packing <workers> [objects] [observers] [min-bytes] [max-bytes] [payload-bytes]`.
+//! Zero workers uses the sequential path. `payload-bytes` sets the size of the changed SyncVar
+//! written on every tick (default 1024, the Round 3.5 value); a small payload such as 32 is a
+//! more realistic delta and shifts the balance from memory bandwidth to per-object CPU.
 
 #[allow(dead_code)]
 #[path = "../src/tick_runtime.rs"]
@@ -31,6 +34,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|arg| arg.parse())
         .transpose()?
         .unwrap_or(4 * 1024 * 1024);
+    let payload_bytes = args
+        .next()
+        .map(|arg| arg.parse())
+        .transpose()?
+        .unwrap_or(1024);
     if packing_min_bytes > packing_max_bytes || packing_max_bytes > 4 * 1024 * 1024 {
         return Err("packing bounds must be ordered and at most 4 MiB".into());
     }
@@ -62,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         wire_bytes: 0,
     };
     for tick in 0..workload::WARMUP + workload::TICKS {
-        let dirty = world.mark_dirty_with_size(100, tick, 1024);
+        let dirty = world.mark_dirty_with_size(100, tick, payload_bytes);
         let start = Instant::now();
         let stats = world.collect_broadcast_with(
             3.0 + tick as f64,

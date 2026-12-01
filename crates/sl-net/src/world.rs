@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mirror_proto::component::{
-    Component, SerializationScratch, serialize_server_into, serialize_server_with,
+    Component, SerializationScratch, serialize_server_into_shared, serialize_server_with,
 };
 use mirror_proto::messages::{SpawnRef, write_entity_state, write_spawn};
 use mirror_proto::{Message, NetworkWriter, RemoteCall};
@@ -84,6 +84,9 @@ const ENTITY_STATE_OVERHEAD: usize = 2 + 4 + 4;
 struct TickEntry {
     net_id: u32,
     active: bool,
+    /// Owner and observer bytes are identical, so only the owner half is filled. Set by
+    /// `serialize_server_into_shared` (payload) and reused for the packed message.
+    shared: bool,
     owner_payload: Vec<u8>,
     observers_payload: Vec<u8>,
     owner_packed: Vec<u8>,
@@ -97,6 +100,7 @@ impl TickEntry {
         Self {
             net_id,
             active: false,
+            shared: false,
             owner_payload: Vec::new(),
             observers_payload: Vec::new(),
             owner_packed: Vec::new(),
@@ -112,6 +116,7 @@ impl TickEntry {
 
     fn invalidate(&mut self) {
         self.active = false;
+        self.shared = false;
         self.uncached = false;
         self.owner_payload.clear();
         self.observers_payload.clear();
@@ -119,8 +124,10 @@ impl TickEntry {
         self.observers_packed.clear();
     }
 
+    /// Bytes of one recipient variant. A shared entry has exactly one authoritative payload, so
+    /// both variants return it; the empty other half is never observed.
     fn payload(&self, owner: bool) -> &[u8] {
-        if owner {
+        if owner || self.shared {
             &self.owner_payload
         } else {
             &self.observers_payload
@@ -128,11 +135,29 @@ impl TickEntry {
     }
 
     fn packed(&self, owner: bool) -> &[u8] {
-        if owner {
+        if owner || self.shared {
             &self.owner_packed
         } else {
             &self.observers_packed
         }
+    }
+
+    fn payload_bytes(&self) -> usize {
+        self.owner_payload.len()
+            + if self.shared {
+                0
+            } else {
+                self.observers_payload.len()
+            }
+    }
+
+    fn packed_bytes(&self) -> usize {
+        self.owner_packed.len()
+            + if self.shared {
+                0
+            } else {
+                self.observers_packed.len()
+            }
     }
 }
 
@@ -151,6 +176,8 @@ pub struct PackedStateJob<'a> {
     observers_payload: &'a [u8],
     owner_packed: &'a mut Vec<u8>,
     observers_packed: &'a mut Vec<u8>,
+    /// Both payloads are the same bytes; encoding the owner variant covers the observer one.
+    shared: bool,
     /// The payload exceeded the cache bound; leave the buffers empty so emit uses the fallback.
     uncached: bool,
     encoded: usize,
@@ -173,6 +200,12 @@ impl PackedStateJob<'_> {
         self.uncached
     }
 
+    /// The observer payload is byte-identical to the owner payload, so [`Self::encode`] writes a
+    /// single message and the observer buffer stays empty.
+    pub fn shares_payload(&self) -> bool {
+        self.shared
+    }
+
     /// Whether this job has already been encoded. Executors can use this to avoid duplicates.
     pub fn is_done(&self) -> bool {
         self.encoded == 1
@@ -188,7 +221,11 @@ impl PackedStateJob<'_> {
             return;
         }
         pack_into(self.net_id, self.owner_payload, self.owner_packed);
-        pack_into(self.net_id, self.observers_payload, self.observers_packed);
+        if self.shared {
+            self.observers_packed.clear();
+        } else {
+            pack_into(self.net_id, self.observers_payload, self.observers_packed);
+        }
     }
 
     fn is_valid(&self) -> bool {
@@ -255,6 +292,11 @@ struct TickPlan {
     slot_by_id: HashMap<u32, usize>,
     visible: HashMap<ConnectionId, VisibleIds>,
     visible_revision: u64,
+    /// Number of dense slots that were active in the previous tick. Used only to detect whether
+    /// this tick reassigned the same object to the same slot.
+    active_count: usize,
+    /// Full visibility-index rebuilds since the world was created (diagnostic).
+    visibility_rebuilds: u64,
     packed_time: Option<f64>,
     scratch: SerializationScratch,
     /// Writer used for the on-emit fallback and for `SpawnMessage`s.
@@ -269,12 +311,31 @@ impl Default for TickPlan {
             slot_by_id: HashMap::new(),
             visible: HashMap::new(),
             visible_revision: 0,
+            active_count: 0,
+            visibility_rebuilds: 0,
             packed_time: None,
             scratch: SerializationScratch::new(),
             pack_writer: NetworkWriter::new(),
             executor: None,
         }
     }
+}
+
+/// Owner-side cost and volume of one prepared send tick. All fields are aggregates over the
+/// prepared slots; no per-observer work and no allocation, so it is cheap enough for a per-frame
+/// Monitor refresh. Delivered messages and bytes come from [`MirrorServer::last_send_stats`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplicationStats {
+    /// Objects with an active delta in this tick.
+    pub states: usize,
+    /// Serialized owner+observer payload bytes (one copy for a shared entry).
+    pub payload_bytes: usize,
+    /// Cached packed `EntityState` bytes (one copy for a shared entry).
+    pub packed_bytes: usize,
+    /// Entries whose owner and observer variants are the same bytes.
+    pub shared_states: usize,
+    /// Entries over the packed-cache bound, encoded on emit.
+    pub uncached_states: usize,
 }
 
 #[derive(Default)]
@@ -292,6 +353,12 @@ pub struct World {
     revision: u64,
     /// Reused to encode `SpawnMessage` without cloning the initial payload per observer.
     spawn_writer: NetworkWriter,
+    /// Reused ready-connection list for mass spawn: one vector per world instead of one per
+    /// spawned object, and one pass over the connections instead of a tree lookup per entry.
+    ready_scratch: Vec<ConnectionId>,
+    /// Reused encoder for control messages that go to every observer (`ObjectDestroy`,
+    /// `ChangeOwner`). One allocation per object instead of one per object × observer.
+    control_writer: NetworkWriter,
 }
 
 fn serialize_initial_object(
@@ -380,14 +447,34 @@ impl World {
         self.lifecycle_epoch
     }
 
+    /// Full visibility-index rebuilds since this world was created. A rebuild is O(active
+    /// objects × observers) and is skipped when a tick keeps the same slots and revision, so this
+    /// counter shows how often the optimized path still has to rebuild (spawn, destroy, observer
+    /// or ownership change).
+    pub fn visibility_rebuilds(&self) -> u64 {
+        self.plan.visibility_rebuilds
+    }
+
+    /// Per-tick replication volume for the Runtime Monitor. Reads the already prepared plan only.
+    pub fn replication_stats(&self) -> ReplicationStats {
+        let mut stats = ReplicationStats::default();
+        for entry in &self.plan.entries {
+            if !entry.active {
+                continue;
+            }
+            stats.states += 1;
+            stats.payload_bytes += entry.payload_bytes();
+            stats.packed_bytes += entry.packed_bytes();
+            stats.shared_states += usize::from(entry.shared);
+            stats.uncached_states += usize::from(entry.uncached);
+        }
+        stats
+    }
+
     /// Bytes retained by the prepared packed-state cache. Bounded by
     /// [`MAX_PACKED_CACHE_BYTES`]; messages over the bound are encoded on emit instead.
     pub fn packed_cache_bytes(&self) -> usize {
-        self.plan
-            .entries
-            .iter()
-            .map(|entry| entry.owner_packed.len() + entry.observers_packed.len())
-            .sum()
+        self.plan.entries.iter().map(TickEntry::packed_bytes).sum()
     }
 
     /// Number of reusable slots in the current replication plan. Diagnostic for churn: a stable
@@ -402,6 +489,7 @@ impl World {
         self.objects.clear();
         self.players = HashMap::new();
         self.spawn_writer = NetworkWriter::new();
+        self.ready_scratch = Vec::new();
         self.tick_time = None;
         // A scene boundary releases the high-water mark of plan-owned buffers while
         // retaining the runtime's configured executor for the next scene.
@@ -455,17 +543,28 @@ impl World {
         if !self.set_owner_internal(net_id, owner) {
             return false;
         }
-        let Some(object) = self.objects.get(&net_id) else {
+        let Self {
+            objects, players, ..
+        } = self;
+        let Some(object) = objects.get(&net_id) else {
             return false;
         };
-        let observers: Vec<ConnectionId> = object.observers.iter().copied().collect();
-        for conn in observers {
-            let message = Message::ChangeOwner {
-                net_id,
-                is_owner: object.owner == Some(conn),
-                is_local_player: self.players.get(&conn) == Some(&net_id),
-            };
-            server.send(conn, &message, RELIABLE, now);
+        // The message only depends on the (is_owner, is_local_player) pair, so at most four
+        // encodings serve the whole observer set instead of one per connection.
+        let mut cache: [Option<Vec<u8>>; 4] = [None, None, None, None];
+        for &conn in &object.observers {
+            let is_owner = object.owner == Some(conn);
+            let is_local_player = players.get(&conn) == Some(&net_id);
+            let index = usize::from(is_owner) * 2 + usize::from(is_local_player);
+            let packed = cache[index].get_or_insert_with(|| {
+                Message::ChangeOwner {
+                    net_id,
+                    is_owner,
+                    is_local_player,
+                }
+                .encode()
+            });
+            server.send_packed(conn, packed, RELIABLE, now);
         }
         true
     }
@@ -504,18 +603,19 @@ impl World {
         self.objects.insert(net_id, object);
         self.set_owner_internal(net_id, owner);
         if !self.objects[&net_id].force_hidden {
-            let ready: Vec<ConnectionId> = server
-                .connections()
-                .filter(|c| server.is_ready(*c))
-                .collect();
+            // Reuse one list across spawns: a mass spawn must not allocate a connection vector
+            // per object, and `ready_connections` walks the map once without a lookup per entry.
+            let mut ready = std::mem::take(&mut self.ready_scratch);
+            server.ready_connections(&mut ready);
             let initial = if ready.is_empty() {
                 None
             } else {
                 self.serialize_initial(net_id, now)
             };
-            for conn in ready {
+            for &conn in &ready {
                 self.add_observer(server, net_id, conn, now, initial.as_ref());
             }
+            self.ready_scratch = ready;
         }
         net_id
     }
@@ -662,8 +762,15 @@ impl World {
             }
         }
         self.bump_revision();
-        for conn in object.observers {
-            server.send(conn, &Message::ObjectDestroy { net_id }, RELIABLE, now);
+        if !object.observers.is_empty() {
+            // `ObjectDestroy` is identical for every former observer: encode it once. A mass
+            // despawn must not allocate one message buffer per object × connection.
+            let writer = &mut self.control_writer;
+            writer.clear();
+            Message::ObjectDestroy { net_id }.encode_into(writer);
+            for conn in object.observers {
+                server.send_packed(conn, writer.as_bytes(), RELIABLE, now);
+            }
         }
         self.players.retain(|_, id| *id != net_id);
     }
@@ -756,6 +863,12 @@ impl World {
             }
         }
         plan.slot_by_id.clear();
+        // The visibility index stores slot indices, so it stays valid only while every object
+        // keeps its slot and no observer, owner or object changes. Objects are assigned dense
+        // slots in net-id order, which is identical from tick to tick unless the active set
+        // changes; `revision` covers every observer and ownership change.
+        let previous_active = plan.active_count;
+        let mut assignment_unchanged = true;
         // Reuse the reference vector across objects: `serialize_server_with` needs a slice of
         // trait objects, but the component storage must not be reallocated for every object.
         let mut components: Vec<&mut dyn Component> = Vec::new();
@@ -777,7 +890,8 @@ impl World {
                 plan.entries.push(TickEntry::new(*net_id));
             }
             let entry = &mut plan.entries[slot];
-            serialize_server_into(
+            let previous_net_id = entry.net_id;
+            entry.shared = serialize_server_into_shared(
                 &mut plan.scratch,
                 &mut components,
                 now,
@@ -785,14 +899,27 @@ impl World {
                 &mut entry.observers_payload,
             );
             if entry.owner_payload.is_empty() && entry.observers_payload.is_empty() {
+                entry.shared = false;
                 continue;
+            }
+            if slot >= previous_active || previous_net_id != *net_id {
+                assignment_unchanged = false;
             }
             entry.activate(*net_id);
             plan.slot_by_id.insert(*net_id, slot);
             slot += 1;
         }
+        if slot != previous_active {
+            assignment_unchanged = false;
+        }
+        plan.active_count = slot;
         self.tick_time = Some(now);
-        self.rebuild_visible();
+        // A full rebuild is O(active objects × observers). It is only required when the slot
+        // assignment changed or the observer/ownership revision moved; otherwise the previous
+        // index still describes exactly the same recipients.
+        if !assignment_unchanged || self.plan.visible_revision != self.revision {
+            self.rebuild_visible();
+        }
     }
 
     /// Rebuilds only the per-connection index from the slot-indexed payloads and live observer
@@ -800,6 +927,7 @@ impl World {
     /// again and no dirty bit is cleared twice. There is one object lookup per state, not one per
     /// object×observer pair as in the `BTreeMap` implementation this replaced.
     fn rebuild_visible(&mut self) {
+        self.plan.visibility_rebuilds = self.plan.visibility_rebuilds.wrapping_add(1);
         let revision = self.revision;
         let Self { objects, plan, .. } = self;
         for states in plan.visible.values_mut() {
@@ -848,7 +976,7 @@ impl World {
             } else {
                 ENTITY_STATE_OVERHEAD + entry.owner_payload.len()
             };
-            let observers_bytes = if entry.observers_payload.is_empty() {
+            let observers_bytes = if entry.shared || entry.observers_payload.is_empty() {
                 0
             } else {
                 ENTITY_STATE_OVERHEAD + entry.observers_payload.len()
@@ -865,9 +993,14 @@ impl World {
             let mut job = PackedStateJob {
                 net_id: entry.net_id,
                 owner_payload: &entry.owner_payload,
-                observers_payload: &entry.observers_payload,
+                observers_payload: if entry.shared {
+                    &[]
+                } else {
+                    &entry.observers_payload
+                },
                 owner_packed: &mut entry.owner_packed,
                 observers_packed: &mut entry.observers_packed,
+                shared: entry.shared,
                 uncached: false,
                 encoded: 0,
             };
@@ -2142,6 +2275,167 @@ mod tests {
                 .iter()
                 .all(|m| matches!(m, Message::ObjectDestroy { net_id } if *net_id == shared))),
             "no RPC may be sent to a destroyed object"
+        );
+    }
+
+    #[test]
+    fn visibility_index_is_only_rebuilt_when_it_can_change() {
+        let (mut server, mut world, ids) = dirty_world();
+        let _ = packed_states(&mut world, 1, 1.0);
+        let after_first = world.visibility_rebuilds();
+        assert_eq!(after_first, 1, "the first prepared tick builds the index");
+
+        // Same active set, same observers: every later tick may reuse the index.
+        for tick in 2..6u64 {
+            for &id in &ids {
+                world.get_mut(id).unwrap().components[0]
+                    .state_mut()
+                    .sync_vars
+                    .set(0, vec![tick as u8]);
+            }
+            let _ = packed_states(&mut world, 1, tick as f64);
+            assert_eq!(
+                world.visibility_rebuilds(),
+                after_first,
+                "tick {tick} must not rebuild an unchanged index"
+            );
+        }
+
+        // A different active set moves an object to a different slot: rebuild required.
+        world.get_mut(ids[1]).unwrap().components[0]
+            .state_mut()
+            .clear_dirty(10.0);
+        let _ = packed_states(&mut world, 1, 10.0);
+        assert_eq!(
+            world.visibility_rebuilds(),
+            after_first + 1,
+            "a changed slot assignment must rebuild"
+        );
+
+        // A late observer changes the revision without changing the active set.
+        let before = world.visibility_rebuilds();
+        world.add_player(&mut server, 3, NetObject::new(0, 99, vec![]), 11.0);
+        let _ = packed_states(&mut world, 1, 11.0);
+        assert_eq!(
+            world.visibility_rebuilds(),
+            before + 1,
+            "a new observer must rebuild"
+        );
+    }
+
+    #[test]
+    fn identical_recipient_payloads_are_serialized_and_packed_once() {
+        let (_server, mut world, ids) = dirty_world();
+        packed_states(&mut world, 1, 1.0);
+        let stats = world.replication_stats();
+        assert_eq!(stats.states, ids.len());
+        assert_eq!(
+            stats.shared_states,
+            ids.len(),
+            "a default component selects the same mask for both recipient variants"
+        );
+        for entry in world.plan.entries.iter().filter(|entry| entry.active) {
+            assert!(entry.shared);
+            assert!(
+                entry.observers_payload.is_empty(),
+                "the shared payload is stored once"
+            );
+            assert!(
+                entry.observers_packed.is_empty(),
+                "the shared packed message is encoded once"
+            );
+            assert!(!entry.owner_packed.is_empty());
+            assert_eq!(entry.payload(true), entry.payload(false));
+            assert_eq!(entry.packed(true), entry.packed(false));
+        }
+        let stored: usize = world
+            .plan
+            .entries
+            .iter()
+            .filter(|entry| entry.active)
+            .map(|entry| entry.owner_payload.len() + entry.owner_packed.len())
+            .sum();
+        assert_eq!(
+            stats.payload_bytes + stats.packed_bytes,
+            stored,
+            "accounting must not count the shared half twice"
+        );
+    }
+
+    #[test]
+    fn differing_recipient_payloads_keep_both_variants() {
+        let (_server, mut world, ids) = dirty_world();
+        // An owner-only component is selected for the owner and nobody else, so the two payloads
+        // differ and neither may be reused.
+        world.get_mut(ids[0]).unwrap().components[0]
+            .state_mut()
+            .sync_mode = SyncMode::Owner;
+        packed_states(&mut world, 1, 1.0);
+        let stats = world.replication_stats();
+        assert_eq!(stats.shared_states, ids.len() - 1);
+        let entry = world
+            .plan
+            .entries
+            .iter()
+            .find(|entry| entry.net_id == ids[0])
+            .expect("active entry");
+        assert!(!entry.shared);
+        assert!(!entry.owner_payload.is_empty(), "the owner gets the value");
+        assert!(
+            entry.observers_payload.is_empty(),
+            "observers have nothing dirty"
+        );
+        assert!(entry.observers_packed.is_empty());
+    }
+
+    #[test]
+    fn mixed_payloads_store_and_pack_both_variants() {
+        let (_server, mut world, ids) = dirty_world();
+        let mut client_to_server = ComponentState::new(SyncVars::new(vec![1], vec![vec![9]]), 0);
+        client_to_server.sync_direction = SyncDirection::ClientToServer;
+        client_to_server.sync_vars.set(0, vec![10]);
+        world
+            .get_mut(ids[0])
+            .unwrap()
+            .components
+            .push(Box::new(client_to_server));
+        packed_states(&mut world, 1, 1.0);
+        let entry = world
+            .plan
+            .entries
+            .iter()
+            .find(|entry| entry.net_id == ids[0])
+            .expect("active entry");
+        assert!(!entry.shared);
+        assert!(!entry.owner_payload.is_empty());
+        assert!(
+            !entry.observers_payload.is_empty(),
+            "the observer payload still carries the shared component"
+        );
+        assert!(!entry.owner_packed.is_empty());
+        assert!(!entry.observers_packed.is_empty());
+        assert_ne!(entry.payload(true), entry.payload(false));
+        assert_ne!(entry.packed(true), entry.packed(false));
+    }
+
+    #[test]
+    fn destroy_encodes_the_message_once_for_every_observer() {
+        let (mut server, mut world, ids) = dirty_world();
+        world.destroy(&mut server, ids[0], 1.0);
+        server.flush(1.0);
+        let mut destroys = 0usize;
+        while let Some(t) = server.poll_transmit() {
+            for message in unbatch(&t.data).unwrap().1 {
+                if let Ok(Some(Message::ObjectDestroy { net_id })) = Message::decode(message) {
+                    assert_eq!(net_id, ids[0]);
+                    destroys += 1;
+                }
+            }
+        }
+        assert_eq!(destroys, 2, "one destroy per former observer");
+        assert!(
+            world.control_writer.as_bytes() == Message::ObjectDestroy { net_id: ids[0] }.encode(),
+            "the reusable control writer keeps the canonical encoding"
         );
     }
 }

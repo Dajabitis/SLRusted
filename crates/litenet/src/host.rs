@@ -372,6 +372,17 @@ impl Host {
         self.peer_ref(peer).map(Peer::reliable_bytes)
     }
 
+    /// The largest per-peer reliable backlog (queued plus in flight). One pass over the peer
+    /// slots; used by the Monitor gauge to expose a slow peer before it reaches the budget.
+    pub fn max_peer_reliable_bytes(&self) -> usize {
+        self.peers
+            .iter()
+            .flatten()
+            .map(Peer::reliable_bytes)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Next datagram to send.
     pub fn poll_transmit(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
         let out = self.transmit.pop_front();
