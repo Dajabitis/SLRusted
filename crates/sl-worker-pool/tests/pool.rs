@@ -571,7 +571,31 @@ fn telemetry_reports_wait_and_execution_time() {
     assert!(finished.worker_idle_ns_total > 0);
     assert!(finished.queue_wait_ns_total > 0);
     assert!(finished.execution_ns_total > 0);
+    assert_eq!(
+        finished.worker_execution_ns_total,
+        finished.execution_ns_total
+    );
+    assert_eq!(finished.inline_execution_ns_total, 0);
     assert_eq!(finished.queue_depth, 0);
+}
+
+#[test]
+fn scope_and_inline_wall_time_are_reported_separately() {
+    let runtime = Runtime::sequential().expect("runtime starts");
+    runtime
+        .handle()
+        .scope(|scope| {
+            scope
+                .spawn(|| std::thread::sleep(Duration::from_millis(1)))
+                .unwrap();
+        })
+        .unwrap();
+    let stats = runtime.stats();
+    assert_eq!(stats.scope_joins, 1);
+    assert!(stats.scope_join_ns_total > 0);
+    assert!(stats.inline_execution_ns_total > 0);
+    assert_eq!(stats.worker_execution_ns_total, 0);
+    assert_eq!(stats.execution_ns_total, stats.inline_execution_ns_total);
 }
 
 #[cfg(feature = "rayon-bridge")]

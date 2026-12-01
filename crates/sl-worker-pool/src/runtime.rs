@@ -1046,6 +1046,7 @@ impl Shared {
             job.completion,
             0,
             false,
+            true,
             job.depth,
             current_worker_index(self.id),
             permit,
@@ -1064,6 +1065,7 @@ impl Shared {
             job.completion,
             wait,
             stolen,
+            false,
             job.depth,
             Some(worker),
             permit,
@@ -1079,6 +1081,7 @@ impl Shared {
         completion: SubmissionCompletion,
         wait_ns: u64,
         stolen: bool,
+        inline: bool,
         depth: usize,
         worker: Option<usize>,
         permit: ExecutionGuard<'_>,
@@ -1097,7 +1100,16 @@ impl Shared {
             self.metrics.add(Metric::Steals, 1);
         }
         self.metrics.add(Metric::QueueWaitNs, wait_ns);
-        self.metrics.add(Metric::ExecutionNs, elapsed_ns(started));
+        let execution_ns = elapsed_ns(started);
+        self.metrics.add(Metric::ExecutionNs, execution_ns);
+        self.metrics.add(
+            if inline {
+                Metric::InlineExecutionNs
+            } else {
+                Metric::WorkerExecutionNs
+            },
+            execution_ns,
+        );
         // Release the permit before publishing completion: a joiner or a scoped barrier must
         // never observe a finished job while `tasks_in_flight` still counts it.
         drop(permit);
@@ -1142,7 +1154,7 @@ impl Shared {
                 self.metrics.add(Metric::NestedTasks, 1);
             }
             self.run_call(
-                spec.group, id, call, completion, 0, false, depth, None, permit,
+                spec.group, id, call, completion, 0, false, true, depth, None, permit,
             );
             return Ok(id);
         }
@@ -1438,7 +1450,12 @@ impl RuntimeHandle {
             owner_only: std::marker::PhantomData,
         };
         let user = panic::catch_unwind(AssertUnwindSafe(|| f(&scope)));
+        let join_started = Instant::now();
         self.scope_wait(&state);
+        self.shared.metrics.add(Metric::ScopeJoins, 1);
+        self.shared
+            .metrics
+            .add(Metric::ScopeJoinNs, elapsed_ns(join_started));
         let result = user.unwrap_or_else(|payload| panic::resume_unwind(payload));
         if let Some(message) = state.take_panic() {
             return Err(ScopeError::TaskPanic(message));

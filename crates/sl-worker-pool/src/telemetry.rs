@@ -39,6 +39,13 @@ pub struct RuntimeStats {
     pub queue_byte_budget: usize,
     pub queue_wait_ns_total: u64,
     pub execution_ns_total: u64,
+    /// Inclusive wall time of jobs dequeued by workers; nested jobs may overlap their parent.
+    pub worker_execution_ns_total: u64,
+    /// Inclusive wall time of submissions executed inline, including inline nested jobs.
+    pub inline_execution_ns_total: u64,
+    /// Wall time inside scoped joins, including worker assistance in nested scopes.
+    pub scope_join_ns_total: u64,
+    pub scope_joins: u64,
     pub worker_idle_ns_total: u64,
     pub shutdown: bool,
 }
@@ -56,6 +63,10 @@ pub(crate) struct Metrics {
     nested_tasks: AtomicU64,
     queue_wait_ns: AtomicU64,
     execution_ns: AtomicU64,
+    worker_execution_ns: AtomicU64,
+    inline_execution_ns: AtomicU64,
+    scope_join_ns: AtomicU64,
+    scope_joins: AtomicU64,
     worker_idle_ns: AtomicU64,
 }
 
@@ -73,6 +84,10 @@ impl Metrics {
             Metric::NestedTasks => &self.nested_tasks,
             Metric::QueueWaitNs => &self.queue_wait_ns,
             Metric::ExecutionNs => &self.execution_ns,
+            Metric::WorkerExecutionNs => &self.worker_execution_ns,
+            Metric::InlineExecutionNs => &self.inline_execution_ns,
+            Metric::ScopeJoinNs => &self.scope_join_ns,
+            Metric::ScopeJoins => &self.scope_joins,
             Metric::WorkerIdleNs => &self.worker_idle_ns,
         };
         target.fetch_add(value, Ordering::Relaxed);
@@ -90,6 +105,10 @@ impl Metrics {
         stats.nested_tasks = self.nested_tasks.load(Ordering::Relaxed);
         stats.queue_wait_ns_total = self.queue_wait_ns.load(Ordering::Relaxed);
         stats.execution_ns_total = self.execution_ns.load(Ordering::Relaxed);
+        stats.worker_execution_ns_total = self.worker_execution_ns.load(Ordering::Relaxed);
+        stats.inline_execution_ns_total = self.inline_execution_ns.load(Ordering::Relaxed);
+        stats.scope_join_ns_total = self.scope_join_ns.load(Ordering::Relaxed);
+        stats.scope_joins = self.scope_joins.load(Ordering::Relaxed);
         stats.worker_idle_ns_total = self.worker_idle_ns.load(Ordering::Relaxed);
         stats
     }
@@ -107,5 +126,9 @@ pub(crate) enum Metric {
     NestedTasks,
     QueueWaitNs,
     ExecutionNs,
+    WorkerExecutionNs,
+    InlineExecutionNs,
+    ScopeJoinNs,
+    ScopeJoins,
     WorkerIdleNs,
 }
