@@ -29,6 +29,7 @@ pub struct LocalStats {
     #[serde(skip)]
     pub sampled_at: Option<Instant>,
     pub cores: Vec<CoreLoad>,
+    pub physical_cores: Option<usize>,
     pub global_cpu_percent: f64,
     pub total_memory_bytes: u64,
     pub used_memory_bytes: u64,
@@ -40,6 +41,7 @@ pub struct LocalSampler {
     system: Option<System>,
     pid_hint: Option<u32>,
     first_sample: bool,
+    physical_cores: Option<usize>,
 }
 
 impl LocalSampler {
@@ -54,6 +56,7 @@ impl LocalSampler {
             system,
             pid_hint,
             first_sample: true,
+            physical_cores: System::physical_core_count().ok(),
         }
     }
 
@@ -67,6 +70,7 @@ impl LocalSampler {
     pub fn sample(&mut self) -> LocalStats {
         let mut stats = LocalStats {
             sampled_at: Some(Instant::now()),
+            physical_cores: self.physical_cores,
             ..LocalStats::default()
         };
         let Some(system) = self.system.as_mut() else {
@@ -99,6 +103,9 @@ impl LocalSampler {
         // The very first CPU sample has no previous counters; report that instead of zero.
         if self.first_sample {
             stats.global_cpu_percent = f64::NAN;
+            if let Some(process) = stats.process.as_mut() {
+                process.cpu_percent = f64::NAN;
+            }
             for core in &mut stats.cores {
                 core.usage_percent = f64::NAN;
             }

@@ -198,3 +198,33 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
         area,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Parsed, parse};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn all_tabs_and_help_render_at_supported_and_small_sizes() {
+        let Parsed::Run(options) = parse(["--telemetry", "http://127.0.0.1:9700/v1/snapshot"])
+        else {
+            panic!("options")
+        };
+        let mut app = App::new(*options);
+        for (width, height) in [(40, 10), (60, 14), (80, 24), (120, 32), (200, 60)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+            for tab in Tab::ALL {
+                app.tab = tab;
+                app.help = false;
+                terminal
+                    .draw(|frame| render(frame, &mut app))
+                    .expect("tab render");
+                app.help = true;
+                terminal
+                    .draw(|frame| render(frame, &mut app))
+                    .expect("help render");
+            }
+        }
+    }
+}

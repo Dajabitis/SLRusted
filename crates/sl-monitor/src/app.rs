@@ -104,6 +104,7 @@ pub struct App {
     pub connection: Connection,
     pub tab: Tab,
     pub help: bool,
+    pub help_scroll: u16,
     pub sort: SortMode,
     pub sort_reverse: bool,
     pub logs: LogView,
@@ -115,6 +116,8 @@ pub struct App {
     pub restarts: u32,
     pub last_error: Option<String>,
     pub identity: Option<(u32, u64)>,
+    source_identities: [Option<(u32, u64)>; 3],
+    local_identity: Option<(u32, u64)>,
     previous: Previous,
 }
 
@@ -134,6 +137,7 @@ impl App {
             connection: Connection::Connecting,
             tab: Tab::Overview,
             help: false,
+            help_scroll: 0,
             sort: SortMode::P95,
             sort_reverse: true,
             logs: LogView::default(),
@@ -145,6 +149,8 @@ impl App {
             restarts: 0,
             last_error: None,
             identity: None,
+            source_identities: [None; 3],
+            local_identity: None,
             previous: Previous::default(),
         };
         app.notice = Some((
@@ -197,13 +203,39 @@ impl App {
             .map(|previous| data.at.saturating_duration_since(previous).as_secs_f64())
             .filter(|seconds| seconds.is_finite() && *seconds >= 0.05);
         let new_identity = identity(&data.snapshot);
-        if let (Some(previous), Some(current)) = (self.identity, new_identity)
-            && previous != current
-        {
+        let source_index = match data.source {
+            SourceKind::Telemetry => 0,
+            SourceKind::Prometheus => 1,
+            SourceKind::FileLog => 2,
+        };
+        let different_pid = self
+            .identity
+            .zip(new_identity)
+            .is_some_and(|(previous, current)| previous.0 != current.0);
+        let same_source_changed = self.source_identities[source_index]
+            .zip(new_identity)
+            .is_some_and(|(previous, current)| previous != current);
+        let local_identity = data
+            .local
+            .process
+            .as_ref()
+            .filter(|process| Some(process.pid) == data.snapshot.server.pid)
+            .map(|process| (process.pid, process.start_unix_secs));
+        let local_changed = self
+            .local_identity
+            .zip(local_identity)
+            .is_some_and(|(previous, current)| previous != current);
+        if different_pid || same_source_changed || local_changed {
             self.reset_after_restart();
+            self.source_identities = [None; 3];
+            self.local_identity = None;
+        }
+        if local_identity.is_some() {
+            self.local_identity = local_identity;
         }
         if let Some(identity) = new_identity {
             self.identity = Some(identity);
+            self.source_identities[source_index] = Some(identity);
         }
 
         let counters = Counters::from(&data.snapshot);
@@ -561,11 +593,17 @@ impl App {
             return Action::Quit;
         }
         if self.help {
-            if matches!(
-                key.code,
-                KeyCode::F(1) | KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')
-            ) {
-                self.help = false;
+            match key.code {
+                KeyCode::F(1) | KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
+                    self.help = false
+                }
+                KeyCode::Down => self.help_scroll = self.help_scroll.saturating_add(1),
+                KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
+                KeyCode::PageDown => self.help_scroll = self.help_scroll.saturating_add(10),
+                KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(10),
+                KeyCode::Home => self.help_scroll = 0,
+                KeyCode::End => self.help_scroll = u16::MAX,
+                _ => {}
             }
             return Action::None;
         }
@@ -864,7 +902,7 @@ fn ensure_budget(snapshot: &mut Snapshot, options: &Options, local: &LocalStats)
     if snapshot.physics.is_none() {
         snapshot.physics = Some(PhysicsSection {
             backend: snapshot.server.physics_backend.clone(),
-            rapier_workers: config.rapier_workers,
+            rapier_workers: None,
             ..PhysicsSection::default()
         });
     }
@@ -967,15 +1005,12 @@ impl App {
             egress_bytes_per_sec: series_values(&self.history.net_out),
             physics_hz: series_values(&self.history.physics_hz),
             worker_queue_depth: series_values(&self.history.queue_depth),
-            profiler_p95_ns: self
-                .history
-                .profiler
-                .iter()
-                .map(|(name, series)| (name.clone(), series_values(series)))
-                .collect(),
+            // Arbitrary row names are untrusted map keys; do not export them.
+            profiler_p95_ns: BTreeMap::new(),
         };
         let mut snapshot = self.snapshot().clone();
         snapshot.logs.clear();
+        snapshot.notes.clear();
         let export = Export {
             monitor: "sl-monitor",
             monitor_version: env!("CARGO_PKG_VERSION"),
@@ -991,10 +1026,48 @@ impl App {
             derived: &self.derived,
             history,
         };
-        let text = serde_json::to_vec_pretty(&export)
+        let mut value = serde_json::to_value(&export)
+            .map_err(|error| format!("serialize diagnostics: {error}"))?;
+        redact_untrusted_strings(&mut value);
+        let text = serde_json::to_vec_pretty(&value)
             .map_err(|error| format!("serialize diagnostics: {error}"))?;
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(path)
+    }
+}
+
+// Text from telemetry, paths, URLs and errors can contain arbitrary secrets. Only retain
+// fixed monitor-owned labels; numeric telemetry and JSON field names remain unchanged.
+fn redact_untrusted_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            let safe = matches!(
+                text.as_str(),
+                "sl-monitor"
+                    | "telemetry"
+                    | "prometheus"
+                    | "log file"
+                    | "none"
+                    | "connecting"
+                    | "live"
+                    | "stale"
+                    | "disconnected"
+                    | "Overview"
+                    | "CPU & Workers"
+                    | "Gameplay"
+                    | "Physics"
+                    | "Network"
+                    | "Memory"
+                    | "Profiler"
+                    | "Logs"
+            ) || text == env!("CARGO_PKG_VERSION");
+            if !safe {
+                *text = "[redacted]".into();
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(redact_untrusted_strings),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(redact_untrusted_strings),
+        _ => {}
     }
 }
 
@@ -1110,6 +1183,68 @@ mod tests {
     }
 
     #[test]
+    fn help_scroll_does_not_change_tab_or_log_position() {
+        let mut app = App::new(options());
+        app.tab = Tab::Logs;
+        app.help = true;
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.help_scroll, 1);
+        assert_eq!(app.logs.scroll, 0);
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.help_scroll, 0);
+    }
+
+    #[test]
+    fn local_process_creation_time_detects_pid_reuse_across_sources() {
+        let start = Instant::now();
+        let mut app = App::new(options());
+        let mut snapshot = Snapshot::empty();
+        snapshot.server.pid = Some(42);
+        snapshot.server.started_unix_ms = Some(10_123);
+        let mut first = data(snapshot.clone(), start);
+        first.local.process = Some(crate::local::LocalProcess {
+            pid: 42,
+            start_unix_secs: 10,
+            ..Default::default()
+        });
+        app.apply(PollResult::Data(Box::new(first)));
+        snapshot.server.started_unix_ms = Some(20_000);
+        let mut second = data(snapshot, start + std::time::Duration::from_secs(1));
+        second.source = SourceKind::Prometheus;
+        second.local.process = Some(crate::local::LocalProcess {
+            pid: 42,
+            start_unix_secs: 20,
+            ..Default::default()
+        });
+        app.apply(PollResult::Data(Box::new(second)));
+        assert_eq!(app.restarts, 1);
+        assert_eq!(app.history.tps.len(), 1);
+    }
+
+    #[test]
+    fn switching_sources_keeps_history_and_same_pid_restart_is_detected() {
+        let start = Instant::now();
+        let mut app = App::new(options());
+        let mut snapshot = Snapshot::empty();
+        snapshot.server.pid = Some(42);
+        snapshot.server.started_unix_ms = Some(10_123);
+        app.apply(PollResult::Data(Box::new(data(snapshot.clone(), start))));
+        snapshot.server.started_unix_ms = Some(10_000);
+        let mut fallback = data(snapshot.clone(), start + std::time::Duration::from_secs(1));
+        fallback.source = SourceKind::Prometheus;
+        app.apply(PollResult::Data(Box::new(fallback)));
+        assert_eq!(app.restarts, 0);
+        assert_eq!(app.history.tps.len(), 2);
+        snapshot.server.started_unix_ms = Some(20_123);
+        app.apply(PollResult::Data(Box::new(data(
+            snapshot,
+            start + std::time::Duration::from_secs(2),
+        ))));
+        assert_eq!(app.restarts, 1);
+        assert_eq!(app.history.tps.len(), 1);
+    }
+
+    #[test]
     fn same_process_survives_disconnect_and_pid_reuse_resets_history() {
         let start = Instant::now();
         let mut app = App::new(options());
@@ -1154,6 +1289,12 @@ mod tests {
             ..Default::default()
         };
         app.telemetry.snapshot.logs.push(entry.clone());
+        app.telemetry.snapshot.server.name = Some("secret-token-example".into());
+        app.telemetry
+            .snapshot
+            .notes
+            .insert("secret-token-example".into(), "secret-token-example".into());
+        app.options.telemetry_url = Some("http://127.0.0.1:9700/?secret-token-example".into());
         app.logs.push(entry);
         let path = app.export().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

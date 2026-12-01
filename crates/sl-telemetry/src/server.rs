@@ -112,6 +112,11 @@ fn accept_loop(
 }
 
 fn serve(mut stream: TcpStream, state: &RwLock<Arc<Snapshot>>) {
+    // Accepted sockets can inherit the listener's nonblocking mode on Windows. The
+    // dedicated telemetry thread uses bounded blocking I/O, never the game thread.
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut buffer = [0u8; MAX_REQUEST];
@@ -204,6 +209,19 @@ mod tests {
         assert!(post.starts_with("HTTP/1.1 405"));
         let missing = get(address, "GET /admin HTTP/1.1\r\nHost: x\r\n\r\n");
         assert!(missing.starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn delayed_request_is_not_dropped_as_would_block() {
+        let server = TelemetryServer::start("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut stream = TcpStream::connect(server.address()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        stream
+            .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
     }
 
     #[test]

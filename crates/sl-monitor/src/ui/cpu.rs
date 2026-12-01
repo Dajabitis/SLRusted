@@ -7,7 +7,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 use crate::app::App;
-use crate::model::{NA, block_bar, fmt_bytes, fmt_count, fmt_ns, fmt_percent, na_line};
+use crate::model::{NA, block_bar, fmt_bytes, fmt_count, fmt_ns, fmt_percent};
 use crate::ui::widgets::{
     CYAN, DIM, GREEN, MAGENTA, TEXT, YELLOW, core_line, kv, kv_colored, memory_color, panel,
     usage_color,
@@ -273,6 +273,12 @@ fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
                 .map_or_else(|| NA.to_owned(), |cpus| cpus.to_string()),
         ),
         kv(
+            "physical cores",
+            app.local
+                .physical_cores
+                .map_or_else(|| NA.to_owned(), |count| count.to_string()),
+        ),
+        kv(
             "Rapier workers",
             budget
                 .and_then(|budget| budget.rapier_workers)
@@ -282,7 +288,14 @@ fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
             "tick budget",
             fmt_ns(budget.and_then(|budget| budget.tick_budget_ns)),
         ),
-        na_line("active worker quota"),
+        kv(
+            "active worker quota",
+            app.snapshot()
+                .workers
+                .as_ref()
+                .and_then(|workers| workers.pool.quota)
+                .map_or_else(|| NA.to_owned(), |quota| quota.to_string()),
+        ),
     ];
     let block = panel(Line::from("CPU BUDGET & RESERVATIONS"));
     frame.render_widget(
@@ -445,6 +458,9 @@ fn render_occupancy(frame: &mut Frame, area: Rect, app: &App) {
         ));
         let _ = columns;
     }
+    let visible = area.height.saturating_sub(2) as usize;
+    let offset = (app.scroll[1] as usize).min(lines.len().saturating_sub(visible.max(1)));
+    let lines = lines.split_off(offset.min(lines.len()));
     let block = panel(Line::from("WORKER OCCUPANCY"));
     frame.render_widget(
         Paragraph::new(lines)
@@ -514,7 +530,11 @@ fn render_fallbacks(frame: &mut Frame, area: Rect, app: &App) {
                     "{:<10}",
                     value.map_or_else(|| NA.to_owned(), crate::model::format_count)
                 ),
-                Style::default().fg(if *value == Some(0) { GREEN } else { YELLOW }),
+                Style::default().fg(match value {
+                    None => DIM,
+                    Some(0) => GREEN,
+                    Some(_) => YELLOW,
+                }),
             ));
         }
         lines.push(Line::from(spans));

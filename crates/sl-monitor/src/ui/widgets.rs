@@ -36,14 +36,14 @@ pub fn plain_panel() -> Block<'static> {
 
 pub fn kv(label: &'static str, value: String) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{label:<18}"), Style::default().fg(DIM)),
+        Span::styled(format!("{label:<18} "), Style::default().fg(DIM)),
         Span::styled(value, Style::default().fg(TEXT)),
     ])
 }
 
 pub fn kv_colored(label: &'static str, value: String, color: Color) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{label:<18}"), Style::default().fg(DIM)),
+        Span::styled(format!("{label:<18} "), Style::default().fg(DIM)),
         Span::styled(value, Style::default().fg(color)),
     ])
 }
@@ -129,7 +129,9 @@ pub fn render_graph(
     let current = series
         .last()
         .map_or_else(|| NA.to_owned(), |value| format_unit(value, unit));
-    let max_label = format_unit(maximum, unit);
+    let max_label = series
+        .maximum()
+        .map_or_else(|| NA.to_owned(), |value| format_unit(value, unit));
     let reference_label = reference.map_or_else(String::new, |value| {
         format!("  ref {}", format_unit(value, unit))
     });
@@ -183,7 +185,12 @@ pub fn split_columns(area: Rect, wide: bool) -> std::rc::Rc<[Rect]> {
 
 /// A compact line "label  ███░░ 45.2%" for one core.
 pub fn core_line(name: &str, percent: f64, width: usize) -> Line<'static> {
-    let percent = if percent.is_finite() { percent } else { 0.0 };
+    if !percent.is_finite() {
+        return Line::from(vec![
+            Span::styled(format!("{name:<5} "), Style::default().fg(DIM)),
+            Span::styled(NA, Style::default().fg(DIM)),
+        ]);
+    }
     let bar_width = width.saturating_sub(name.chars().count() + 9).clamp(4, 30);
     let color = usage_color(Some(percent));
     Line::from(vec![

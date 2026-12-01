@@ -154,7 +154,7 @@ impl Series {
     }
 
     pub fn last(&self) -> Option<f64> {
-        self.values.iter().rev().find_map(|value| *value)
+        self.values.back().copied().flatten()
     }
 
     pub fn maximum(&self) -> Option<f64> {
@@ -514,7 +514,7 @@ pub fn message(text: impl Into<String>, color: Color) -> Line<'static> {
 pub fn na_line(label: &'static str) -> Line<'static> {
     Line::from(vec![
         Span::styled(
-            format!("{label:<18}"),
+            format!("{label:<18} "),
             Style::default().fg(Color::Rgb(118, 138, 148)),
         ),
         Span::styled(
@@ -646,6 +646,8 @@ mod tests {
         assert_eq!(values, vec![None, Some(3.0), Some(4.0)]);
         assert_eq!(series.last(), Some(4.0));
         assert_eq!(series.maximum(), Some(4.0));
+        series.push(None);
+        assert_eq!(series.last(), None);
     }
 
     #[test]

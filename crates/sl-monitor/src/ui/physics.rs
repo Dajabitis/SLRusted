@@ -7,10 +7,8 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Row, Table};
 
 use crate::app::App;
-use crate::model::{NA, fmt_hz, fmt_ns, na_line};
-use crate::ui::widgets::{
-    CYAN, DIM, GREEN, MAGENTA, TEXT, YELLOW, kv, kv_colored, panel, render_graph,
-};
+use crate::model::{NA, fmt_count, fmt_hz, fmt_ns};
+use crate::ui::widgets::{CYAN, DIM, GREEN, MAGENTA, TEXT, kv, kv_colored, panel, render_graph};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     let wide = area.width >= 105;
@@ -33,7 +31,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
             &app.history.physics_hz,
             "Physics steps".into(),
             MAGENTA,
-            app.snapshot().server.target_tps.map(|rate| rate * 1.0),
+            None,
             "Hz",
         );
         render_decision(frame, right[0], app);
@@ -67,14 +65,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &mut App) {
     let backend = physics
         .and_then(|physics| physics.backend.clone())
         .or_else(|| app.snapshot().server.physics_backend.clone());
-    let workers = physics
-        .and_then(|physics| physics.rapier_workers)
-        .or_else(|| {
-            app.snapshot()
-                .workers
-                .as_ref()
-                .and_then(|workers| workers.budget.rapier_workers)
-        });
+    let workers = physics.and_then(|physics| physics.rapier_workers);
     let step_rate = physics
         .and_then(|physics| physics.step_rate_hz)
         .or(app.derived.physics_hz);
@@ -87,16 +78,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &mut App) {
         kv_colored(
             "steps / second",
             fmt_hz(step_rate),
-            step_rate.map_or(DIM, |rate| {
-                let target = app.snapshot().server.target_tps.unwrap_or(60.0);
-                if rate >= target * 0.95 {
-                    GREEN
-                } else if rate >= target * 0.80 {
-                    YELLOW
-                } else {
-                    crate::ui::widgets::RED
-                }
-            }),
+            if step_rate.is_some() { CYAN } else { DIM },
         ),
         kv(
             "steps total",
@@ -122,8 +104,22 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &mut App) {
                 .and_then(|physics| physics.colliders)
                 .map_or_else(|| NA.to_owned(), crate::model::format_count),
         ),
-        na_line("active / sleeping bodies"),
-        na_line("kinematic / moving"),
+        kv(
+            "active / sleeping bodies",
+            format!(
+                "{} / {}",
+                fmt_count(physics.and_then(|p| p.active_bodies)),
+                fmt_count(physics.and_then(|p| p.sleeping_bodies))
+            ),
+        ),
+        kv(
+            "kinematic / moving",
+            format!(
+                "{} / {}",
+                fmt_count(physics.and_then(|p| p.kinematic_bodies)),
+                fmt_count(physics.and_then(|p| p.moving_kinematic))
+            ),
+        ),
         kv(
             "profile source",
             physics

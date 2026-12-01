@@ -31,10 +31,23 @@ impl HttpUrl {
     }
 
     fn socket_addrs(&self) -> Result<Vec<SocketAddr>, String> {
-        (self.host.as_str(), self.port)
+        let allowed_host = self.host.eq_ignore_ascii_case("localhost")
+            || self
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if !allowed_host {
+            return Err("only loopback addresses are allowed".into());
+        }
+        let addresses: Vec<_> = (self.host.as_str(), self.port)
             .to_socket_addrs()
-            .map(|addresses| addresses.collect())
-            .map_err(|error| format!("resolve {}: {error}", self.host))
+            .map_err(|error| format!("resolve {}: {error}", self.host))?
+            .filter(|address| address.ip().is_loopback())
+            .collect();
+        if addresses.is_empty() {
+            return Err("host did not resolve to a loopback address".into());
+        }
+        Ok(addresses)
     }
 }
 
@@ -145,6 +158,9 @@ Accept: application/json, text/plain\r\nConnection: close\r\n\r\n",
             break;
         }
         raw.extend_from_slice(&chunk[..read]);
+        if complete_content_length_response(&raw) {
+            break;
+        }
     }
     let (status, headers, body) = split_response(&raw)?;
     if !(200..300).contains(&status) {
@@ -170,6 +186,23 @@ Accept: application/json, text/plain\r\nConnection: close\r\n\r\n",
         return Ok(body[..length].to_vec());
     }
     Ok(body.to_vec())
+}
+
+// Do not wait for EOF once the complete framed body has arrived: some peers reset on close.
+fn complete_content_length_response(raw: &[u8]) -> bool {
+    let Ok((_, headers, body)) = split_response(raw) else {
+        return false;
+    };
+    if headers.iter().any(|(name, value)| {
+        name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked")
+    }) {
+        return false;
+    }
+    headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .is_some_and(|length| length <= MAX_RESPONSE && body.len() >= length)
 }
 
 type ResponseParts<'a> = (u16, Vec<(String, String)>, &'a [u8]);
@@ -227,6 +260,29 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refuses_remote_hosts_before_connecting() {
+        let url = super::parse_http_url("http://192.0.2.1:9700/").unwrap();
+        assert!(url.socket_addrs().is_err());
+        let url = super::parse_http_url("http://example.invalid:9700/").unwrap();
+        assert!(url.socket_addrs().is_err());
+        let url = super::parse_http_url("http://127.0.0.1:9700/").unwrap();
+        assert!(url.socket_addrs().is_ok());
+    }
+
+    #[test]
+    fn complete_response_does_not_require_connection_close() {
+        assert!(!super::complete_content_length_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc"
+        ));
+        assert!(super::complete_content_length_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd"
+        ));
+        assert!(!super::complete_content_length_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\nabcd"
+        ));
+    }
+
     use super::*;
     use std::net::TcpListener;
     use std::thread;

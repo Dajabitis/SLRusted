@@ -22,6 +22,59 @@ Baseline `572d7bb1f0ab8d1851190f61cbe0ec9d6c4694cf`, branch `feature/round4-runt
 worktree `D:/SLRusted-night/round4-monitor`. This worktree stays independent: the Runtime
 branch (`optimization/round4-runtime`) was read for its contract but not merged.
 
+## Follow-up audit (not final acceptance)
+
+* Process identities are compared within each source; source changes with the same PID do not
+  compare incompatible epochs. A PID change, changed same-source epoch, or changed OS process
+  start for the same PID resets history. OS process start has only second precision; if local
+  sampling is unavailable and a previously unseen source appears after a same-PID restart,
+  the restart cannot be proven from those observations alone. Local CPU/RSS fallbacks must
+  match the snapshot PID.
+* The endpoint sets accepted sockets to bounded blocking mode explicitly; Windows can otherwise
+  inherit the listener's nonblocking mode and drop a request before it arrives. The client also
+  stops reading when the full Content-Length body has arrived.
+* The first OS CPU sample is unavailable, rather than zero. A missing latest graph sample is
+  displayed as N/A, and an empty graph no longer reports a zero peak. Physics step frequency
+  has no inferred gameplay-rate target or overload colour. Body counts are rendered when
+  provided, and configured Rapier workers are no longer presented as observed workers.
+* Diagnostic export omits raw logs, telemetry notes and dynamic profiler history keys. All
+  untrusted string values, URLs, paths and errors are replaced with `[redacted]`; numeric
+  readings remain. This deliberately reduces diagnostic detail. Monitor display is unaffected.
+* The prior workspace test run failed `sl-game/tests/firearms.rs::guard_shoots_class_d` (glass
+  intercepted shots). Its isolated retry passed; no gameplay code was changed.
+
+### Read-only integration contract audit
+
+* Runtime `crates/slrusted/src/tick_runtime.rs::TickRuntime::metrics()` returns
+  `TickRuntimeMetrics`: pool `RuntimeStats`, per-worker occupied wall nanoseconds, submitted and
+  executed task counters, last scheduler `Decision`, owner assist and barrier wall nanoseconds,
+  cumulative fallback reason counters, and capacity/reservations in millionths of a core.
+  Map these to `WorkersSection`/`PoolSection`/`OwnerSection` and retain N/A until integrated.
+  Occupancy and execution durations are wall time, not CPU time. The owner CPU clock is separate.
+  The actual decision may contain multiple deferral reasons; do not reduce it to one number.
+* Simulation `Dynamics::active_body_count`, `awake_island_shape`, `advance_phases`,
+  `step_counts`, `step_profile`, `physics_mode`, `physics_decision` and `physics_costs` exist
+  in the neighboring branch. Inspect each method's scope before mapping to the existing
+  `PhysicsSection`; do not equate awake islands with active bodies, nor stage wall costs with CPU.
+  Sleeping and kinematic body counts still need a supported accessor. Worker count comes from
+  the active `PhysicsMode`, never the configuration fallback.
+* Network `sl_metrics::Metrics` includes cumulative and last-tick replication states,
+  entity states, payload/packed bytes, shared/uncached states, batches and batch bytes;
+  `World::visibility_rebuilds()` and `World::replication_stats()` expose additional counters.
+  Integration needs additive schema fields where no matching field exists. Counts and bytes
+  handed to the transport do not prove delivery; reliable backlog remains a separate gauge.
+
+A Release live check took 12 consecutive one-second snapshots with one identity, used
+`sl-monitor --check` successfully, observed disconnection and a different process identity
+on a fresh launch, and issued `idle force`: idle true, target 1 TPS, actual 1 TPS, zero
+current misses. The servers exited normally via `quit`. This does not establish a long-running
+UI history or reconnect test. UI TestBackend rendered all eight tabs and help at 40x10,
+60x14, 80x24, 120x32 and 200x60; human visual review remains open.
+
+Russian/English localization, live UI history/reconnect validation, paired overhead
+measurement, and final workspace acceptance are still open. No neighboring
+branch has been merged.
+
 ## 1. What was built
 
 * `crates/sl-monitor` — an htop/btop-style terminal application. It is a separate process and
@@ -313,7 +366,7 @@ Results in this worktree:
 * Per-worker occupancy is wall time while a job is held, not CPU time; a worker waiting
   inside a job counts as occupied. The UI says “wall occupancy”.
 * Logs may contain player nicknames, chat or secrets. Raw log entries are omitted from
-  diagnostic exports; other free-text fields have not yet been audited for secrets.
+  diagnostic exports; untrusted text values and dynamic map keys are also redacted or omitted.
 * The monitor assumes a local server. It binds nothing and opens only outbound loopback HTTP.
 * Linux owner-thread CPU is N/A (the process clock is read from `/proc/self/stat`); Windows is
   the target host and uses `GetThreadTimes`.

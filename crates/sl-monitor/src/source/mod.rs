@@ -138,6 +138,7 @@ fn poll_loop(
                     snapshot.server.started_unix_ms = local_stats
                         .process
                         .as_ref()
+                        .filter(|process| Some(process.pid) == snapshot.server.pid)
                         .map(|process| process.start_unix_secs.saturating_mul(1_000));
                 }
                 fill_local_fallbacks(&mut snapshot, &local_stats);
@@ -191,10 +192,14 @@ fn fill_local_fallbacks(snapshot: &mut Snapshot, local: &LocalStats) {
             snapshot.server.started_unix_ms = Some(process.start_unix_secs.saturating_mul(1_000));
         }
     }
-    let process_cpu = local.process.as_ref().map(|process| process.cpu_percent);
-    let process_rss = local
+    let matched_process = local
         .process
         .as_ref()
+        .filter(|process| Some(process.pid) == snapshot.server.pid);
+    let process_cpu = matched_process
+        .map(|process| process.cpu_percent)
+        .filter(|value| value.is_finite());
+    let process_rss = matched_process
         .map(|process| process.rss_bytes)
         .filter(|bytes| *bytes > 0);
     if snapshot.overview.cpu.is_none()
@@ -221,9 +226,7 @@ fn fill_local_fallbacks(snapshot: &mut Snapshot, local: &LocalStats) {
         memory.rss_bytes = Some(rss);
     }
     if snapshot.server.uptime_secs.is_none() {
-        snapshot.server.uptime_secs = local
-            .process
-            .as_ref()
+        snapshot.server.uptime_secs = matched_process
             .map(|process| process.start_unix_secs as f64)
             .and_then(|started| {
                 let now = std::time::SystemTime::now()
@@ -392,6 +395,25 @@ fn truncate(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_process_fallback_never_uses_another_pid() {
+        let mut snapshot = Snapshot::empty();
+        snapshot.server.pid = Some(22);
+        let local = LocalStats {
+            process: Some(crate::local::LocalProcess {
+                pid: 11,
+                cpu_percent: 70.0,
+                rss_bytes: 4096,
+                start_unix_secs: 1,
+            }),
+            ..Default::default()
+        };
+        fill_local_fallbacks(&mut snapshot, &local);
+        assert!(snapshot.overview.cpu.is_none());
+        assert!(snapshot.overview.memory.is_none());
+        assert!(snapshot.server.uptime_secs.is_none());
+    }
 
     #[test]
     fn tails_only_the_requested_number_of_lines() {

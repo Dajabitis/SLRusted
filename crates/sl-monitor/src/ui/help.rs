@@ -124,8 +124,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         )),
     ];
     let visible = rect.height.saturating_sub(2) as usize;
-    let offset =
-        (app.scroll[app.tab.number()] as usize).min(lines.len().saturating_sub(visible.max(1)));
+    let offset = (app.help_scroll as usize).min(lines.len().saturating_sub(visible.max(1)));
     let lines = lines.split_at(offset.min(lines.len())).1.to_vec();
     frame.render_widget(
         Paragraph::new(lines)
