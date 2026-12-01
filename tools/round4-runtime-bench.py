@@ -122,11 +122,14 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--ticks", type=int, default=300)
+    parser.add_argument("--max-background-cores", type=float, default=0.25,
+                        help="abort above this estimated average background CPU usage")
     parser.add_argument("--rates", type=int, nargs="+", default=[60, 120, 255])
     parser.add_argument("--players", type=int, nargs="+", default=[20, 64, 100])
     args = parser.parse_args()
-    if args.repeat < 1 or args.ticks < 1 or min(args.rates + args.players) < 1:
-        parser.error("repeat, ticks, rates and players must be positive")
+    if (args.repeat < 1 or args.ticks < 1 or min(args.rates + args.players) < 1
+            or args.max_background_cores < 0):
+        parser.error("repeat, ticks, rates and players must be positive; background limit must be nonnegative")
     variants = [("seq", args.baseline, 0, "fixed"),
                 *((f"{side}-{workers}", binary, workers, "fixed")
                   for workers in (2, 4, 6)
@@ -146,14 +149,18 @@ def main():
                                    SLRUSTED_BENCH_MODE=mode)
                         env.pop("SLRUSTED_PROFILE_OUT", None)
                         result = run(binary.resolve(strict=True), cli, env)
+                        background = result["other_cpu_ns_estimate"] / max(1, result["wall_ns"])
                         row = {"rate": rate, "players": players, "repeat": repeat,
-                               "variant": name, "requested_workers": workers, **result}
+                               "variant": name, "requested_workers": workers,
+                               "background_cores_estimate": background, **result}
                         output.write(json.dumps(row) + "\n")
                         output.flush()
                         print(rate, players, repeat, name, result["quantiles_us"],
                               "contended=" + str(bool(result["competing_processes"])), flush=True)
                         if result["competing_processes"]:
                             raise RuntimeError("competing workload detected; discard this run")
+                        if background > args.max_background_cores:
+                            raise RuntimeError("background CPU exceeded the limit; discard this run")
 
 
 if __name__ == "__main__":

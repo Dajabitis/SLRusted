@@ -41,6 +41,7 @@ const APPLY_EXPLOSION: SystemId = SystemId::new(11);
 const APPLY_CLEARANCE: SystemId = SystemId::new(13);
 const APPLY_MOTORS: SystemId = SystemId::new(15);
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
+const ROUND4_EXPERIMENT: bool = cfg!(any(test, feature = "round4-runtime-experiment"));
 const CLEARANCE_ACCESSES: [ResourceAccess; 2] =
     [ResourceAccess::read(PHYSICS), ResourceAccess::read(PLAYERS)];
 const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
@@ -293,6 +294,7 @@ pub(crate) struct TickRuntime {
     last_pack_bytes: usize,
     metrics: TickRuntimeMetrics,
     cost: [BatchCost; 7],
+    experiment: bool,
 }
 
 impl TickRuntime {
@@ -529,6 +531,7 @@ impl TickRuntime {
                 ..TickRuntimeMetrics::default()
             },
             cost: [BatchCost::default(); 7],
+            experiment: ROUND4_EXPERIMENT,
         }))
     }
 
@@ -692,7 +695,8 @@ impl TickRuntime {
             return true;
         }
         let cost_index = usize::from(preparation.kind.get() - 1);
-        if self.settings.mode != RuntimeMode::Fixed
+        if self.experiment
+            && self.settings.mode != RuntimeMode::Fixed
             && self.cost[cost_index].prefer_sequential(items.len())
         {
             self.metrics.fallback_cost += 1;
@@ -804,7 +808,10 @@ impl TickRuntime {
         let mut samples = [None; sl_worker_pool::MAX_WORKERS];
         // The owner has a separately reserved CPU slot. It handles one admitted chunk while
         // workers execute disjoint chunks; it never commits authoritative state here.
-        let owner_index = admitted[..count].iter().rposition(|admit| *admit);
+        let owner_index = self
+            .experiment
+            .then(|| admitted[..count].iter().rposition(|admit| *admit))
+            .flatten();
         let mut rejection_reasons = [false; 4];
         let mut owner_failed = false;
         let mut owner_assist_duration = None;
@@ -894,7 +901,8 @@ impl TickRuntime {
         if !scoped_ok || samples[..count].iter().any(Option::is_none) {
             self.fallback_batches += 1;
         }
-        if dispatch && scoped_ok && samples[..count].iter().all(Option::is_some) {
+        if self.experiment && dispatch && scoped_ok && samples[..count].iter().all(Option::is_some)
+        {
             let serial_ns = samples[..count].iter().flatten().fold(0u64, |sum, sample| {
                 sum.saturating_add(duration_ns(sample.0))
             });
@@ -1388,6 +1396,37 @@ mod tests {
         assert_eq!(metrics.owner_assist_chunks, 1);
         assert!(metrics.owner_assist_ns > 0);
         assert_eq!(metrics.pool.scope_joins, 1);
+    }
+
+    #[test]
+    fn disabled_experiment_retains_worker_only_dispatch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut runtime = fixed_runtime();
+        runtime.experiment = false;
+        let owner = std::thread::current().id();
+        let owner_ran = AtomicBool::new(false);
+        let mut values = [0; 128];
+        assert!(runtime.run_batch(
+            LOS,
+            &mut values,
+            |_| 0,
+            |chunk, offset| {
+                if std::thread::current().id() == owner {
+                    owner_ran.store(true, Ordering::Relaxed);
+                }
+                for (index, value) in chunk.iter_mut().enumerate() {
+                    *value = offset + index;
+                }
+            }
+        ));
+        assert!(!owner_ran.load(Ordering::Relaxed));
+        assert_eq!(runtime.metrics().owner_assist_chunks, 0);
+        assert!(
+            values
+                .iter()
+                .enumerate()
+                .all(|(index, value)| index == *value)
+        );
     }
 
     #[test]

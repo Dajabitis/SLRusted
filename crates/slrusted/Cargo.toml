@@ -35,6 +35,8 @@ slforge-modules = { path = "../slforge-modules" }
 
 [features]
 default = []
+# Opt-in while owner assistance and cost-based admission await isolated acceptance.
+round4-runtime-experiment = []
 rapier-parallel = ["sl-physics/rapier-parallel"]
 # Enables exact opt-in spans and report export. Normal server builds stay unaffected.
 profiling = [
