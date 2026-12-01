@@ -30,6 +30,7 @@ sl-worker-pool = { path = "../sl-worker-pool" }
 sl-world = { path = "../sl-world" }
 sl-metrics = { path = "../sl-metrics" }
 sl-plugin-api = { path = "../sl-plugin-api" }
+sl-telemetry = { path = "../sl-telemetry" }
 slforge-inprocess = { path = "../slforge-inprocess" }
 slforge-modules = { path = "../slforge-modules" }
 

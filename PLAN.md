@@ -1,5 +1,8 @@
 # SLRusted — план переноса SCP: Secret Laboratory Dedicated Server на Rust
 
+Доводка Monitor Round 4 не завершена: локализация, визуальная проверка и приёмка
+на работающем сервере остаются открытыми. Подробности — в [отчёте](docs/round4-monitor-report.md).
+
 > Исходник анализа: `D:\SteamLibrary\steamapps\common\SCP Secret Laboratory Dedicated Server`
 > Версия игры: **14.2.9 Release** (`GameCore.Version`), Unity **6000.0.43f1**, Mono-бэкенд, Mirror + LiteNetLib4Mirror.
 > Дата исходного плана: 2026-11-05

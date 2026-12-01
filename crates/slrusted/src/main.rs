@@ -57,6 +57,7 @@ use sl_physics::data::ColliderFile;
 use sl_physics::dynamics::PhysicsExecutor;
 use sl_proto::{Schema, Templates};
 
+mod monitor_telemetry;
 mod slforge;
 mod tick_runtime;
 mod tps;
@@ -1070,6 +1071,7 @@ fn log(text: impl AsRef<str>) {
 }
 
 fn log_color(text: impl AsRef<str>, color: ConsoleColor) {
+    monitor_telemetry::note_log(text.as_ref());
     match LOGGER.get() {
         Some(logger) => logger.log(text.as_ref(), color),
         None => println!("{}", text.as_ref()),
@@ -2206,6 +2208,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(runtime) = &tick_runtime {
         log(runtime.report());
     }
+    let mut monitor_telemetry =
+        monitor_telemetry::MonitorTelemetry::start(&config, rapier_reserved_cores);
     let mut assets = RoundAssets::load(&config.world.data)?;
     let now = driver.now();
     let RoundScene {
@@ -3737,6 +3741,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         if gameplay_due {
             measured_tps.record(Instant::now());
             metrics.record(Probe::GameTick, game_start.elapsed());
+            if let Some(telemetry) = monitor_telemetry.as_mut() {
+                telemetry.note_game_tick(game_start.elapsed(), server_info.idle);
+            }
         }
         #[cfg(feature = "profiling")]
         drop(_profile_game_tick);
@@ -3949,9 +3956,24 @@ fn run() -> Result<(), Box<dyn Error>> {
             runtime.observe_frame(frame_elapsed, config.network.tickrate);
         }
         metrics.record(Probe::Frame, frame_elapsed);
+        if let Some(telemetry) = monitor_telemetry.as_mut() {
+            telemetry.note_frame(frame_elapsed);
+        }
         #[cfg(feature = "profiling")]
         drop(_profile_frame);
         refresh_gauges(&metrics, &driver, &world, &session, join_order.len() + 1);
+        if let Some(telemetry) = monitor_telemetry.as_mut() {
+            telemetry.maybe_publish(
+                &config,
+                &server_info,
+                &players,
+                &session,
+                &world,
+                &driver,
+                &metrics,
+                tick_runtime.as_ref(),
+            );
+        }
         if config.metrics.enabled
             && config.metrics.report_interval > 0
             && last_metrics_report.elapsed()
