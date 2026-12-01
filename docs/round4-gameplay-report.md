@@ -1,6 +1,6 @@
-# Round 4 gameplay: preliminary investigation
+# Round 4 gameplay investigation
 
-Baseline: `572d7bb1f0ab8d1851190f61cbe0ec9d6c4694cf`, branch `optimization/round4-gameplay`. This is an incomplete investigation, not a performance acceptance or a production optimization. No gameplay or runtime behavior was changed. The official client was not launched.
+Baseline: `572d7bb1f0ab8d1851190f61cbe0ec9d6c4694cf`, branch `optimization/round4-gameplay`. Status: **INVESTIGATION_COMPLETED_NO_ACCEPTED_OPTIMIZATION**. The investigation is complete for this stage; no performance candidate was accepted and no gameplay or runtime behavior was changed. The official client was not launched.
 
 ## Findings and scope
 
@@ -26,7 +26,7 @@ Used the prebuilt `D:/SLRusted-night/round4-runtime-artifacts/moving-baseline.ex
 
 All six load fingerprints matched: state `aa43bdbb83c6e755`, geometry `d0f8fe8cbacbfed7`, FPC wire `88f856ea08f90bd5`. These cumulative fingerprints are limited to the overlay's fields and are not per-tick full-state comparisons. An earlier 32-tick pilot similarly executed 192 jobs in 48 batches, with 4,848 accepted of 4,848 prepared. The counts cover settle and load together: they do not individually enumerate every eligibility failure or prove per-tick admission. The runtime reports execution and accepted outputs, not preparation time, barrier time or per-worker CPU. `fallback batches` does not count every early gate. Histogram values are coarse. This unguarded pilot did not monitor competing CPU continuously; other Cargo processes were later observed. It does not satisfy the isolation, workload matrix, control-regression, tail, or real-client acceptance requirements. No speedup or sustainable live TPS is claimed.
 
-Baseline/candidate comparison is unavailable: no optimization candidate was accepted or implemented. The sequential/Fixed table compares existing execution modes, not two code revisions. Auto, BoundedHybrid, crouch, realistic hitbox poses, effects, weapons, explosions, multiple network recipients, 255 TPS, 200 players, memory recovery and process CPU were not measured. In particular zero work with the old default `motor_min_players=0` is an admission decision, not a finding that parallel execution is inefficient.
+The motor pilot table compares existing execution modes, not two code revisions; the later candidate comparisons are recorded below. Auto, BoundedHybrid, crouch, realistic hitbox poses, effects, weapons, explosions, multiple network recipients, 255 TPS, memory recovery and process CPU were not measured in that pilot. In particular zero work with the old default `motor_min_players=0` is an admission decision, not a finding that parallel execution is inefficient.
 
 ## Integration and remaining work
 
@@ -36,7 +36,7 @@ Baseline/candidate comparison is unavailable: no optimization candidate was acce
 * Monitor: expose unavailable values as unavailable and use deltas of actual counters; coordinate its telemetry schema with Runtime rather than adding a second pool.
 * Gameplay: load real locomotion poses in a fixture, add deterministic per-tick state and wire differential checks, measure crouch and 100/200 moving players, lifecycle changes and worker admission, then perform isolated alternating A/B comparisons before accepting a candidate. Do not copy the previously rejected P1b bundle or change tick frequency.
 
-No local gameplay optimization commits exist at this point. Final validation status and the report commit are recorded separately below.
+No local gameplay optimization commits exist. The report checkpoints are `16972e7` and `ad92e94`; the final status is recorded in the subsequent documentation commit.
 
 ## Validation at the preliminary checkpoint
 
@@ -52,4 +52,4 @@ The full `cargo test --workspace --jobs 2` run on the unchanged base subsequentl
 
 The synthetic pose is an identity-matrix fixture and is not an authentic animation capture. The first fixture accidentally failed model matching and dispatched zero jobs; it was corrected to assert that the pose survived `set_locomotion_poses` before the reported runs. The benchmark loop does not reproduce full live runtime frame observations and reached `Emergency` scheduler pressure, limiting interpretation of its fallback behavior. For integration, instrument individual hitbox eligibility and ordered outcomes, reproduce the live scheduler inputs, use real pose captures, compare every tick including hitbox history and firing, and retest a bounded chunked design with uncontended repeated controls before changing the gate. No production code, runtime contract or threshold was changed by these experiments.
 
-The checks above are baseline and targeted experiment checks, not final validation of an optimization. Release server build, feature-flag coverage, production smoke and the full requested workload matrix after a successful candidate remain outstanding. The earlier preliminary report was committed as `16972e7`; this follow-up is a separate documentation checkpoint.
+The checks above are baseline and targeted experiment checks, not final validation of an optimization. Release builds of the diagnostic `runtime_session` example succeeded for the candidate experiments. A final release server build, dedicated production smoke, feature-flag coverage and the full requested workload matrix were not performed; the full baseline workspace test did run server integration tests. No accepted candidate requires post-change validation. The earlier preliminary report was committed as `16972e7`; this follow-up is a separate documentation checkpoint.
