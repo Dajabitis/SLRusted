@@ -178,3 +178,30 @@ reliable acknowledgements. This remains an integration blocker for any claim of 
 Voice and recipient-parallel replication were not newly measured or optimized; the prior packing
 result is not evidence about a new candidate. Monitor UI and telemetry schema integration remain
 open. No production acceptance or Round 4 closure is claimed.
+
+## Bounded shutdown and loss test
+
+Status: **EXPERIMENTAL_WITH_LIMITATIONS**. The experimental server's explicit shutdown first
+flushes Mirror, then drains accepted commands and services transport ACKs and retransmission for
+up to two seconds. It logs deadline expiry, remaining reliable queue charges, charges discarded
+on peer teardown during the drain, and reliable commands rejected during the drain. These are
+transport byte charges and command counts, not counts of undelivered application messages. An
+unexpected error or panic is reported as an error; `Drop` still uses an immediate deadline rather
+than guaranteeing delivery on abnormal exits. No delivery guarantee is claimed on forced exit.
+
+New focused tests exercise a fragmented reliable message acknowledged before shutdown, a silent
+receiver whose backlog remains at the deadline, and a UDP proxy dropping one channeled fragment
+before successful reassembly. They do not prove all loss, duplicate, ordering, reconnect or
+slow-client cases. Existing threaded `sl-net` tests and differential replication tests passed.
+`cargo fmt --all --check`, default workspace strict Clippy, combined-feature strict Clippy,
+workspace tests with local extracted data, and an experimental release build passed. A 20-client
+loopback smoke passed; the server logged zero outstanding/discarded reliable charges at shutdown,
+after bots disconnected. These checks do not prove memory plateau or full game-client behavior.
+
+Voice routing and recipient-parallel preparation remain **EXPERIMENTAL_WITH_LIMITATIONS** as
+investigations: no new multi-speaker load, candidate, or performance acceptance has been completed.
+The existing sequential implementations remain in place; no claim that further optimization is
+unprofitable is made. Network Thread Monitor integration, controlled slow-peer isolation,
+deterministic end-to-end message accounting and latency, repeated post-change A/B, and full
+shutdown behavior on errors remain open. The feature remains off by default and should not be
+integrated as accepted until these gaps are closed.

@@ -142,8 +142,19 @@ struct State {
     stats: Stats,
     stopped: bool,
     shutdown: bool,
+    shutdown_deadline: Option<Instant>,
+    shutdown_report: Option<ShutdownReport>,
     error: Option<String>,
     snapshot: crate::thread_snapshot::TransportSnapshot,
+}
+
+/// Transport queue charges, not application-message or client-delivery counts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShutdownReport {
+    pub outstanding_reliable_bytes: usize,
+    pub discarded_reliable_bytes: u64,
+    pub rejected_reliable_commands: u64,
+    pub deadline_expired: bool,
 }
 
 struct Shared {
@@ -258,6 +269,31 @@ impl ThreadTransport {
             ..state.stats
         }
     }
+
+    /// Drain admitted work and service ACK/retransmission until empty or the deadline.
+    pub fn shutdown(&mut self, timeout: Duration) -> io::Result<ShutdownReport> {
+        {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            check(&state)?;
+            state.shutdown = true;
+            state.shutdown_deadline = Instant::now()
+                .checked_add(timeout)
+                .or_else(|| Some(Instant::now()));
+            self.shared.wake.notify_one();
+        }
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| io::Error::other("network thread panicked"))?;
+        }
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(error) = &state.error {
+            return Err(io::Error::other(error.clone()));
+        }
+        state
+            .shutdown_report
+            .ok_or_else(|| io::Error::other("network shutdown did not finish"))
+    }
 }
 
 fn check(state: &State) -> io::Result<()> {
@@ -272,8 +308,12 @@ fn check(state: &State) -> io::Result<()> {
 
 impl Drop for ThreadTransport {
     fn drop(&mut self) {
+        if self.thread.is_none() {
+            return;
+        }
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.shutdown = true;
+        state.shutdown_deadline = Some(Instant::now());
         self.shared.wake.notify_one();
         drop(state);
         if let Some(thread) = self.thread.take() {
@@ -291,6 +331,8 @@ fn run(mut udp: UdpHost, shared: &Shared) {
     let cpu_origin = sl_profiling::clock::thread_cpu_ns();
     let mut last_cpu_sample = Instant::now();
     let mut metrics: Option<Arc<sl_metrics::Metrics>> = None;
+    let mut shutdown_discard_baseline = None;
+    let mut rejected_reliable = 0u64;
     loop {
         let start = Instant::now();
         let (commands, shutdown) = {
@@ -307,6 +349,9 @@ fn run(mut udp: UdpHost, shared: &Shared) {
             (commands, state.shutdown)
         };
         let mut stale = 0;
+        if shutdown && shutdown_discard_baseline.is_none() {
+            shutdown_discard_baseline = Some(udp.host.reliable_discarded_bytes());
+        }
         for command in commands {
             match command {
                 TransportCommand::SetMetrics(value) => {
@@ -350,12 +395,18 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                     data,
                 } => {
                     if peers.get(&key.peer) != Some(&key.generation) {
+                        if shutdown && is_reliable_delivery(delivery) {
+                            rejected_reliable += 1;
+                        }
                         stale += 1;
                         continue;
                     }
                     if udp.host.send(key.peer, channel, delivery, &data).is_err()
                         && is_reliable_delivery(delivery)
                     {
+                        if shutdown {
+                            rejected_reliable += 1;
+                        }
                         udp.host.disconnect(key.peer, &[]);
                     }
                 }
@@ -447,6 +498,9 @@ fn run(mut udp: UdpHost, shared: &Shared) {
             break;
         }
         for event in events {
+            if shutdown {
+                continue;
+            }
             let bytes = event.bytes();
             if push(&mut state.events, event, bytes, shared.limits).is_err() {
                 state.stats.overflows += 1;
@@ -474,7 +528,25 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                 overflows: stats.overflows,
             });
         }
-        if state.stopped || shutdown {
+        if shutdown {
+            let outstanding = udp.host.reliable_bytes();
+            let expired = state
+                .shutdown_deadline
+                .is_none_or(|deadline| Instant::now() >= deadline);
+            if outstanding == 0 || expired {
+                state.shutdown_report = Some(ShutdownReport {
+                    outstanding_reliable_bytes: outstanding,
+                    discarded_reliable_bytes: udp
+                        .host
+                        .reliable_discarded_bytes()
+                        .saturating_sub(shutdown_discard_baseline.unwrap_or(0)),
+                    rejected_reliable_commands: rejected_reliable,
+                    deadline_expired: expired && outstanding != 0,
+                });
+                break;
+            }
+        }
+        if state.stopped {
             break;
         }
         if state.commands.entries.is_empty() {
@@ -491,6 +563,166 @@ fn run(mut udp: UdpHost, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn connected_transport() -> (ThreadTransport, UdpHost, PeerKey) {
+        let any = "127.0.0.1:0".parse().unwrap();
+        let transport = ThreadTransport::bind(any, Config::default(), Limits::default()).unwrap();
+        let mut client = UdpHost::bind(any, Config::default()).unwrap();
+        client
+            .host
+            .connect(transport.local_addr(), b"request")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            client.poll().unwrap();
+            while let Some(event) = transport.poll_event().unwrap() {
+                match event {
+                    TransportEvent::Request { token, addr, .. } => transport
+                        .submit(TransportCommand::Decision {
+                            token,
+                            addr,
+                            answer: RequestAnswer::Accept,
+                        })
+                        .unwrap(),
+                    TransportEvent::Connected { key, .. } => return (transport, client, key),
+                    _ => {}
+                }
+            }
+            assert!(Instant::now() < deadline, "connection timed out");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn shutdown_reports_unacknowledged_backlog_at_deadline() {
+        let (mut transport, _client, key) = connected_transport();
+        transport
+            .submit(TransportCommand::Send {
+                key,
+                channel: 0,
+                delivery: DeliveryMethod::ReliableOrdered,
+                data: vec![5; 4000],
+            })
+            .unwrap();
+        let start = Instant::now();
+        let report = transport.shutdown(Duration::from_millis(80)).unwrap();
+        assert!(report.deadline_expired);
+        assert!(report.outstanding_reliable_bytes >= 4000);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn shutdown_drains_acknowledged_fragmented_message() {
+        let (mut transport, mut client, key) = connected_transport();
+        let payload = vec![0x6a; 4000];
+        transport
+            .submit(TransportCommand::Send {
+                key,
+                channel: 0,
+                delivery: DeliveryMethod::ReliableOrdered,
+                data: payload.clone(),
+            })
+            .unwrap();
+        let receiver = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut messages = Vec::new();
+            while Instant::now() < deadline {
+                client.poll().unwrap();
+                while let Some(event) = client.host.poll_event() {
+                    if let Event::Receive { data, .. } = event {
+                        messages.push(data);
+                    }
+                }
+                if !messages.is_empty() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            // Give the server time to receive the ACK after reassembly.
+            for _ in 0..50 {
+                client.poll().unwrap();
+                thread::sleep(Duration::from_millis(1));
+            }
+            messages
+        });
+        let report = transport.shutdown(Duration::from_secs(2)).unwrap();
+        assert_eq!(receiver.join().unwrap(), vec![payload]);
+        assert_eq!(report.outstanding_reliable_bytes, 0);
+        assert_eq!(report.discarded_reliable_bytes, 0);
+        assert_eq!(report.rejected_reliable_commands, 0);
+        assert!(!report.deadline_expired);
+    }
+
+    #[test]
+    fn reliable_fragment_is_retransmitted_after_udp_loss() {
+        use litenet::packet::Property;
+        let any = "127.0.0.1:0".parse().unwrap();
+        let mut transport =
+            ThreadTransport::bind(any, Config::default(), Limits::default()).unwrap();
+        let mut client = UdpHost::bind(any, Config::default()).unwrap();
+        let client_addr = client.local_addr().unwrap();
+        let proxy = std::net::UdpSocket::bind(any).unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        client
+            .host
+            .connect(proxy.local_addr().unwrap(), b"request")
+            .unwrap();
+        let mut key = None;
+        let mut sent = false;
+        let mut dropped = false;
+        let mut received = Vec::new();
+        let payload = vec![0x5a; 4000];
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut buf = [0u8; 65536];
+        while Instant::now() < deadline && received.is_empty() {
+            client.poll().unwrap();
+            while let Ok((len, from)) = proxy.recv_from(&mut buf) {
+                if from == transport.local_addr() {
+                    if sent && !dropped && buf[0] & 0x1f == Property::Channeled as u8 {
+                        dropped = true;
+                    } else {
+                        proxy.send_to(&buf[..len], client_addr).unwrap();
+                    }
+                } else {
+                    proxy.send_to(&buf[..len], transport.local_addr()).unwrap();
+                }
+            }
+            while let Some(event) = transport.poll_event().unwrap() {
+                match event {
+                    TransportEvent::Request { token, addr, .. } => transport
+                        .submit(TransportCommand::Decision {
+                            token,
+                            addr,
+                            answer: RequestAnswer::Accept,
+                        })
+                        .unwrap(),
+                    TransportEvent::Connected { key: connected, .. } => key = Some(connected),
+                    _ => {}
+                }
+            }
+            if let Some(key) = key.filter(|_| !sent) {
+                transport
+                    .submit(TransportCommand::Send {
+                        key,
+                        channel: 0,
+                        delivery: DeliveryMethod::ReliableOrdered,
+                        data: payload.clone(),
+                    })
+                    .unwrap();
+                sent = true;
+            }
+            while let Some(event) = client.host.poll_event() {
+                if let Event::Receive { data, .. } = event {
+                    received.push(data);
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(dropped, "proxy did not drop a channeled packet");
+        assert_eq!(received, vec![payload]);
+        let report = transport.shutdown(Duration::from_millis(25)).unwrap();
+        assert!(report.outstanding_reliable_bytes > 0 || report.discarded_reliable_bytes == 0);
+    }
 
     #[test]
     fn bounded_queue_rejects_count_and_bytes() {
@@ -790,6 +1022,11 @@ impl ThreadNetDriver {
     pub fn flush(&mut self) -> io::Result<()> {
         self.mirror.flush(self.now());
         self.pump()
+    }
+
+    pub fn shutdown(&mut self, timeout: Duration) -> io::Result<ShutdownReport> {
+        self.flush()?;
+        self.transport.shutdown(timeout)
     }
 
     fn pump(&mut self) -> io::Result<()> {

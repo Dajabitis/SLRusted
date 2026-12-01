@@ -3853,7 +3853,19 @@ fn run() -> Result<(), Box<dyn Error>> {
             for conn in connections {
                 driver.mirror.send_packed(conn, &msg, RELIABLE, now);
             }
+            #[cfg(not(feature = "network-thread-experiment"))]
             let _ = driver.flush();
+            #[cfg(feature = "network-thread-experiment")]
+            match driver.shutdown(Duration::from_secs(2)) {
+                Ok(report) => log(format!(
+                    "network shutdown: {} reliable bytes outstanding, {} discarded bytes, {} rejected reliable commands, deadline expired: {}",
+                    report.outstanding_reliable_bytes,
+                    report.discarded_reliable_bytes,
+                    report.rejected_reliable_commands,
+                    report.deadline_expired
+                )),
+                Err(error) => log(format!("network shutdown failed: {error}")),
+            }
             if let Ok(lines) = admin_data.logs.flush() {
                 forward_query_logs(query_server.as_ref(), &lines);
             }
