@@ -205,3 +205,68 @@ unprofitable is made. Network Thread Monitor integration, controlled slow-peer i
 deterministic end-to-end message accounting and latency, repeated post-change A/B, and full
 shutdown behavior on errors remain open. The feature remains off by default and should not be
 integrated as accepted until these gaps are closed.
+
+## Targeted delivery and Network Thread correctness
+
+Status: **EXPERIMENTAL_WITH_LIMITATIONS**. The dedicated local transport fixture
+`cargo run --release -p sl-net --example delivery_compare --features network-thread-experiment --
+<sequential|threaded> <clients> [messages-per-client]` creates independent UDP sockets and
+sends deterministic ordered reliable payloads. Each received message is checked for its
+recipient, sequence, size and every payload byte; gaps, duplicates and reordering fail the run.
+It measures elapsed time from admission attempt to client receive event using a bounded
+microsecond histogram. Each wave waits for all clients; these are transport latencies including
+fixture polling, not one-way network latency or live gameplay throughput. The fixture verifies
+no additional messages in a 250 ms drain observation and requires the sampled queued command,
+in-flight command and reliable transport bytes to reach zero. This last result is not proof
+that all memory was returned to the operating system. Worker-owned in-flight command counts and
+bytes were added to `Stats`: the worker can take a bounded queue batch while the owner refills
+the queue, so the two must be considered together. These snapshots are not an atomic global
+memory accounting and the existing per-peer/global Host budgets remain in force.
+
+One fresh release comparison, 128 ordered messages per socket, on loopback; times are µs and
+latency is measured at the recipient. The run did not monitor all competing OS load and is not
+an acceptance benchmark.
+
+| mode | sockets | sent = received | p50 | p95 | p99 | delivery wall ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sequential | 100 | 12,800 | 2,568 | 4,459 | 8,075 | 641 |
+| threaded | 100 | 12,800 | 2,629 | 3,644 | 4,357 | 633 |
+| sequential | 200 | 25,600 | 5,368 | 8,774 | 13,696 | 1,145 |
+| threaded | 200 | 25,600 | 3,652 | 5,877 | 6,918 | 913 |
+
+A separate run before the in-flight accounting change used the same payload and 200 sockets for
+8,000 waves: 1,600,000/1,600,000 messages delivered exactly in order, p50/p95/p99
+3,681/5,849/7,315 µs and zero sampled backlog after 250 ms drain. The bounded-histogram fixture
+and all 200 clients were in one process. Its RSS at seconds 10/30/50 was
+12,111,872/12,144,640/12,144,640 bytes, private bytes 15,921,152/15,835,136/15,835,136.
+The sample shows a short plateau with clients retained, not isolated server RSS or post-disconnect
+memory recovery; sample data is local at
+`D:/SLRusted-night/16-network-parallelism-target/delivery-bounded-soak-memory.json`.
+
+A real UDP proxy suppressed all server-to-client channeled data for 12 seconds while allowing
+control traffic: 32 fragmented messages arrived exactly once in order after the loss and the
+sampled reliable backlog drained. This is not a full disconnect or arbitrary loss pattern. A
+non-polling peer with a 64 KiB reliable limit was disconnected on overflow while a second peer
+received its message; the command queue and reliable backlog drained afterwards. This is a
+small two-client isolation fixture, not a fairness guarantee under global saturation. A separate
+UDP test waits for peer-ID reuse, confirms its generation changes and verifies that a stale send
+is rejected while the current-generation send is delivered. Ten repeated bursts also drained to
+zero with bounded handoff counters. Queue-full and shutdown tests from the prior stage remain.
+
+`cargo fmt --all --check`, strict Clippy for `sl-net` with the experimental feature and the
+`sl-net` test suite passed. Workspace testing was deliberately not repeated. The live-server
+workload, arbitrary loss/reordering/ACK loss, long slow-peer and churn soaks, stale event delivery,
+long-term post-disconnect memory recovery, and a continuous-load throughput fixture remain unverified.
+The thread therefore stays disabled by default; do not infer production acceptance from this
+bounded transport fixture.
+
+A follow-up with the same bounded fixture, 200 clients and 8,000 waves delivered
+1,600,000/1,600,000 messages in 56.26 seconds (p50/p95/p99 3,647/5,739/7,206 µs).
+After the delivery check it requested all disconnects, observed all peer-disconnect events,
+dropped all client hosts and polled the server for eight seconds. Sampled handoff plus reliable
+backlog was zero at both endpoints. Whole-process RSS decreased from 12,009,472 bytes at second
+55 to 6,176,768 at seconds 61–65; private bytes fell from 15,716,352 to 9,859,072. This one
+process includes the fixture, its bounded latency histogram and all clients, so the decrease is
+not an independent accounting of server allocations and does not establish a long-term leak-free
+server. Raw samples are at
+`D:/SLRusted-night/16-network-parallelism-target/delivery-recovery-memory.json`.
