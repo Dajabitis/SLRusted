@@ -1,5 +1,6 @@
 //! Use the existing synthetic session harness with the live owner-controlled preparation runtime.
 //! Set SLRUSTED_BENCH_WORKERS to a nonzero worker limit, or omit it for the sequential control.
+//! Set SLRUSTED_BENCH_MODE=auto to exercise the measured-cost policy with workers.
 
 #[allow(dead_code)]
 #[path = "../../sl-game/examples/session_bench.rs"]
@@ -36,12 +37,17 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|n| n.parse::<usize>())
         .transpose()?
         .unwrap_or(0);
+    let mode = if workers == 0 {
+        RuntimeMode::Sequential
+    } else {
+        match std::env::var("SLRUSTED_BENCH_MODE").as_deref() {
+            Ok("auto") => RuntimeMode::Auto,
+            Ok("hybrid") => RuntimeMode::BoundedHybrid,
+            _ => RuntimeMode::Fixed,
+        }
+    };
     let settings = RuntimeSettings {
-        mode: if workers == 0 {
-            RuntimeMode::Sequential
-        } else {
-            RuntimeMode::Fixed
-        },
+        mode,
         workers,
         rapier_workers,
         positions_min_entries: 4096,

@@ -24,7 +24,7 @@ use sl_scheduler::{
     AdaptiveScheduler, Completion, Decision, Fraction, PolicyConfig, PolicyMode, Priority,
     SchedulerInput, SubsystemId, TaskId, TaskKind, TaskRequest, Timestamp, WorkerSnapshot,
 };
-use sl_worker_pool::{GroupId, Runtime, RuntimeConfig, TaskSpec};
+use sl_worker_pool::{GroupId, Runtime, RuntimeConfig, SubmitError, TaskSpec};
 
 const NETWORK: ResourceId = ResourceId::new(ResourceGroup::Network.id());
 const PHYSICS: ResourceId = ResourceId::new(ResourceGroup::Physics.id());
@@ -41,6 +41,7 @@ const APPLY_EXPLOSION: SystemId = SystemId::new(11);
 const APPLY_CLEARANCE: SystemId = SystemId::new(13);
 const APPLY_MOTORS: SystemId = SystemId::new(15);
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
+const ROUND4_EXPERIMENT: bool = cfg!(any(test, feature = "round4-runtime-experiment"));
 const CLEARANCE_ACCESSES: [ResourceAccess; 2] =
     [ResourceAccess::read(PHYSICS), ResourceAccess::read(PLAYERS)];
 const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
@@ -51,6 +52,108 @@ const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
     ResourceAccess::write(SCP),
     ResourceAccess::write(NETWORK),
 ];
+
+/// Cumulative owner-side batch diagnostics; all durations are wall time, not CPU time.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TickRuntimeMetrics {
+    pub pool: sl_worker_pool::RuntimeStats,
+    /// Monotonic wall time since this tick runtime was constructed.
+    pub elapsed_wall_ns: u64,
+    /// The last scheduler decision, including individual deferral reasons.
+    pub last_decision: Option<Decision>,
+    /// Detected total capacity and the static owner/Rapier reservations, in millionths of a core.
+    pub capacity_core_micros: u32,
+    pub owner_reserved_core_micros: u32,
+    pub rapier_reserved_core_micros: u32,
+    pub worker_capacity_core_micros: u32,
+    pub owner_assist_chunks: u64,
+    pub owner_assist_ns: u64,
+    /// Owner wall time between finishing submission/assistance and returning from the scope.
+    pub owner_barrier_wait_ns: u64,
+    pub owner_barriers: u64,
+    pub fallback_small: u64,
+    pub fallback_timeline: u64,
+    pub fallback_admission: u64,
+    pub fallback_worker_control: u64,
+    pub fallback_access: u64,
+    pub fallback_submission: u64,
+    pub fallback_queue_full: u64,
+    pub fallback_bytes: u64,
+    pub fallback_shutdown: u64,
+    pub fallback_other_submission: u64,
+    pub fallback_scope: u64,
+    pub fallback_cost: u64,
+}
+
+/// Compares observations for the same preparation and input count. A periodic probe allows
+/// recovery when contention or workload cost changes; the interval is not a cost threshold.
+#[derive(Clone, Copy, Default)]
+struct BatchCost {
+    items: usize,
+    workers: usize,
+    serial_ns: u64,
+    parallel_ns: u64,
+    skipped: u32,
+    last_observed: Option<Instant>,
+}
+
+impl BatchCost {
+    fn prefer_sequential(&mut self, items: usize, workers: usize) -> bool {
+        if self
+            .last_observed
+            .is_some_and(|last| last.elapsed() > sl_scheduler::cost::DEFAULT_COST_TTL)
+        {
+            *self = Self::default();
+        }
+        if self.items != items
+            || self.workers != workers
+            || self.parallel_ns == 0
+            || self.serial_ns == 0
+        {
+            return false;
+        }
+        if self.serial_ns >= self.parallel_ns {
+            return false;
+        }
+        self.skipped += 1;
+        if self.skipped >= 32 {
+            self.skipped = 0;
+            return false;
+        }
+        true
+    }
+
+    fn observe_parallel(&mut self, items: usize, workers: usize, serial_ns: u64, parallel_ns: u64) {
+        if self.items != items || self.workers != workers {
+            *self = Self {
+                items,
+                workers,
+                ..Self::default()
+            };
+        }
+        self.serial_ns = average(self.serial_ns, serial_ns);
+        self.parallel_ns = average(self.parallel_ns, parallel_ns);
+        self.last_observed = Some(Instant::now());
+    }
+
+    fn observe_serial(&mut self, serial_ns: u64) {
+        self.serial_ns = average(self.serial_ns, serial_ns);
+        self.last_observed = Some(Instant::now());
+    }
+}
+
+fn average(previous: u64, sample: u64) -> u64 {
+    let sample = sample.max(1);
+    if previous == 0 {
+        sample
+    } else {
+        previous / 2 + sample / 2 + (previous % 2 + sample % 2) / 2
+    }
+}
+
+fn duration_ns(duration: Duration) -> u64 {
+    duration.as_nanos().min(u128::from(u64::MAX)) as u64
+}
 
 fn declared_accesses(
     graph: &DependencyGraph,
@@ -83,12 +186,25 @@ pub(crate) fn start_rapier(
     }
     let cores = (capacity.core_micros as usize / 1_000_000).max(1);
     let maximum = cores.saturating_sub(2).max(1);
-    let workers = settings.rapier_workers.max(1);
-    if workers > maximum {
+    let requested = settings.rapier_workers.max(1);
+    if requested > maximum {
         return Err(format!(
-            "Rapier worker request {workers} exceeds the detected limit {maximum}"
+            "Rapier worker request {requested} exceeds the detected limit {maximum}"
         )
         .into());
+    }
+    // The feature creates one stable Rapier thread in addition to its optional parallel pool.
+    // When the common runtime is enabled, preserve two worker slots and the owner slot as well.
+    let shared_maximum = if settings.mode == RuntimeMode::Sequential {
+        maximum
+    } else {
+        cores.saturating_sub(4).max(1)
+    };
+    let workers = requested.min(shared_maximum);
+    if workers != requested {
+        crate::log(format!(
+            "Rapier workers limited from {requested} to {workers} to preserve owner and preparation capacity"
+        ));
     }
     let mode = if workers == 1 {
         PhysicsMode::Sequential
@@ -213,6 +329,9 @@ pub(crate) struct TickRuntime {
     fallback_batches: u64,
     pack_wall: Duration,
     last_pack_bytes: usize,
+    metrics: TickRuntimeMetrics,
+    cost: [BatchCost; 7],
+    experiment: bool,
 }
 
 impl TickRuntime {
@@ -237,20 +356,14 @@ impl TickRuntime {
         };
         // Keep one slot for the owner and subtract Rapier's persistent reservation from the
         // same capacity before configuring the preparation scheduler.
-        let reserved_cores = rapier_reserved_cores.saturating_add(1);
-        let reserved_micros = (reserved_cores as u32).saturating_mul(1_000_000);
-        let worker_micros = detected
-            .capacity
-            .core_micros
-            .saturating_sub(reserved_micros);
-        let logical = detected
-            .capacity
-            .logical_cpus
-            .saturating_sub(reserved_cores);
-        if logical == 0 || worker_micros < 2_000_000 {
+        let Some(capacity) = detected.capacity.after_reserving(1, rapier_reserved_cores) else {
+            return Ok(None);
+        };
+        let worker_micros = capacity.core_micros;
+        if worker_micros < 2_000_000 {
             return Ok(None);
         }
-        let capacity = sl_scheduler::CpuCapacity::new(logical, worker_micros);
+        let logical = capacity.logical_cpus;
         let core_slots = capacity.core_micros as usize / 1_000_000;
         let workers = if settings.workers == 0 {
             core_slots.min(4)
@@ -437,6 +550,17 @@ impl TickRuntime {
             fallback_batches: 0,
             pack_wall: Duration::ZERO,
             last_pack_bytes: 0,
+            metrics: TickRuntimeMetrics {
+                capacity_core_micros: detected.capacity.core_micros,
+                owner_reserved_core_micros: 1_000_000,
+                rapier_reserved_core_micros: u32::try_from(rapier_reserved_cores)
+                    .unwrap_or(u32::MAX)
+                    .saturating_mul(1_000_000),
+                worker_capacity_core_micros: worker_micros,
+                ..TickRuntimeMetrics::default()
+            },
+            cost: [BatchCost::default(); 7],
+            experiment: ROUND4_EXPERIMENT,
         }))
     }
 
@@ -512,9 +636,10 @@ impl TickRuntime {
     }
 
     pub(crate) fn report(&self) -> String {
-        let workers = self.pool.handle().stats();
+        let metrics = self.metrics();
+        let workers = &metrics.pool;
         let mode = self.scheduler.mode();
-        let decision = self
+        let decision = metrics
             .last_decision
             .as_ref()
             .map_or_else(String::new, |last| {
@@ -527,7 +652,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, worker occupied {} us, worker occupied ns {:?}, elapsed {} us, owner barrier {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -544,9 +669,43 @@ impl TickRuntime {
             self.motor_accepted,
             self.motor_prepared,
             self.fallback_batches,
+            metrics.owner_assist_chunks,
+            metrics.owner_assist_ns / 1_000,
+            workers.worker_execution_ns_total / 1_000,
+            workers.inline_execution_ns_total / 1_000,
+            workers.worker_occupied_ns_total / 1_000,
+            workers.worker_occupied_ns,
+            metrics.elapsed_wall_ns / 1_000,
+            metrics.owner_barrier_wait_ns / 1_000,
+            workers.scope_join_ns_total / 1_000,
+            metrics.capacity_core_micros,
+            metrics.owner_reserved_core_micros,
+            metrics.rapier_reserved_core_micros,
+            metrics.worker_capacity_core_micros,
+            metrics.fallback_small,
+            metrics.fallback_timeline,
+            metrics.fallback_admission,
+            metrics.fallback_worker_control,
+            metrics.fallback_access,
+            metrics.fallback_submission,
+            metrics.fallback_scope,
+            metrics.fallback_cost,
+            metrics.fallback_queue_full,
+            metrics.fallback_bytes,
+            metrics.fallback_shutdown,
+            metrics.fallback_other_submission,
             self.pack_wall.as_micros(),
             self.last_pack_bytes,
         )
+    }
+
+    /// Snapshot for the monitor. Pool gauges and counters are sampled independently.
+    pub(crate) fn metrics(&self) -> TickRuntimeMetrics {
+        let mut metrics = self.metrics.clone();
+        metrics.pool = self.pool.handle().stats();
+        metrics.elapsed_wall_ns = duration_ns(self.origin.elapsed());
+        metrics.last_decision = self.last_decision.clone();
+        metrics
     }
 
     /// Splits only batch-owned inputs/outputs. The graph describes the borrowed source and the
@@ -566,6 +725,7 @@ impl TickRuntime {
         let handle = self.pool.handle();
         let workers = handle.total_workers();
         if workers < 2 || items.len() < 2 {
+            self.metrics.fallback_small += 1;
             if !preparation.speculative {
                 work(items, 0);
             }
@@ -576,6 +736,26 @@ impl TickRuntime {
             .as_ref()
             .map_or(workers, |decision| decision.worker_quota)
             .clamp(2, workers);
+        // Unknown future task kinds still execute safely without this optional cost model.
+        let cost_index = usize::from(preparation.kind.get())
+            .checked_sub(1)
+            .filter(|index| *index < self.cost.len());
+        if self.experiment
+            && self.settings.mode != RuntimeMode::Fixed
+            && cost_index.is_some_and(|index| {
+                self.cost[index].prefer_sequential(items.len(), expected_quota)
+            })
+        {
+            self.metrics.fallback_cost += 1;
+            self.fallback_batches += 1;
+            if !preparation.speculative {
+                work(items, 0);
+                if let Some(index) = cost_index {
+                    self.cost[index].observe_serial(duration_ns(started.elapsed()));
+                }
+            }
+            return true;
+        }
         let size = items.len().div_ceil(expected_quota);
         let count = items.len().div_ceil(size);
         let first = self.next_task + 1;
@@ -595,6 +775,7 @@ impl TickRuntime {
             .is_err()
         {
             self.fallback_batches += 1;
+            self.metrics.fallback_timeline += 1;
             if !preparation.speculative {
                 work(items, 0);
             }
@@ -607,6 +788,7 @@ impl TickRuntime {
         }] if *system == preparation.clock && *payload == first)
         {
             self.fallback_batches += 1;
+            self.metrics.fallback_timeline += 1;
             if !preparation.speculative {
                 work(items, 0);
             }
@@ -651,20 +833,39 @@ impl TickRuntime {
         self.completions.clear();
 
         let allowed = decision.worker_quota.min(workers);
-        let dispatch = handle.set_active_workers(allowed).is_ok()
-            && allowed > 1
-            && decision.admissions.len() > 1
-            && declared_accesses(
-                &self.graph,
-                preparation.system,
-                ExecutionContext::Worker,
-                &[ResourceAccess::read(preparation.resource)],
-            );
+        let worker_control_ok = handle.set_active_workers(allowed).is_ok();
+        let access_ok = declared_accesses(
+            &self.graph,
+            preparation.system,
+            ExecutionContext::Worker,
+            &[ResourceAccess::read(preparation.resource)],
+        );
+        let dispatch =
+            worker_control_ok && allowed > 1 && decision.admissions.len() > 1 && access_ok;
+        if allowed <= 1 || decision.admissions.len() < count {
+            self.metrics.fallback_admission += 1;
+        }
+        if !worker_control_ok {
+            self.metrics.fallback_worker_control += 1;
+        }
+        if !access_ok {
+            self.metrics.fallback_access += 1;
+        }
         let mut admitted = [false; sl_worker_pool::MAX_WORKERS];
         for admission in &decision.admissions {
             admitted[(admission.request.id.0 - first) as usize] = true;
         }
         let mut samples = [None; sl_worker_pool::MAX_WORKERS];
+        // The owner has a separately reserved CPU slot. It handles one admitted chunk while
+        // workers execute disjoint chunks; it never commits authoritative state here.
+        let owner_index = self
+            .experiment
+            .then(|| admitted[..count].iter().rposition(|admit| *admit))
+            .flatten();
+        let mut rejection_reasons = [false; 4];
+        let mut owner_failed = false;
+        let mut owner_assist_duration = None;
+        let mut barrier_started = None;
         let work = &work;
         #[cfg(feature = "profiling")]
         let scope_span = dispatch.then(|| sl_profiling::begin(sl_profiling::scopes::WORKER_SCOPE));
@@ -673,10 +874,16 @@ impl TickRuntime {
                 .scope(|scope| {
                     #[cfg(feature = "profiling")]
                     let _span = sl_profiling::begin(sl_profiling::scopes::WORKER_SUBMIT);
+                    let mut owner_chunk = None;
+                    let mut submitted = false;
                     for (index, (chunk, sample)) in
                         items.chunks_mut(size).zip(&mut samples).enumerate()
                     {
                         if !admitted[index] {
+                            continue;
+                        }
+                        if Some(index) == owner_index {
+                            owner_chunk = Some((index, chunk, sample));
                             continue;
                         }
                         let spec = TaskSpec {
@@ -685,20 +892,89 @@ impl TickRuntime {
                             // The dependency graph checked source access before dispatch.
                             ..TaskSpec::default()
                         };
-                        let _ = scope.spawn_with(spec, move || {
+                        let submitted_at = Instant::now();
+                        let result = scope.spawn_with(spec, move || {
                             #[cfg(feature = "profiling")]
                             let _span = sl_profiling::begin(sl_profiling::scopes::WORKER_EXECUTE);
                             let start = Instant::now();
                             work(chunk, index * size);
-                            *sample = Some((start.elapsed(), start - started));
+                            *sample = Some((start.elapsed(), start - submitted_at, true));
                         });
+                        match result {
+                            Ok(_) => submitted = true,
+                            Err(error) => {
+                                let reason = match error {
+                                    SubmitError::QueueFull => 0,
+                                    SubmitError::ByteBudget
+                                    | SubmitError::PayloadTooLarge { .. } => 1,
+                                    SubmitError::Shutdown => 2,
+                                    _ => 3,
+                                };
+                                rejection_reasons[reason] = true;
+                            }
+                        }
                     }
+                    if submitted && let Some((index, chunk, sample)) = owner_chunk {
+                        let start = Instant::now();
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            work(chunk, index * size);
+                        }));
+                        let duration = start.elapsed();
+                        owner_assist_duration = Some(duration);
+                        if result.is_ok() {
+                            *sample = Some((duration, Duration::ZERO, false));
+                        } else {
+                            owner_failed = true;
+                        }
+                    }
+                    barrier_started = Some(Instant::now());
                 })
                 .is_ok();
+        if let Some(started) = barrier_started {
+            self.metrics.owner_barriers += 1;
+            self.metrics.owner_barrier_wait_ns = self
+                .metrics
+                .owner_barrier_wait_ns
+                .saturating_add(duration_ns(started.elapsed()));
+        }
+        let scoped_ok = scoped_ok && !owner_failed;
         #[cfg(feature = "profiling")]
         drop(scope_span);
+        if rejection_reasons.iter().any(|reason| *reason) {
+            self.metrics.fallback_submission += 1;
+        }
+        self.metrics.fallback_queue_full += u64::from(rejection_reasons[0]);
+        self.metrics.fallback_bytes += u64::from(rejection_reasons[1]);
+        self.metrics.fallback_shutdown += u64::from(rejection_reasons[2]);
+        self.metrics.fallback_other_submission += u64::from(rejection_reasons[3]);
+        if let Some(duration) = owner_assist_duration {
+            self.metrics.owner_assist_chunks += 1;
+            self.metrics.owner_assist_ns = self
+                .metrics
+                .owner_assist_ns
+                .saturating_add(duration_ns(duration));
+        }
+        if !scoped_ok {
+            self.metrics.fallback_scope += 1;
+        }
         if !scoped_ok || samples[..count].iter().any(Option::is_none) {
             self.fallback_batches += 1;
+        }
+        if self.experiment
+            && dispatch
+            && scoped_ok
+            && samples[..count].iter().all(Option::is_some)
+            && let Some(index) = cost_index
+        {
+            let serial_ns = samples[..count].iter().flatten().fold(0u64, |sum, sample| {
+                sum.saturating_add(duration_ns(sample.0))
+            });
+            self.cost[index].observe_parallel(
+                items.len(),
+                allowed,
+                serial_ns,
+                duration_ns(started.elapsed()),
+            );
         }
         if samples.iter().any(Option::is_some) {
             self.parallel_batches += 1;
@@ -711,10 +987,11 @@ impl TickRuntime {
             }
         }
         for (index, (chunk, sample)) in items.chunks_mut(size).zip(samples).enumerate() {
-            let (duration, wait) = if let Some((duration, wait)) = sample {
-                self.spent_ns = self
-                    .spent_ns
-                    .saturating_add(duration.as_nanos().min(u128::from(u64::MAX)) as u64);
+            let (duration, wait) = if let Some((duration, wait, worker)) = sample {
+                let ns = duration.as_nanos().min(u128::from(u64::MAX)) as u64;
+                if worker {
+                    self.spent_ns = self.spent_ns.saturating_add(ns);
+                }
                 (duration, wait)
             } else {
                 if preparation.speculative {
@@ -722,7 +999,7 @@ impl TickRuntime {
                 }
                 let start = Instant::now();
                 work(chunk, index * size);
-                (start.elapsed(), start - started)
+                (start.elapsed(), Duration::ZERO)
             };
             let id = queue[index].id;
             if preparation.system == MOTOR_SWEEPS.system {
@@ -919,6 +1196,89 @@ mod tests {
         world::{NetObject, World},
     };
 
+    #[test]
+    fn measured_cost_choice_probes_again_and_invalidates_changed_size() {
+        let mut cost = BatchCost::default();
+        assert!(!cost.prefer_sequential(64, 2));
+        cost.observe_parallel(64, 2, 100, 400);
+        for _ in 0..31 {
+            assert!(cost.prefer_sequential(64, 2));
+        }
+        assert!(!cost.prefer_sequential(64, 2));
+        assert!(!cost.prefer_sequential(65, 2));
+        assert!(!cost.prefer_sequential(64, 4));
+        cost.observe_serial(1000);
+        assert!(!cost.prefer_sequential(64, 2));
+        cost.observe_parallel(64, 2, 1, u64::MAX);
+        cost.last_observed = Instant::now()
+            .checked_sub(sl_scheduler::cost::DEFAULT_COST_TTL + Duration::from_secs(1));
+        assert!(!cost.prefer_sequential(64, 2));
+        assert_eq!(cost.parallel_ns, 0);
+    }
+
+    #[test]
+    fn measured_sequential_fallback_preserves_results_and_skips_speculation() {
+        let mut runtime = fixed_runtime();
+        runtime.settings.mode = RuntimeMode::Auto;
+        runtime.cost[usize::from(LOS.kind.get() - 1)].observe_parallel(64, 2, 1, u64::MAX);
+        let mut values = [0; 64];
+        assert!(runtime.run_batch(
+            LOS,
+            &mut values,
+            |_| 0,
+            |chunk, offset| {
+                for (index, value) in chunk.iter_mut().enumerate() {
+                    *value = offset + index;
+                }
+            }
+        ));
+        assert!(
+            values
+                .iter()
+                .enumerate()
+                .all(|(index, value)| index == *value)
+        );
+        assert_eq!(runtime.metrics().fallback_cost, 1);
+        assert_eq!(runtime.metrics().pool.tasks_submitted, 0);
+
+        runtime.cost[usize::from(MOTOR_SWEEPS.kind.get() - 1)].observe_parallel(64, 2, 1, u64::MAX);
+        let mut speculative = [false; 64];
+        assert!(runtime.run_batch(
+            MOTOR_SWEEPS,
+            &mut speculative,
+            |_| 0,
+            |chunk, _| chunk.fill(true)
+        ));
+        assert_eq!(speculative, [false; 64]);
+        assert_eq!(runtime.metrics().fallback_cost, 2);
+    }
+
+    #[test]
+    fn unknown_task_kinds_do_not_index_outside_cost_cache() {
+        let mut runtime = fixed_runtime();
+        runtime.settings.mode = RuntimeMode::Auto;
+        for kind in [TaskKind::new(0), TaskKind::new(u16::MAX)] {
+            let preparation = Preparation { kind, ..LOS };
+            let mut values = [0; 128];
+            assert!(runtime.run_batch(
+                preparation,
+                &mut values,
+                |_| 0,
+                |chunk, offset| {
+                    for (index, value) in chunk.iter_mut().enumerate() {
+                        *value = offset + index;
+                    }
+                }
+            ));
+            assert!(
+                values
+                    .iter()
+                    .enumerate()
+                    .all(|(index, value)| index == *value)
+            );
+        }
+    }
+
     fn fixed_runtime() -> TickRuntime {
         TickRuntime::start(
             RuntimeSettings {
@@ -959,6 +1319,68 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(runtime.pool.total_workers(), 2);
+        let metrics = runtime.metrics();
+        assert_eq!(metrics.capacity_core_micros, 6_000_000);
+        assert_eq!(metrics.owner_reserved_core_micros, 1_000_000);
+        assert_eq!(metrics.rapier_reserved_core_micros, 3_000_000);
+        assert_eq!(metrics.worker_capacity_core_micros, 2_000_000);
+    }
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn real_rapier_executor_and_pool_fit_the_same_capacity() {
+        let settings = RuntimeSettings {
+            mode: RuntimeMode::Fixed,
+            workers: 6,
+            rapier_workers: 4,
+            ..RuntimeSettings::default()
+        };
+        let capacity = sl_scheduler::CpuCapacity::new(12, 6_000_000);
+        let (rapier, reserved) = start_rapier(settings, capacity).unwrap();
+        assert_eq!(rapier.unwrap().mode(), PhysicsMode::Parallel { workers: 2 });
+        assert_eq!(reserved, 3);
+        let runtime = TickRuntime::start(
+            settings,
+            60,
+            reserved,
+            sl_scheduler::DetectedCapacity {
+                capacity,
+                limitations: Vec::new(),
+            },
+            Vec::new,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(runtime.pool.total_workers(), 2);
+        assert_eq!(runtime.metrics().rapier_reserved_core_micros, 3_000_000);
+
+        let sequential = RuntimeSettings {
+            mode: RuntimeMode::Sequential,
+            ..settings
+        };
+        let (rapier, reserved) = start_rapier(sequential, capacity).unwrap();
+        assert_eq!(rapier.unwrap().mode(), PhysicsMode::Parallel { workers: 4 });
+        assert_eq!(reserved, 5);
+    }
+
+    #[test]
+    fn impossible_rapier_reservation_never_wraps_into_worker_capacity() {
+        let runtime = TickRuntime::start(
+            RuntimeSettings {
+                mode: RuntimeMode::Fixed,
+                workers: 4,
+                ..RuntimeSettings::default()
+            },
+            60,
+            usize::MAX,
+            sl_scheduler::DetectedCapacity {
+                capacity: sl_scheduler::CpuCapacity::new(8, 8_000_000),
+                limitations: Vec::new(),
+            },
+            Vec::new,
+        )
+        .unwrap();
+        assert!(runtime.is_none());
     }
 
     #[test]
@@ -1036,6 +1458,12 @@ mod tests {
                 .iter()
                 .any(|(_, (_, thread))| *thread != owner_thread)
         );
+        assert!(
+            results
+                .iter()
+                .any(|(_, (_, thread))| *thread == owner_thread)
+        );
+        assert_eq!(runtime.metrics().owner_assist_chunks, 1);
         for (expected, (index, (value, _))) in results.into_iter().enumerate() {
             assert_eq!((index, value), (expected, expected * 2));
         }
@@ -1053,12 +1481,185 @@ mod tests {
         ));
         assert!(runtime.pool.handle().stats().tasks_rejected > 0);
         assert!(runtime.fallback_batches > 0);
+        assert!(runtime.metrics().fallback_submission > 0);
+        assert!(runtime.metrics().fallback_bytes > 0);
         assert!(
             items
                 .into_iter()
                 .enumerate()
                 .all(|(index, item)| index == item)
         );
+    }
+
+    #[test]
+    fn owner_assists_disjoint_chunks_before_scope_joins() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut runtime = fixed_runtime();
+        let owner = std::thread::current().id();
+        let owner_started = AtomicBool::new(false);
+        let worker_started = AtomicBool::new(false);
+        let overlap = AtomicBool::new(false);
+        let mut values = [0; 128];
+        assert!(runtime.run_batch(
+            LOS,
+            &mut values,
+            |_| 0,
+            |chunk, offset| {
+                let (own, other) = if std::thread::current().id() == owner {
+                    (&owner_started, &worker_started)
+                } else {
+                    (&worker_started, &owner_started)
+                };
+                own.store(true, Ordering::Release);
+                let limit = Instant::now() + Duration::from_secs(2);
+                while !other.load(Ordering::Acquire) && Instant::now() < limit {
+                    std::thread::yield_now();
+                }
+                if other.load(Ordering::Acquire) {
+                    overlap.store(true, Ordering::Relaxed);
+                }
+                for (index, value) in chunk.iter_mut().enumerate() {
+                    *value = offset + index;
+                }
+            }
+        ));
+        assert!(overlap.load(Ordering::Relaxed));
+        assert!(values.iter().enumerate().all(|(i, value)| i == *value));
+        let metrics = runtime.metrics();
+        assert_eq!(metrics.owner_assist_chunks, 1);
+        assert!(metrics.owner_assist_ns > 0);
+        assert_eq!(metrics.pool.scope_joins, 1);
+        assert_eq!(metrics.owner_barriers, 1);
+        assert!(metrics.owner_barrier_wait_ns > 0);
+        assert!(metrics.last_decision.is_some());
+    }
+
+    #[test]
+    fn owner_assistance_preserves_indexed_results_for_each_worker_count() {
+        for (rate, workers) in [60, 120, 255]
+            .into_iter()
+            .flat_map(|rate| [2, 4, 6].into_iter().map(move |workers| (rate, workers)))
+        {
+            let mut runtime = TickRuntime::start(
+                RuntimeSettings {
+                    mode: RuntimeMode::Fixed,
+                    workers,
+                    ..RuntimeSettings::default()
+                },
+                rate,
+                0,
+                sl_scheduler::DetectedCapacity {
+                    capacity: sl_scheduler::CpuCapacity::new(8, 8_000_000),
+                    limitations: Vec::new(),
+                },
+                Vec::new,
+            )
+            .unwrap()
+            .unwrap();
+            for count in [5, 127, 2048] {
+                let mut values = vec![0u64; count];
+                assert!(runtime.run_batch(
+                    LOS,
+                    &mut values,
+                    std::mem::size_of_val,
+                    |chunk, offset| {
+                        for (index, value) in chunk.iter_mut().enumerate() {
+                            *value = ((offset + index) as u64).wrapping_mul(31).wrapping_add(7);
+                        }
+                    }
+                ));
+                assert!(values.iter().enumerate().all(|(index, value)| {
+                    *value == (index as u64).wrapping_mul(31).wrapping_add(7)
+                }));
+            }
+            assert!(runtime.metrics().owner_assist_chunks > 0);
+        }
+    }
+
+    #[test]
+    fn disabled_experiment_retains_worker_only_dispatch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut runtime = fixed_runtime();
+        runtime.experiment = false;
+        let owner = std::thread::current().id();
+        let owner_ran = AtomicBool::new(false);
+        let mut values = [0; 128];
+        assert!(runtime.run_batch(
+            LOS,
+            &mut values,
+            |_| 0,
+            |chunk, offset| {
+                if std::thread::current().id() == owner {
+                    owner_ran.store(true, Ordering::Relaxed);
+                }
+                for (index, value) in chunk.iter_mut().enumerate() {
+                    *value = offset + index;
+                }
+            }
+        ));
+        assert!(!owner_ran.load(Ordering::Relaxed));
+        assert_eq!(runtime.metrics().owner_assist_chunks, 0);
+        assert!(
+            values
+                .iter()
+                .enumerate()
+                .all(|(index, value)| index == *value)
+        );
+    }
+
+    #[test]
+    fn undeclared_worker_access_reports_reason_and_runs_on_owner() {
+        let mut runtime = fixed_runtime();
+        let mut values = [0; 128];
+        let undeclared = Preparation {
+            system: PLUGIN_COMMAND,
+            ..LOS
+        };
+        assert!(runtime.run_batch(
+            undeclared,
+            &mut values,
+            |_| 0,
+            |chunk, offset| {
+                for (index, value) in chunk.iter_mut().enumerate() {
+                    *value = offset + index;
+                }
+            }
+        ));
+        let metrics = runtime.metrics();
+        assert_eq!(metrics.fallback_access, 1);
+        assert_eq!(metrics.pool.tasks_submitted, 0);
+        assert!(
+            values
+                .iter()
+                .enumerate()
+                .all(|(index, value)| index == *value)
+        );
+    }
+
+    #[test]
+    fn owner_assist_panic_drains_workers_and_rejects_speculation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut runtime = fixed_runtime();
+        let owner = std::thread::current().id();
+        let worker_finished = AtomicBool::new(false);
+        let mut values = [false; 128];
+        let valid = runtime.run_batch(
+            MOTOR_SWEEPS,
+            &mut values,
+            |_| 0,
+            |chunk, _| {
+                if std::thread::current().id() == owner {
+                    panic!("owner preparation failed");
+                }
+                chunk.fill(true);
+                worker_finished.store(true, Ordering::Release);
+            },
+        );
+        assert!(!valid);
+        assert!(worker_finished.load(Ordering::Acquire));
+        assert_eq!(runtime.metrics().pool.tasks_in_flight, 0);
+        assert_eq!(runtime.metrics().fallback_scope, 1);
+        assert_eq!(runtime.metrics().owner_assist_chunks, 1);
     }
 
     #[test]

@@ -288,12 +288,60 @@ fn run_phase(
     let frame = Histogram::default();
     let mut bytes = 0;
     let start = Instant::now();
-    for _ in 0..ticks {
+    let moving = std::env::var_os("SLRUSTED_P1B_MOVING").is_some();
+    let crouch = std::env::var_os("SLRUSTED_BENCH_WALK_ONLY").is_none();
+    let mut state = 0xcbf29ce484222325;
+    let mut geometry = 0xcbf29ce484222325;
+    let mut frames = Vec::with_capacity(if moving { ticks } else { 0 });
+    let mut pose = mirror_proto::NetworkWriter::new();
+    for tick in 0..ticks {
         *now += dt;
         let frame_start = Instant::now();
+        if moving {
+            round.move_players(tick, crouch);
+        }
         round.step(*now, dt, &metrics, preparation);
         bytes += round.send_tick(*now, &metrics);
-        frame.record(frame_start.elapsed());
+        let elapsed = frame_start.elapsed();
+        frame.record(elapsed);
+        if !moving {
+            continue;
+        }
+        frames.push(elapsed.as_nanos());
+        if let Some(physics) = round.session.physics() {
+            replay_hash(&mut geometry, &physics.batch_stamp().revision.to_le_bytes());
+        }
+        for conn in round
+            .ready
+            .iter()
+            .map(|(c, _)| *c)
+            .chain(round.players.dummies().iter().copied())
+        {
+            if let (Some(role), Some(fpc)) =
+                (round.session.role(conn), round.session.fpc_state(conn))
+            {
+                pose.clear();
+                pose.write_i32(conn)
+                    .write_i8(role.role)
+                    .write_vector3(role.position);
+                SyncData {
+                    movement_state: fpc.movement_state,
+                    position: Some(fpc.position),
+                    rotation: Some((fpc.rot_h, fpc.rot_v)),
+                    custom: fpc.grounded,
+                }
+                .write(&mut pose);
+                replay_hash(&mut state, pose.as_bytes());
+            }
+        }
+    }
+    if moving && !frames.is_empty() {
+        frames.sort_unstable();
+        println!(
+            "REPLAY {label} state={state:016x} geometry={geometry:016x} wire={:016x} exact_p99={}",
+            round.movement_wire,
+            frames[(frames.len() * 99).div_ceil(100) - 1]
+        );
     }
     println!(
         "PHASE {label} ticks={ticks} sim_seconds={:.6} wall_seconds={:.6} mirror_bytes={bytes}",

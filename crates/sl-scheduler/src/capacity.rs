@@ -44,6 +44,24 @@ impl CpuCapacity {
         }
     }
 
+    /// Capacity left for a shared worker pool after reserving slots for the authoritative
+    /// owner and another executor such as Rapier. Recompute when the reservation changes.
+    /// Returns `None` when either the logical or core-equivalent budget is exhausted.
+    #[must_use]
+    pub fn after_reserving(self, owner_slots: usize, other_slots: usize) -> Option<Self> {
+        let slots = owner_slots.saturating_add(other_slots);
+        let reserved_micros = u32::try_from(slots)
+            .unwrap_or(u32::MAX)
+            .saturating_mul(ONE_MILLION);
+        let logical_cpus = self.logical_cpus.saturating_sub(slots);
+        let core_micros = self.core_micros.saturating_sub(reserved_micros);
+        if logical_cpus == 0 || core_micros == 0 {
+            None
+        } else {
+            Some(Self::new(logical_cpus, core_micros))
+        }
+    }
+
     /// Detects capacity without exposing the platform limitations.
     #[must_use]
     pub fn detect() -> Self {
@@ -143,6 +161,27 @@ impl fmt::Display for CpuCapacity {
             self.core_micros % ONE_MILLION,
             self.logical_cpus
         )
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::CpuCapacity;
+
+    #[test]
+    fn reservations_share_capacity_without_rounding_up_or_overflow() {
+        let total = CpuCapacity::new(8, 5_500_000);
+        assert_eq!(
+            total.after_reserving(1, 2),
+            Some(CpuCapacity::new(5, 2_500_000))
+        );
+        assert_eq!(
+            total.after_reserving(1, 3),
+            Some(CpuCapacity::new(4, 1_500_000))
+        );
+        assert_eq!(total.after_reserving(1, 5), None);
+        assert_eq!(total.after_reserving(1, usize::MAX), None);
+        assert_eq!(CpuCapacity::new(2, 8_000_000).after_reserving(1, 1), None);
     }
 }
 

@@ -475,6 +475,8 @@ struct State {
     running: usize,
     busy_workers: usize,
     worker_busy: Vec<usize>,
+    worker_occupied_since: Vec<Option<Instant>>,
+    worker_occupied_ns: Vec<u64>,
     finished_workers: usize,
     parked: usize,
     active_worker_budget: usize,
@@ -531,6 +533,8 @@ impl Shared {
         let state = State {
             active_worker_budget: worker_count,
             worker_busy: vec![0; worker_count],
+            worker_occupied_since: vec![None; worker_count],
+            worker_occupied_ns: vec![0; worker_count],
             ..State::default()
         };
         Self {
@@ -677,6 +681,16 @@ impl Shared {
     /// Refills credits for keys with queued work only. Empty keys are stale and must not
     /// prevent another group from being served.
     fn refill_if_needed(state: &mut State) {
+        // Most dispatches already have usable credit. Avoid allocating the temporary list in
+        // that case; this candidate remains opt-in until measured on representative loads.
+        #[cfg(feature = "round4-runtime-experiment")]
+        if state.queued_by_key.iter().any(|(key, count)| {
+            *count > 0
+                && Self::can_run_group(state, key.group)
+                && state.credits.get(key).copied().unwrap_or(0) > 0
+        }) {
+            return;
+        }
         let active: Vec<QueueKey> = state
             .queued_by_key
             .iter()
@@ -710,6 +724,7 @@ impl Shared {
         if let Some(worker) = worker {
             if state.worker_busy[worker] == 0 {
                 state.busy_workers += 1;
+                state.worker_occupied_since[worker] = Some(Instant::now());
             }
             state.worker_busy[worker] += 1;
         }
@@ -768,6 +783,10 @@ impl Shared {
                 state.worker_busy[worker] = state.worker_busy[worker].saturating_sub(1);
                 if state.worker_busy[worker] == 0 {
                     state.busy_workers = state.busy_workers.saturating_sub(1);
+                    if let Some(started) = state.worker_occupied_since[worker].take() {
+                        state.worker_occupied_ns[worker] =
+                            state.worker_occupied_ns[worker].saturating_add(elapsed_ns(started));
+                    }
                 }
             }
         }
@@ -1046,6 +1065,7 @@ impl Shared {
             job.completion,
             0,
             false,
+            true,
             job.depth,
             current_worker_index(self.id),
             permit,
@@ -1064,6 +1084,7 @@ impl Shared {
             job.completion,
             wait,
             stolen,
+            false,
             job.depth,
             Some(worker),
             permit,
@@ -1079,6 +1100,7 @@ impl Shared {
         completion: SubmissionCompletion,
         wait_ns: u64,
         stolen: bool,
+        inline: bool,
         depth: usize,
         worker: Option<usize>,
         permit: ExecutionGuard<'_>,
@@ -1097,7 +1119,16 @@ impl Shared {
             self.metrics.add(Metric::Steals, 1);
         }
         self.metrics.add(Metric::QueueWaitNs, wait_ns);
-        self.metrics.add(Metric::ExecutionNs, elapsed_ns(started));
+        let execution_ns = elapsed_ns(started);
+        self.metrics.add(Metric::ExecutionNs, execution_ns);
+        self.metrics.add(
+            if inline {
+                Metric::InlineExecutionNs
+            } else {
+                Metric::WorkerExecutionNs
+            },
+            execution_ns,
+        );
         // Release the permit before publishing completion: a joiner or a scoped barrier must
         // never observe a finished job while `tasks_in_flight` still counts it.
         drop(permit);
@@ -1142,7 +1173,7 @@ impl Shared {
                 self.metrics.add(Metric::NestedTasks, 1);
             }
             self.run_call(
-                spec.group, id, call, completion, 0, false, depth, None, permit,
+                spec.group, id, call, completion, 0, false, true, depth, None, permit,
             );
             return Ok(id);
         }
@@ -1438,7 +1469,12 @@ impl RuntimeHandle {
             owner_only: std::marker::PhantomData,
         };
         let user = panic::catch_unwind(AssertUnwindSafe(|| f(&scope)));
+        let join_started = Instant::now();
         self.scope_wait(&state);
+        self.shared.metrics.add(Metric::ScopeJoins, 1);
+        self.shared
+            .metrics
+            .add(Metric::ScopeJoinNs, elapsed_ns(join_started));
         let result = user.unwrap_or_else(|payload| panic::resume_unwind(payload));
         if let Some(message) = state.take_panic() {
             return Err(ScopeError::TaskPanic(message));
@@ -1512,6 +1548,19 @@ impl RuntimeHandle {
     /// relaxed atomics and can lag the gauges by a few operations under contention.
     pub fn stats(&self) -> RuntimeStats {
         let state = self.shared.lock();
+        let worker_occupied_ns: Vec<u64> = state
+            .worker_occupied_ns
+            .iter()
+            .zip(&state.worker_occupied_since)
+            .map(|(closed, started)| {
+                started.map_or(*closed, |started| {
+                    closed.saturating_add(elapsed_ns(started))
+                })
+            })
+            .collect();
+        let worker_occupied_ns_total = worker_occupied_ns
+            .iter()
+            .fold(0u64, |total, value| total.saturating_add(*value));
         let snapshot = RuntimeStats {
             workers_total: self.shared.worker_count,
             workers_active: state.busy_workers,
@@ -1521,6 +1570,8 @@ impl RuntimeHandle {
             queue_depth: state.queued,
             queued_bytes: state.queued_bytes,
             queue_byte_budget: self.shared.config.queue_byte_budget,
+            worker_occupied_ns,
+            worker_occupied_ns_total,
             shutdown: state.shutdown,
             ..RuntimeStats::default()
         };

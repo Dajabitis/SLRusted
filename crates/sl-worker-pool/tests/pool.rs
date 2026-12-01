@@ -558,6 +558,8 @@ fn telemetry_reports_wait_and_execution_time() {
     }));
 
     let waiting = runtime.stats();
+    std::thread::sleep(Duration::from_millis(2));
+    let during = runtime.stats();
 
     gate.release();
     runtime.set_active_workers(2).expect("workers resume");
@@ -571,7 +573,65 @@ fn telemetry_reports_wait_and_execution_time() {
     assert!(finished.worker_idle_ns_total > 0);
     assert!(finished.queue_wait_ns_total > 0);
     assert!(finished.execution_ns_total > 0);
+    assert!(during.worker_occupied_ns_total > waiting.worker_occupied_ns_total);
+    assert!(finished.worker_occupied_ns_total >= during.worker_occupied_ns_total);
+    assert_eq!(finished.worker_occupied_ns.len(), 2);
+    assert_eq!(
+        finished.worker_occupied_ns_total,
+        finished.worker_occupied_ns.iter().sum()
+    );
+    assert_eq!(
+        finished.worker_execution_ns_total,
+        finished.execution_ns_total
+    );
+    assert_eq!(finished.inline_execution_ns_total, 0);
     assert_eq!(finished.queue_depth, 0);
+}
+
+#[test]
+fn scope_and_inline_wall_time_are_reported_separately() {
+    let runtime = Runtime::sequential().expect("runtime starts");
+    runtime
+        .handle()
+        .scope(|scope| {
+            scope
+                .spawn(|| std::thread::sleep(Duration::from_millis(1)))
+                .unwrap();
+        })
+        .unwrap();
+    let stats = runtime.stats();
+    assert_eq!(stats.scope_joins, 1);
+    assert!(stats.scope_join_ns_total > 0);
+    assert!(stats.inline_execution_ns_total > 0);
+    assert_eq!(stats.worker_execution_ns_total, 0);
+    assert_eq!(stats.worker_occupied_ns_total, 0);
+    assert!(stats.worker_occupied_ns.is_empty());
+    assert_eq!(stats.execution_ns_total, stats.inline_execution_ns_total);
+}
+
+#[test]
+fn occupied_wall_does_not_double_count_nested_work() {
+    let runtime = Runtime::new(config(1)).expect("runtime starts");
+    let started = Instant::now();
+    runtime
+        .spawn(|| {
+            RuntimeHandle::current()
+                .unwrap()
+                .spawn(|| {
+                    std::thread::sleep(Duration::from_millis(5));
+                })
+                .unwrap()
+                .wait()
+                .unwrap();
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+    let elapsed = started.elapsed().as_nanos();
+    let stats = runtime.stats();
+    assert!(stats.worker_occupied_ns_total > 0);
+    assert!(u128::from(stats.worker_occupied_ns_total) <= elapsed);
+    assert_eq!(stats.worker_occupied_ns.len(), 1);
 }
 
 #[cfg(feature = "rayon-bridge")]

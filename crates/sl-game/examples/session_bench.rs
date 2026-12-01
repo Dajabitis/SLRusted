@@ -19,6 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mirror_proto::message_id;
 use rand::{SeedableRng, rngs::StdRng};
 use sl_game::collision::{Extras, build_collisions_with_executor};
 use sl_game::doors::{Doors, Interactor};
@@ -171,6 +172,8 @@ struct Round {
     doors: Doors,
     ready: Vec<(ConnectionId, String)>,
     adaptive_physics: bool,
+    movement_wire: u64,
+    record_movement: bool,
     /// Room centers, for pickup placement and movement targets.
     rooms: Vec<[f32; 3]>,
 }
@@ -311,7 +314,9 @@ impl Round {
             ready.push((conn, format!("ID_Offline_{conn}")));
         }
         session.update(&players, &mut world, &mut server, &ready, 0.0);
-        session.force_start(&mut world);
+        if args.scenario != "stress" || std::env::var_os("SLRUSTED_P1B_MOVING").is_none() {
+            session.force_start(&mut world);
+        }
         session.update(&players, &mut world, &mut server, &ready, 1.0);
         // Everyone alive as a human so movement, stats and inventory run (forceclass path).
         for i in 0..args.players {
@@ -338,6 +343,8 @@ impl Round {
                     matches!(executor.mode(), PhysicsMode::Parallel { .. })
                 }),
             rooms,
+            movement_wire: 0xcbf29ce484222325,
+            record_movement: std::env::var_os("SLRUSTED_P1B_MOVING").is_some(),
         };
         if args.scenario != "stress" {
             round.place_pickups(args.pickups, 1.02, false)?;
@@ -430,6 +437,18 @@ impl Round {
         let mut bytes = 0;
         while let Some(t) = self.server.poll_transmit() {
             bytes += t.data.len();
+            if self.record_movement
+                && let Ok((_, messages)) = mirror_proto::unbatch(&t.data)
+            {
+                for bytes in messages {
+                    if let Ok((id, _)) = mirror_proto::unpack(bytes)
+                        && matches!(id, id if id == message_id(sl_game::fpc::FPC_POSITION)
+                            || id == message_id("PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage"))
+                    {
+                        replay_hash(&mut self.movement_wire, bytes);
+                    }
+                }
+            }
         }
         metrics.record(Probe::NetSend, start.elapsed());
         bytes
@@ -437,7 +456,13 @@ impl Round {
 
     /// Feeds each player a small walking FPC delta around its current relative position.
     fn move_players(&mut self, tick: usize, crouch: bool) {
-        for (i, &(conn, _)) in self.ready.iter().enumerate() {
+        for (i, conn) in self
+            .ready
+            .iter()
+            .map(|(conn, _)| *conn)
+            .chain(self.players.dummies().iter().copied())
+            .enumerate()
+        {
             let Some(state) = self.session.fpc_state(conn) else {
                 continue;
             };
@@ -661,4 +686,11 @@ pub(crate) fn run(
     }
     let _ = Duration::ZERO;
     Ok(())
+}
+
+fn replay_hash(hash: &mut u64, data: &[u8]) {
+    // Prefix each field with its byte count to keep exact packet boundaries.
+    for &byte in data.len().to_le_bytes().iter().chain(data) {
+        *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
 }
