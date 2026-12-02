@@ -187,9 +187,18 @@ impl Session {
                     }
                 }
                 crate::pocket_dimension::ItemAction::Destroy { net_id } => {
-                    self.searches.forget_pickup(net_id);
+                    if let Some(serial) = self.searches.forget_pickup(net_id) {
+                        Self::retire_pickup_state(
+                            &mut self.inventories,
+                            &mut self.lockers,
+                            &mut self.pocket_dimension,
+                            net_id,
+                            serial,
+                        );
+                    } else {
+                        self.pocket_dimension.remove_item(net_id);
+                    }
                     world.destroy(server, net_id, now);
-                    self.pocket_dimension.remove_item(net_id);
                 }
                 crate::pocket_dimension::ItemAction::Return { net_id, position } => {
                     if let Some(object) = world.get_mut(net_id) {

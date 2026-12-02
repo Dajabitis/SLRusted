@@ -822,4 +822,31 @@ fn dropping_an_ordinary_item_is_unchanged() {
             .iter()
             .all(|(_, t)| *t != item::GUN_FSP9)
     );
+    assert!(
+        f.session
+            .inventories()
+            .unwrap()
+            .firearms
+            .get(serial)
+            .is_some()
+    );
+    assert!(
+        f.session
+            .pickup_views(&f.world)
+            .iter()
+            .any(|pickup| pickup.serial == serial)
+    );
+    assert_eq!(
+        f.session
+            .cleanup_items(usize::MAX, &mut f.world, &mut f.server, 2.0),
+        1
+    );
+    assert!(
+        f.session
+            .inventories()
+            .unwrap()
+            .firearms
+            .get(serial)
+            .is_none()
+    );
 }

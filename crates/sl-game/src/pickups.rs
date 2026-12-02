@@ -688,9 +688,13 @@ impl Searches {
             .collect()
     }
 
-    pub fn forget_pickup(&mut self, id: u32) {
+    /// Retires a pickup and returns the serial that the owner must release. A transfer uses
+    /// `remove_tracked` instead and keeps the serial state alive.
+    pub(crate) fn forget_pickup(&mut self, id: u32) -> Option<u16> {
+        let serial = self.pickup_serial(id);
         self.remove_tracked(id);
         self.active.retain(|_, s| s.target != id);
+        serial
     }
 
     pub(crate) fn pickup_item(&self, net_id: u32) -> Option<i32> {
@@ -885,23 +889,16 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
-    ) {
-        let Some(pickup) = self.pickups.get_mut(&id) else {
-            return;
-        };
-        let Some(sync) = pickup.motion_sync.as_mut() else {
-            return;
-        };
+    ) -> Option<u16> {
+        let pickup = self.pickups.get_mut(&id)?;
+        let sync = pickup.motion_sync.as_mut()?;
         let Some(object) = world.get_mut(id) else {
-            self.forget_pickup(id);
-            return;
+            return self.forget_pickup(id);
         };
         let (motion, relative) = waypoints.project_pickup(motion);
         object.position = motion.position;
         object.rotation = motion.rotation;
-        let Some(delivery) = sync.observe(motion, now) else {
-            return;
-        };
+        let delivery = sync.observe(motion, now)?;
         let relative = relative.unwrap_or_else(|| waypoints.relative_static(motion.position));
         let mut snapshot = NetworkWriter::new();
         let in_range = write_relative_motion(
@@ -919,9 +916,9 @@ impl Searches {
                     motion.position
                 );
             }
-            self.forget_pickup(id);
+            let serial = self.forget_pickup(id);
             world.destroy(server, id, now);
-            return;
+            return serial;
         }
         publish_motion(
             world,
@@ -932,6 +929,7 @@ impl Searches {
             delivery.snapshot_only,
             now,
         );
+        None
     }
 
     /// Destroy spawned pickups whose item type is affected by a world event.
@@ -973,6 +971,17 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
     ) -> usize {
+        self.cleanup_items_retiring(limit, world, server, now, |_, _| {})
+    }
+
+    pub(crate) fn cleanup_items_retiring(
+        &mut self,
+        limit: usize,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        mut retired: impl FnMut(u32, u16),
+    ) -> usize {
         let count = limit.min(self.pickups.len());
         let targets: Vec<u32> = self.pickups.keys().copied().take(count).collect();
         let searching: Vec<ConnectionId> = self
@@ -984,6 +993,9 @@ impl Searches {
             self.cancel(conn, world, server, now);
         }
         for &net_id in &targets {
+            if let Some(serial) = self.pickup_serial(net_id) {
+                retired(net_id, serial);
+            }
             self.remove_tracked(net_id);
             world.destroy(server, net_id, now);
         }

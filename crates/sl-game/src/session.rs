@@ -1373,8 +1373,18 @@ impl Session {
         dynamics.advance(simulation_dt, &mut self.runtime.physics_updates);
         Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
         for (id, motion) in self.runtime.physics_updates.drain(..) {
-            self.searches
-                .sync_motion(id, motion, &self.waypoints, world, server, now);
+            if let Some(serial) =
+                self.searches
+                    .sync_motion(id, motion, &self.waypoints, world, server, now)
+            {
+                Self::retire_pickup_state(
+                    &mut self.inventories,
+                    &mut self.lockers,
+                    &mut self.pocket_dimension,
+                    id,
+                    serial,
+                );
+            }
         }
         self.searches.remove_bodies(dynamics);
     }
@@ -1518,11 +1528,32 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> usize {
-        let count = self.searches.cleanup_items(limit, world, server, now);
+        let inventories = &mut self.inventories;
+        let lockers = &mut self.lockers;
+        let pocket = &mut self.pocket_dimension;
+        let count =
+            self.searches
+                .cleanup_items_retiring(limit, world, server, now, |id, serial| {
+                    Self::retire_pickup_state(inventories, lockers, pocket, id, serial);
+                });
         if let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) {
             self.searches.remove_bodies(dynamics);
         }
         count
+    }
+
+    fn retire_pickup_state(
+        inventories: &mut Option<Inventories>,
+        lockers: &mut crate::lockers::Lockers,
+        pocket: &mut crate::pocket_dimension::PocketDimension,
+        id: u32,
+        serial: u16,
+    ) {
+        if let Some(inventories) = inventories {
+            inventories.destroy_item_state(serial);
+        }
+        lockers.forget_pickup(id);
+        pocket.remove_item(id);
     }
 
     /// Enables ragdolls.
