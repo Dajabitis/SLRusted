@@ -307,6 +307,12 @@ fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
                 ),
         ),
         kv(
+            "phase shared",
+            budget
+                .and_then(|budget| budget.phase_aware_cpu)
+                .map_or_else(|| NA.to_owned(), |value| value.to_string()),
+        ),
+        kv(
             "logical CPUs",
             budget
                 .and_then(|budget| budget.logical_cpus)
@@ -319,10 +325,20 @@ fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
                 .map_or_else(|| NA.to_owned(), |count| count.to_string()),
         ),
         kv(
-            "Rapier workers",
-            budget
-                .and_then(|budget| budget.rapier_workers)
-                .map_or_else(|| NA.to_owned(), |workers| workers.to_string()),
+            "Rapier workers (actual / requested)",
+            format!(
+                "{} / {}",
+                fmt_count(
+                    budget
+                        .and_then(|budget| budget.rapier_workers)
+                        .map(u64::from)
+                ),
+                fmt_count(
+                    budget
+                        .and_then(|budget| budget.rapier_workers_requested)
+                        .map(u64::from)
+                ),
+            ),
         ),
         kv(
             "tick budget",
@@ -597,6 +613,19 @@ fn render_fallbacks(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ),
         crate::model::message("batch fallbacks (cumulative)", DIM),
+        kv(
+            "deferred emergency / budget / other",
+            format!(
+                "{} / {} / {}",
+                fmt_count(fallback.and_then(|f| f.deferred_emergency)),
+                fmt_count(fallback.and_then(|f| f.deferred_budget)),
+                fmt_count(fallback.and_then(|f| f.deferred_other)),
+            ),
+        ),
+        kv(
+            "compute phase busy",
+            fmt_count(fallback.and_then(|f| f.compute_phase_busy)),
+        ),
     ];
     for pair in reasons.chunks(2) {
         let mut spans = Vec::new();

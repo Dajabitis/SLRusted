@@ -256,6 +256,8 @@ pub struct BudgetSection {
     pub worker_capacity_core_micros: Option<u32>,
     pub logical_cpus: Option<u32>,
     pub rapier_workers: Option<u32>,
+    pub rapier_workers_requested: Option<u32>,
+    pub phase_aware_cpu: Option<bool>,
     /// CPU budget for one tick, derived from the target rate.
     pub tick_budget_ns: Option<u64>,
 }
@@ -269,6 +271,11 @@ pub struct FallbackSection {
     pub small_input: Option<u64>,
     pub timeline: Option<u64>,
     pub admission: Option<u64>,
+    pub compute_phase_busy: Option<u64>,
+    /// Deferred task counts, distinct from admission fallback batch counts.
+    pub deferred_emergency: Option<u64>,
+    pub deferred_budget: Option<u64>,
+    pub deferred_other: Option<u64>,
     pub worker_control: Option<u64>,
     pub undeclared_access: Option<u64>,
     pub submission: Option<u64>,
@@ -340,6 +347,7 @@ pub struct PhysicsSection {
     pub broad_phase_ns: Option<u64>,
     pub narrow_phase_ns: Option<u64>,
     pub solver_ns: Option<u64>,
+    pub ccd_ns: Option<u64>,
     pub collision_ns: Option<u64>,
     pub update_ns: Option<u64>,
     pub contact_pairs: Option<u64>,

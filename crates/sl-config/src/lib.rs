@@ -459,6 +459,8 @@ pub struct RuntimeSettings {
     pub physics_min_queries: usize,
     /// Workers reserved for Rapier in a parallel-feature build. Zero selects one worker.
     pub rapier_workers: usize,
+    /// Share the worker CPU capacity across synchronous Gameplay and Rapier phases.
+    pub phase_aware_cpu: bool,
 }
 
 impl Default for RuntimeSettings {
@@ -473,6 +475,7 @@ impl Default for RuntimeSettings {
             motor_min_players: 0,
             physics_min_queries: 0,
             rapier_workers: 0,
+            phase_aware_cpu: false,
         }
     }
 }

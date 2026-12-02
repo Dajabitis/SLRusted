@@ -150,6 +150,7 @@ fn render_stages(frame: &mut Frame, area: Rect, app: &App) {
             physics.and_then(|physics| physics.narrow_phase_ns),
         ),
         ("Solver", physics.and_then(|physics| physics.solver_ns)),
+        ("CCD", physics.and_then(|physics| physics.ccd_ns)),
         (
             "Collision total",
             physics.and_then(|physics| physics.collision_ns),

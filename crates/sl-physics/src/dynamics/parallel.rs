@@ -6,6 +6,7 @@
 //! the mode is selected and reused by every step, so a physics tick never spawns threads.
 
 use std::str::FromStr;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use rapier3d::prelude as r;
 use thiserror::Error;
@@ -49,6 +50,8 @@ pub enum PhysicsModeError {
     ZeroWorkers,
     #[error("parallel Rapier physics requires the sl-physics/rapier-parallel feature")]
     ParallelUnavailable,
+    #[error("a Dynamics instance using a shared compute phase cannot replace its executor")]
+    SharedExecutor,
     #[cfg(feature = "rapier-parallel")]
     #[error("failed to build the Rapier worker pool: {0}")]
     Pool(String),
@@ -98,6 +101,26 @@ pub(crate) struct PhysicsPool {
 pub struct PhysicsExecutor {
     stable: PhysicsPool,
     parallel: Option<PhysicsPool>,
+    phase: Option<std::sync::Arc<ComputePhase>>,
+}
+
+/// A lease shared by the existing executors. The guard covers the synchronous pool call,
+/// including its join. No simulation state lives inside the mutex.
+#[derive(Default)]
+pub struct ComputePhase(Mutex<()>);
+
+impl ComputePhase {
+    pub fn try_gameplay(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.0.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(err)) => Some(err.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    pub(crate) fn rapier(&self) -> MutexGuard<'_, ()> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner())
+    }
 }
 
 impl PhysicsExecutor {
@@ -112,7 +135,11 @@ impl PhysicsExecutor {
             PhysicsMode::Sequential => None,
             PhysicsMode::Parallel { .. } => Some(PhysicsPool::new(mode)?),
         };
-        Ok(Self { stable, parallel })
+        Ok(Self {
+            stable,
+            parallel,
+            phase: None,
+        })
     }
 
     pub fn mode(&self) -> PhysicsMode {
@@ -125,6 +152,15 @@ impl PhysicsExecutor {
 
     pub(crate) fn parallel_pool(&self) -> Option<PhysicsPool> {
         self.parallel.clone()
+    }
+
+    pub fn with_compute_phase(mut self, phase: std::sync::Arc<ComputePhase>) -> Self {
+        self.phase = Some(phase);
+        self
+    }
+
+    pub fn compute_phase(&self) -> Option<&std::sync::Arc<ComputePhase>> {
+        self.phase.as_ref()
     }
 }
 

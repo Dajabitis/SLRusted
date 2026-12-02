@@ -17,14 +17,15 @@ use sl_game::session::{
 };
 use sl_multirate::{ClockDomain, Due, DueReason, Schedule, Timeline, Timestamp as TimelineTime};
 use sl_net::world::{EntityStateExecutor, PackedStateJob, SequentialEntityStateExecutor};
-use sl_physics::dynamics::{PhysicsExecutor, PhysicsMode};
+use sl_physics::dynamics::{ComputePhase, PhysicsExecutor, PhysicsMode};
 use sl_physics::query_batch::{
     Batch, IndexedQuery, IndexedResult, QueryBatch, QueryBatchError, QueryExecutor, QueryView,
     SequentialExecutor,
 };
 use sl_scheduler::{
-    AdaptiveScheduler, Completion, Decision, Fraction, PolicyConfig, PolicyMode, Priority,
-    SchedulerInput, SubsystemId, TaskId, TaskKind, TaskRequest, Timestamp, WorkerSnapshot,
+    AdaptiveScheduler, Completion, Decision, DeferReason, Fraction, PolicyConfig, PolicyMode,
+    Priority, SchedulerInput, SubsystemId, TaskId, TaskKind, TaskRequest, Timestamp,
+    WorkerSnapshot,
 };
 use sl_worker_pool::{GroupId, Runtime, RuntimeConfig, SubmitError, TaskSpec};
 
@@ -80,6 +81,10 @@ pub(crate) struct TickRuntimeMetrics {
     pub fallback_small: u64,
     pub fallback_timeline: u64,
     pub fallback_admission: u64,
+    pub fallback_compute_phase: u64,
+    pub deferred_emergency: u64,
+    pub deferred_budget: u64,
+    pub deferred_other: u64,
     pub fallback_worker_control: u64,
     pub fallback_access: u64,
     pub fallback_submission: u64,
@@ -102,6 +107,17 @@ pub(crate) struct TickRuntimeMetrics {
     pub vision_zone_accepted: u64,
     pub vision_line_accepted: u64,
     pub vision_queries_rejected: u64,
+}
+
+impl TickRuntimeMetrics {
+    fn record_deferral(&mut self, reason: DeferReason) {
+        let counter = match reason {
+            DeferReason::Emergency => &mut self.deferred_emergency,
+            DeferReason::BudgetExhausted => &mut self.deferred_budget,
+            _ => &mut self.deferred_other,
+        };
+        *counter = counter.saturating_add(1);
+    }
 }
 
 /// Compares observations for the same preparation and input count. A periodic probe allows
@@ -197,6 +213,37 @@ pub(crate) fn start_rapier(
     settings: RuntimeSettings,
     capacity: sl_scheduler::CpuCapacity,
 ) -> Result<(Option<PhysicsExecutor>, usize), Box<dyn std::error::Error>> {
+    if settings.phase_aware_cpu {
+        if !cfg!(feature = "phase-aware-cpu-experiment") {
+            return Err(
+                "runtime.phase_aware_cpu requires the phase-aware-cpu-experiment feature".into(),
+            );
+        }
+        let capacity = capacity
+            .after_reserving(1, 0)
+            .ok_or("no shared compute slot after the owner reservation")?;
+        let slots = (capacity.core_micros as usize / 1_000_000).min(capacity.logical_cpus);
+        if slots == 0 {
+            return Err("phase-aware CPU requires one full shared compute slot".into());
+        }
+        let requested = settings.rapier_workers.max(1);
+        let workers = requested.min(slots);
+        if workers < requested {
+            crate::log(format!(
+                "Rapier workers limited from {requested} to {workers} by shared compute capacity"
+            ));
+        }
+        let mode = if workers == 1 {
+            PhysicsMode::Sequential
+        } else {
+            PhysicsMode::with_workers(workers)?
+        };
+        let phase = std::sync::Arc::new(ComputePhase::default());
+        return Ok((
+            Some(PhysicsExecutor::new(mode)?.with_compute_phase(phase)),
+            0,
+        ));
+    }
     if !PhysicsExecutor::parallel_compiled() {
         if settings.rapier_workers > 0 {
             return Err("runtime.rapier_workers requires the rapier-parallel feature".into());
@@ -372,6 +419,7 @@ pub(crate) struct TickRuntime {
     metrics: TickRuntimeMetrics,
     cost: [BatchCost; 9],
     experiment: bool,
+    compute_phase: Option<std::sync::Arc<ComputePhase>>,
 }
 
 impl TickRuntime {
@@ -625,6 +673,7 @@ impl TickRuntime {
                 worker_capacity_core_micros: worker_micros,
                 ..TickRuntimeMetrics::default()
             },
+            compute_phase: None,
             cost: [BatchCost::default(); 9],
             experiment: ROUND4_EXPERIMENT,
         }))
@@ -704,6 +753,10 @@ impl TickRuntime {
     /// Configured execution mode, for labels only.
     pub(crate) fn runtime_mode(&self) -> RuntimeMode {
         self.settings.mode
+    }
+
+    pub(crate) fn set_compute_phase(&mut self, phase: Option<std::sync::Arc<ComputePhase>>) {
+        self.compute_phase = phase;
     }
 
     /// Aggregate sequential-fallback counter available without the expanded runtime contract.
@@ -945,6 +998,10 @@ impl TickRuntime {
         );
         self.completions.clear();
 
+        for deferral in &decision.deferrals {
+            self.metrics.record_deferral(deferral.reason);
+        }
+
         let allowed = decision.worker_quota.min(workers);
         let worker_control_ok = handle.set_active_workers(allowed).is_ok();
         let access_ok = declared_accesses(
@@ -955,6 +1012,16 @@ impl TickRuntime {
         );
         let dispatch =
             worker_control_ok && allowed > 1 && decision.admissions.len() > 1 && access_ok;
+        let phase = self.compute_phase.as_deref();
+        let lease = if dispatch {
+            phase.and_then(ComputePhase::try_gameplay)
+        } else {
+            None
+        };
+        if dispatch && phase.is_some() && lease.is_none() {
+            self.metrics.fallback_compute_phase += 1;
+        }
+        let dispatch = dispatch && (phase.is_none() || lease.is_some());
         if allowed <= 1 || decision.admissions.len() < count {
             self.metrics.fallback_admission += 1;
         }
@@ -1043,6 +1110,7 @@ impl TickRuntime {
                     barrier_started = Some(Instant::now());
                 })
                 .is_ok();
+        drop(lease);
         if let Some(started) = barrier_started {
             self.metrics.owner_barriers += 1;
             self.metrics.owner_barrier_wait_ns = self
@@ -1573,6 +1641,79 @@ mod tests {
         assert_eq!(metrics.motor_candidates, 120);
         assert_eq!(metrics.motor_eligible, 18);
         assert_eq!(metrics.pool.tasks_submitted, 0);
+    }
+
+    #[test]
+    fn deferral_reasons_count_tasks_separately_from_batches() {
+        let mut metrics = TickRuntimeMetrics::default();
+        metrics.record_deferral(DeferReason::Emergency);
+        metrics.record_deferral(DeferReason::Emergency);
+        metrics.record_deferral(DeferReason::BudgetExhausted);
+        metrics.record_deferral(DeferReason::WorkerLimit);
+        assert_eq!(
+            (
+                metrics.deferred_emergency,
+                metrics.deferred_budget,
+                metrics.deferred_other
+            ),
+            (2, 1, 1)
+        );
+        assert_eq!(metrics.fallback_admission, 0);
+    }
+
+    #[test]
+    fn busy_compute_phase_preserves_mandatory_work_on_the_owner() {
+        let mut runtime = fixed_runtime();
+        let phase = std::sync::Arc::new(ComputePhase::default());
+        runtime.set_compute_phase(Some(phase.clone()));
+        let held = phase.try_gameplay().expect("initial compute lease");
+        let mut items = [0; 128];
+        assert!(runtime.run_batch(LOS, &mut items, |_| 0, |chunk, _| chunk.fill(1)));
+        assert_eq!(items, [1; 128]);
+        assert_eq!(runtime.metrics().fallback_compute_phase, 1);
+        assert_eq!(runtime.metrics().pool.tasks_submitted, 0);
+        drop(held);
+        assert!(runtime.run_batch(LOS, &mut items, |_| 0, |chunk, _| chunk.fill(2)));
+        assert_eq!(items, [2; 128]);
+        assert!(runtime.metrics().pool.tasks_submitted > 0);
+        assert!(
+            phase.try_gameplay().is_some(),
+            "scope releases its lease after joining"
+        );
+    }
+
+    #[cfg(feature = "phase-aware-cpu-experiment")]
+    #[test]
+    fn shared_budget_fits_four_rapier_workers_with_owner_and_network() {
+        let settings = RuntimeSettings {
+            mode: RuntimeMode::Fixed,
+            workers: 4,
+            rapier_workers: 4,
+            phase_aware_cpu: true,
+            ..RuntimeSettings::default()
+        };
+        let capacity = sl_scheduler::CpuCapacity::new(12, 6_000_000)
+            .after_reserving(0, 1)
+            .unwrap();
+        let (rapier, reserved) = start_rapier(settings, capacity).unwrap();
+        let rapier = rapier.unwrap();
+        assert_eq!(rapier.mode(), PhysicsMode::Parallel { workers: 4 });
+        assert!(rapier.compute_phase().is_some());
+        assert_eq!(reserved, 0);
+        let runtime = TickRuntime::start(
+            settings,
+            120,
+            reserved,
+            sl_scheduler::DetectedCapacity {
+                capacity,
+                limitations: Vec::new(),
+            },
+            Vec::new,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(runtime.metrics().worker_capacity_core_micros, 4_000_000);
+        assert_eq!(runtime.pool.total_workers(), 4);
     }
 
     #[test]

@@ -1317,7 +1317,13 @@ fn spawn_key_refresh(
     rx
 }
 
+#[cfg(feature = "profiling")]
+#[global_allocator]
+static PROFILE_ALLOCATOR: sl_profiling::CountingAllocator = sl_profiling::CountingAllocator;
+
 fn main() {
+    #[cfg(feature = "profiling")]
+    sl_profiling::mark_counting_allocator_installed();
     if let Err(e) = run() {
         eprintln!("slrusted: {e}");
         std::process::exit(1);
@@ -2202,8 +2208,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     });
     if let Some(executor) = &physics_executor {
         log(format!(
-            "Rapier executor {:?}, {rapier_reserved_cores} reserved CPU slots",
-            executor.mode()
+            "Rapier requested {} workers, executor {:?}, {rapier_reserved_cores} permanently reserved CPU slots, phase sharing {}",
+            config.runtime.rapier_workers,
+            executor.mode(),
+            config.runtime.phase_aware_cpu,
         ));
     }
     let mut tick_runtime = match tick_runtime::TickRuntime::start(
@@ -2221,11 +2229,23 @@ fn run() -> Result<(), Box<dyn Error>> {
             None
         }
     };
-    if let Some(runtime) = &tick_runtime {
+    if let Some(runtime) = &mut tick_runtime {
+        runtime.set_compute_phase(
+            physics_executor
+                .as_ref()
+                .and_then(PhysicsExecutor::compute_phase)
+                .cloned(),
+        );
         log(runtime.report());
     }
-    let mut monitor_telemetry =
-        monitor_telemetry::MonitorTelemetry::start(&config, rapier_reserved_cores);
+    let rapier_executor_workers = physics_executor
+        .as_ref()
+        .map_or(1, |executor| executor.mode().workers());
+    let mut monitor_telemetry = monitor_telemetry::MonitorTelemetry::start(
+        &config,
+        rapier_reserved_cores,
+        rapier_executor_workers,
+    );
     let mut assets = RoundAssets::load(&config.world.data)?;
     let now = driver.now();
     let RoundScene {

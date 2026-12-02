@@ -17,7 +17,7 @@ pub use adaptive::{
     PhysicsRate, PhysicsRateGate,
 };
 use adaptive::{PhysicsPolicy, PhysicsPolicyConfig};
-pub use parallel::{PhysicsExecutor, PhysicsMode, PhysicsModeError};
+pub use parallel::{ComputePhase, PhysicsExecutor, PhysicsMode, PhysicsModeError};
 
 use crate::data::{DataError, DynamicsData, TerrainData};
 use crate::math::Vec3;
@@ -169,6 +169,7 @@ fn trace_elevator() -> bool {
 pub struct Dynamics {
     world: r::PhysicsWorld,
     pool: parallel::PhysicsPool,
+    phase: Option<std::sync::Arc<ComputePhase>>,
     adaptive_solver: Option<AdaptiveSolver>,
     step_counts: StepCounts,
     prototypes: HashMap<PrototypeKey, Prototype>,
@@ -298,6 +299,7 @@ impl Clone for Dynamics {
         Self {
             world,
             pool: self.pool.clone(),
+            phase: self.phase.clone(),
             adaptive_solver: self.adaptive_solver.clone(),
             step_counts: self.step_counts,
             prototypes: self.prototypes.clone(),
@@ -384,6 +386,7 @@ impl Dynamics {
         let mut sim = Self {
             world,
             pool,
+            phase: executor.and_then(PhysicsExecutor::compute_phase).cloned(),
             adaptive_solver,
             step_counts: StepCounts::default(),
             prototypes: HashMap::new(),
@@ -488,7 +491,10 @@ impl Dynamics {
             sim.insert_chamber(body, map.layers(), &map.meshes);
         }
         // Populate the BVH off the gameplay thread, so the first pickup does not trigger a map rebuild.
-        sim.world.detect_collisions(&(), &());
+        {
+            let _phase = sim.phase.as_deref().map(ComputePhase::rapier);
+            sim.world.detect_collisions(&(), &());
+        }
         Ok(sim)
     }
 
@@ -1358,6 +1364,8 @@ impl Dynamics {
         #[cfg(feature = "physics-profiler")]
         let step_start = std::time::Instant::now();
         let trace = traced_item();
+        let phase = self.phase.clone();
+        let lease = phase.as_deref().map(ComputePhase::rapier);
         for step in 1..=steps {
             let cabin_trace = trace
                 .filter(|_| trace_elevator())
@@ -1399,6 +1407,7 @@ impl Dynamics {
                 self.trace_elevator_step(id, chamber, sleeping);
             }
         }
+        drop(lease);
         #[cfg(feature = "physics-profiler")]
         let step_time = step_start.elapsed();
         if let (Some(adaptive), Some(start)) = (&mut self.adaptive_solver, started) {
@@ -1498,6 +1507,25 @@ impl Dynamics {
             .count()
     }
 
+    /// Full body census for sampled diagnostics. The step loop does not need this scan.
+    pub fn body_census(&self) -> (usize, usize, usize) {
+        let mut active = 0;
+        let mut sleeping = 0;
+        let mut kinematic = 0;
+        for (_, body) in self.world.bodies.iter() {
+            if body.is_kinematic() {
+                kinematic += 1;
+            } else if body.is_dynamic() {
+                if body.is_sleeping() {
+                    sleeping += 1;
+                } else {
+                    active += 1;
+                }
+            }
+        }
+        (active, sleeping, kinematic)
+    }
+
     pub fn pickup_prefab_count(&self) -> usize {
         self.prototypes.len()
     }
@@ -1513,6 +1541,9 @@ impl Dynamics {
     /// Selects the experimental execution backend. The pool is built once here and reused by
     /// every subsequent step; the default remains sequential in every build.
     pub fn set_physics_mode(&mut self, mode: PhysicsMode) -> Result<(), PhysicsModeError> {
+        if self.phase.is_some() {
+            return Err(PhysicsModeError::SharedExecutor);
+        }
         let pool = parallel::PhysicsPool::new(mode)?;
         pool.attach(&mut self.world);
         self.pool = pool;
@@ -1658,7 +1689,10 @@ impl Dynamics {
         // graph before processing removals leaves stale links when elevator bodies survive.
         let dt = self.world.integration_parameters.dt;
         self.world.integration_parameters.dt = 0.0;
-        self.world.step_with_events(&self.contacts, &());
+        {
+            let _phase = self.phase.as_deref().map(ComputePhase::rapier);
+            self.world.step_with_events(&self.contacts, &());
+        }
         self.world.integration_parameters.dt = dt;
         // The narrow phase owns the pair graph; the staged solver inside the pipeline owns the
         // largest per-contact arenas. Both are sized by the dead wave and would otherwise stay
@@ -1682,6 +1716,7 @@ impl Dynamics {
     /// old contact graph alive until some future body triggers a step.
     pub fn flush_pending_changes(&mut self) {
         let contacts = self.contacts;
+        let _phase = self.phase.as_deref().map(ComputePhase::rapier);
         self.world.detect_collisions(&contacts, &());
     }
 

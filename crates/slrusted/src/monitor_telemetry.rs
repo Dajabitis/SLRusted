@@ -73,6 +73,7 @@ pub(crate) struct MonitorTelemetry {
     logical_cpus: u32,
     owner_reserved_core_micros: u32,
     rapier_reserved_core_micros: u32,
+    rapier_executor_workers: u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -95,7 +96,11 @@ struct PreviousSample {
 impl MonitorTelemetry {
     /// Starts the endpoint when explicitly enabled. A parse or bind failure leaves telemetry
     /// off and logs one line; it never aborts server startup.
-    pub(crate) fn start(config: &Config, rapier_reserved_cores: usize) -> Option<Self> {
+    pub(crate) fn start(
+        config: &Config,
+        rapier_reserved_cores: usize,
+        rapier_executor_workers: usize,
+    ) -> Option<Self> {
         let endpoint = endpoint_from_env()?;
         let log_ring = Arc::new(LogRing::new(LOG_CAPACITY));
         let _ = LOG_RING.set(log_ring.clone());
@@ -134,6 +139,7 @@ impl MonitorTelemetry {
             logical_cpus: u32::try_from(capacity.logical_cpus).unwrap_or(u32::MAX),
             owner_reserved_core_micros: 1_000_000,
             rapier_reserved_core_micros: rapier_micros,
+            rapier_executor_workers: u32::try_from(rapier_executor_workers).unwrap_or(u32::MAX),
         })
     }
 
@@ -327,7 +333,11 @@ impl MonitorTelemetry {
                     .saturating_sub(self.rapier_reserved_core_micros),
             ),
             logical_cpus: Some(self.logical_cpus),
-            rapier_workers: Some(u32::try_from(config.runtime.rapier_workers).unwrap_or(u32::MAX)),
+            rapier_workers: Some(self.rapier_executor_workers),
+            rapier_workers_requested: Some(
+                u32::try_from(config.runtime.rapier_workers).unwrap_or(u32::MAX),
+            ),
+            phase_aware_cpu: Some(config.runtime.phase_aware_cpu),
             tick_budget_ns: Some(period_ns),
         };
         let mut pool_bytes = None;
@@ -402,6 +412,10 @@ impl MonitorTelemetry {
                     small_input: Some(runtime_metrics.fallback_small),
                     timeline: Some(runtime_metrics.fallback_timeline),
                     admission: Some(runtime_metrics.fallback_admission),
+                    compute_phase_busy: Some(runtime_metrics.fallback_compute_phase),
+                    deferred_emergency: Some(runtime_metrics.deferred_emergency),
+                    deferred_budget: Some(runtime_metrics.deferred_budget),
+                    deferred_other: Some(runtime_metrics.deferred_other),
                     worker_control: Some(runtime_metrics.fallback_worker_control),
                     undeclared_access: Some(runtime_metrics.fallback_access),
                     submission: Some(runtime_metrics.fallback_submission),
@@ -446,6 +460,7 @@ impl MonitorTelemetry {
             let decision = dynamics.physics_decision();
             let costs = dynamics.physics_costs();
             let counts = steps.unwrap_or_default();
+            let bodies = profile_any.then(|| dynamics.body_census());
             let colliders = session
                 .physics()
                 .map_or(0, |physics| physics.instances().len());
@@ -458,14 +473,15 @@ impl MonitorTelemetry {
                 steps_total: Some(steps_total),
                 sequential_steps: Some(counts.sequential),
                 parallel_steps: Some(counts.parallel),
-                active_bodies: None,
-                sleeping_bodies: None,
-                kinematic_bodies: None,
+                active_bodies: bodies.map(|(active, _, _)| active as u64),
+                sleeping_bodies: bodies.map(|(_, sleeping, _)| sleeping as u64),
+                kinematic_bodies: bodies.map(|(_, _, kinematic)| kinematic as u64),
                 moving_kinematic: None,
                 colliders: Some(colliders as u64),
                 broad_phase_ns: profile_any.then(|| duration_ns(profile.broad_phase)),
                 narrow_phase_ns: profile_any.then(|| duration_ns(profile.narrow_phase)),
                 solver_ns: profile_any.then(|| duration_ns(profile.solver)),
+                ccd_ns: profile_any.then(|| duration_ns(profile.ccd)),
                 collision_ns: profile_any.then(|| duration_ns(profile.collision)),
                 update_ns: profile_any.then(|| duration_ns(profile.update)),
                 contact_pairs: profile_any.then_some(profile.contact_pairs as u64),
@@ -484,11 +500,11 @@ impl MonitorTelemetry {
                 grenades: None,
                 scp018: None,
             });
-            snapshot.note(
-                "physics.bodies",
-                "Rapier's awake/sleeping/kinematic split is not exposed by Dynamics",
-            );
             if !profile_any {
+                snapshot.note(
+                    "physics.bodies",
+                    "body census is enabled with Rapier profiling",
+                );
                 snapshot.note(
                     "physics.stages",
                     "build with physics-profiler and set SLRUSTED_RAPIER_PROFILE=1 to collect Rapier stage timers",
