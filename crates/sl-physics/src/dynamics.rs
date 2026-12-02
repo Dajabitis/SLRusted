@@ -1916,6 +1916,14 @@ mod tests {
             assert!(sim.spawn(2000 + i, ASSET, Motion::at(position, ROTATION), None, false));
         }
         for _ in 0..40 {
+            // Exercise the population gate in isolation. Real step wall time can legitimately
+            // trigger the separate heavy-cost gate under slow or contended test runs.
+            map.dynamics_mut()
+                .unwrap()
+                .adaptive_solver
+                .as_mut()
+                .unwrap()
+                .step_cost = Duration::ZERO;
             advance(&mut map, 1);
         }
         let sim = map.dynamics().unwrap();

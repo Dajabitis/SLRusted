@@ -28,7 +28,7 @@ fn spec(group: GroupId) -> TaskSpec {
     }
 }
 
-fn wait_until<F: Fn() -> bool>(timeout: Duration, condition: F) -> bool {
+fn wait_until<F: FnMut() -> bool>(timeout: Duration, mut condition: F) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if condition() {
@@ -553,11 +553,14 @@ fn telemetry_reports_wait_and_execution_time() {
         .workers_active
         == 1));
     let second = runtime.spawn(|| 2usize).expect("second job is accepted");
-    assert!(wait_until(Duration::from_secs(2), || {
-        runtime.stats().workers_parked >= 1
-    }));
-
-    let waiting = runtime.stats();
+    let mut waiting = None;
+    wait_until(Duration::from_secs(2), || {
+        let sample = runtime.stats();
+        if sample.workers_parked >= 1 && sample.queue_depth == 1 {
+            waiting = Some(sample);
+        }
+        waiting.is_some()
+    });
     std::thread::sleep(Duration::from_millis(2));
     let during = runtime.stats();
 
@@ -566,6 +569,9 @@ fn telemetry_reports_wait_and_execution_time() {
     first.wait().expect("first job completes");
     assert_eq!(second.wait().expect("second job completes"), 2);
     let finished = runtime.stats();
+    // A worker can briefly wake to recheck its budget. Assert on the sample that met the wait
+    // condition instead of taking a second, potentially different snapshot.
+    let waiting = waiting.expect("the queued job was observed while a worker was parked");
 
     assert_eq!(waiting.active_worker_budget, 1);
     assert!(waiting.workers_parked >= 1);
