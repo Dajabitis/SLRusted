@@ -211,6 +211,12 @@ fn render_runtime(frame: &mut Frame, area: Rect, app: &App) {
         CYAN,
     ));
     lines.push(kv(
+        "runtime requested",
+        runtime
+            .and_then(|runtime| runtime.mode_requested.clone())
+            .unwrap_or_else(|| NA.to_owned()),
+    ));
+    lines.push(kv(
         "worker pool",
         runtime.and_then(|runtime| runtime.worker_pool).map_or_else(
             || NA.to_owned(),

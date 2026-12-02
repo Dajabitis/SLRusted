@@ -774,17 +774,13 @@ impl App {
 fn apply_config_labels(snapshot: &mut Snapshot, config: &crate::config::ServerConfigView) {
     snapshot.server.target_tps = snapshot.server.target_tps.or(config.target_tps);
     snapshot.server.tickrate = snapshot.server.tickrate.or(config.tickrate);
-    snapshot.server.runtime_mode = snapshot
-        .server
-        .runtime_mode
-        .clone()
-        .or_else(|| config.runtime_mode.clone());
     if snapshot.server.name.is_none() {
         snapshot.server.name = Some("SLRusted".into());
     }
     if snapshot.runtime.is_none() {
         snapshot.runtime = Some(RuntimeSection {
-            mode: config.runtime_mode.clone(),
+            mode: snapshot.server.runtime_mode.clone(),
+            mode_requested: config.runtime_mode.clone(),
             worker_pool: None,
             target_rate: config.tickrate,
             scheduler_decision: None,
@@ -892,7 +888,7 @@ fn ensure_budget(snapshot: &mut Snapshot, options: &Options, local: &LocalStats)
         && (config.runtime_mode.is_some() || config.rapier_workers.is_some())
     {
         snapshot.workers = Some(WorkersSection {
-            mode: config.runtime_mode.clone(),
+            mode: snapshot.server.runtime_mode.clone(),
             ..WorkersSection::default()
         });
         snapshot.note(
@@ -901,6 +897,10 @@ fn ensure_budget(snapshot: &mut Snapshot, options: &Options, local: &LocalStats)
         );
     }
     if let Some(workers) = snapshot.workers.as_mut() {
+        workers.budget.gameplay_workers_requested = workers
+            .budget
+            .gameplay_workers_requested
+            .or(config.runtime_workers);
         // The older budget field contained the requested count. Clear it from the actual
         // executor slot for legacy telemetry instead of reading a configured count as measured.
         if workers.budget.phase_aware_cpu.is_none()
@@ -1142,6 +1142,18 @@ mod tests {
             local: LocalStats::default(),
             log_tail: Vec::new(),
         }
+    }
+
+    #[test]
+    fn local_settings_do_not_look_like_a_live_worker_runtime() {
+        let mut snapshot = Snapshot::empty();
+        let opts = options();
+        apply_config_labels(&mut snapshot, &opts.server_config);
+        ensure_budget(&mut snapshot, &opts, &LocalStats::default());
+        let runtime = snapshot.runtime.unwrap();
+        assert_eq!(runtime.mode, None);
+        assert_eq!(runtime.mode_requested.as_deref(), Some("auto"));
+        assert_eq!(snapshot.workers.unwrap().pool.total, None);
     }
 
     #[test]

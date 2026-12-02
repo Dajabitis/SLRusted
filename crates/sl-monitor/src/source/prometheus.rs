@@ -46,9 +46,9 @@ pub fn snapshot(text: &str, config: &ServerConfigView) -> Result<Snapshot, Strin
     snapshot.telemetry.schema = Some("prometheus-fallback".into());
     snapshot.server.target_tps = config.target_tps;
     snapshot.server.tickrate = config.tickrate;
-    snapshot.server.runtime_mode = config.runtime_mode.clone();
     snapshot.runtime = Some(RuntimeSection {
-        mode: config.runtime_mode.clone(),
+        mode: None,
+        mode_requested: config.runtime_mode.clone(),
         worker_pool: None,
         target_rate: config.tickrate,
         scheduler_decision: None,

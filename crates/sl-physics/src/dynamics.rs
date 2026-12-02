@@ -17,7 +17,9 @@ pub use adaptive::{
     PhysicsRate, PhysicsRateGate,
 };
 use adaptive::{PhysicsPolicy, PhysicsPolicyConfig};
-pub use parallel::{ComputePhase, PhysicsExecutor, PhysicsMode, PhysicsModeError};
+pub use parallel::{
+    ComputeLease, ComputePhase, ComputePhaseOwner, PhysicsExecutor, PhysicsMode, PhysicsModeError,
+};
 
 use crate::data::{DataError, DynamicsData, TerrainData};
 use crate::math::Vec3;

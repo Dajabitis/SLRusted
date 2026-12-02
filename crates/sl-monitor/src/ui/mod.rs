@@ -327,7 +327,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(screen.contains("network reserved"), "{screen}");
-        app.scroll[1] = 3;
+        app.scroll[1] = 5;
         terminal
             .draw(|frame| render(frame, &mut app))
             .expect("render");
@@ -339,6 +339,8 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(screen.contains("Rapier workers"), "{screen}");
+        assert!(screen.contains("compute phase owner"), "{screen}");
+        assert!(screen.contains("Gameplay workers"), "{screen}");
     }
 
     #[test]

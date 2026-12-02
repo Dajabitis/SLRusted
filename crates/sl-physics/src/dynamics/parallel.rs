@@ -6,6 +6,7 @@
 //! the mode is selected and reused by every step, so a physics tick never spawns threads.
 
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use rapier3d::prelude as r;
@@ -107,19 +108,67 @@ pub struct PhysicsExecutor {
 /// A lease shared by the existing executors. The guard covers the synchronous pool call,
 /// including its join. No simulation state lives inside the mutex.
 #[derive(Default)]
-pub struct ComputePhase(Mutex<()>);
+pub struct ComputePhase {
+    gate: Mutex<()>,
+    owner: AtomicU8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ComputePhaseOwner {
+    #[default]
+    Idle,
+    Gameplay,
+    Rapier,
+}
+
+pub struct ComputeLease<'a> {
+    phase: &'a ComputePhase,
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl Drop for ComputeLease<'_> {
+    fn drop(&mut self) {
+        self.phase
+            .owner
+            .store(ComputePhaseOwner::Idle as u8, Ordering::Relaxed);
+    }
+}
 
 impl ComputePhase {
-    pub fn try_gameplay(&self) -> Option<MutexGuard<'_, ()>> {
-        match self.0.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(TryLockError::Poisoned(err)) => Some(err.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
+    pub fn try_gameplay(&self) -> Option<ComputeLease<'_>> {
+        let guard = match self.gate.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(self.acquired(ComputePhaseOwner::Gameplay, guard))
+    }
+
+    pub(crate) fn rapier(&self) -> ComputeLease<'_> {
+        let guard = self.gate.lock().unwrap_or_else(|err| err.into_inner());
+        self.acquired(ComputePhaseOwner::Rapier, guard)
+    }
+
+    fn acquired<'a>(
+        &'a self,
+        owner: ComputePhaseOwner,
+        guard: MutexGuard<'a, ()>,
+    ) -> ComputeLease<'a> {
+        self.owner.store(owner as u8, Ordering::Relaxed);
+        ComputeLease {
+            phase: self,
+            _guard: guard,
         }
     }
 
-    pub(crate) fn rapier(&self) -> MutexGuard<'_, ()> {
-        self.0.lock().unwrap_or_else(|err| err.into_inner())
+    /// Instantaneous telemetry sample. Admission is governed by the mutex.
+    pub fn owner(&self) -> ComputePhaseOwner {
+        match self.owner.load(Ordering::Relaxed) {
+            value if value == ComputePhaseOwner::Gameplay as u8 => ComputePhaseOwner::Gameplay,
+            value if value == ComputePhaseOwner::Rapier as u8 => ComputePhaseOwner::Rapier,
+            _ => ComputePhaseOwner::Idle,
+        }
     }
 }
 
@@ -231,6 +280,20 @@ impl PhysicsPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telemetry_tracks_only_the_current_compute_lease() {
+        let phase = ComputePhase::default();
+        assert_eq!(phase.owner(), ComputePhaseOwner::Idle);
+        let rapier = phase.rapier();
+        assert_eq!(phase.owner(), ComputePhaseOwner::Rapier);
+        assert!(phase.try_gameplay().is_none());
+        drop(rapier);
+        let gameplay = phase.try_gameplay().unwrap();
+        assert_eq!(phase.owner(), ComputePhaseOwner::Gameplay);
+        drop(gameplay);
+        assert_eq!(phase.owner(), ComputePhaseOwner::Idle);
+    }
 
     #[cfg(feature = "rapier-parallel")]
     #[test]

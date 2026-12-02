@@ -254,11 +254,8 @@ fn render_process(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
-    let budget = app
-        .snapshot()
-        .workers
-        .as_ref()
-        .map(|workers| &workers.budget);
+    let workers = app.snapshot().workers.as_ref();
+    let budget = workers.map(|workers| &workers.budget);
     let mut lines = vec![
         kv(
             "network reserved",
@@ -311,6 +308,27 @@ fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
             budget
                 .and_then(|budget| budget.phase_aware_cpu)
                 .map_or_else(|| NA.to_owned(), |value| value.to_string()),
+        ),
+        kv(
+            "compute phase owner",
+            budget
+                .and_then(|budget| budget.compute_phase_owner.as_deref())
+                .map_or_else(
+                    || NA.to_owned(),
+                    |owner| crate::locale::tr(owner).to_owned(),
+                ),
+        ),
+        kv(
+            "Gameplay workers (actual / requested)",
+            format!(
+                "{} / {}",
+                fmt_count(workers.and_then(|worker| worker.pool.total)),
+                fmt_count(
+                    budget
+                        .and_then(|budget| budget.gameplay_workers_requested)
+                        .map(u64::from)
+                )
+            ),
         ),
         kv(
             "logical CPUs",

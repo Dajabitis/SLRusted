@@ -2245,6 +2245,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         &config,
         rapier_reserved_cores,
         rapier_executor_workers,
+        physics_executor
+            .as_ref()
+            .and_then(PhysicsExecutor::compute_phase)
+            .cloned(),
     );
     let mut assets = RoundAssets::load(&config.world.data)?;
     let now = driver.now();

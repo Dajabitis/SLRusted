@@ -157,6 +157,7 @@ pub struct MemorySummary {
 #[serde(default)]
 pub struct RuntimeSection {
     pub mode: Option<String>,
+    pub mode_requested: Option<String>,
     /// Whether the scoped worker pool exists. The sequential mode still arms the timeline and
     /// owner loop; it simply submits nothing.
     pub worker_pool: Option<bool>,
@@ -254,10 +255,14 @@ pub struct BudgetSection {
     pub owner_reserved_core_micros: Option<u32>,
     pub rapier_reserved_core_micros: Option<u32>,
     pub worker_capacity_core_micros: Option<u32>,
+    /// Zero requests automatic capacity detection.
+    pub gameplay_workers_requested: Option<u32>,
     pub logical_cpus: Option<u32>,
     pub rapier_workers: Option<u32>,
     pub rapier_workers_requested: Option<u32>,
     pub phase_aware_cpu: Option<bool>,
+    /// Instantaneous holder of the shared capacity lease, when sharing is enabled.
+    pub compute_phase_owner: Option<String>,
     /// CPU budget for one tick, derived from the target rate.
     pub tick_budget_ns: Option<u64>,
 }

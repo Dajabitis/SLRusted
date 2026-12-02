@@ -19,7 +19,7 @@ use sl_net::driver::NetDriver;
 #[cfg(feature = "network-thread-experiment")]
 use sl_net::thread_transport::ThreadNetDriver as NetDriver;
 use sl_net::world::World;
-use sl_physics::dynamics::PhysicsMode;
+use sl_physics::dynamics::{ComputePhase, ComputePhaseOwner, PhysicsMode};
 use sl_telemetry::{
     BudgetSection, FallbackSection, GameplaySection, LogRing, MemorySection,
     MotorEligibilitySection, NetworkSection, OwnerSection, PhysicsDecisionSection, PhysicsSection,
@@ -74,6 +74,7 @@ pub(crate) struct MonitorTelemetry {
     owner_reserved_core_micros: u32,
     rapier_reserved_core_micros: u32,
     rapier_executor_workers: u32,
+    compute_phase: Option<Arc<ComputePhase>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -100,6 +101,7 @@ impl MonitorTelemetry {
         config: &Config,
         rapier_reserved_cores: usize,
         rapier_executor_workers: usize,
+        compute_phase: Option<Arc<ComputePhase>>,
     ) -> Option<Self> {
         let endpoint = endpoint_from_env()?;
         let log_ring = Arc::new(LogRing::new(LOG_CAPACITY));
@@ -140,6 +142,7 @@ impl MonitorTelemetry {
             owner_reserved_core_micros: 1_000_000,
             rapier_reserved_core_micros: rapier_micros,
             rapier_executor_workers: u32::try_from(rapier_executor_workers).unwrap_or(u32::MAX),
+            compute_phase,
         })
     }
 
@@ -243,6 +246,10 @@ impl MonitorTelemetry {
         let steps_total = steps
             .map(|steps| steps.sequential.saturating_add(steps.parallel))
             .unwrap_or(0);
+        let configured_runtime = runtime_mode_name(config.runtime.mode);
+        let actual_runtime =
+            tick_runtime.map_or(RuntimeMode::Sequential, TickRuntime::runtime_mode);
+        let actual_runtime = runtime_mode_name(actual_runtime);
         let timeline = tick_runtime.map(TickRuntime::timeline_counts);
         let timeline_counts = timeline.as_deref().and_then(timeline_sample);
         let counters = SampleCounters {
@@ -280,7 +287,7 @@ impl MonitorTelemetry {
             round_timer_secs: Some(i64::from(session.round.timer())),
             rounds_completed: Some(server_info.rounds),
             players: player_counts(players, server_info),
-            runtime_mode: Some(runtime_mode_name(config.runtime.mode).to_owned()),
+            runtime_mode: Some(actual_runtime.to_owned()),
             physics_backend: dynamics.map(|dynamics| backend_name(dynamics.physics_mode())),
         };
 
@@ -312,7 +319,8 @@ impl MonitorTelemetry {
         snapshot.overview.egress_bytes_per_sec = egress;
 
         snapshot.runtime = Some(RuntimeSection {
-            mode: Some(runtime_mode_name(config.runtime.mode).to_owned()),
+            mode: Some(actual_runtime.to_owned()),
+            mode_requested: Some(configured_runtime.to_owned()),
             worker_pool: Some(tick_runtime.is_some()),
             target_rate: Some(server_info.tickrate),
             scheduler_decision: None,
@@ -332,12 +340,23 @@ impl MonitorTelemetry {
                     })
                     .saturating_sub(self.rapier_reserved_core_micros),
             ),
+            gameplay_workers_requested: Some(
+                u32::try_from(config.runtime.workers).unwrap_or(u32::MAX),
+            ),
             logical_cpus: Some(self.logical_cpus),
             rapier_workers: Some(self.rapier_executor_workers),
             rapier_workers_requested: Some(
                 u32::try_from(config.runtime.rapier_workers).unwrap_or(u32::MAX),
             ),
             phase_aware_cpu: Some(config.runtime.phase_aware_cpu),
+            compute_phase_owner: self.compute_phase.as_ref().map(|phase| {
+                match phase.owner() {
+                    ComputePhaseOwner::Idle => "idle",
+                    ComputePhaseOwner::Gameplay => "Gameplay",
+                    ComputePhaseOwner::Rapier => "Rapier",
+                }
+                .to_owned()
+            }),
             tick_budget_ns: Some(period_ns),
         };
         let mut pool_bytes = None;
@@ -440,13 +459,21 @@ impl MonitorTelemetry {
             });
         } else {
             snapshot.workers = Some(WorkersSection {
-                mode: Some(runtime_mode_name(config.runtime.mode).to_owned()),
+                mode: Some(actual_runtime.to_owned()),
+                pool: PoolSection {
+                    total: Some(0),
+                    ..PoolSection::default()
+                },
                 budget,
                 ..WorkersSection::default()
             });
             snapshot.note(
                 "workers.pool",
-                "runtime.mode is sequential; no scoped worker pool exists",
+                if config.runtime.mode == RuntimeMode::Sequential {
+                    "runtime.mode is sequential; no scoped worker pool exists"
+                } else {
+                    "configured worker runtime unavailable; owner executes preparation sequentially"
+                },
             );
         }
 
