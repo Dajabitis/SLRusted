@@ -1,5 +1,9 @@
 # SLRusted
 
+The [final engineering audit](docs/final-engineering-audit.md) covers the stabilized
+connection and item lifetimes, the Windows launch profiles, and the conditions for
+enabling the experimental runtime or transport.
+
 Round 4.5 integrates the final Gameplay and Network branches. The network thread and
 adaptive-fixed trial remain opt-in pending uncontaminated performance and live-client
 acceptance; see [the integration report](docs/round45-final-report.md).
