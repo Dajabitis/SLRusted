@@ -460,7 +460,7 @@ impl MonitorTelemetry {
             let decision = dynamics.physics_decision();
             let costs = dynamics.physics_costs();
             let counts = steps.unwrap_or_default();
-            let bodies = profile_any.then(|| dynamics.body_census());
+            let bodies = dynamics.profiling_enabled().then(|| dynamics.body_census());
             let colliders = session
                 .physics()
                 .map_or(0, |physics| physics.instances().len());
@@ -500,11 +500,13 @@ impl MonitorTelemetry {
                 grenades: None,
                 scp018: None,
             });
-            if !profile_any {
+            if bodies.is_none() {
                 snapshot.note(
                     "physics.bodies",
                     "body census is enabled with Rapier profiling",
                 );
+            }
+            if !profile_any {
                 snapshot.note(
                     "physics.stages",
                     "build with physics-profiler and set SLRUSTED_RAPIER_PROFILE=1 to collect Rapier stage timers",

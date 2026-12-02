@@ -1770,6 +1770,10 @@ impl Dynamics {
         self.world.physics_pipeline.counters.enable();
     }
 
+    pub fn profiling_enabled(&self) -> bool {
+        cfg!(feature = "physics-profiler") && self.world.physics_pipeline.counters.enabled()
+    }
+
     /// Broad, final broad and narrow phase wall time of the last profiled step.
     pub fn last_collision_costs(&self) -> [Duration; 3] {
         let counters = &self.world.physics_pipeline.counters.cd;
@@ -1978,6 +1982,30 @@ mod tests {
         assert_eq!(sim.step_counts().sequential, before.sequential + 1);
         assert_eq!(sim.step_counts().parallel, before.parallel);
         assert_eq!(sim.motion(ID), control.dynamics().unwrap().motion(ID));
+    }
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn shared_dynamics_retains_its_persistent_executor() {
+        let phase = std::sync::Arc::new(ComputePhase::default());
+        let executor = PhysicsExecutor::new(PhysicsMode::with_workers(2).unwrap())
+            .unwrap()
+            .with_compute_phase(phase.clone());
+        let mut map = world_with_executor(Some(&executor));
+        let sim = map.dynamics_mut().unwrap();
+        assert!(std::sync::Arc::ptr_eq(sim.phase.as_ref().unwrap(), &phase));
+        assert!(std::sync::Arc::ptr_eq(
+            sim.clone().phase.as_ref().unwrap(),
+            &phase
+        ));
+        assert_eq!(
+            sim.set_physics_mode(PhysicsMode::Sequential),
+            Err(PhysicsModeError::SharedExecutor)
+        );
+        assert!(
+            phase.try_gameplay().is_some(),
+            "initial setup releases the phase"
+        );
     }
 
     #[cfg(feature = "rapier-parallel")]
@@ -2330,6 +2358,8 @@ mod tests {
         let mut map = world();
         {
             let sim = map.dynamics_mut().unwrap();
+            #[cfg(feature = "physics-profiler")]
+            sim.enable_profiling();
             for i in 0..40 {
                 assert!(sim.spawn(
                     1000 + i,
@@ -2358,6 +2388,9 @@ mod tests {
         }
         advance(&mut map, 1);
         let after = map.dynamics().unwrap().contact_census();
+        assert_eq!(map.dynamics().unwrap().body_census(), (0, 0, 1));
+        #[cfg(feature = "physics-profiler")]
+        assert!(map.dynamics().unwrap().profiling_enabled());
         assert_eq!(after.bodies, 1, "only the chamber body remains");
         assert_eq!(after.tracked_pairs, 0, "the stale contact graph is gone");
         assert_eq!(after.active_pairs, 0);
