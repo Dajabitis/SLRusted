@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use litenet::{Config, DeliveryMethod, Event, PeerId, UdpHost};
 
-use crate::driver::RequestAnswer;
+use crate::driver::{ConnectionMap, RequestAnswer};
 use crate::server::is_reliable_delivery;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1317,7 +1317,7 @@ pub struct ThreadNetDriver {
     transport: ThreadTransport,
     pub mirror: crate::MirrorServer,
     start: Instant,
-    peers: HashMap<crate::ConnectionId, (PeerKey, SocketAddr)>,
+    peers: ConnectionMap<(PeerKey, SocketAddr)>,
 }
 
 impl ThreadNetDriver {
@@ -1339,7 +1339,7 @@ impl ThreadNetDriver {
             transport: ThreadTransport::bind(addr, transport, limits)?,
             mirror: crate::MirrorServer::new(server),
             start: Instant::now(),
-            peers: HashMap::new(),
+            peers: ConnectionMap::new(),
         })
     }
 
@@ -1364,12 +1364,36 @@ impl ThreadNetDriver {
         self.transport.stats()
     }
     pub fn peer_addr(&self, conn: crate::ConnectionId) -> Option<SocketAddr> {
-        self.peers.get(&conn).map(|(_, addr)| *addr)
+        self.peers.transport(conn).map(|(_, (_, addr))| *addr)
     }
 
     pub fn poll(&mut self, handler: &mut impl crate::driver::NetHandler) -> io::Result<()> {
         self.poll_receive(handler)?;
         self.poll_send(handler)
+    }
+
+    fn connection_for(&self, key: PeerKey) -> Option<crate::ConnectionId> {
+        let (conn, (current, _)) = self.peers.connection(key.peer)?;
+        (*current == key).then_some(conn)
+    }
+
+    fn connect_peer(&mut self, key: PeerKey, addr: SocketAddr, now: f64) -> io::Result<()> {
+        if self.connection_for(key).is_some() {
+            return Ok(());
+        }
+        let (conn, old) = self.peers.open(key.peer, (key, addr))?;
+        if let Some(old) = old {
+            self.mirror.on_disconnected(old);
+        }
+        self.mirror.on_connected(conn, now);
+        Ok(())
+    }
+
+    fn disconnect_peer(&mut self, key: PeerKey) {
+        if let Some(conn) = self.connection_for(key) {
+            self.peers.close(key.peer);
+            self.mirror.on_disconnected(conn);
+        }
     }
     pub fn poll_receive(&mut self, handler: &mut impl crate::driver::NetHandler) -> io::Result<()> {
         let mut events = Vec::new();
@@ -1396,28 +1420,13 @@ impl ThreadNetDriver {
                     })?;
                 }
                 TransportEvent::Connected { key, addr } => {
-                    let conn = key.peer + 1;
-                    self.peers.insert(conn, (key, addr));
-                    self.mirror.on_connected(conn, now);
+                    self.connect_peer(key, addr, now)?;
                 }
                 TransportEvent::Disconnected { key } => {
-                    let conn = key.peer + 1;
-                    if self
-                        .peers
-                        .get(&conn)
-                        .is_some_and(|(active, _)| *active == key)
-                    {
-                        self.peers.remove(&conn);
-                        self.mirror.on_disconnected(conn);
-                    }
+                    self.disconnect_peer(key);
                 }
                 TransportEvent::Receive { key, data } => {
-                    let conn = key.peer + 1;
-                    if self
-                        .peers
-                        .get(&conn)
-                        .is_some_and(|(active, _)| *active == key)
-                    {
+                    if let Some(conn) = self.connection_for(key) {
                         self.mirror.on_data(conn, &data, now);
                     }
                 }
@@ -1446,7 +1455,7 @@ impl ThreadNetDriver {
 
     fn pump(&mut self) -> io::Result<()> {
         while let Some(t) = self.mirror.poll_transmit() {
-            if let Some((key, _)) = self.peers.get(&t.conn) {
+            if let Some((_, (key, _))) = self.peers.transport(t.conn) {
                 self.transport.submit(TransportCommand::Send {
                     key: *key,
                     channel: t.channel,
@@ -1456,7 +1465,7 @@ impl ThreadNetDriver {
             }
         }
         while let Some(conn) = self.mirror.poll_disconnect() {
-            if let Some((key, _)) = self.peers.get(&conn) {
+            if let Some((_, (key, _))) = self.peers.transport(conn) {
                 self.transport
                     .submit(TransportCommand::Disconnect { key: *key })?;
             }
@@ -1478,6 +1487,38 @@ mod mirror_tests {
             assert_eq!(data, b"hello");
             RequestAnswer::Accept
         }
+    }
+
+    #[test]
+    fn mirror_transmits_cannot_follow_a_recycled_transport_peer() {
+        let any = "127.0.0.1:0".parse().unwrap();
+        let mut server =
+            ThreadNetDriver::bind(any, Config::default(), crate::ServerConfig::default()).unwrap();
+        let old = PeerKey {
+            peer: 0,
+            generation: 1,
+        };
+        let new = PeerKey {
+            generation: 2,
+            ..old
+        };
+        server.connect_peer(old, any, 0.0).unwrap();
+        let old_conn = server.connection_for(old).unwrap();
+        server.mirror.flush(0.0); // Queue the old connection's Scene batch before recycling.
+        assert!(server.mirror.transmit_queue().0 > 0);
+        server.disconnect_peer(old);
+        server.connect_peer(new, any, 0.1).unwrap();
+        let new_conn = server.connection_for(new).unwrap();
+        server.disconnect_peer(old); // A late event from the previous transport generation.
+        assert!(server.mirror.has_connection(new_conn));
+        assert!(!server.mirror.has_connection(old_conn));
+        let former = server.mirror.poll_transmit().unwrap();
+        assert_eq!(former.conn, old_conn);
+        assert!(
+            server.peers.transport(former.conn).is_none(),
+            "pump cannot address the previous batch"
+        );
+        assert_eq!(server.connection_for(new), Some(new_conn));
     }
 
     #[test]

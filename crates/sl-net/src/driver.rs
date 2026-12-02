@@ -1,5 +1,6 @@
 //! Runs [`MirrorServer`] over a LiteNetLib UDP host (`LiteNetLib4MirrorServer`).
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -46,15 +47,58 @@ pub struct NetDriver {
     pub udp: UdpHost,
     pub mirror: MirrorServer,
     start: Instant,
+    peers: ConnectionMap<SocketAddr>,
 }
 
-/// Mirror connection ids are LiteNetLib peer ids plus one.
-fn conn_of(peer: litenet::PeerId) -> ConnectionId {
-    peer + 1
+/// LiteNetLib recycles peer slots. An owner-visible id must outlive the slot only as an
+/// expired address for queued Mirror work, never as the address of a new connection.
+pub(crate) struct ConnectionMap<T> {
+    next: ConnectionId,
+    by_peer: HashMap<litenet::PeerId, ConnectionId>,
+    by_connection: HashMap<ConnectionId, (litenet::PeerId, T)>,
 }
 
-fn peer_of(conn: ConnectionId) -> litenet::PeerId {
-    conn - 1
+impl<T> ConnectionMap<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            next: 0,
+            by_peer: HashMap::new(),
+            by_connection: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn open(
+        &mut self,
+        peer: litenet::PeerId,
+        data: T,
+    ) -> io::Result<(ConnectionId, Option<ConnectionId>)> {
+        let conn = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("connection identifier space exhausted"))?;
+        self.next = conn;
+        let old = self.close(peer);
+        self.by_peer.insert(peer, conn);
+        self.by_connection.insert(conn, (peer, data));
+        Ok((conn, old))
+    }
+
+    pub(crate) fn close(&mut self, peer: litenet::PeerId) -> Option<ConnectionId> {
+        let conn = self.by_peer.remove(&peer)?;
+        self.by_connection.remove(&conn);
+        Some(conn)
+    }
+
+    pub(crate) fn connection(&self, peer: litenet::PeerId) -> Option<(ConnectionId, &T)> {
+        let conn = *self.by_peer.get(&peer)?;
+        Some((conn, &self.by_connection.get(&conn)?.1))
+    }
+
+    pub(crate) fn transport(&self, conn: ConnectionId) -> Option<(litenet::PeerId, &T)> {
+        self.by_connection
+            .get(&conn)
+            .map(|(peer, data)| (*peer, data))
+    }
 }
 
 impl NetDriver {
@@ -67,6 +111,7 @@ impl NetDriver {
             udp: UdpHost::bind(addr, transport)?,
             mirror: MirrorServer::new(server),
             start: Instant::now(),
+            peers: ConnectionMap::new(),
         })
     }
 
@@ -98,7 +143,7 @@ impl NetDriver {
     }
 
     pub fn peer_addr(&self, conn: ConnectionId) -> Option<SocketAddr> {
-        self.udp.host.peer_addr(peer_of(conn))
+        self.peers.transport(conn).map(|(_, addr)| *addr)
     }
 
     /// One server frame: transport receive (early update), then the send tick (late update).
@@ -132,9 +177,23 @@ impl NetDriver {
                         RequestAnswer::Ignore => {}
                     }
                 }
-                Event::Connected { peer, .. } => self.mirror.on_connected(conn_of(peer), now),
-                Event::Disconnected { peer, .. } => self.mirror.on_disconnected(conn_of(peer)),
-                Event::Receive { peer, data, .. } => self.mirror.on_data(conn_of(peer), &data, now),
+                Event::Connected { peer, addr } => {
+                    let (conn, old) = self.peers.open(peer, addr)?;
+                    if let Some(old) = old {
+                        self.mirror.on_disconnected(old);
+                    }
+                    self.mirror.on_connected(conn, now);
+                }
+                Event::Disconnected { peer, .. } => {
+                    if let Some(conn) = self.peers.close(peer) {
+                        self.mirror.on_disconnected(conn);
+                    }
+                }
+                Event::Receive { peer, data, .. } => {
+                    if let Some((conn, _)) = self.peers.connection(peer) {
+                        self.mirror.on_data(conn, &data, now);
+                    }
+                }
             }
         }
         Ok(())
@@ -161,20 +220,40 @@ impl NetDriver {
     /// Hands queued batches and disconnects to the transport.
     fn pump(&mut self) {
         while let Some(t) = self.mirror.poll_transmit() {
-            let result = self
-                .udp
-                .host
-                .send(peer_of(t.conn), t.channel, t.delivery, &t.data);
+            let Some((peer, _)) = self.peers.transport(t.conn) else {
+                continue;
+            };
+            let result = self.udp.host.send(peer, t.channel, t.delivery, &t.data);
             if result.is_err() && is_reliable_delivery(t.delivery) {
                 // A reliable batch cannot be silently discarded. Queue overflow already
                 // disconnects in Host::send; for other errors terminate the affected peer too.
                 // If it has already departed, disconnect is a no-op.
-                self.udp.host.disconnect(peer_of(t.conn), &[]);
+                self.udp.host.disconnect(peer, &[]);
             }
         }
         while let Some(conn) = self.mirror.poll_disconnect() {
-            self.udp.host.disconnect(peer_of(conn), &[]);
+            if let Some((peer, _)) = self.peers.transport(conn) {
+                self.udp.host.disconnect(peer, &[]);
+            }
             self.mirror.on_disconnected(conn);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConnectionMap;
+
+    #[test]
+    fn a_reused_peer_cannot_be_addressed_by_an_old_connection_id() {
+        let mut connections = ConnectionMap::new();
+        let (old, _) = connections.open(0, "old").unwrap();
+        let (new, replaced) = connections.open(0, "new").unwrap();
+        assert_eq!(replaced, Some(old));
+        assert_ne!(old, new);
+        assert_eq!(connections.transport(old), None);
+        assert_eq!(connections.transport(new), Some((0, &"new")));
+        assert_eq!(connections.close(0), Some(new));
+        assert_eq!(connections.connection(0), None);
     }
 }
