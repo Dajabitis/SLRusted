@@ -200,6 +200,17 @@ impl PhysicsPool {
         self.mode
     }
 
+    /// Rapier's separate collision-only pipeline does not use `PhysicsPipeline::set_thread_pool`.
+    /// Install it explicitly so its parallel iterators use this pool instead of the global one.
+    pub(crate) fn install(&self, work: impl FnOnce() + Send) {
+        #[cfg(feature = "rapier-parallel")]
+        if let Some(pool) = &self.pool {
+            pool.install(work);
+            return;
+        }
+        work();
+    }
+
     /// Points Rapier at this instance's persistent pool. Rapier clones the `Arc` into the
     /// pipeline, so every later `step` runs inside the same pool without building a new one.
     pub(crate) fn attach(&self, _world: &mut r::PhysicsWorld) {
@@ -220,6 +231,16 @@ impl PhysicsPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn collision_only_work_runs_in_the_configured_pool() {
+        let pool = PhysicsPool::new(PhysicsMode::Sequential).unwrap();
+        pool.install(|| {
+            assert_eq!(std::thread::current().name(), Some("slr-physics-seq-0"));
+            assert_eq!(rapier3d::rayon::current_num_threads(), 1);
+        });
+    }
 
     #[test]
     fn sequential_is_the_default_and_zero_workers_is_rejected() {

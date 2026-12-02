@@ -493,7 +493,8 @@ impl Dynamics {
         // Populate the BVH off the gameplay thread, so the first pickup does not trigger a map rebuild.
         {
             let _phase = sim.phase.as_deref().map(ComputePhase::rapier);
-            sim.world.detect_collisions(&(), &());
+            let world = &mut sim.world;
+            sim.pool.install(|| world.detect_collisions(&(), &()));
         }
         Ok(sim)
     }
@@ -1717,7 +1718,9 @@ impl Dynamics {
     pub fn flush_pending_changes(&mut self) {
         let contacts = self.contacts;
         let _phase = self.phase.as_deref().map(ComputePhase::rapier);
-        self.world.detect_collisions(&contacts, &());
+        let world = &mut self.world;
+        self.pool
+            .install(|| world.detect_collisions(&contacts, &()));
     }
 
     /// O(pairs) diagnostic census of Rapier's rigid-body world. Never call it per tick.
