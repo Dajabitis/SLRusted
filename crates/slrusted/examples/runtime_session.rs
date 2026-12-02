@@ -50,6 +50,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         mode,
         workers,
         rapier_workers,
+        phase_aware_cpu: std::env::var("SLRUSTED_BENCH_PHASE_AWARE_CPU").as_deref() == Ok("1"),
         positions_min_entries: 4096,
         hitboxes_min_players: 64,
         physics_min_queries: sl_physics::query_batch::DEFAULT_PARALLEL_THRESHOLD,
@@ -64,6 +65,14 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (physics, reserved) = tick_runtime::start_rapier(settings, capacity.capacity)?;
     let mut runtime =
         tick_runtime::TickRuntime::start(settings, args.tickrate, reserved, capacity, Vec::new)?;
+    if let Some(runtime) = &mut runtime {
+        runtime.set_compute_phase(
+            physics
+                .as_ref()
+                .and_then(|executor| executor.compute_phase())
+                .cloned(),
+        );
+    }
     let owner = OwnerToken::new();
     let mut preparation = runtime
         .as_mut()

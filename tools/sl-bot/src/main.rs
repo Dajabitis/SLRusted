@@ -13,7 +13,8 @@ fn usage() -> ! {
   sl-bot join --data DIR [--binary PATH] [--seed N] [--nick NAME] [--seconds N]
   sl-bot load --data DIR [--binary PATH] [--clients N] [--seconds N] [--seed N]
               [--profile smoke|stress] [--metrics] [--churn] [--restart] [--report DIR] [--distinct-loopback] [--tickrate N] [--voice-speakers N]
-              [--runtime-mode sequential|fixed|auto|bounded_hybrid] [--runtime-workers N] [--rapier-workers N] [--physics-min-queries N] [--motor-min-players N] [--settle-seconds N] [--dummies N]
+              [--runtime-mode sequential|fixed|auto|bounded_hybrid] [--runtime-workers N] [--rapier-workers N] [--phase-aware-cpu]
+              [--physics-min-queries N] [--motor-min-players N] [--settle-seconds N] [--dummies N] [--dummy-follow] [--pickup-waves N]
 
 All modes start a private offline server on loopback (or join --server ADDR).
 The bot is a protocol test client, not a game client: no rendering, no physics,
@@ -34,6 +35,7 @@ struct Args {
     clients: usize,
     dummies: usize,
     dummy_follow: bool,
+    pickup_waves: usize,
     churn: bool,
     distinct_loopback: bool,
     tickrate: Option<u32>,
@@ -43,6 +45,7 @@ struct Args {
     rapier_workers: Option<usize>,
     physics_min_queries: Option<usize>,
     motor_min_players: Option<usize>,
+    phase_aware_cpu: bool,
     restart: bool,
     server_addr: Option<String>,
     files: Vec<PathBuf>,
@@ -63,6 +66,7 @@ fn parse_args() -> Args {
         clients: 1,
         dummies: 0,
         dummy_follow: false,
+        pickup_waves: 0,
         churn: false,
         distinct_loopback: false,
         tickrate: None,
@@ -72,6 +76,7 @@ fn parse_args() -> Args {
         rapier_workers: None,
         physics_min_queries: None,
         motor_min_players: None,
+        phase_aware_cpu: false,
         restart: false,
         server_addr: None,
         files: Vec::new(),
@@ -125,6 +130,13 @@ fn parse_args() -> Args {
                     .unwrap_or_else(|| usage());
             }
             "--dummy-follow" => args.dummy_follow = true,
+            "--pickup-waves" => {
+                args.pickup_waves = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+            }
+            "--phase-aware-cpu" => args.phase_aware_cpu = true,
             "--churn" => args.churn = true,
             "--distinct-loopback" => args.distinct_loopback = true,
             "--voice-speakers" => {
@@ -216,7 +228,8 @@ fn parse_args() -> Args {
         || args.physics_min_queries.is_some()
         || args.motor_min_players.is_some()
         || args.dummies > 0
-        || args.dummy_follow)
+        || args.dummy_follow
+        || args.phase_aware_cpu)
         && args.mode != "load"
     {
         usage();
@@ -246,6 +259,16 @@ fn parse_args() -> Args {
     if args.dummy_follow && (args.dummies == 0 || args.clients != 1) {
         usage();
     }
+    if args.pickup_waves > 0
+        && (args.mode != "load"
+            || args.dummies == 0
+            || args.pickup_waves > 5
+            || args.seconds < 3.0
+            || args.restart
+            || args.churn)
+    {
+        usage();
+    }
     if !valid_settle_seconds(args.settle_seconds)
         || !args.seconds.is_finite()
         || args.seconds < 0.0
@@ -261,6 +284,15 @@ fn parse_args() -> Args {
 
 fn valid_settle_seconds(seconds: f64) -> bool {
     seconds.is_finite() && (0.0..=60.0).contains(&seconds)
+}
+
+fn dummy_targets(dummies: usize) -> impl Iterator<Item = String> {
+    (0..dummies).step_by(25).map(move |start| {
+        (start..(start + 25).min(dummies))
+            .map(|i| format!("LoadDummy{i}"))
+            .collect::<Vec<_>>()
+            .join(".")
+    })
 }
 
 fn connections_recovered(active: Option<u64>, initial: Option<u64>) -> bool {
@@ -432,6 +464,13 @@ fn main() {
         }
         "load" => {
             let (schema, templates) = load_data(&args.data);
+            let pickup_item = sl_game::inventory::item::MEDKIT;
+            let pickup_action = (args.pickup_waves > 0).then(|| {
+                let name = schema
+                    .enum_name("ItemType", i64::from(pickup_item))
+                    .expect("Medkit in the local schema");
+                format!("{}_(ANY)", name.replace(' ', "_"))
+            });
             let mut options = ServerOptions::new(&args.data);
             options.seed = args.seed;
             options.slots = (args.clients + args.dummies + 2) as u32;
@@ -441,16 +480,21 @@ fn main() {
                 options.ra_password = Some("SLBotLocalFixture2026".to_owned());
             }
             options.settings = load_fixture_settings(args.voice_speakers > 0);
-            options.settings.push_str(
-                &runtime_settings(
-                    args.runtime_mode.as_deref(),
-                    args.runtime_workers,
-                    args.rapier_workers,
-                    args.physics_min_queries,
-                    args.motor_min_players,
-                )
-                .unwrap_or_else(|_| usage()),
-            );
+            let runtime_toml = runtime_settings(
+                args.runtime_mode.as_deref(),
+                args.runtime_workers,
+                args.rapier_workers,
+                args.physics_min_queries,
+                args.motor_min_players,
+            )
+            .unwrap_or_else(|_| usage());
+            options.settings.push_str(&runtime_toml);
+            if args.phase_aware_cpu {
+                if runtime_toml.is_empty() {
+                    options.settings.push_str("\n[runtime]\n");
+                }
+                options.settings.push_str("phase_aware_cpu = true\n");
+            }
             let metrics_addr = if args.metrics {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0")
                     .unwrap_or_else(|e| panic!("metrics port: {e}"));
@@ -578,11 +622,7 @@ fn main() {
                 }
                 server.console("forcestart").unwrap();
                 if args.dummies > 0 {
-                    for start in (0..args.dummies).step_by(25) {
-                        let targets = (start..(start + 25).min(args.dummies))
-                            .map(|i| format!("LoadDummy{i}"))
-                            .collect::<Vec<_>>()
-                            .join(".");
+                    for targets in dummy_targets(args.dummies) {
                         server
                             .console(&format!("/forceclass {targets} ClassD"))
                             .expect("send dummy role command");
@@ -592,11 +632,7 @@ fn main() {
                             .console(&format!("/forceclass {id} ClassD"))
                             .expect("send bot role command");
                         if args.dummy_follow {
-                            for start in (0..args.dummies).step_by(25) {
-                                let targets = (start..(start + 25).min(args.dummies))
-                                    .map(|i| format!("LoadDummy{i}"))
-                                    .collect::<Vec<_>>()
-                                    .join(".");
+                            for targets in dummy_targets(args.dummies) {
                                 server
                                     .console(&format!("/executeas {id} dummies follow {targets}"))
                                     .expect("send dummy follow command");
@@ -638,12 +674,29 @@ fn main() {
             let mut voice_waves = 0u32;
             let mut movement_at = Instant::now();
             let mut movement_wave = 0i16;
+            let mut pickup_wave_at = Instant::now();
+            let mut pickup_waves_sent = 0;
             while Instant::now() < deadline {
                 for bot in &mut bots {
                     if let Err(e) = bot.poll() {
                         eprintln!("poll: {e}");
                         poll_errors += 1;
                     }
+                }
+                if let Some(action) = &pickup_action
+                    && pickup_waves_sent < args.pickup_waves
+                    && Instant::now() >= pickup_wave_at
+                {
+                    for targets in dummy_targets(args.dummies) {
+                        server
+                            .console(&format!("/give {targets} {}", pickup_item))
+                            .expect("give test pickups");
+                        server
+                            .console(&format!("/dummies action {targets} {action} Drop"))
+                            .expect("drop test pickups");
+                    }
+                    pickup_waves_sent += 1;
+                    pickup_wave_at = Instant::now() + Duration::from_millis(400);
                 }
                 if args.dummy_follow && Instant::now() >= movement_at {
                     movement_at = Instant::now() + Duration::from_millis(100);
@@ -877,6 +930,20 @@ fn main() {
                 traffic.add(bot.traffic);
             }
             let load_end = sample(started.elapsed().as_millis() as u64);
+            if args.pickup_waves > 0 {
+                server
+                    .console("/cleanup items")
+                    .expect("remove test pickups");
+                let recovery = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < recovery {
+                    for bot in &mut bots {
+                        if bot.poll().is_err() {
+                            poll_errors += 1;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
             let histogram_intervals = ["frame", "game_tick", "net_poll", "net_send"]
                 .into_iter()
                 .filter_map(|name| {
@@ -920,6 +987,18 @@ fn main() {
                 .log_text()
                 .matches("DUMMIES#A dummy has been spawned.")
                 .count();
+            let dropped_items: usize = server
+                .log_text()
+                .lines()
+                .filter_map(|line| {
+                    line.split_once("DUMMIES#Action requested on ")?
+                        .1
+                        .split_whitespace()
+                        .next()?
+                        .parse::<usize>()
+                        .ok()
+                })
+                .sum();
             let stop_error = server.stop().err();
             let failed = failures > 0
                 || poll_errors > 0
@@ -934,6 +1013,9 @@ fn main() {
                 || voice_overflow > 0
                 || (args.voice_speakers > 0 && voice_waves == 0)
                 || (args.dummies > 0 && (dummy_spawned != args.dummies || roles == 0))
+                || (args.pickup_waves > 0
+                    && (pickup_waves_sent != args.pickup_waves
+                        || dropped_items < args.dummies.saturating_mul(args.pickup_waves)))
                 || voice_round_started
                 || stop_error.is_some()
                 || (args.metrics
@@ -961,9 +1043,12 @@ fn main() {
                 "rapier_workers": args.rapier_workers,
                 "physics_min_queries": args.physics_min_queries,
                 "motor_min_players": args.motor_min_players,
+                "phase_aware_cpu": args.phase_aware_cpu,
                 "dummies_requested": args.dummies,
                 "dummies_spawned": dummy_spawned,
                 "dummy_follow_requested": args.dummy_follow,
+                "pickup_waves_sent": pickup_waves_sent,
+                "dummy_drop_actions": dropped_items,
                 "seconds": args.seconds,
                 "settle_seconds": args.settle_seconds,
                 "seed": args.seed,
@@ -1016,6 +1101,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dummy_batches_cover_every_target_once() {
+        let batches: Vec<_> = dummy_targets(51).collect();
+        assert_eq!(batches.len(), 3);
+        assert_eq!(
+            batches
+                .iter()
+                .flat_map(|group| group.split('.'))
+                .collect::<Vec<_>>(),
+            (0..51).map(|i| format!("LoadDummy{i}")).collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn runtime_fixture_settings_are_explicit_and_bounded() {
