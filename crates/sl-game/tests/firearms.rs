@@ -684,7 +684,8 @@ fn guard_shoots_class_d() {
         eprintln!("skipped: items.json predates the firearm data");
         return;
     };
-    let mut rng = rand::thread_rng();
+    use rand::SeedableRng as _;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(12345);
     let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rng);
     let waypoints = Waypoints::from_net_ids(vec![(100, [0.0, 0.0, 0.0]), (101, [40.0, 0.0, 0.0])]);
 
@@ -963,11 +964,15 @@ fn guard_shoots_class_d() {
     // A wall: a bullet hole (ServerSendImpactDecal); glass: a crack on each side.
     // A breakable window three metres ahead, with its colliders in the physics group of its
     // net id (as `build_collisions` groups the Glass layer of the map).
+    // This Gate A pane survives a single FSP-9 hit and breaks within the tested sequence.
+    // Other BreakableWindow prefabs have different health and cannot be selected by map order.
     let window_template = templates
         .nested
-        .values()
-        .find(|t| t.behaviour_index("BreakableWindow").is_some())
-        .expect("extracted windows")
+        .get(&(
+            "EZ_GateA".into(),
+            "EZ_GateA/GateA_Elevator/GLASS (5)".into(),
+        ))
+        .expect("the Gate A glass fixture is present in identities.json")
         .clone();
     let window_id = world.spawn(
         &mut server,
@@ -1008,6 +1013,10 @@ fn guard_shoots_class_d() {
         assert!(decals.iter().all(|(_, d)| d[0] == decal));
         assert_eq!(seen.iter().filter(|(t, _)| *t == 1).count(), 1, "a tracer");
     }
+    assert!(
+        !broken(&world),
+        "the first glass hit leaves the pane intact"
+    );
     // The glass shots damage the window; once it breaks, its colliders stop blocking rays and
     // further shots leave no glass cracks.
     for _ in 0..4 {
