@@ -4,6 +4,10 @@ Round 4.5 integrates the final Gameplay and Network branches. The network thread
 adaptive-fixed trial remain opt-in pending uncontaminated performance and live-client
 acceptance; see [the integration report](docs/round45-final-report.md).
 
+Round 4.5 real runtime diagnostics expose motor eligibility, Scheduler deferrals and Rapier
+stage timing. The opt-in `phase-aware-cpu-experiment` build supports `runtime.phase_aware_cpu`
+for sharing compute capacity between Gameplay and Rapier. See the [runtime correction report](docs/round45-real-runtime-correction.md) for profiles, launch commands and measurements.
+
 The [Round 4 network report](docs/round4-final-network-report.md) records the transport
 experiments, delivery checks and remaining integration limitations. The independent network
 thread remains experimental and disabled by default pending Round 4.5 acceptance.

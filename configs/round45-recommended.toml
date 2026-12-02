@@ -1,0 +1,6 @@
+# Conservative profile for the i5-11400F. The launcher supplies the target rate
+# only if explicitly requested. Omitted gameplay sections come from AppData.
+[runtime]
+mode = "sequential"
+workers = 0
+rapier_workers = 0
