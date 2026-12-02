@@ -19,6 +19,7 @@ pub(crate) struct ChannelIo<'a> {
     /// Received packets: for reliable channels they go through `AddReliablePacket` (fragment
     /// reassembly), for sequenced channels straight to the user.
     pub received: &'a mut Vec<Received>,
+    pub retransmits: &'a mut u64,
 }
 
 pub(crate) enum Received {
@@ -105,6 +106,7 @@ impl PendingPacket {
             return true;
         }
         self.timestamp = io.now_ticks;
+        *io.retransmits += u64::from(self.sent);
         self.sent = true;
         io.send.push(packet.clone());
         true
@@ -385,6 +387,7 @@ impl SequencedChannel {
                 && let Some(last) = &self.last_packet
             {
                 self.last_packet_send_time = io.now_ticks;
+                *io.retransmits += 1;
                 io.send.push(last.clone());
             }
         } else {

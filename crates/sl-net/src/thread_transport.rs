@@ -524,6 +524,7 @@ fn run(mut udp: UdpHost, shared: &Shared) {
         }
         let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let (datagrams, bytes) = udp.host.transmit_queue();
+        let (effective_acks, reliable_retransmits) = udp.host.reliable_activity();
         let sample_due = last_cpu_sample.elapsed() >= Duration::from_secs(1);
         let max_peer_reliable_bytes = if sample_due {
             udp.host.max_peer_reliable_bytes()
@@ -534,6 +535,8 @@ fn run(mut udp: UdpHost, shared: &Shared) {
             datagrams,
             bytes,
             reliable_bytes: udp.host.reliable_bytes(),
+            effective_acks,
+            reliable_retransmits,
             max_peer_reliable_bytes,
             pending_requests: udp.host.pending_requests(),
         };
@@ -1031,6 +1034,15 @@ mod tests {
         }
         assert!(dropped, "proxy did not drop a channeled packet");
         assert_eq!(received, vec![payload]);
+        let snapshot = transport.transport_snapshot();
+        assert!(
+            snapshot.effective_acks > 0,
+            "earlier fragments were acknowledged"
+        );
+        assert!(
+            snapshot.reliable_retransmits > 0,
+            "missing fragment was retried"
+        );
         let report = transport.shutdown(Duration::from_millis(25)).unwrap();
         assert!(report.outstanding_reliable_bytes > 0 || report.discarded_reliable_bytes == 0);
     }

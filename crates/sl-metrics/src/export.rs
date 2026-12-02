@@ -67,6 +67,14 @@ pub fn prometheus(m: &Metrics) -> String {
             "slrusted_reliable_queue_overflows_total",
             m.reliable_queue_overflows.get(),
         ),
+        (
+            "slrusted_reliable_effective_acks_total",
+            m.reliable_effective_acks.get(),
+        ),
+        (
+            "slrusted_reliable_retransmits_total",
+            m.reliable_retransmits.get(),
+        ),
         ("slrusted_preauth_rejected_total", m.preauth_rejected.get()),
         (
             "slrusted_preauth_challenges_total",

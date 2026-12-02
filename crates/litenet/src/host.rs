@@ -321,6 +321,8 @@ pub struct Host {
     transmit_bytes: usize,
     reliable_bytes: usize,
     reliable_discarded_bytes: u64,
+    effective_acks: u64,
+    reliable_retransmits: u64,
     events: VecDeque<Event>,
     metrics: Option<std::sync::Arc<Metrics>>,
 }
@@ -340,6 +342,8 @@ impl Host {
             transmit_bytes: 0,
             reliable_bytes: 0,
             reliable_discarded_bytes: 0,
+            effective_acks: 0,
+            reliable_retransmits: 0,
             events: VecDeque::new(),
             metrics: None,
         }
@@ -374,6 +378,12 @@ impl Host {
     /// Datagrams queued for the socket, and their total size.
     pub fn transmit_queue(&self) -> (usize, usize) {
         (self.transmit.len(), self.transmit_bytes)
+    }
+
+    /// ACK packets that released reliable bytes and retries scheduled by the channel.
+    /// Neither counter confirms delivery to the application or a successful socket write.
+    pub fn reliable_activity(&self) -> (u64, u64) {
+        (self.effective_acks, self.reliable_retransmits)
     }
 
     /// Queued and in-flight reliable bytes across all peers.
@@ -1018,10 +1028,18 @@ impl Host {
                         mtu,
                         send: &mut send,
                         received: &mut received,
+                        retransmits: &mut 0,
                     };
                     peer.channel(idx).process_packet(packet, &mut io)
                 };
-                self.reliable_bytes -= before - peer.reliable_bytes();
+                let released = before - peer.reliable_bytes();
+                self.reliable_bytes -= released;
+                if property == Property::Ack && released > 0 {
+                    self.effective_acks += 1;
+                    if let Some(metrics) = self.metrics.as_ref().filter(|m| m.enabled()) {
+                        metrics.reliable_effective_acks.inc();
+                    }
+                }
                 if active {
                     peer.channel_active[idx as usize] = true;
                 }
@@ -1125,6 +1143,7 @@ impl Host {
         });
         let mut remove = Vec::new();
         let mut force_disconnect = Vec::new();
+        let mut retransmits = 0;
         // Split borrows: the peer loop mutates `peers` while datagrams go to the transmit
         // queue, so the queue bound is checked against the disjoint queue fields directly.
         let peers = &mut self.peers;
@@ -1227,6 +1246,7 @@ impl Host {
                     mtu: MTU,
                     send: &mut send,
                     received: &mut received,
+                    retransmits: &mut retransmits,
                 };
                 let before = channel.reliable_bytes();
                 peer.channel_active[idx] = channel.send_next_packets(&mut io);
@@ -1241,6 +1261,12 @@ impl Host {
             peer.send_merged(&mut queue);
         }
         drop(queue);
+        self.reliable_retransmits += retransmits;
+        if retransmits > 0
+            && let Some(metrics) = metrics.filter(|m| m.enabled())
+        {
+            metrics.reliable_retransmits.add(retransmits);
+        }
         for (id, reason) in force_disconnect {
             self.disconnect_peer(id, reason, true, &[], Vec::new());
         }
@@ -1580,13 +1606,16 @@ mod reliable_admission_tests {
         let now = Instant::now();
         host.update(now);
         assert_eq!(host.reliable_bytes(), 13);
+        assert_eq!(host.reliable_activity(), (0, 0));
         let mut ack = Packet::new(Property::Ack, (crate::packet::WINDOW_SIZE - 1) / 8 + 2);
         ack.set_channel_id(DeliveryMethod::ReliableOrdered as u8);
         ack.0[4] = 1;
         host.process_packet(0, ack.clone(), now);
         assert_eq!(host.reliable_bytes(), 0);
+        assert_eq!(host.reliable_activity(), (1, 0));
         host.process_packet(0, ack, now);
         assert_eq!(host.reliable_bytes(), 0);
+        assert_eq!(host.reliable_activity(), (1, 0));
     }
 
     #[test]

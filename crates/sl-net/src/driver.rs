@@ -129,10 +129,13 @@ impl NetDriver {
 
     pub fn transport_snapshot(&self) -> crate::thread_snapshot::TransportSnapshot {
         let (datagrams, bytes) = self.udp.host.transmit_queue();
+        let (effective_acks, reliable_retransmits) = self.udp.host.reliable_activity();
         crate::thread_snapshot::TransportSnapshot {
             datagrams,
             bytes,
             reliable_bytes: self.udp.host.reliable_bytes(),
+            effective_acks,
+            reliable_retransmits,
             max_peer_reliable_bytes: self.udp.host.max_peer_reliable_bytes(),
             pending_requests: self.udp.host.pending_requests(),
         }

@@ -399,6 +399,10 @@ pub struct NetworkSection {
     pub packets_out_per_sec: Option<f64>,
     pub connections: Option<u64>,
     pub reliable_bytes: Option<u64>,
+    /// Valid ACK packets that removed at least one pending reliable packet.
+    pub effective_acks_total: Option<u64>,
+    /// Channel retry attempts before socket transmission and datagram merging.
+    pub reliable_retransmits_total: Option<u64>,
     pub reliable_messages_total: Option<u64>,
     pub unreliable_messages_total: Option<u64>,
     pub send_queue_datagrams: Option<u64>,

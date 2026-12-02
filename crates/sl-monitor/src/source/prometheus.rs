@@ -318,6 +318,8 @@ fn fill_network(snapshot: &mut Snapshot, readings: &Readings) {
         packets_out_per_sec: None,
         connections: get("slrusted_active_connections"),
         reliable_bytes: get("slrusted_reliable_queue_bytes"),
+        effective_acks_total: get("slrusted_reliable_effective_acks_total"),
+        reliable_retransmits_total: get("slrusted_reliable_retransmits_total"),
         reliable_messages_total: None,
         unreliable_messages_total: None,
         send_queue_datagrams: get("slrusted_send_queue_datagrams"),
@@ -495,6 +497,26 @@ slrusted_physics_bodies 42
         assert_eq!(transport.cpu_ns_total, Some(500));
         assert_eq!(transport.in_flight_messages, Some(3));
         assert_eq!(transport.state.as_deref(), Some("running"));
+    }
+
+    #[test]
+    fn reliable_activity_preserves_zero_and_unavailable_values() {
+        let config = ServerConfigView::default();
+        let current = snapshot(
+            "slrusted_reliable_effective_acks_total 42\nslrusted_reliable_retransmits_total 0\n",
+            &config,
+        )
+        .unwrap()
+        .network
+        .unwrap();
+        assert_eq!(current.effective_acks_total, Some(42));
+        assert_eq!(current.reliable_retransmits_total, Some(0));
+        let legacy = snapshot("slrusted_network_transport_thread 0\n", &config)
+            .unwrap()
+            .network
+            .unwrap();
+        assert_eq!(legacy.effective_acks_total, None);
+        assert_eq!(legacy.reliable_retransmits_total, None);
     }
 
     #[test]

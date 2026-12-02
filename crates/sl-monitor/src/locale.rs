@@ -188,6 +188,8 @@ pub(crate) fn tr(text: &str) -> &str {
         "datagrams in" => "датаграмм получено",
         "datagrams out" => "датаграмм отправлено",
         "reliable bytes" => "надёжных байтов",
+        "effective ACKs" => "ACK с подтверждением",
+        "channel retry attempts" => "повторы канала",
         "probe p95" => "датчик p95",
         "counter" => "счётчик",
         "total / last tick" => "всего / последний тик",

@@ -576,6 +576,8 @@ impl MonitorTelemetry {
             // player count. The metrics gauge is kept for the Prometheus fallback.
             connections: Some(snapshot.server.players.real.map_or(0, u64::from)),
             reliable_bytes: Some(reliable_bytes as u64),
+            effective_acks_total: Some(transport_snapshot.effective_acks),
+            reliable_retransmits_total: Some(transport_snapshot.reliable_retransmits),
             reliable_messages_total: None,
             unreliable_messages_total: None,
             send_queue_datagrams: Some(send_datagrams as u64),

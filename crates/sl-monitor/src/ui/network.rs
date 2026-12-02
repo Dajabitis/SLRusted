@@ -198,6 +198,16 @@ fn render_counters(frame: &mut Frame, area: Rect, app: &App) {
             NA.to_owned(),
         ]),
         Row::new([
+            crate::locale::tr("effective ACKs").to_owned(),
+            fmt_count(network.and_then(|network| network.effective_acks_total)),
+            NA.to_owned(),
+        ]),
+        Row::new([
+            crate::locale::tr("channel retry attempts").to_owned(),
+            fmt_count(network.and_then(|network| network.reliable_retransmits_total)),
+            NA.to_owned(),
+        ]),
+        Row::new([
             "packets/s".to_owned(),
             NA.to_owned(),
             format!(
