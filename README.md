@@ -1,5 +1,14 @@
 # SLRusted
 
+Round 5.1 remains in progress. The independent Unity oracle measurements, elevator panel fixes,
+Noclip limitations, regenerated local data requirements and manual client checks are described in
+[the Round 5.1 report](docs/round5-1-unity-parity.md). `Start-SLRusted.ps1 -Profile Recommended`
+selects the current Round 5 production binary; `-Profile Round45` selects the preserved 4.5 binary.
+
+Round 5 movement, elevator and physics parity remains under investigation. Noclip transitions,
+elevator panel display and independent Unity/PhysX comparisons still require work and real-client
+acceptance; see [the investigation](docs/round5-fpc-physics-interaction-parity.md).
+
 The [final engineering audit](docs/final-engineering-audit.md) covers the stabilized
 connection and item lifetimes, the Windows launch profiles, and the conditions for
 enabling the experimental runtime or transport.

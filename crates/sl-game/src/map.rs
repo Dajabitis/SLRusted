@@ -41,12 +41,38 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
     let mut objects = Vec::new();
     let mut missing = Vec::new();
     for (room_index, room) in facility.rooms.iter().enumerate() {
+        let mut path_counts = HashMap::new();
         for identity in &room.identities {
-            let Some(template) = templates
-                .nested
-                .get(&(room.prefab.clone(), identity.path.clone()))
+            *path_counts.entry(identity.path.as_str()).or_insert(0usize) += 1;
+        }
+        for identity in &room.identities {
+            // Older extracts have only paths. A duplicated path cannot select the correct
+            // sibling safely; require both extracts with source keys for those objects.
+            let ambiguous = path_counts[identity.path.as_str()] > 1;
+            let Some(template) = identity
+                .source_key
+                .as_ref()
+                .and_then(|key| templates.nested_by_source.get(key))
+                .or_else(|| {
+                    (!ambiguous)
+                        .then(|| {
+                            templates
+                                .nested
+                                .get(&(room.prefab.clone(), identity.path.clone()))
+                        })
+                        .flatten()
+                })
             else {
-                missing.push(format!("{} / {}", room.prefab, identity.path));
+                missing.push(format!(
+                    "{} / {}{}",
+                    room.prefab,
+                    identity.path,
+                    if ambiguous {
+                        " (ambiguous; regenerate identities.json and mapgen.json)"
+                    } else {
+                        ""
+                    }
+                ));
                 continue;
             };
             let mut object = instantiate(template);

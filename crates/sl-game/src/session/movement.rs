@@ -29,6 +29,8 @@ pub(super) const FALL_DAMAGE_MESSAGE: &str =
     "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFallDamageMessage";
 /// `StaminaStat`'s index among the synced stats.
 const STAMINA_SYNC_ID: u8 = 2;
+/// `FpcNoclip.RecentTimeThreshold`.
+const RECENT_NOCLIP_SECONDS: f64 = 2.5;
 
 /// `SLRUSTED_MOTOR_TRACE=1`: log the movement module's decisions (off by default). Only state
 /// changes, rejections and sweep contacts are logged, never every quiet frame. A divergence line
@@ -38,6 +40,33 @@ const STAMINA_SYNC_ID: u8 = 2;
 fn motor_trace() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TRACE.get_or_init(|| std::env::var("SLRUSTED_MOTOR_TRACE").as_deref() == Ok("1"))
+}
+
+pub(super) fn motor_trace_player(conn: ConnectionId) -> bool {
+    static FILTER: std::sync::OnceLock<Option<ConnectionId>> = std::sync::OnceLock::new();
+    FILTER
+        .get_or_init(|| {
+            std::env::var("SLRUSTED_MOTOR_TRACE_CONN")
+                .ok()?
+                .parse()
+                .ok()
+        })
+        .is_none_or(|selected| selected == conn)
+}
+
+/// Packet tracing requires an explicitly selected connection to bound diagnostic output.
+pub(super) fn motor_packet_trace(conn: ConnectionId) -> bool {
+    static FILTER: std::sync::OnceLock<Option<ConnectionId>> = std::sync::OnceLock::new();
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("SLRUSTED_MOTOR_PACKET_TRACE").as_deref() == Ok("1"))
+        && FILTER
+            .get_or_init(|| {
+                std::env::var("SLRUSTED_MOTOR_TRACE_CONN")
+                    .ok()?
+                    .parse()
+                    .ok()
+            })
+            .is_some_and(|selected| selected == conn)
 }
 
 /// The values a divergence line needs. Resolving the client's waypoint-relative position scans
@@ -99,6 +128,10 @@ pub(crate) struct Motor {
     free_at: f64,
     /// `FpcMotor._lastOverrideGracePeriod` for the movement lock (resurrection).
     lock_grace_at: f64,
+    /// Most recent server update with the player's authorized Noclip flag enabled.
+    last_noclip_at: Option<f64>,
+    /// Local receive ordinal for opt-in diagnostics; this is not a wire sequence number.
+    trace_packet_ordinal: u64,
 }
 
 impl Motor {
@@ -116,9 +149,12 @@ impl Motor {
             crouch: Crouch::default(),
             vertical: Vertical::default(),
             immunity_since: now,
-            override_cooldown: Cooldown::new(OVERRIDE_COOLDOWN),
+            // FpcMotor constructs a running Stopwatch, so the first correction is also delayed.
+            override_cooldown: Cooldown::from_last_use(OVERRIDE_COOLDOWN, now),
             free_at: now,
             lock_grace_at: f64::NEG_INFINITY,
+            last_noclip_at: None,
+            trace_packet_ordinal: 0,
         }
     }
 
@@ -136,6 +172,48 @@ impl Motor {
         self.on_server_moved();
         self.override_cooldown.trigger(now);
         self.vertical.grounded = grounded.unwrap_or(false);
+    }
+
+    /// `FpcMotor.UpdatePosition` clears MoveDirection while noclip is active, but does not
+    /// run CharacterController.Move and therefore leaves its last grounded result intact.
+    fn update_noclip(&mut self, now: f64) {
+        self.vertical.velocity = 0.0;
+        self.immunity_since = now;
+        self.last_noclip_at = Some(now);
+    }
+
+    fn recently_noclipped(&self, now: f64, permitted: bool) -> bool {
+        permitted
+            && self.last_noclip_at.is_some_and(|last| {
+                let elapsed = now - last;
+                (0.0..RECENT_NOCLIP_SECONDS).contains(&elapsed)
+            })
+    }
+
+    /// `ServerOverridePosition` replaces the last received position and restarts the timer.
+    fn correct_received_position(&mut self, position: RelativePosition, now: f64) {
+        self.received = Some(position);
+        self.position_epoch = self.position_epoch.wrapping_add(1);
+        self.override_cooldown.trigger(now);
+    }
+
+    fn override_ready(&self, now: f64) -> bool {
+        now - self.override_cooldown.last_use() > OVERRIDE_COOLDOWN
+    }
+
+    pub(super) fn trace_noclip_state(&self) -> (f32, bool, bool, f64, Option<RelativePosition>) {
+        (
+            self.vertical.velocity,
+            self.vertical.grounded,
+            self.vertical.wants_jump,
+            self.immunity_since,
+            self.received,
+        )
+    }
+
+    pub(super) fn next_trace_packet(&mut self) -> u64 {
+        self.trace_packet_ordinal = self.trace_packet_ordinal.saturating_add(1);
+        self.trace_packet_ordinal
     }
 
     /// A config reload changed the stamina settings.
@@ -746,7 +824,7 @@ impl Session {
                 server,
                 dt,
                 now,
-                trace,
+                trace && motor_trace_player(conn),
                 cached,
                 solved.remove(&conn),
                 &mut accepted_sweeps,
@@ -922,6 +1000,7 @@ impl Session {
                 .map(|layer| p.layers().colliding_with(layer))
         });
         let noclip = self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP);
+        let noclip_permitted = self.noclip_permitted(conn);
         // `FpcMotor.Position` (`MainModule.Position`) is the server's own continuous pose; the
         // synced `FpcState.position` is a 1/256 m fixed-point copy for the wire. Reading the wire
         // copy back every frame quantizes the server's pose a few millimetres at a time, and a
@@ -1091,9 +1170,7 @@ impl Session {
                     position[2] + delta[2] * t,
                 ];
             }
-            fpc.grounded = false;
-            // Motor.ResetFallDamageCooldown runs every frame while noclip is on.
-            motor.immunity_since = now;
+            motor.update_noclip(now);
         } else if let (Some(physics), Some(mask)) = (&self.physics, player_mask) {
             let capsule = Capsule {
                 radius,
@@ -1104,7 +1181,19 @@ impl Session {
             let received_target = motor
                 .received
                 .map(|received| self.waypoints.world(&received));
-            let target = if lock_grace {
+            // `FpcMotor.DesiredMove`: after authorized Noclip, rebase to the received position
+            // for the original 2.5 s window, then still run gravity and collision below. A
+            // revoked permission ends this privilege immediately; unknown waypoints never enter it.
+            let recent_target = motor.received.and_then(|received| {
+                (motor.recently_noclipped(now, noclip_permitted)
+                    && self.waypoints.has(received.waypoint))
+                .then(|| self.waypoints.world(&received))
+                .filter(|target| target.iter().all(|coordinate| coordinate.is_finite()))
+            });
+            let solve_start = recent_target.unwrap_or(start);
+            let target = if recent_target.is_some() {
+                None
+            } else if lock_grace {
                 // FpcMotor.DesiredMove holds position and overrides drift without a cooldown.
                 rejected = received_target.is_some_and(|target| {
                     crate::geometry::length(crate::geometry::sub(target, position)) >= 0.1
@@ -1129,7 +1218,7 @@ impl Session {
                 player_incarnation: prepared_solve
                     .as_ref()
                     .and_then(|_| self.player_meta.incarnation(conn)),
-                start,
+                start: solve_start,
                 target,
                 capsule,
                 center: capsule_center,
@@ -1184,7 +1273,7 @@ impl Session {
                         received.waypoint
                     );
                 }
-                if motor.override_cooldown.is_ready(now) {
+                if motor.override_ready(now) {
                     motor.override_cooldown.trigger(now);
                     rejected = true;
                 }
@@ -1229,6 +1318,11 @@ impl Session {
             };
         }
         let relative = fpc.position;
+        let movement_state = fpc.movement_state;
+        let vertical_velocity = motor.vertical.velocity;
+        if rejected {
+            motor.correct_received_position(relative, now);
+        }
 
         if moved {
             if let Some(r) = self.roles.get_mut(&conn) {
@@ -1268,7 +1362,7 @@ impl Session {
                 eprintln!(
                     "motor trace conn={conn} now={now:.3} server={position:?} client={client_world:?} \
                      divergence={divergence:?} delta=({:.3},{:.3},{:.3}) yaw={:.2} rotH={} rotV={} \
-                     recv_wp={:?} accepted_wp={} grounded={grounded} contact={contact:?}",
+                     recv_wp={:?} accepted_wp={} grounded={grounded} noclip={noclip} requested={requested} movement={} dt={dt:.6} speed={max_horiz_speed:.3} vertical_velocity={:.3} contact={contact:?}",
                     delta[0],
                     delta[1],
                     delta[2],
@@ -1277,6 +1371,8 @@ impl Session {
                     trace_look.2,
                     received_waypoint,
                     accepted_waypoint,
+                    movement_state,
+                    vertical_velocity,
                 );
             }
         }
@@ -1872,6 +1968,75 @@ mod tests {
         assert!(!m.vertical.wants_jump);
         m.set_stamina(2.0);
         assert_eq!(m.stamina.value, 1.0);
+    }
+
+    #[test]
+    fn noclip_clears_vertical_motion_without_forging_a_ground_contact() {
+        let mut motor = Motor::new(
+            crate::roles::role::CLASS_D,
+            &StaminaSettings::default(),
+            0.0,
+        );
+        motor.vertical.grounded = true;
+        motor.vertical.velocity = -12.0;
+        motor.update_noclip(3.0);
+        assert_eq!(motor.vertical.velocity, 0.0);
+        assert!(motor.vertical.grounded);
+        assert_eq!(motor.immunity_since, 3.0);
+        motor.vertical.grounded = false;
+        motor.vertical.velocity = 4.0;
+        motor.update_noclip(3.1);
+        assert!(!motor.vertical.grounded);
+        assert_eq!(motor.vertical.velocity, 0.0);
+    }
+
+    #[test]
+    fn recent_noclip_is_time_limited_and_requires_current_permission() {
+        let mut motor = Motor::new(
+            crate::roles::role::CLASS_D,
+            &StaminaSettings::default(),
+            0.0,
+        );
+        assert!(!motor.recently_noclipped(1.0, true));
+        motor.update_noclip(1.0);
+        assert!(motor.recently_noclipped(3.49, true));
+        assert!(!motor.recently_noclipped(3.5, true));
+        assert!(!motor.recently_noclipped(1.1, false));
+        assert!(!motor.recently_noclipped(0.9, true));
+    }
+
+    #[test]
+    fn initial_override_waits_for_the_native_stopwatch_and_strict_boundary() {
+        let motor = Motor::new(
+            crate::roles::role::CLASS_D,
+            &StaminaSettings::default(),
+            1.0,
+        );
+        assert!(!motor.override_ready(1.0));
+        assert!(!motor.override_ready(1.0 + OVERRIDE_COOLDOWN));
+        assert!(motor.override_ready(1.0 + OVERRIDE_COOLDOWN + 0.000_001));
+    }
+
+    #[test]
+    fn correction_rebases_last_received_position_without_resetting_vertical_motion() {
+        let mut motor = Motor::new(
+            crate::roles::role::CLASS_D,
+            &StaminaSettings::default(),
+            0.0,
+        );
+        motor.receive(movement::WALKING, Some(RelativePosition::NONE), false);
+        motor.vertical.velocity = -3.0;
+        let epoch = motor.position_epoch;
+        let corrected = RelativePosition {
+            waypoint: 1,
+            ..RelativePosition::NONE
+        };
+        motor.correct_received_position(corrected, 5.0);
+        assert_eq!(motor.received(), Some(corrected));
+        assert_eq!(motor.position_epoch, epoch + 1);
+        assert_eq!(motor.vertical.velocity, -3.0);
+        assert!(!motor.override_cooldown.is_ready(5.1));
+        assert!(motor.override_cooldown.is_ready(5.5));
     }
 
     #[test]

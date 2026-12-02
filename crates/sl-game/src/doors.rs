@@ -88,7 +88,7 @@ pub(crate) const MAX_DISTANCE: f32 = 2.42 * 1.4;
 
 /// `SLRUSTED_INTERACT_TRACE=1`: log why a door or locker interaction was accepted or rejected
 /// (off by default), for reproducing a client report without a debugger.
-fn interact_trace() -> bool {
+pub(crate) fn interact_trace() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TRACE.get_or_init(|| {
         std::env::var("SLRUSTED_INTERACT_TRACE").is_ok_and(|v| !v.is_empty() && v != "0")
@@ -1087,6 +1087,14 @@ impl Doors {
             let offset = rotate(world_rotation, scaled);
             std::array::from_fn(|k| world_position[k] + offset[k])
         };
+        let collider_id = |c: &sl_proto::templates::ColliderData| {
+            c.elevator_panel
+                .as_ref()
+                .filter(|panel| !panel.internal)
+                .map_or(c.collider_id, |panel| {
+                    crate::elevators::exterior_panel_id(world_point(panel.position)[1])
+                })
+        };
         let colliders = t
             .colliders
             .iter()
@@ -1097,7 +1105,7 @@ impl Doors {
                         && b.path.rsplit('/').next() == Some(target.object.as_str())
                 })?;
                 Some(Collider {
-                    id: c.collider_id,
+                    id: collider_id(c),
                     component,
                     point: world_point(c.point),
                 })
@@ -1110,7 +1118,7 @@ impl Doors {
             .filter_map(|c| {
                 let target = c.target.as_ref()?;
                 Some(InteractCollider {
-                    id: c.collider_id,
+                    id: collider_id(c),
                     script: target.script.clone(),
                     object: target.object.clone(),
                     point: world_point(c.point),
@@ -1582,7 +1590,34 @@ impl Doors {
     /// The world point the server verifies an interact collider against, when the collider is
     /// registered by the door it targets (diagnostics and tests).
     pub fn interaction_point(&self, net_id: u32, collider_id: u8) -> Option<[f32; 3]> {
-        self.colliders_by_door.get(&(net_id, collider_id)).copied()
+        self.colliders_by_door
+            .get(&(net_id, collider_id))
+            .copied()
+            .or_else(|| {
+                self.colliders
+                    .get(&net_id)?
+                    .iter()
+                    .find(|c| c.id == collider_id)
+                    .map(|c| c.point)
+            })
+    }
+
+    pub(crate) fn nearest_interaction_id(&self, net_id: u32, player: [f32; 3]) -> Option<u8> {
+        self.colliders_by_door
+            .iter()
+            .filter_map(|(&(owner, id), &point)| (owner == net_id).then_some((id, point)))
+            .chain(
+                self.colliders
+                    .get(&net_id)
+                    .into_iter()
+                    .flatten()
+                    .map(|c| (c.id, c.point)),
+            )
+            .min_by(|a, b| {
+                crate::geometry::sqr_distance(player, a.1)
+                    .total_cmp(&crate::geometry::sqr_distance(player, b.1))
+            })
+            .map(|(id, _)| id)
     }
 
     /// Reads the `(net id, component)` written by `NetworkWriterExtensions.WriteNetworkBehaviour`.

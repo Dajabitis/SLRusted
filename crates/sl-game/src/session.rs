@@ -1835,14 +1835,67 @@ impl Session {
         world: &mut World,
         doors: &Doors,
     ) -> bool {
+        self.elevator_interact_with_collider(conn, net_id, None, None, world, doors)
+    }
+
+    /// Handle an elevator command and retain its collider ID for diagnostics.
+    pub fn elevator_interact_with_collider(
+        &mut self,
+        conn: ConnectionId,
+        net_id: u32,
+        collider_id: Option<u8>,
+        now: Option<f64>,
+        world: &mut World,
+        doors: &Doors,
+    ) -> bool {
+        static FILTER: std::sync::OnceLock<Option<ConnectionId>> = std::sync::OnceLock::new();
+        let trace = crate::doors::interact_trace()
+            && FILTER
+                .get_or_init(|| {
+                    std::env::var("SLRUSTED_INTERACT_TRACE_CONN")
+                        .ok()?
+                        .parse()
+                        .ok()
+                })
+                .is_none_or(|selected| selected == conn);
         if !self.can_interact(conn) {
+            if trace {
+                let reason = if !self.roles.get(&conn).is_some_and(|role| role.is_alive()) {
+                    "dead_or_missing_role"
+                } else if !self.config.allow_disarmed_interaction && self.is_disarmed(conn) {
+                    "disarmed"
+                } else if self.has_severed_hands(conn) {
+                    "severed_hands"
+                } else {
+                    "player_blocked"
+                };
+                eprintln!(
+                    "interact trace: elevator conn={conn} target={net_id} collider={collider_id:?} reason={reason}"
+                );
+            }
             return false;
         }
         let Some(state) = self.roles.get(&conn).copied() else {
             return false;
         };
-        self.elevators
-            .interact(&self.schema, world, doors, net_id, state.position)
+        if trace {
+            let received = self.motors.get(&conn).and_then(|motor| motor.received());
+            let client = received.map(|position| self.waypoints.world(&position));
+            eprintln!(
+                "interact trace: elevator conn={conn} target={net_id} collider={collider_id:?} server={:?} client={client:?} received={received:?}",
+                state.position
+            );
+        }
+        self.elevators.interact(
+            &self.schema,
+            world,
+            doors,
+            net_id,
+            state.position,
+            collider_id,
+            now,
+            trace,
+        )
     }
 
     /// The frame update of the map's moving parts: elevator chambers, and SCP-173's gate opening
@@ -3935,6 +3988,16 @@ impl Session {
     /// `FpcFromClientMessage.ProcessMessage`: the player's own movement. With a motor the
     /// requested state and position wait for `update_movement`; the rotation applies now.
     pub fn on_fpc_from_client(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        self.on_fpc_from_client_at(conn, payload, None)
+    }
+
+    /// Also records owner-thread dispatch time when explicit per-player packet tracing is enabled.
+    pub fn on_fpc_from_client_at(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        now: Option<f64>,
+    ) -> bool {
         let Some(state) = self.fpc.get_mut(&conn) else {
             return true;
         };
@@ -3942,6 +4005,13 @@ impl Session {
             return false;
         };
         if let Some(motor) = self.motors.get_mut(&conn) {
+            if movement::motor_packet_trace(conn) {
+                let ordinal = motor.next_trace_packet();
+                eprintln!(
+                    "motor packet trace conn={conn} dispatch_now={now:?} receive_ordinal={ordinal} wire_sequence=unavailable movement={} jump={} position={:?} rotation={:?}",
+                    data.movement_state, data.custom, data.position, data.rotation
+                );
+            }
             motor.receive(data.movement_state, data.position, data.custom);
             if let Some((h, v)) = data.rotation {
                 state.rot_h = h;
@@ -5665,6 +5735,11 @@ impl Session {
         self.scp_damage_steps.remove(&conn);
         let prev_role = self.roles.get(&conn).map_or(role::NONE, |s| s.role);
         let prev = self.roles.get(&conn).copied().unwrap_or_default();
+        // `FirstPersonMovementModule.OnRoleDisabled` shuts down the old role's Noclip;
+        // the separate permission to toggle it remains until explicitly revoked.
+        if self.fpc.contains_key(&conn) {
+            self.set_admin_flag(conn, admin::admin_flag::NOCLIP, false, players, server, now);
+        }
         // Record before the role map is replaced: the trace needs the old role and whether that
         // old role was a spectator waiting for a wave. No tokens, IPs or Steam ids are stored.
         let handle = players.get(conn);

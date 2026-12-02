@@ -839,6 +839,137 @@ fn idle_scaled_time_keeps_the_motor_in_sync() {
 /// A teleport or a speed hack must still be rejected: timing tolerance is `speed + 0.5` m,
 /// never a free pass for an impossible jump.
 #[test]
+fn recent_authorized_noclip_rebases_but_revocation_restores_position_checks() {
+    let Some(data) = load() else {
+        return;
+    };
+    let mut h = Harness::new(&data, 12345);
+    h.session.set_noclip_permitted(1, true);
+    h.session.set_admin_flag(
+        1,
+        sl_game::session::admin::admin_flag::NOCLIP,
+        true,
+        &h.players,
+        &mut h.server,
+        h.now,
+    );
+    h.tick();
+    h.session.set_admin_flag(
+        1,
+        sl_game::session::admin::admin_flag::NOCLIP,
+        false,
+        &h.players,
+        &mut h.server,
+        h.now,
+    );
+    let target = [h.start[0] + 10.0, h.start[1] + 4.0, h.start[2]];
+    h.send(state::WALKING, target);
+    assert_eq!(h.tick(), 0);
+    assert!(
+        horizontal(h.position(), target) < 0.02,
+        "recent Noclip did not rebase: {:?}",
+        h.position()
+    );
+    assert!(
+        h.position()[1] < target[1],
+        "gravity must still run after Noclip"
+    );
+    h.session.set_noclip_permitted(1, false);
+    let before = h.position();
+    let forged = [before[0] + 10.0, before[1], before[2]];
+    h.send(state::WALKING, forged);
+    assert_eq!(h.tick(), 1, "revoked privilege must restore validation");
+    assert!(horizontal(h.position(), before) < 0.2);
+}
+
+#[test]
+fn changing_the_fpc_role_disables_noclip_but_keeps_permission() {
+    let Some(data) = load() else {
+        return;
+    };
+    let mut h = Harness::new(&data, 12345);
+    h.session.set_noclip_permitted(1, true);
+    h.session.set_admin_flag(
+        1,
+        sl_game::session::admin::admin_flag::NOCLIP,
+        true,
+        &h.players,
+        &mut h.server,
+        h.now,
+    );
+    let mut rng = StdRng::seed_from_u64(42);
+    h.session.set_role(
+        1,
+        role::CLASS_D,
+        &h.players,
+        &mut h.world,
+        &mut h.server,
+        h.now,
+        &mut rng,
+    );
+    assert!(h.session.noclip_permitted(1));
+    assert!(
+        !h.session
+            .has_admin_flag(1, sl_game::session::admin::admin_flag::NOCLIP)
+    );
+}
+
+#[test]
+fn noclip_clears_the_fall_velocity_before_normal_movement_resumes() {
+    let Some(data) = load() else {
+        return;
+    };
+    let mut h = Harness::new(&data, 12345);
+    let airborne = [h.start[0], h.start[1] + 10.0, h.start[2]];
+    assert!(h.session.teleport(1, airborne, &mut h.server, h.now));
+    for _ in 0..20 {
+        h.tick();
+    }
+    h.session.set_admin_flag(
+        1,
+        sl_game::session::admin::admin_flag::NOCLIP,
+        true,
+        &h.players,
+        &mut h.server,
+        h.now,
+    );
+    h.tick();
+    h.session.set_admin_flag(
+        1,
+        sl_game::session::admin::admin_flag::NOCLIP,
+        false,
+        &h.players,
+        &mut h.server,
+        h.now,
+    );
+    let before = h.position();
+    h.tick();
+    let drop = before[1] - h.position()[1];
+    assert!(
+        (0.0..0.02).contains(&drop),
+        "stale fall velocity produced a {drop} m drop"
+    );
+}
+
+#[test]
+fn correction_rebases_a_stale_claim_but_rejects_a_new_illegal_claim() {
+    let Some(data) = load() else {
+        return;
+    };
+    let mut h = Harness::new(&data, 12345);
+    let far = [h.start[0] + 10.0, h.start[1], h.start[2]];
+    h.send(state::WALKING, far);
+    assert_eq!(h.tick(), 1);
+    let corrections: usize = (0..60).map(|_| h.tick()).sum();
+    assert_eq!(
+        corrections, 0,
+        "an already corrected stale claim was retried"
+    );
+    h.send(state::WALKING, far);
+    assert_eq!(h.tick(), 1, "a new illegal claim must still be rejected");
+}
+
+#[test]
 fn teleports_and_speed_hacks_are_overridden() {
     let Some(data) = load() else {
         return;

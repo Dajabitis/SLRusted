@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Recommended', 'Performance', 'Experiment', 'Diagnostic', 'Safe', 'Sequential')][string]$Profile = 'Recommended',
+    [ValidateSet('Recommended', 'Performance', 'Experiment', 'Diagnostic', 'Safe', 'Sequential', 'Round45')][string]$Profile = 'Recommended',
     [string]$ConfigPath,
     [string]$DataPath = (Join-Path $PSScriptRoot 'data'),
     [string]$BinaryPath,
@@ -13,7 +13,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$release = 'D:\SLRusted-night\18-round45-final-target\release'
+$round45Release = 'D:\SLRusted-night\18-round45-final-target\release'
+$round5Release = Join-Path $PSScriptRoot 'target\release'
 $collect = $Diagnostic -or $Profile -eq 'Diagnostic'
 if (-not $ConfigPath) {
     $preset = switch ($Profile) {
@@ -27,10 +28,13 @@ if (-not $ConfigPath) {
     }
 }
 if (-not $BinaryPath) {
-    $file = if ($collect) { 'round45-diagnostic-server.exe' }
-        elseif ($Profile -in 'Performance', 'Experiment') { 'round45-phase-server.exe' }
-        else { 'round45-production-server.exe' }
-    $BinaryPath = Join-Path $release $file
+    if ($Profile -eq 'Round45') {
+        $BinaryPath = Join-Path $round45Release 'round45-production-server.exe'
+    } elseif ($collect -or $Profile -in 'Performance', 'Experiment') {
+        $BinaryPath = Join-Path $round5Release 'round5-diagnostic-server.exe'
+    } else {
+        $BinaryPath = Join-Path $round5Release 'round5-production-server.exe'
+    }
 }
 $ConfigPath = (Resolve-Path -LiteralPath $ConfigPath).Path
 $DataPath = (Resolve-Path -LiteralPath $DataPath).Path
@@ -49,5 +53,15 @@ if ($Tickrate) {
 if ($Port) { $serverArgs += @('--port', $Port) }
 if ($AppDataPath) { $serverArgs += @('-appdatapath', [System.IO.Path]::GetFullPath($AppDataPath)) }
 if ($Offline) { $serverArgs += @('--offline', '--bind', '127.0.0.1') }
-& $BinaryPath @serverArgs
-exit $LASTEXITCODE
+Push-Location -LiteralPath $PSScriptRoot
+$previousConsoleEncoding = [Console]::OutputEncoding
+try {
+    # Rust writes UTF-8; match the Windows console while the server is running.
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    & $BinaryPath @serverArgs
+    $serverExitCode = $LASTEXITCODE
+} finally {
+    [Console]::OutputEncoding = $previousConsoleEncoding
+    Pop-Location
+}
+exit $serverExitCode

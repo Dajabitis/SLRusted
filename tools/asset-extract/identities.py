@@ -17,6 +17,7 @@ from mapgen import _mul, _trs
 SCRIPT_IDENTITY = "Mirror.NetworkIdentity"
 SCRIPT_EFFECTS = "PlayerEffectsController"
 SCRIPT_COLLIDER = "Interactables.InteractableCollider"
+SCRIPT_ELEVATOR_PANEL = "Interactables.Interobjects.ElevatorPanel"
 SCRIPT_EVENT_OPENER = "Interactables.Interobjects.DoorUtils.DoorEventOpenerExtension"
 SCRIPT_DECONTAMINATION = "LightContainmentZoneDecontamination.DecontaminationController"
 
@@ -370,13 +371,15 @@ def _colliders(ex, root_go) -> list[dict]:
                 continue
             script = ex.script_name(reader)
             # InteractableCollider and its subclasses (door buttons are ButtonVariants).
-            if script != SCRIPT_COLLIDER and not script.startswith("Interactables.Interobjects.DoorButtons."):
+            if script not in (SCRIPT_COLLIDER, SCRIPT_ELEVATOR_PANEL) and not script.startswith("Interactables.Interobjects.DoorButtons."):
                 continue
             tree = ex.typetree(reader, script)
             if tree is None or "ColliderId" not in tree:
                 continue
             target = None
-            ref = tree.get("Target")
+            # ElevatorPanel.AssignChamber rewrites Target at runtime: the serialized _door,
+            # not the authored Target, identifies an external panel's final target.
+            ref = tree.get("_door") if script == SCRIPT_ELEVATOR_PANEL else tree.get("Target")
             if ref and ref.get("m_PathID"):
                 try:
                     t_reader = ex.pptr(reader, ref).deref()
@@ -386,12 +389,18 @@ def _colliders(ex, root_go) -> list[dict]:
                     target = None
             off = tree.get("VerificationOffset") or {"x": 0, "y": 0, "z": 0}
             d = _rotate(rotation, [off["x"], off["y"], off["z"]])
-            result.append({
+            item = {
                 "collider_id": tree["ColliderId"],
                 "path": path,
                 "target": target,
                 "point": [matrix[0][3] + d[0], matrix[1][3] + d[1], matrix[2][3] + d[2]],
-            })
+            }
+            if script == SCRIPT_ELEVATOR_PANEL:
+                item["elevator_panel"] = {
+                    "internal": not (ref and ref.get("m_PathID")),
+                    "position": [matrix[0][3], matrix[1][3], matrix[2][3]],
+                }
+            result.append(item)
         transform = _transform(go)
         for child_ptr in transform.m_Children if transform is not None else []:
             child = child_ptr.read()
@@ -476,14 +485,16 @@ def extract_identities(ex, scene_file: str, prefab_files: list[str], schema_path
     # A prefab's own root wins over copies nested in other prefabs (rooms).
     # Identities inside other prefabs (rooms): their own copy, by root prefab and path.
     prefabs: dict[int, dict] = {}
-    nested: dict[tuple[str, str], dict] = {}
+    nested: dict[tuple[str, str, str], dict] = {}
     for sf, obj, _ in ex.monobehaviours(ex.load(*prefab_files), {SCRIPT_IDENTITY}):
         entry = _identity(ex, info, obj)
         if entry is None:
             continue
         if not entry["is_root"]:
             root, path = _path_from_root(ex.game_object(obj))
-            nested.setdefault((root, path), {**entry, "root": root, "path": path, "file": sf.name})
+            source_key = f"{obj.assets_file.name}:{obj.path_id}"
+            nested.setdefault((root, path, source_key), {**entry, "root": root, "path": path,
+                                                        "source_key": source_key, "file": sf.name})
         if not entry["asset_id"]:
             continue
         entry["file"] = sf.name

@@ -198,6 +198,15 @@ pub struct ColliderData {
     /// (a locker flap carries its own button).
     #[serde(default)]
     pub path: String,
+    /// `ElevatorPanel`: the target and external collider id are assigned at runtime.
+    #[serde(default)]
+    pub elevator_panel: Option<ElevatorPanelData>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ElevatorPanelData {
+    pub internal: bool,
+    pub position: [f32; 3],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -238,6 +247,8 @@ struct RawIdentities {
 struct RawNested {
     root: String,
     path: String,
+    #[serde(default)]
+    source_key: Option<String>,
     #[serde(flatten)]
     identity: RawIdentity,
 }
@@ -336,6 +347,8 @@ pub struct Templates {
     /// Identities inside other prefabs (the networked objects of rooms), by root prefab name and
     /// hierarchy path from the root (root name included), as the map generator reports them.
     pub nested: HashMap<(String, String), ObjectTemplate>,
+    /// Serialized Unity component identity, distinguishing same-name siblings.
+    pub nested_by_source: HashMap<String, ObjectTemplate>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -369,15 +382,20 @@ impl Templates {
             .iter()
             .map(|i| build(schema, i).map(|t| (t.asset_id, t)))
             .collect::<Result<_, _>>()?;
-        let nested = raw
-            .nested
-            .iter()
-            .map(|n| build(schema, &n.identity).map(|t| ((n.root.clone(), n.path.clone()), t)))
-            .collect::<Result<_, _>>()?;
+        let mut nested = HashMap::new();
+        let mut nested_by_source = HashMap::new();
+        for n in &raw.nested {
+            let template = build(schema, &n.identity)?;
+            if let Some(key) = &n.source_key {
+                nested_by_source.insert(key.clone(), template.clone());
+            }
+            nested.insert((n.root.clone(), n.path.clone()), template);
+        }
         Ok(Self {
             scene,
             prefabs,
             nested,
+            nested_by_source,
         })
     }
 }

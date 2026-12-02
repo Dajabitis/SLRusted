@@ -218,6 +218,7 @@ fn generator_template() -> ObjectTemplate {
         local_rotation: ROTATION,
         net_id_waypoint: false,
         colliders: vec![ColliderData {
+            elevator_panel: None,
             collider_id: collider::SWITCH,
             target: None,
             point: [0.0; 3],

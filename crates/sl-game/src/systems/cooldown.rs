@@ -14,7 +14,7 @@ pub struct Cooldown {
 }
 
 impl Cooldown {
-    /// A fresh cooldown is ready: the game initializes `_lastOverrideTime` to negative infinity.
+    /// A fresh cooldown is ready. Callers with an initially running timer use `from_last_use`.
     pub fn new(duration: f64) -> Self {
         debug_assert!(duration.is_finite() && duration >= 0.0);
         Self {

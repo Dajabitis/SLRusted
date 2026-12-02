@@ -73,8 +73,10 @@ pub fn parse_group(text: &str) -> Option<i32> {
         .map(|index| index as i32)
 }
 
-/// How far from a floor door or the chamber a panel can be used (panels are not extracted).
-const PANEL_REACH: f32 = 4.0;
+/// `ElevatorPanel.GetHashFromHeight`: the id assigned to an outside panel after map generation.
+pub(crate) fn exterior_panel_id(world_height: f32) -> u8 {
+    (((world_height + 200.0).abs() * 0.3).round_ties_even() as i32 + 1) as u8
+}
 
 /// An inner chamber leaf animated by `_doorAnimator`, in chamber-root space. The path matches a
 /// collider in `colliders.json`; the gate chambers' animated `MovingPart` has no collider and is
@@ -351,6 +353,13 @@ impl Elevators {
                 ));
                 continue;
             };
+            if !template
+                .colliders
+                .iter()
+                .any(|c| c.elevator_panel.as_ref().is_some_and(|p| p.internal))
+            {
+                warnings.push(format!("elevator chamber {} has no extracted internal panel; regenerate data/world/identities.json", chamber.object));
+            }
             let waypoint = self.chambers.len() as u8 + 1;
             let mut object = instantiate(template);
             object.position = template.local_position;
@@ -429,6 +438,7 @@ impl Elevators {
     /// `ElevatorDoor.ServerInteract` / `ElevatorChamber.ServerInteract`: the chamber goes to the
     /// next floor when it is ready and its destination door is unlocked. Returns whether it set
     /// off.
+    #[allow(clippy::too_many_arguments)]
     pub fn interact(
         &mut self,
         schema: &Schema,
@@ -436,31 +446,108 @@ impl Elevators {
         doors: &Doors,
         net_id: u32,
         player: Vec3,
+        collider_id: Option<u8>,
+        now: Option<f64>,
+        trace: bool,
     ) -> bool {
         let Some((i, floor_door)) = self.chamber_for(net_id) else {
             return false;
         };
         let c = &self.chambers[i];
-        let near = match floor_door {
-            Some(d) => c.doors.iter().find(|x| x.net_id == d).map(|x| x.target),
-            None => Some(c.position),
+        // `ElevatorPanel.AssignChamber` makes the panel target the floor door or the moving
+        // chamber. Resolve the actual collider id and transform its verification point.
+        let internal_point = |id| {
+            let panel = c.template.colliders.iter().find(|entry| {
+                entry.collider_id == id && entry.elevator_panel.as_ref().is_some_and(|p| p.internal)
+            })?;
+            let local =
+                std::array::from_fn(|axis| panel.point[axis] * c.template.local_scale[axis]);
+            Some(add(c.position, rotate(c.rotation, local)))
         };
+        let selected = collider_id.or_else(|| match floor_door {
+            Some(door) => doors.nearest_interaction_id(door, player),
+            None => c
+                .template
+                .colliders
+                .iter()
+                .filter(|entry| entry.elevator_panel.as_ref().is_some_and(|p| p.internal))
+                .filter_map(|entry| {
+                    internal_point(entry.collider_id).map(|point| (entry.collider_id, point))
+                })
+                .min_by(|a, b| {
+                    crate::geometry::sqr_distance(player, a.1)
+                        .total_cmp(&crate::geometry::sqr_distance(player, b.1))
+                })
+                .map(|(id, _)| id),
+        });
+        let near = selected.and_then(|id| match floor_door {
+            Some(door) => doors.interaction_point(door, id),
+            None => internal_point(id),
+        });
         let Some(near) = near else {
+            if trace {
+                eprintln!(
+                    "interact trace: elevator target={net_id} collider={collider_id:?} chamber={} reason=unknown_collider",
+                    c.net_id
+                );
+            }
             return false;
         };
         let distance = (0..3)
             .map(|k| (player[k] - near[k]).powi(2))
             .sum::<f32>()
             .sqrt();
-        if distance > PANEL_REACH {
-            return false;
+        let floor_locks = floor_door.map_or(0, |d| doors.locks(world, d));
+        let destination_locks = doors.locks(world, c.doors[c.destination].net_id);
+        let reason = if distance > crate::doors::MAX_DISTANCE {
+            "out_of_reach"
+        } else if floor_locks != 0 {
+            "floor_locked"
+        } else if !c.ready_for_input() {
+            "not_ready"
+        } else if destination_locks != 0 {
+            "destination_locked"
+        } else {
+            "accepted"
+        };
+        if trace {
+            let verification_point = Some(near);
+            let verification_distance = verification_point.map(|point| {
+                (0..3)
+                    .map(|k| (player[k] - point[k]).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+            });
+            let wire = |name| {
+                let component = c.template.behaviour_index(CHAMBER)?;
+                let index = c.template.behaviours[component].sync_var_index(name)?;
+                let object = world.get(c.net_id)?;
+                Some(
+                    object
+                        .components
+                        .get(component)?
+                        .state()
+                        .sync_vars
+                        .get(index)
+                        .to_vec(),
+                )
+            };
+            eprintln!(
+                "interact trace: elevator target={net_id} dispatch_now={now:?} chamber={} group={} current={:?} target_level={} phase={:?} phase_elapsed={:?} ready={} queued={:?} floor_locks={floor_locks:#06x} destination_locks={destination_locks:#06x} distance={distance:.3} point={near:?} verification_point={verification_point:?} verification_distance={verification_distance:?} player={player:?} cooldown=none wire_group={:?} wire_destination={:?} wire_waypoint={:?} reason={reason}",
+                c.net_id,
+                c.group,
+                c.last_arrived,
+                c.destination,
+                c.sequence,
+                now.map(|time| time - c.started),
+                c.ready_for_input(),
+                c.queued,
+                wire("AssignedGroup"),
+                wire("_syncDestinationLevel"),
+                wire("_waypointId")
+            );
         }
-        if let Some(d) = floor_door
-            && doors.locks(world, d) != 0
-        {
-            return false;
-        }
-        if !c.ready_for_input() || doors.locks(world, c.doors[c.destination].net_id) != 0 {
+        if reason != "accepted" {
             return false;
         }
         let next = c.next_level();

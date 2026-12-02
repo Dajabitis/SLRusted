@@ -1,7 +1,7 @@
 param(
-    [ValidateSet('Recommended', 'Performance', 'Experiment', 'Diagnostic', 'Safe', 'Sequential')][string]$Profile = 'Recommended',
+    [ValidateSet('Recommended', 'Performance', 'Experiment', 'Diagnostic', 'Safe', 'Sequential', 'Round45')][string]$Profile = 'Recommended',
     [string]$ConfigPath,
-    [string]$BinaryPath = 'D:\SLRusted-night\18-round45-final-target\release\sl-monitor.exe',
+    [string]$BinaryPath,
     [ValidateSet('ru', 'en')][string]$Language = 'ru',
     [string]$Telemetry = 'http://127.0.0.1:9700/v1/snapshot',
     [switch]$Check,
@@ -9,6 +9,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $BinaryPath) {
+    $BinaryPath = if ($Profile -eq 'Round45') {
+        'D:\SLRusted-night\18-round45-final-target\release\sl-monitor.exe'
+    } else {
+        Join-Path $PSScriptRoot 'target\release\sl-monitor.exe'
+    }
+}
 if (-not $ConfigPath) {
     $preset = switch ($Profile) {
         'Performance' { 'performance' }

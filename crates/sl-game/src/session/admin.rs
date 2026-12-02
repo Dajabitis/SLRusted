@@ -89,6 +89,18 @@ impl Session {
         if new == old {
             return;
         }
+        if flag == admin_flag::NOCLIP
+            && super::movement::motor_trace_player(conn)
+            && std::env::var("SLRUSTED_MOTOR_TRACE").as_deref() == Ok("1")
+        {
+            let state = self
+                .motors
+                .get(&conn)
+                .map(|motor| motor.trace_noclip_state());
+            eprintln!(
+                "motor trace conn={conn} now={now:.3} noclip_toggle active={status} before=(vertical_velocity,grounded,wants_jump,immunity_since,received)={state:?}"
+            );
+        }
         self.admin_flags.insert(conn, new);
         let Some(target) = players.get(conn) else {
             return;

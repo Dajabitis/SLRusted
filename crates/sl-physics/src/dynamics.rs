@@ -3053,11 +3053,14 @@ mod tests {
             false
         ));
         let mut updated = Vec::new();
+        let mut maximum_sampled_error = 0.0_f32;
         for (tick, sample) in oracle.samples.iter().enumerate() {
             let motion = sim.motion(ID).unwrap();
             if matches!(tick, 8 | 16 | 80 | 200 | 210 | 220 | 240) {
+                let error = (motion.position[1] - sample.height).abs();
+                maximum_sampled_error = maximum_sampled_error.max(error);
                 assert!(
-                    (motion.position[1] - sample.height).abs() < 0.055,
+                    error < 0.055,
                     "tick {tick}: Rapier {}, PhysX {}",
                     motion.position[1],
                     sample.height
@@ -3071,5 +3074,6 @@ mod tests {
             }
             sim.advance(STEP, &mut updated);
         }
+        eprintln!("PhysX comparison: maximum selected height error {maximum_sampled_error:.6} m");
     }
 }

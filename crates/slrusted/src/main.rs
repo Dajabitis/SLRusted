@@ -3023,7 +3023,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 ServerEvent::Message { conn, id, payload }
                     if id == session.fpc_from_client_id() =>
                 {
-                    if !session.on_fpc_from_client(conn, &payload) {
+                    if !session.on_fpc_from_client_at(conn, &payload, Some(now)) {
                         // A message that does not deserialize disconnects the client in Mirror.
                         driver.mirror.disconnect(conn);
                     }
@@ -3116,10 +3116,21 @@ fn run() -> Result<(), Box<dyn Error>> {
                     let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
                     let target = u32::from_le_bytes(call.payload[..4].try_into().unwrap());
                     if own {
-                        let moved = session.elevator_interact(conn, target, &mut world, &doors);
+                        let Some(collider_id) = elevator_collider(&call.payload) else {
+                            driver.mirror.disconnect(conn);
+                            continue;
+                        };
+                        let moved = session.elevator_interact_with_collider(
+                            conn,
+                            target,
+                            Some(collider_id),
+                            Some(now),
+                            &mut world,
+                            &doors,
+                        );
                         log(format!(
                             "connection {conn}: elevator {}",
-                            if moved { "called" } else { "not ready" }
+                            if moved { "called" } else { "rejected" }
                         ));
                     }
                 }
@@ -4057,6 +4068,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 }
 
+/// Extract the collider byte only from a complete CmdServerInteract payload.
+fn elevator_collider(payload: &[u8]) -> Option<u8> {
+    let [_, _, _, _, collider] = payload else {
+        return None;
+    };
+    Some(*collider)
+}
+
 /// Publishes replication volume once per Mirror send tick. The counters are deltas of the
 /// per-tick values, so a frame without a send tick must not add them again: `SendTickStats::tick`
 /// is the monotonic serial that tells them apart.
@@ -4258,4 +4277,16 @@ fn metrics_report(metrics: &Metrics) -> Vec<String> {
         metrics.resident_bytes.get() as f64 / (1024.0 * 1024.0)
     ));
     out
+}
+
+#[cfg(test)]
+mod elevator_command_tests {
+    use super::elevator_collider;
+
+    #[test]
+    fn collider_requires_an_exact_interaction_payload() {
+        assert_eq!(elevator_collider(&[1, 0, 0, 0, 7]), Some(7));
+        assert_eq!(elevator_collider(&[1, 0, 0, 0]), None);
+        assert_eq!(elevator_collider(&[1, 0, 0, 0, 7, 0]), None);
+    }
 }

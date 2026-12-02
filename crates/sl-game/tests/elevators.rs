@@ -225,6 +225,15 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
             "ride {ride}, time {t:.3}, player {:?}",
             session.role(THROWER)
         );
+        // A forged collider id must not resolve to the cabin or a floor panel by proximity.
+        assert!(!session.elevator_interact_with_collider(
+            THROWER,
+            door,
+            Some(u8::MAX),
+            Some(t),
+            &mut world,
+            &doors,
+        ));
         assert!(session.elevator_interact(THROWER, door, &mut world, &doors));
         let mut primed = None;
         if ride == 2 {

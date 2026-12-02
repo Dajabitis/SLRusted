@@ -30,7 +30,7 @@ const MIN_MOVE_DIFF: f32 = 0.03;
 /// `FpcMotor.DesiredMove`: how much farther than its speed the received position may be.
 const MOVE_TOLERANCE: f32 = 0.5;
 /// `FpcMotor.PositionOverrideCooldown`.
-pub const OVERRIDE_COOLDOWN: f64 = 0.4;
+pub const OVERRIDE_COOLDOWN: f64 = 0.4_f32 as f64;
 /// `FpcJumpController.StickToGroundForce`: the downward speed of a grounded controller.
 const STICK_TO_GROUND: f32 = 10.0;
 /// `FpcMotor.JumpToStepOffsetRatio` and `StepDiffMultiplier`.
@@ -896,6 +896,34 @@ mod tests {
         let limit = 4.9_f32.max(vertical.speed_for(6.0));
         assert_eq!(
             follow([0.0; 3], [1.0, 6.0, 0.0], 3.9, limit, 0.1, open),
+            Follow::Rejected
+        );
+    }
+
+    #[test]
+    fn reducing_speed_can_turn_an_existing_offset_into_a_rejection() {
+        let current = [0.0, 0.0, 0.0];
+        let target = [4.695, 0.0, 0.0];
+        assert!(matches!(
+            follow(
+                current,
+                target,
+                HUMAN.sprint,
+                HUMAN.jump,
+                1.0 / 60.0,
+                |_, to| to
+            ),
+            Follow::Moved(_)
+        ));
+        assert_eq!(
+            follow(
+                current,
+                target,
+                HUMAN.walk,
+                HUMAN.jump,
+                1.0 / 60.0,
+                |_, to| to
+            ),
             Follow::Rejected
         );
     }

@@ -1666,10 +1666,12 @@ fn custom_chamber_door_cycles_do_not_leave_phantom_colliders() {
                 "group {group} ride {ride} started with a blocked inner door"
             );
             let start_level = f.level();
-            let (door, _) = f.session.elevators().chamber(f.chamber_index).unwrap();
+            // A passenger uses the cabin panel, whose target is the chamber. The floor-door
+            // panel can be out of reach from inside some custom cabins.
+            let chamber = f.chamber_net_id();
             assert!(
                 f.session
-                    .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+                    .elevator_interact(THROWER, chamber, &mut f.world, &f.doors)
             );
             let mut saw_closed = false;
             let mut finished = false;
