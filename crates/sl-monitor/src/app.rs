@@ -901,7 +901,17 @@ fn ensure_budget(snapshot: &mut Snapshot, options: &Options, local: &LocalStats)
         );
     }
     if let Some(workers) = snapshot.workers.as_mut() {
-        workers.budget.rapier_workers = workers.budget.rapier_workers.or(config.rapier_workers);
+        // The older budget field contained the requested count. Clear it from the actual
+        // executor slot for legacy telemetry instead of reading a configured count as measured.
+        if workers.budget.phase_aware_cpu.is_none()
+            && workers.budget.rapier_workers_requested.is_none()
+        {
+            workers.budget.rapier_workers_requested = workers.budget.rapier_workers.take();
+        }
+        workers.budget.rapier_workers_requested = workers
+            .budget
+            .rapier_workers_requested
+            .or(config.rapier_workers);
         workers.budget.logical_cpus = workers
             .budget
             .logical_cpus
@@ -1132,6 +1142,23 @@ mod tests {
             local: LocalStats::default(),
             log_tail: Vec::new(),
         }
+    }
+
+    #[test]
+    fn legacy_budget_never_presents_requested_rapier_workers_as_actual() {
+        let mut snapshot = Snapshot::empty();
+        let mut opts = options();
+        opts.server_config.rapier_workers = Some(3);
+        ensure_budget(&mut snapshot, &opts, &LocalStats::default());
+        let budget = &mut snapshot.workers.as_mut().unwrap().budget;
+        assert_eq!(budget.rapier_workers, None);
+        assert_eq!(budget.rapier_workers_requested, Some(3));
+        budget.rapier_workers_requested = None;
+        budget.rapier_workers = Some(4);
+        ensure_budget(&mut snapshot, &opts, &LocalStats::default());
+        let budget = &snapshot.workers.as_ref().unwrap().budget;
+        assert_eq!(budget.rapier_workers, None);
+        assert_eq!(budget.rapier_workers_requested, Some(4));
     }
 
     #[test]
