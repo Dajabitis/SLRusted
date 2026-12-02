@@ -32,6 +32,9 @@ pub type DoorPanelMap = HashMap<u32, Vec<DoorPanelMotion>>;
 /// hold duplicate sibling names, and the colliders are attributed to the nearest spawn.
 pub type DuplicateOwners = HashMap<(usize, String), Vec<(u32, Vec3)>>;
 
+/// Spawned identities keyed by room instance and Unity component source key.
+pub type SourceOwners = HashMap<(usize, String), u32>;
+
 /// `WallableSmallNodeRoomConnector` wall panels get their own collision groups, distinct from the
 /// door's net id (which groups the moving door panels): the forward/back wall panels stay solid
 /// while the door opens. The groups are derived from the door's net id so they never collide with
@@ -75,6 +78,8 @@ pub struct Extras<'a> {
     /// colliders are grouped by the placement they were authored at instead of the last spawn
     /// winning the (instance, path) key.
     pub duplicate_owners: Option<&'a DuplicateOwners>,
+    /// Exact owner lookup for extracts that record the collider's source key.
+    pub source_owners: Option<&'a SourceOwners>,
     /// The animated flaps of locker chambers and SCP pedestals, keyed by the prefab they belong
     /// to (see `LockerPanel`). A locker has no net id when the world is built - structures spawn
     /// afterwards - so its chamber groups are numbered by `LockerPanelSet` and the collision
@@ -149,6 +154,15 @@ pub fn build_collisions_with_executor(
                 return 0;
             };
             let key = (instance, identity.clone());
+            if instance < facility.rooms.len()
+                && let (Some(source), Some(owners)) = (&c.identity_source, extras.source_owners)
+                && !owners.is_empty()
+            {
+                return owners
+                    .get(&(instance, source.clone()))
+                    .copied()
+                    .unwrap_or(0);
+            }
             if let Some(candidates) = extras
                 .duplicate_owners
                 .and_then(|owners| owners.get(&key))

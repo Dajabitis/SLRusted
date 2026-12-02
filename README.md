@@ -1,5 +1,9 @@
 # SLRusted
 
+Round 5.2 adds UTF-8 launcher logging with `Start-SLRusted.ps1 -LogPath <file>`, independent
+decontamination and pickup probes, and exact collider ownership for current extracts. See
+[the Round 5.2 report](docs/round5-2-full-gameplay-parity.md) for reproduction and coverage.
+
 Round 5.1 remains in progress. The independent Unity oracle measurements, elevator panel fixes,
 Noclip limitations, regenerated local data requirements and manual client checks are described in
 [the Round 5.1 report](docs/round5-1-unity-parity.md). `Start-SLRusted.ps1 -Profile Recommended`

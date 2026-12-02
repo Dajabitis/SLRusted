@@ -32,6 +32,8 @@ pub struct MapObject {
     pub instance: usize,
     /// Hierarchy path of the object in its instance.
     pub path: String,
+    /// Serialized identity component key, when present in the local extracts.
+    pub source_key: Option<String>,
     pub template: ObjectTemplate,
 }
 
@@ -96,6 +98,7 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
                 source: format!("{}/{}", room.prefab, identity.path),
                 instance: room_index,
                 path: identity.path.clone(),
+                source_key: identity.source_key.clone(),
                 template: template.clone(),
             });
         }
@@ -118,6 +121,7 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
             source: connector.prefab.clone(),
             instance: facility.rooms.len() + connector_index,
             path: template.object.clone(),
+            source_key: None,
             template: template.clone(),
         });
     }

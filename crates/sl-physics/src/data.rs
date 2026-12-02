@@ -76,6 +76,9 @@ pub struct ColliderData {
     pub matrix: [f32; 12],
     /// The closest `NetworkIdentity` above the collider (hierarchy path).
     pub identity: Option<String>,
+    /// Asset file and component path ID of the closest `NetworkIdentity`.
+    #[serde(default)]
+    pub identity_source: Option<String>,
     pub path: String,
     #[serde(default)]
     pub material: Material,

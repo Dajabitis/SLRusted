@@ -20,6 +20,7 @@
   <ItemGroup>
     <Reference Include="Assembly-CSharp" HintPath="$(SlManaged)\Assembly-CSharp.dll" Private="false" />
     <Reference Include="Assembly-CSharp-firstpass" HintPath="$(SlManaged)\Assembly-CSharp-firstpass.dll" Private="false" />
+    <Reference Include="CommandSystem.Core" HintPath="$(SlManaged)\CommandSystem.Core.dll" Private="false" />
     <Reference Include="LabApi" HintPath="$(SlManaged)\LabApi.dll" Private="false" />
     <Reference Include="Mirror" HintPath="$(SlManaged)\Mirror.dll" Private="false" />
     <Reference Include="Pooling" HintPath="$(SlManaged)\Pooling.dll" Private="false" />

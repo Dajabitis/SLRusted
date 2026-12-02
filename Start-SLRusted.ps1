@@ -3,6 +3,7 @@ param(
     [string]$ConfigPath,
     [string]$DataPath = (Join-Path $PSScriptRoot 'data'),
     [string]$BinaryPath,
+    [string]$LogPath,
     [ValidateRange(1, 255)][int]$Tickrate,
     [ValidateRange(1, 65535)][int]$Port,
     [string]$AppDataPath,
@@ -14,7 +15,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $round45Release = 'D:\SLRusted-night\18-round45-final-target\release'
-$round5Release = Join-Path $PSScriptRoot 'target\release'
+$round52Release = Join-Path $PSScriptRoot 'target\round52\release'
 $collect = $Diagnostic -or $Profile -eq 'Diagnostic'
 if (-not $ConfigPath) {
     $preset = switch ($Profile) {
@@ -30,10 +31,12 @@ if (-not $ConfigPath) {
 if (-not $BinaryPath) {
     if ($Profile -eq 'Round45') {
         $BinaryPath = Join-Path $round45Release 'round45-production-server.exe'
-    } elseif ($collect -or $Profile -in 'Performance', 'Experiment') {
-        $BinaryPath = Join-Path $round5Release 'round5-diagnostic-server.exe'
+    } elseif ($collect) {
+        $BinaryPath = Join-Path $round52Release 'round52-diagnostic-server.exe'
+    } elseif ($Profile -in 'Performance', 'Experiment') {
+        $BinaryPath = Join-Path $round52Release 'round52-performance-server.exe'
     } else {
-        $BinaryPath = Join-Path $round5Release 'round5-production-server.exe'
+        $BinaryPath = Join-Path $round52Release 'round52-production-server.exe'
     }
 }
 $ConfigPath = (Resolve-Path -LiteralPath $ConfigPath).Path
@@ -53,14 +56,31 @@ if ($Tickrate) {
 if ($Port) { $serverArgs += @('--port', $Port) }
 if ($AppDataPath) { $serverArgs += @('-appdatapath', [System.IO.Path]::GetFullPath($AppDataPath)) }
 if ($Offline) { $serverArgs += @('--offline', '--bind', '127.0.0.1') }
+$logWriter = $null
+if ($LogPath) {
+    $resolvedLogPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogPath)
+    $logWriter = [System.IO.StreamWriter]::new($resolvedLogPath, $true, [System.Text.UTF8Encoding]::new($false))
+    $logWriter.AutoFlush = $true
+}
 Push-Location -LiteralPath $PSScriptRoot
 $previousConsoleEncoding = [Console]::OutputEncoding
 try {
     # Rust writes UTF-8; match the Windows console while the server is running.
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    & $BinaryPath @serverArgs
+    # Windows PowerShell wraps redirected native stderr in ErrorRecord. Keep it as log
+    # text so that a caller can use Tee-Object without aborting at the first trace line.
+    & {
+        $ErrorActionPreference = 'Continue'
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $BinaryPath @serverArgs 2>&1 | ForEach-Object {
+            $line = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { $_ }
+            if ($null -ne $logWriter) { $logWriter.WriteLine([string]$line) }
+            $line
+        }
+    }
     $serverExitCode = $LASTEXITCODE
 } finally {
+    if ($null -ne $logWriter) { $logWriter.Dispose() }
     [Console]::OutputEncoding = $previousConsoleEncoding
     Pop-Location
 }

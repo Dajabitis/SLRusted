@@ -194,6 +194,7 @@ fn load_collisions(
     facility: sl_mapgen::Facility,
     owners: HashMap<(usize, String), u32>,
     duplicate_owners: sl_game::collision::DuplicateOwners,
+    source_owners: sl_game::collision::SourceOwners,
     structures: Vec<sl_mapgen::SpawnedStructure>,
     chambers: Vec<(u32, String)>,
     door_panels: sl_game::collision::DoorPanelMap,
@@ -224,6 +225,7 @@ fn load_collisions(
             chambers: &chambers,
             door_panels: Some(&door_panels),
             duplicate_owners: Some(&duplicate_owners),
+            source_owners: Some(&source_owners),
             locker_panels: Some(&locker_panels),
             chopper: chopper.as_ref(),
         };
@@ -1429,6 +1431,7 @@ fn build_round(
     // (prefab instance, identity path) -> every spawn of that identity; a prefab can hold two
     // same-named siblings (the surface gates' two `BlastDoor`s), which `owners` collapses.
     let mut duplicate_owners: sl_game::collision::DuplicateOwners = HashMap::new();
+    let mut source_owners = sl_game::collision::SourceOwners::new();
     // net id -> identity path, for the pocket teleport trigger lookup.
     let mut facility_object_paths: HashMap<u32, String> = HashMap::new();
     let mut elevators = match ElevatorData::load(&config.world.data.join("world/elevators.json")) {
@@ -1443,6 +1446,9 @@ fn build_round(
         let has_waypoint = o.template.net_id_waypoint;
         let position = o.world_position;
         let net_id = world.spawn(server, o.object, None, now);
+        if let Some(source) = o.source_key {
+            source_owners.insert((o.instance, source), net_id);
+        }
         facility_objects.push((
             net_id,
             o.template.clone(),
@@ -1930,6 +1936,7 @@ fn build_round(
         facility,
         owners,
         duplicate_owners,
+        source_owners,
         structure_colliders,
         session.elevators().chamber_prefabs(),
         collision_panels,

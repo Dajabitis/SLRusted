@@ -13,7 +13,7 @@ if (-not $BinaryPath) {
     $BinaryPath = if ($Profile -eq 'Round45') {
         'D:\SLRusted-night\18-round45-final-target\release\sl-monitor.exe'
     } else {
-        Join-Path $PSScriptRoot 'target\release\sl-monitor.exe'
+        Join-Path $PSScriptRoot 'target\round52\release\sl-monitor.exe'
     }
 }
 if (-not $ConfigPath) {

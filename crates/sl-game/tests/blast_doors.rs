@@ -73,10 +73,14 @@ impl Fixture {
         let mut doors = Doors::new(schema.clone());
         let mut owners = HashMap::new();
         let mut duplicate_owners: sl_game::collision::DuplicateOwners = HashMap::new();
+        let mut source_owners = sl_game::collision::SourceOwners::new();
         let mut blast = Vec::new();
         for o in map {
             let (t, p, r) = (o.template.clone(), o.world_position, o.world_rotation);
             let net_id = world.spawn(&mut server, o.object, None, 0.0);
+            if let Some(source) = o.source_key {
+                source_owners.insert((o.instance, source), net_id);
+            }
             duplicate_owners
                 .entry((o.instance, o.path.clone()))
                 .or_default()
@@ -102,6 +106,14 @@ impl Fixture {
         }
         doors.initialize_airlocks(&mut world, &owners);
         let collider_data = ColliderFile::load(&paths[3]).unwrap();
+        // With the corresponding extracts, remove nearest-position candidates so the two
+        // same-name blast doors can be grouped correctly only by their source IDs.
+        let exact = !source_owners.is_empty()
+            && collider_data
+                .prefabs
+                .values()
+                .flatten()
+                .any(|c| c.identity_source.is_some());
         let panels = doors.panel_motions();
         let (physics, missing) = build_collisions(
             &collider_data,
@@ -109,7 +121,8 @@ impl Fixture {
             &owners,
             Extras {
                 door_panels: Some(&panels),
-                duplicate_owners: Some(&duplicate_owners),
+                duplicate_owners: (!exact).then_some(&duplicate_owners),
+                source_owners: exact.then_some(&source_owners),
                 ..Extras::default()
             },
         )

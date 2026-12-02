@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use rand::{Rng, SeedableRng, rngs::StdRng};
+use serde::Deserialize;
 use sl_game::collision::build_collisions;
 use sl_game::fpc::SyncData;
 use sl_game::geometry::{Vec3, length, sub};
@@ -31,6 +32,88 @@ use sl_physics::Filter;
 use sl_physics::data::ColliderFile;
 
 const OVERRIDE: &str = "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
+
+#[derive(Deserialize)]
+struct UnityMotorTrace {
+    format: String,
+    seed: i32,
+    cases: Vec<UnityMotorCase>,
+}
+
+#[derive(Deserialize)]
+struct UnityMotorCase {
+    target_tps: u16,
+    start: Vec3,
+    samples: Vec<UnityMotorSample>,
+}
+
+#[derive(Deserialize)]
+struct UnityMotorSample {
+    phase: String,
+    dt: f64,
+    target: Vec3,
+    position: Vec3,
+    movement_state: String,
+    grounded: bool,
+}
+
+#[test]
+fn replay_native_dummy_motor_inputs_on_the_same_facility() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/research/round52-reference/fpc-dummy-v1.json");
+    if !path.exists() {
+        eprintln!("skipped: native FPC reference missing");
+        return;
+    }
+    let Some(data) = load() else { return };
+    let trace: UnityMotorTrace = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(trace.format, "sloracle-fpc-dummy-v1");
+    assert_eq!(trace.cases.len(), 3);
+    for case in trace.cases {
+        let mut h = Harness::new(&data, trace.seed);
+        assert!(h.session.teleport(1, case.start, &mut h.server, h.now));
+        h.take_overrides();
+        let mut errors = [0.0_f32; 5];
+        let mut grounded_differences = [0; 5];
+        let mut overrides = [0; 5];
+        let mut entered_fall = false;
+        for sample in case.samples {
+            let phase = match sample.phase.as_str() {
+                "walking" => 0,
+                "sprint" => 1,
+                "crouch" => 2,
+                "stop" => 3,
+                "fall" => 4,
+                other => panic!("unknown native scenario {other}"),
+            };
+            let movement = match sample.movement_state.as_str() {
+                "Sprinting" => state::SPRINTING,
+                "Crouching" => state::CROUCHING,
+                "Walking" => state::WALKING,
+                other => panic!("unexpected native state {other}"),
+            };
+            if phase == 4 && !entered_fall {
+                assert!(h.session.teleport(1, sample.target, &mut h.server, h.now));
+                h.take_overrides();
+                entered_fall = true;
+            }
+            assert!(sample.dt.is_finite() && sample.dt > 0.0);
+            h.send(movement, sample.target);
+            overrides[phase] += h.tick_scaled(sample.dt, sample.dt);
+            let error = length(sub(h.position(), sample.position));
+            assert!(error.is_finite());
+            errors[phase] = errors[phase].max(error);
+            let grounded = h.session.fpc_state(1).unwrap().grounded;
+            grounded_differences[phase] += usize::from(sample.grounded != grounded);
+        }
+        assert!(entered_fall && h.session.fpc_state(1).unwrap().grounded);
+        assert_eq!(&overrides[..4], &[0; 4], "legal horizontal inputs");
+        eprintln!(
+            "Unity motor target={} max_error_m={errors:?} grounded_disagreement_frames={grounded_differences:?} Rust overrides={overrides:?}",
+            case.target_tps
+        );
+    }
+}
 
 /// The extracted data the harness builds a Facility from.
 struct Data {

@@ -5,8 +5,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mirror_proto::{message_id, unbatch, unpack};
-use sl_game::decontamination::{self, Status};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use mirror_proto::{Message, message_id, unbatch, unpack};
+use serde::Deserialize;
+use sl_game::decontamination::{self, Decontamination, Status};
 use sl_game::doors::{Doors, lock};
 use sl_game::elevators::{ElevatorData, Elevators, group};
 use sl_game::map::{apply_spawn_state, map_objects};
@@ -19,9 +21,183 @@ use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
 use sl_game::zones::{Rooms, zone};
 use sl_mapgen::{MapGenData, MapGenerator};
-use sl_net::world::World;
+use sl_net::world::{NetObject, World};
 use sl_net::{ConnectionId, MirrorServer, ServerConfig};
 use sl_proto::ObjectTemplate;
+
+#[derive(Deserialize)]
+struct DecontaminationTrace {
+    game_version: String,
+    samples: Vec<DecontaminationSample>,
+}
+
+#[derive(Deserialize)]
+struct DecontaminationSample {
+    step: String,
+    network_time: f64,
+    round_timer: i16,
+    round_start: f64,
+    initial_syncvars_base64: String,
+    delta_syncvars_base64: String,
+}
+
+#[test]
+fn decontamination_syncvars_match_original_toggle_sequence() {
+    compare_decontamination_trace("decontamination-v1.json", 8);
+}
+
+#[test]
+fn decontamination_syncvars_match_original_enabled_start() {
+    compare_decontamination_trace("decontamination-enabled-v1.json", 6);
+}
+
+fn compare_decontamination_trace(trace_file: &str, expected_commands: usize) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let paths = [
+        root.join("schema/schema.json"),
+        root.join("world/identities.json"),
+        root.join("research/round52-reference").join(trace_file),
+    ];
+    if paths.iter().any(|path| !path.exists()) {
+        eprintln!("skipped: decontamination oracle or extracted assets missing");
+        return;
+    }
+    let schema = sl_proto::Schema::load(&paths[0]).unwrap();
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let trace: DecontaminationTrace =
+        serde_json::from_slice(&std::fs::read(&paths[2]).unwrap()).unwrap();
+    assert_eq!(trace.game_version, "14.2.9");
+    let template = templates
+        .scene
+        .iter()
+        .find(|t| t.behaviour_index(decontamination::COMPONENT).is_some())
+        .unwrap();
+    let component = template
+        .behaviour_index(decontamination::COMPONENT)
+        .unwrap();
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let net = world.spawn(&mut server, instantiate(template), None, 0.0);
+    let mut controller = Decontamination::new(net, template).unwrap();
+    let mut clock = None;
+    let mut delta_checks = 0;
+    let mut joined = false;
+    let connection = 1;
+    for sample in trace.samples {
+        let initial = STANDARD.decode(sample.initial_syncvars_base64).unwrap();
+        let wire_start = f64::from_le_bytes(initial[..8].try_into().unwrap());
+        world.get_mut(net).unwrap().components[component]
+            .state_mut()
+            .sync_vars
+            .clear_dirty();
+        let command = if sample.step.starts_with("disable") {
+            Some(Status::Disabled)
+        } else if sample.step.ends_with("_command") && sample.step.contains("enable")
+            || sample.step == "enable_after_force"
+        {
+            Some(Status::None)
+        } else if sample.step == "force_command" {
+            Some(Status::Forced)
+        } else {
+            None
+        };
+        if let Some(status) = command {
+            controller.set_status(&schema, &mut world, status);
+        } else {
+            // The capture observes the first frame after the clock write; exercise the Rust
+            // guard at the native clock's actual start instant, then preserve it across toggles.
+            let now = if matches!(
+                sample.step.as_str(),
+                "first_enable_after_update" | "round_started_enabled"
+            ) {
+                assert!(sample.round_start > 0.0 && sample.round_start <= sample.network_time);
+                // Use the bits captured on the wire, avoiding decimal JSON rounding.
+                clock = Some(wire_start);
+                wire_start
+            } else {
+                sample.network_time
+            };
+            controller.ensure_started(&schema, &mut world, now, sample.round_timer == -1);
+        }
+        if let Some(start) = clock {
+            assert_eq!(
+                wire_start, start,
+                "{} changed the native start",
+                sample.step
+            );
+        }
+        let state = &world.get(net).unwrap().components[component]
+            .state()
+            .sync_vars;
+        let mut writer = mirror_proto::NetworkWriter::new();
+        state.serialize(&mut writer, true);
+        assert_eq!(
+            writer.as_bytes(),
+            initial,
+            "{} initial SyncVars",
+            sample.step
+        );
+        if command.is_some() {
+            // Native samples on the same thread immediately after each command, so the
+            // override is dirty regardless of how the preceding broadcast was scheduled.
+            writer.clear();
+            state.serialize(&mut writer, false);
+            assert_eq!(
+                writer.as_bytes(),
+                STANDARD.decode(sample.delta_syncvars_base64).unwrap(),
+                "{} delta SyncVars",
+                sample.step
+            );
+            delta_checks += 1;
+            if sample.step == "enable_1_command" {
+                let interval = world.get(net).unwrap().components[component]
+                    .state()
+                    .sync_interval;
+                let messages = world.entity_states(connection, sample.network_time + interval);
+                assert!(messages.iter().any(|message| matches!(message,
+                    Message::EntityState { net_id, payload } if *net_id == net && payload.ends_with(writer.as_bytes())
+                )), "the existing observer should receive the override delta, sent {messages:?}");
+            }
+        }
+        if matches!(
+            sample.step.as_str(),
+            "disable_1_command" | "enable_1_after_update"
+        ) {
+            if joined {
+                world.on_disconnected(&mut server, connection, sample.network_time);
+                server.on_disconnected(connection);
+            }
+            server.on_connected(connection, sample.network_time);
+            world
+                .add_player(
+                    &mut server,
+                    connection,
+                    NetObject::new(0, 99, vec![]),
+                    sample.network_time,
+                )
+                .unwrap();
+            let payload = sent_controller_spawn(&mut server, sample.network_time, net);
+            assert!(payload.ends_with(&initial), "{} join snapshot", sample.step);
+            joined = true;
+        }
+    }
+    assert!(clock.is_some() && joined);
+    assert_eq!(delta_checks, expected_commands);
+}
+
+fn sent_controller_spawn(server: &mut MirrorServer, now: f64, net_id: u32) -> Vec<u8> {
+    server.broadcast(now, |_| Vec::new());
+    while let Some(tx) = server.poll_transmit() {
+        for packet in unbatch(&tx.data).unwrap().1 {
+            if let Some(Message::Spawn(spawn)) = Message::decode(packet).unwrap()
+                && spawn.net_id == net_id
+            {
+                return spawn.payload.unwrap();
+            }
+        }
+    }
+    panic!("the joining player never received the controller's spawn");
+}
 
 /// The connections that got a `SubtitleMessage` since the last call.
 fn subtitled(server: &mut MirrorServer, now: f64) -> Vec<ConnectionId> {

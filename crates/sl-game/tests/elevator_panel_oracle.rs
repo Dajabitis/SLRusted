@@ -40,9 +40,18 @@ struct Panel {
 
 #[test]
 fn extracted_elevator_panels_match_runtime_unity_points_and_ids() {
+    compare_panels("research/round51-reference/elevators-v1.json");
+}
+
+#[test]
+fn extracted_elevator_panels_match_a_second_unity_map() {
+    compare_panels("research/round52-reference/elevator-second-seed/elevators-v1.json");
+}
+
+fn compare_panels(trace_path: &str) {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
-        "research/round51-reference/elevators-v1.json",
+        trace_path,
         "schema/schema.json",
         "world/identities.json",
         "world/mapgen.json",

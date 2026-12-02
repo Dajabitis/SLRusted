@@ -89,6 +89,7 @@ impl ModelHitboxes {
                     trigger: false,
                     matrix: c.matrix,
                     identity: None,
+                    identity_source: None,
                     path: String::new(),
                     shape: c.shape.clone(),
                 });
