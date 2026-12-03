@@ -280,6 +280,23 @@ fn run_grenades(rapier: bool) {
     advance(&mut session, &mut world, &mut server, 4.99);
     send(&mut session, &mut world, &mut server, 1, flash, 1, 5.0);
     let flash_id = grenade_id(&world, "FlashbangProjectile").unwrap();
+    let object = world.get(flash_id).unwrap();
+    let flash_template = &templates.prefabs[&object.asset_id];
+    let fuse_component = flash_template
+        .behaviours
+        .iter()
+        .position(|b| b.sync_var_index("_syncTargetTime").is_some())
+        .unwrap();
+    let fuse_var = flash_template.behaviours[fuse_component]
+        .sync_var_index("_syncTargetTime")
+        .unwrap();
+    let vars = &object.components[fuse_component].state().sync_vars;
+    assert!(NetworkReader::new(vars.get(fuse_var)).read_f64().unwrap() > 5.0);
+    assert_ne!(
+        vars.dirty_bits() & (1 << fuse_var),
+        0,
+        "activation publishes the fuse after the spawn"
+    );
     send(&mut session, &mut world, &mut server, 1, flash, 2, 5.1);
     assert_eq!(grenade_id(&world, "FlashbangProjectile"), Some(flash_id));
     let origin = world.get(flash_id).unwrap().position;

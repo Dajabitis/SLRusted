@@ -606,18 +606,17 @@ impl Grenades {
             return false;
         };
         let component = config.component as usize;
-        let sync_end = if end.is_finite() { end } else { 0.0 };
-        projectile.synced_end = sync_end;
-        // `TimeGrenade.Network_syncTargetTime` only exists on the timed grenades; the flyby
-        // projectiles sync their whole flight through `PhysicsModuleSyncData` instead.
+        // `ThrowableItem.ServerThrow` spawns the prefab before calling `ServerActivate`.
+        // Keep the native unset fuse in the spawn, then publish the deadline as a SyncVar delta.
+        let script = &config.template.behaviours[component].script;
         if projectile.flyby.is_none()
             && set_sync_var(
                 schema,
                 &config.template,
                 &mut object,
-                &config.template.behaviours[component].script,
+                script,
                 "_syncTargetTime",
-                json!(sync_end),
+                json!(0.0),
             )
             .is_err()
         {
@@ -641,6 +640,21 @@ impl Grenades {
             )
         {
             projectile.rapier_body = true;
+        }
+        if projectile.flyby.is_none()
+            && end.is_finite()
+            && let Some(object) = world.get_mut(projectile.net_id)
+            && set_sync_var(
+                schema,
+                &config.template,
+                object,
+                script,
+                "_syncTargetTime",
+                json!(end),
+            )
+            .is_ok()
+        {
+            projectile.synced_end = end;
         }
         if sl_physics::dynamics::traced_item() == Some(projectile.net_id) {
             eprintln!(
