@@ -4,6 +4,18 @@ Candidate: `codex/project-consolidation`, based on `41320c56ea8d1650ee275b037239
 `main` remains unchanged. The owner defines main as the shared development baseline;
 this is not a production-release or full gameplay-parity decision.
 
+## Readiness decision
+
+The baseline contains the integrated server, SLForge Stage 1, Monitor, test and
+diagnostic tools. Sequential is the conservative default, and experimental execution
+remains opt-in. The dirty Monitor/simulation snapshots are already integrated;
+`TargetPoseCache`, reliable-buffer recycling and alternate adaptive physics are deferred
+experiments, not required transfers. The fixture-backed workspace run completed as
+recorded below. This supports a local development baseline, subject to the stated
+verification limits. Full gameplay coverage, client
+acceptance, PhysX parity and release licensing remain subsequent work; merge and push
+still require a separate owner instruction.
+
 1. Review the unique patch branches and the dirty monitor/simulation worktrees listed
    in `project-consolidation.md`, including merge-base diffs, current call sites,
    tests, rejected experiments and conflicts. Record each decision before applying it.
@@ -65,11 +77,35 @@ two requested workers and zero Rapier workers each passed the same scenario. Thi
 checks startup and basic behavior in those configurations, not worker utilization,
 parallel gameplay correctness under load, or performance.
 
+With the locally installed .NET host and Round 5.5 managed fixture, the separate
+`slforge-inprocess` library test binary reported 22 passed and zero failed. One of
+those 22 returns early because the optional legacy managed ABI fixture was not
+configured; 21 exercised their test bodies. This supplements, but does not prove,
+LabAPI or EXILED compatibility.
+
+For the fixture-backed workspace rerun, local schema, world, oracle and selected
+research traces were copied under ignored `data/`, and local mirror/auth vectors and
+the LiteNet harness were placed in their ignored paths. The first attempt failed two
+interop tests because `SL_MANAGED` was unset; the corrected run supplied the installed
+Dedicated Server managed directory and exited 0: 2003 reported passed, 0 failed,
+3 ignored across 208 test suites. Six tests explicitly reported fixture-related early
+returns: four managed-host tests, one managed-session damage test, and one local
+protocol recording test. Thus at most 1997 of the reported passed tests exercised
+their bodies; some tests use silent early returns, so the exact count actually executed
+cannot be established from the harness output. No graphical client was started.
+The managed-session damage test and the repeated SLForge host-restart test were then
+rerun separately with the local managed fixture: 1/1 passed in each invocation.
+The separate 21-body `slforge-inprocess` run above also exercises three managed-host
+tests that returned early in the workspace run; it does not supply the legacy fixture.
+After copying the existing local protocol recording into ignored `target/`, the replay
+test ran separately and passed 1/1. Of the six explicitly reported early returns, only
+the legacy ABI test still lacks its fixture; possible silent returns remain uncounted.
+
 ## Proposed integration and rollback after explicit approval
 
-This is conditional on completing the outstanding audit and checks, reviewing and
-committing only authorized candidate files, and rechecking remote and local state.
-The current four reports are untracked drafts and are not part of branch HEAD.
+This is conditional on reviewing the current checks and rechecking remote and local
+state. The consolidation documents are committed on the candidate; subsequent
+verification updates must also be committed before integration.
 
 1. Record `git status --short --branch`, candidate HEAD, local `main` and
    `git ls-remote origin refs/heads/main`. Confirm the owner-selected worktree is

@@ -116,6 +116,11 @@ The normal Windows server dependency tree includes `webpki-roots` through
 Windows `slrusted` normal dependency tree; all-target metadata alone does not imply
 it is shipped. Notices, exact selected license alternatives and bundled .NET/runtime
 components still need inspection.
+The host-target `cargo tree -p slrusted -e normal` resolves 215 distinct named
+package/version entries including proc macros. Declared expressions include MIT,
+Apache-2.0, Unicode-3.0, BSD, ISC, Zlib, Unlicense, 0BSD and CDLA-Permissive-2.0;
+conjunctive terms must be met together, while an `OR` offers a stated choice. This
+metadata inventory is not verification of the full text or every bundled artifact.
 The repository declares `MIT OR Apache-2.0` in workspace metadata, but the tracked
 tree has no root LICENSE or third-party NOTICE files. A local development branch can
 retain this as an explicit publication blocker; it does not establish a right to

@@ -1,5 +1,9 @@
 # Status effects: full parity matrix (14.2.9)
 
+> Historical inventory and snapshot of evidence. Current open effects work is recorded
+> in [the consolidation matrix](gameplay-coverage-matrix.md); historical counts do not
+> establish current completeness.
+
 This matrix inventories all **73** status effects in the extracted 14.2.9 schema and records
 the server-side parity of each one. Facts come from the locally generated `data/schema/schema.json`,
 `data/world/identities.json` (the `Player` prefab's `PlayerEffectsController`), and the locally
