@@ -2241,19 +2241,14 @@ impl Session {
                 .get(target)
                 .is_some_and(|handle| handle.net_id == net_id)
         });
-        // `ISpectatableRole.SpectatorModule.IsSpectatingAllowed`: living role modules allow it.
-        // `setspectatable` only hides players from the spectator list, it does not restrict the
-        // targets (`SpectatorNetworking` accepts them). Unknown net ids remain accepted, as in
-        // the game handler.
-        let target_allowed = if net_id == 0 {
-            None
-        } else {
-            target_conn.map(|target| {
-                self.roles
-                    .get(&target)
-                    .is_some_and(|r| crate::roles::is_spectatable(r.role))
-            })
-        };
+        // `SpectatableModuleBase.IsSpectatingAllowed` reads the visibility manager. The native
+        // handler applies this gate only to a target that currently has a spectatable module.
+        let target_allowed = target_conn.and_then(|target| {
+            self.roles
+                .get(&target)
+                .filter(|role| crate::roles::is_spectatable(role.role))
+                .map(|_| !self.spectating.is_hidden(target))
+        });
         let previous = self.spectating.target_of(conn);
         let accepted = self
             .spectating
