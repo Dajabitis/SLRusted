@@ -1,5 +1,9 @@
 # SLRusted
 
+Round 5.4 fixes pickup spawn and wake replication, SCP-018 bounce prediction, facility device
+timing, and command dispatch during scene changes. The implementation build and the remaining
+acceptance scenarios are listed in the [Round 5.4 report](docs/round5-4-gameplay-restoration.md).
+
 Round 5.3 sends the first active projectile motion update immediately, matches the native
 grounded Noclip exit step, and adds 14.2.9 fixtures for LCZ, pickups, elevators, and Noclip.
 `Start-SLRusted.ps1 -Profile Recommended` selects Round 5.3. `Round52` and `Round45` select the
