@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Recommended', 'Performance', 'Experiment', 'Diagnostic', 'Safe', 'Sequential', 'Round45')][string]$Profile = 'Recommended',
+    [ValidateSet('Recommended', 'Performance', 'Experiment', 'Diagnostic', 'Safe', 'Sequential', 'Round45', 'Round52')][string]$Profile = 'Recommended',
     [string]$ConfigPath,
     [string]$BinaryPath,
     [ValidateSet('ru', 'en')][string]$Language = 'ru',
@@ -12,8 +12,10 @@ $ErrorActionPreference = 'Stop'
 if (-not $BinaryPath) {
     $BinaryPath = if ($Profile -eq 'Round45') {
         'D:\SLRusted-night\18-round45-final-target\release\sl-monitor.exe'
-    } else {
+    } elseif ($Profile -eq 'Round52') {
         Join-Path $PSScriptRoot 'target\round52\release\sl-monitor.exe'
+    } else {
+        Join-Path $PSScriptRoot 'target\round53\release\sl-monitor.exe'
     }
 }
 if (-not $ConfigPath) {

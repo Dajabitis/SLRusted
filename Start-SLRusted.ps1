@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Recommended', 'Performance', 'Experiment', 'Diagnostic', 'Safe', 'Sequential', 'Round45')][string]$Profile = 'Recommended',
+    [ValidateSet('Recommended', 'Performance', 'Experiment', 'Diagnostic', 'Safe', 'Sequential', 'Round45', 'Round52')][string]$Profile = 'Recommended',
     [string]$ConfigPath,
     [string]$DataPath = (Join-Path $PSScriptRoot 'data'),
     [string]$BinaryPath,
@@ -16,6 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $round45Release = 'D:\SLRusted-night\18-round45-final-target\release'
 $round52Release = Join-Path $PSScriptRoot 'target\round52\release'
+$round53Release = Join-Path $PSScriptRoot 'target\round53\release'
 $collect = $Diagnostic -or $Profile -eq 'Diagnostic'
 if (-not $ConfigPath) {
     $preset = switch ($Profile) {
@@ -31,12 +32,14 @@ if (-not $ConfigPath) {
 if (-not $BinaryPath) {
     if ($Profile -eq 'Round45') {
         $BinaryPath = Join-Path $round45Release 'round45-production-server.exe'
-    } elseif ($collect) {
-        $BinaryPath = Join-Path $round52Release 'round52-diagnostic-server.exe'
-    } elseif ($Profile -in 'Performance', 'Experiment') {
-        $BinaryPath = Join-Path $round52Release 'round52-performance-server.exe'
-    } else {
+    } elseif ($Profile -eq 'Round52') {
         $BinaryPath = Join-Path $round52Release 'round52-production-server.exe'
+    } elseif ($collect) {
+        $BinaryPath = Join-Path $round53Release 'round53-diagnostic-server.exe'
+    } elseif ($Profile -in 'Performance', 'Experiment') {
+        $BinaryPath = Join-Path $round53Release 'round53-performance-server.exe'
+    } else {
+        $BinaryPath = Join-Path $round53Release 'round53-production-server.exe'
     }
 }
 $ConfigPath = (Resolve-Path -LiteralPath $ConfigPath).Path

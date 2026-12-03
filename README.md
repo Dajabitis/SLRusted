@@ -1,13 +1,18 @@
 # SLRusted
 
+Round 5.3 sends the first active projectile motion update immediately, matches the native
+grounded Noclip exit step, and adds 14.2.9 fixtures for LCZ, pickups, elevators, and Noclip.
+`Start-SLRusted.ps1 -Profile Recommended` selects Round 5.3. `Round52` and `Round45` select the
+preserved production releases. See the [Round 5.3 report](docs/round5-3-original-gameplay-restoration.md)
+for the measurements and remaining client checks.
+
 Round 5.2 adds UTF-8 launcher logging with `Start-SLRusted.ps1 -LogPath <file>`, independent
 decontamination and pickup probes, and exact collider ownership for current extracts. See
 [the Round 5.2 report](docs/round5-2-full-gameplay-parity.md) for reproduction and coverage.
 
 Round 5.1 remains in progress. The independent Unity oracle measurements, elevator panel fixes,
 Noclip limitations, regenerated local data requirements and manual client checks are described in
-[the Round 5.1 report](docs/round5-1-unity-parity.md). `Start-SLRusted.ps1 -Profile Recommended`
-selects the current Round 5 production binary; `-Profile Round45` selects the preserved 4.5 binary.
+[the Round 5.1 report](docs/round5-1-unity-parity.md).
 
 Round 5 movement, elevator and physics parity remains under investigation. Noclip transitions,
 elevator panel display and independent Unity/PhysX comparisons still require work and real-client
