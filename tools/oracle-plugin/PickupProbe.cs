@@ -1,8 +1,19 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using InventorySystem;
+using InventorySystem.Items;
+using InventorySystem.Items.Firearms.Attachments;
+using InventorySystem.Items.Pickups;
+using InventorySystem.Items.ThrowableProjectiles;
 using MEC;
+using Mirror;
+using NetworkManagerUtils.Dummies;
+using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Logger = LabApi.Features.Console.Logger;
@@ -114,4 +125,111 @@ internal static class PickupProbe
 
     private static void Rotation(OraclePlugin.JsonWriter json, Quaternion q) =>
         json.BeginArray().Float(q.x).Float(q.y).Float(q.z).Float(q.w).EndArray();
+
+    /// Samples native inventory drops and throws with their network and activation scripts running.
+    internal static IEnumerator<float> RecordGameplay(string output, int seed, Action? shutdown)
+    {
+        var clock = typeof(PickupStandardPhysics).GetField("_serverOrderClock", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var deadline = typeof(PickupStandardPhysics).GetField("_serverNextUpdateTime", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var ready = typeof(ThrowableItem).GetProperty("ReadyToThrow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        ReferenceHub? dummy = null;
+        ItemPickupBase? pickup = null;
+        try
+        {
+            dummy = DummyUtils.SpawnDummy("Oracle Pickups") ?? throw new InvalidOperationException("Could not spawn pickup dummy.");
+            dummy.roleManager.ServerSetRole(RoleTypeId.ClassD, RoleChangeReason.RemoteAdmin);
+            for (int i = 0; i < 12; i++) yield return Timing.WaitForOneFrame;
+            if (dummy.roleManager.CurrentRole is not IFpcRole initialRole)
+                throw new InvalidOperationException("Pickup dummy requires a native FPC role.");
+            var spawn = initialRole.FpcModule.Motor.Position;
+            var json = new OraclePlugin.JsonWriter();
+            json.BeginObject();
+            json.Key("format").String("sloracle-gameplay-pickups-v1");
+            json.Key("game_version").String(GameCore.Version.VersionString);
+            json.Key("unity_version").String(Application.unityVersion);
+            json.Key("fixed_step").Float(Time.fixedDeltaTime);
+            json.Key("seed").Number((long)seed);
+            json.Key("cases").BeginArray();
+            foreach (ItemType type in Items)
+            {
+                // A previous projectile can kill the dummy near the launch point. Respawn at
+                // the same location so every trial starts with a valid player and waypoint.
+                if (dummy.roleManager.CurrentRole is not IFpcRole)
+                {
+                    dummy.roleManager.ServerSetRole(RoleTypeId.ClassD, RoleChangeReason.RemoteAdmin);
+                    ((IFpcRole)dummy.roleManager.CurrentRole).FpcModule.ServerOverridePosition(spawn);
+                    for (int i = 0; i < 12; i++) yield return Timing.WaitForOneFrame;
+                }
+                var granted = dummy.inventory.ServerAddItem(type, ItemAddReason.AdminCommand);
+                if (granted == null) throw new InvalidOperationException($"Could not grant {type}.");
+                bool thrown = granted is ThrowableItem;
+                if (granted is ThrowableItem throwable)
+                {
+                    throwable.ServerProcessInitiation();
+                    double timeout = NetworkTime.time + 3.0;
+                    while (!(bool)ready.GetValue(throwable) && NetworkTime.time < timeout)
+                        yield return Timing.WaitForOneFrame;
+                    var camera = dummy.PlayerCameraReference;
+                    throwable.ServerProcessThrowConfirmation(true, camera.position, camera.rotation, Vector3.zero);
+                    // Spawn has registered the identity immediately. OnPickupAdded runs later in
+                    // Start, after the initial motion state would already be lost to this probe.
+                    pickup = NetworkServer.spawned.Values
+                        .Select(identity => identity.GetComponent<ThrownProjectile>())
+                        .FirstOrDefault(candidate => candidate != null && candidate.Info.Serial == granted.ItemSerial);
+                }
+                else
+                {
+                    pickup = dummy.inventory.ServerDropItem(granted.ItemSerial);
+                }
+                if (pickup == null) throw new InvalidOperationException($"Native inventory did not spawn a pickup for {type}.");
+                var body = pickup.GetComponent<Rigidbody>();
+                var started = NetworkTime.time;
+                json.BeginObject();
+                json.Key("item").String(type.ToString());
+                json.Key("input").String(thrown ? "throw_full_force" : "inventory_drop");
+                json.Key("asset_id").Number((ulong)pickup.netIdentity.assetId);
+                json.Key("item_type").Number((long)type);
+                if (AttachmentCodeSync.TryGet(pickup.Info.Serial, out uint code))
+                    json.Key("attachment_code").Number((ulong)code);
+                json.Key("source_position"); Vector(json, dummy.PlayerCameraReference.position);
+                json.Key("source_rotation"); Rotation(json, dummy.PlayerCameraReference.rotation);
+                json.Key("samples").BeginArray();
+                while (pickup != null && NetworkTime.time - started < 6.0)
+                {
+                    json.BeginObject();
+                    json.Key("network_time").Raw(NetworkTime.time.ToString("R", CultureInfo.InvariantCulture));
+                    json.Key("fixed_time").Raw(Time.fixedTimeAsDouble.ToString("R", CultureInfo.InvariantCulture));
+                    json.Key("position"); Vector(json, body.position);
+                    json.Key("rotation"); Rotation(json, body.rotation);
+                    json.Key("velocity"); Vector(json, body.linearVelocity);
+                    json.Key("angular_velocity"); Vector(json, body.angularVelocity);
+                    json.Key("sleeping").Bool(body.IsSleeping());
+                    json.Key("mass").Float(body.mass);
+                    json.Key("colliders").Number((long)pickup.GetComponentsInChildren<Collider>().Length);
+                    json.Key("physics_module").String(pickup.PhysicsModule?.GetType().Name ?? "");
+                    if (pickup.PhysicsModule is PickupStandardPhysics module)
+                    {
+                        json.Key("next_sequence").Number((long)(byte)clock.GetValue(module));
+                        json.Key("next_update").Raw(((double)deadline.GetValue(module)).ToString("R", CultureInfo.InvariantCulture));
+                    }
+                    json.EndObject();
+                    yield return Timing.WaitForOneFrame;
+                }
+                json.EndArray();
+                json.Key("destroyed").Bool(pickup == null);
+                json.EndObject();
+                if (pickup != null) NetworkServer.Destroy(pickup.gameObject);
+                pickup = null;
+            }
+            json.EndArray().EndObject();
+            File.WriteAllText(Path.Combine(output, "gameplay-pickups-v1.json"), json.ToString());
+            Logger.Info("SLOracle: recorded native inventory drops and activated throws");
+        }
+        finally
+        {
+            if (pickup != null) NetworkServer.Destroy(pickup.gameObject);
+            if (dummy != null) NetworkServer.Destroy(dummy.gameObject);
+            shutdown?.Invoke();
+        }
+    }
 }

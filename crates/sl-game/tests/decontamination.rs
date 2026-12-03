@@ -37,26 +37,42 @@ struct DecontaminationSample {
     network_time: f64,
     round_timer: i16,
     round_start: f64,
+    time_offset: f32,
+    effective_time: Option<f64>,
+    is_decontaminating: Option<bool>,
     initial_syncvars_base64: String,
     delta_syncvars_base64: String,
 }
 
 #[test]
 fn decontamination_syncvars_match_original_toggle_sequence() {
-    compare_decontamination_trace("decontamination-v1.json", 8);
+    compare_decontamination_trace("round52-reference/decontamination-v1.json", 8, false);
 }
 
 #[test]
 fn decontamination_syncvars_match_original_enabled_start() {
-    compare_decontamination_trace("decontamination-enabled-v1.json", 6);
+    compare_decontamination_trace(
+        "round52-reference/decontamination-enabled-v1.json",
+        6,
+        false,
+    );
 }
 
-fn compare_decontamination_trace(trace_file: &str, expected_commands: usize) {
+#[test]
+fn decontamination_resume_crossed_boundaries_matches_original() {
+    compare_decontamination_trace(
+        "round53-reference/decontamination-boundaries-v1.json",
+        2,
+        true,
+    );
+}
+
+fn compare_decontamination_trace(trace_file: &str, expected_commands: usize, boundaries: bool) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
-        root.join("research/round52-reference").join(trace_file),
+        root.join("research").join(trace_file),
     ];
     if paths.iter().any(|path| !path.exists()) {
         eprintln!("skipped: decontamination oracle or extracted assets missing");
@@ -82,6 +98,8 @@ fn compare_decontamination_trace(trace_file: &str, expected_commands: usize) {
     let mut clock = None;
     let mut delta_checks = 0;
     let mut joined = false;
+    let mut previous_time = None;
+    let mut finish_frame = None;
     let connection = 1;
     for sample in trace.samples {
         let initial = STANDARD.decode(sample.initial_syncvars_base64).unwrap();
@@ -90,10 +108,11 @@ fn compare_decontamination_trace(trace_file: &str, expected_commands: usize) {
             .state_mut()
             .sync_vars
             .clear_dirty();
-        let command = if sample.step.starts_with("disable") {
+        let command = if sample.step.starts_with("disable") && !sample.step.contains("after_") {
             Some(Status::Disabled)
         } else if sample.step.ends_with("_command") && sample.step.contains("enable")
             || sample.step == "enable_after_force"
+            || sample.step == "enabled_command_after_boundaries"
         {
             Some(Status::None)
         } else if sample.step == "force_command" {
@@ -118,6 +137,43 @@ fn compare_decontamination_trace(trace_file: &str, expected_commands: usize) {
                 sample.network_time
             };
             controller.ensure_started(&schema, &mut world, now, sample.round_timer == -1);
+        }
+        if boundaries {
+            let now = sample.network_time;
+            if sample.time_offset != controller.time_offset() {
+                controller.set_time_offset(&schema, &mut world, sample.time_offset, now);
+            }
+            if sample.step.contains("_after_") && sample.step.starts_with("disabled")
+                || sample.step.starts_with("enabled_frame_")
+            {
+                let dt = previous_time.map_or(0.0, |previous: f64| (now - previous) as f32);
+                let events = controller.update_with_delta(&schema, &mut world, now, dt);
+                assert!(
+                    events
+                        .iter()
+                        .all(|event| !matches!(event, decontamination::Event::Announce { .. }))
+                );
+                if sample.step.starts_with("disabled") {
+                    assert!(
+                        events.is_empty(),
+                        "{} advanced the disabled controller",
+                        sample.step
+                    );
+                }
+                if events.contains(&decontamination::Event::Finish) {
+                    assert!(finish_frame.replace(sample.step.clone()).is_none());
+                }
+            }
+            if let Some(elapsed) = controller.elapsed(now) {
+                assert!((sample.effective_time.unwrap() - elapsed).abs() < 1e-5);
+            }
+            assert_eq!(
+                controller.is_decontaminating(),
+                sample.is_decontaminating.unwrap(),
+                "{} server state",
+                sample.step
+            );
+            previous_time = Some(now);
         }
         if let Some(start) = clock {
             assert_eq!(
@@ -181,7 +237,12 @@ fn compare_decontamination_trace(trace_file: &str, expected_commands: usize) {
             joined = true;
         }
     }
-    assert!(clock.is_some() && joined);
+    assert!(clock.is_some());
+    if boundaries {
+        assert_eq!(finish_frame.as_deref(), Some("enabled_frame_7"));
+    } else {
+        assert!(joined);
+    }
     assert_eq!(delta_checks, expected_commands);
 }
 

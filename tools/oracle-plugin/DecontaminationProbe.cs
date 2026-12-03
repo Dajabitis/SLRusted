@@ -20,6 +20,7 @@ internal static class DecontaminationProbe
     private static readonly FieldInfo NextPhase = typeof(DecontaminationController).GetField("_nextPhase", InstanceFields)!;
     private static readonly FieldInfo CurrentFunction = typeof(DecontaminationController).GetField("_curFunction", InstanceFields)!;
     private static readonly FieldInfo Stopped = typeof(DecontaminationController).GetField("_stopUpdating", InstanceFields)!;
+    private static readonly FieldInfo Cooldown = typeof(DecontaminationController).GetField("_justJoinedCooldown", InstanceFields)!;
     private static readonly PropertyInfo Dirty = typeof(NetworkBehaviour).GetProperty("syncVarDirtyBits", InstanceFields)!;
 
     internal static IEnumerator<float> Record(string output, int seed, Action? shutdown)
@@ -29,6 +30,7 @@ internal static class DecontaminationProbe
         var sender = new ServerConsoleSender();
         var noArgs = new ArraySegment<string>(Array.Empty<string>());
         bool startEnabled = Environment.GetEnvironmentVariable("SLORACLE_DECONTAMINATION_START") == "enabled";
+        bool crossPhases = Environment.GetEnvironmentVariable("SLORACLE_DECONTAMINATION_BOUNDARIES") == "1";
         try
         {
             if (controller == null || RoundStart.RoundStarted)
@@ -48,6 +50,35 @@ internal static class DecontaminationProbe
                 throw new InvalidOperationException("The original server rejected round start.");
             for (int i = 0; i < 4; i++) yield return Timing.WaitForOneFrame;
             Sample(json, controller, startEnabled ? "round_started_enabled" : "round_started_disabled");
+            if (crossPhases)
+            {
+                if (!startEnabled || controller.RoundStartTime <= 0)
+                    throw new InvalidOperationException("The boundary probe requires an active countdown.");
+                new DisableCommand().Execute(noArgs, sender, out _);
+                Sample(json, controller, "disabled_before_boundaries");
+
+                // Use the native TimeOffset property to cross authored phase deadlines without
+                // waiting through a complete round or changing any phase definitions.
+                controller.TimeOffset = controller.DecontaminationPhases[0].TimeTrigger + 1f;
+                for (int i = 0; i < 4; i++) yield return Timing.WaitForOneFrame;
+                Sample(json, controller, "disabled_after_first_boundary");
+                var phases = controller.DecontaminationPhases;
+                controller.TimeOffset = phases[phases.Length - 1].TimeTrigger + 1f;
+                for (int i = 0; i < 4; i++) yield return Timing.WaitForOneFrame;
+                Sample(json, controller, "disabled_after_final_boundary");
+
+                new EnableCommand().Execute(noArgs, sender, out _);
+                Sample(json, controller, "enabled_command_after_boundaries");
+                for (int i = 1; i <= phases.Length + 2; i++)
+                {
+                    yield return Timing.WaitForOneFrame;
+                    Sample(json, controller, $"enabled_frame_{i}");
+                }
+                json.EndArray().EndObject();
+                File.WriteAllText(Path.Combine(output, "decontamination-boundaries-v1.json"), json.ToString());
+                Logger.Info("SLOracle: recorded disabled decontamination boundary crossings");
+                yield break;
+            }
             if (!startEnabled)
             {
                 new EnableCommand().Execute(noArgs, sender, out _);
@@ -98,6 +129,9 @@ internal static class DecontaminationProbe
         json.Key("round_start").Raw(Number(controller.RoundStartTime));
         json.Key("override").Number((long)controller.DecontaminationOverride);
         json.Key("time_offset").Float(controller.TimeOffset);
+        json.Key("effective_time").Raw(Number(DecontaminationController.GetServerTime));
+        json.Key("announcement_cooldown").Float((float)Cooldown.GetValue(controller));
+        json.Key("is_decontaminating").Bool(controller.IsDecontaminating);
         json.Key("current_function").Number(Convert.ToInt64(CurrentFunction.GetValue(controller)));
         json.Key("next_phase").Number((long)nextPhase);
         json.Key("next_phase_network_time");

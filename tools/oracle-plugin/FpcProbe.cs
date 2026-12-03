@@ -104,4 +104,79 @@ internal static class FpcProbe
 
     private static void Vector(OraclePlugin.JsonWriter json, Vector3 v) =>
         json.BeginArray().Float(v.x).Float(v.y).Float(v.z).EndArray();
+
+    /// Observes an authorized server-side toggle and follows the current pose as the dummy input.
+    internal static IEnumerator<float> RecordNoclip(string output, int seed, Action? shutdown)
+    {
+        short previousRate = ServerStatic.ServerTickrate;
+        ReferenceHub? dummy = null;
+        try
+        {
+            dummy = DummyUtils.SpawnDummy("Oracle Noclip") ?? throw new InvalidOperationException("Could not spawn FPC dummy.");
+            dummy.roleManager.ServerSetRole(RoleTypeId.ClassD, RoleChangeReason.RemoteAdmin);
+            for (int i = 0; i < 12; i++) yield return Timing.WaitForOneFrame;
+            if (dummy.roleManager.CurrentRole is not IFpcRole role)
+                throw new InvalidOperationException("Oracle dummy requires a native FPC role.");
+            var module = role.FpcModule;
+            var motor = module.Motor;
+            var spawn = motor.Position;
+            FpcNoclip.PermitPlayer(dummy);
+            var json = new OraclePlugin.JsonWriter();
+            json.BeginObject();
+            json.Key("format").String("sloracle-fpc-noclip-v1");
+            json.Key("game_version").String(GameCore.Version.VersionString);
+            json.Key("seed").Number((long)seed);
+            json.Key("cases").BeginArray();
+            foreach (short rate in new short[] { 60, 120, 255 })
+            {
+                ServerStatic.ServerTickrate = rate;
+                module.ServerOverridePosition(spawn);
+                module.Noclip.IsActive = true;
+                motor.ReceivedPosition = new RelativePosition(spawn + Vector3.up * 1.5f);
+                for (int i = 0; i < 12; i++) yield return Timing.WaitForOneFrame;
+                json.BeginObject();
+                json.Key("target_tps").Number((long)rate);
+                json.Key("samples").BeginArray();
+                double toggled = Time.realtimeSinceStartupAsDouble;
+                SampleNoclip(json, module, toggled);
+                module.Noclip.IsActive = false;
+                while (Time.realtimeSinceStartupAsDouble - toggled < 2.65)
+                {
+                    motor.ReceivedPosition = new RelativePosition(motor.Position);
+                    yield return Timing.WaitForOneFrame;
+                    SampleNoclip(json, module, toggled);
+                }
+                json.EndArray().EndObject();
+            }
+            json.EndArray().EndObject();
+            File.WriteAllText(Path.Combine(output, "fpc-noclip-v1.json"), json.ToString());
+            Logger.Info("SLOracle: recorded the authorized native noclip exit and expiry");
+        }
+        finally
+        {
+            ServerStatic.ServerTickrate = previousRate;
+            if (dummy != null)
+            {
+                FpcNoclip.UnpermitPlayer(dummy);
+                NetworkServer.Destroy(dummy.gameObject);
+            }
+            shutdown?.Invoke();
+        }
+    }
+
+    private static void SampleNoclip(OraclePlugin.JsonWriter json, FirstPersonMovementModule module, double toggled)
+    {
+        var motor = module.Motor;
+        json.BeginObject();
+        json.Key("elapsed").Raw((Time.realtimeSinceStartupAsDouble - toggled).ToString("R", CultureInfo.InvariantCulture));
+        json.Key("dt").Float(Time.deltaTime);
+        json.Key("active").Bool(module.Noclip.IsActive);
+        json.Key("recently_active").Bool(module.Noclip.RecentlyActive);
+        json.Key("grounded").Bool(module.CharController.isGrounded);
+        json.Key("position"); Vector(json, motor.Position);
+        json.Key("received"); Vector(json, motor.ReceivedPosition.Position);
+        json.Key("velocity"); Vector(json, motor.Velocity);
+        json.Key("move_direction"); Vector(json, motor.MoveDirection);
+        json.EndObject();
+    }
 }

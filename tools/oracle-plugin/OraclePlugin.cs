@@ -27,11 +27,15 @@ namespace SLOracle;
 ///   SLORACLE_QUIT     if set to 1, shuts the server (and LocalAdmin) down once dumping is finished
 ///   SLORACLE_PHYSICS  if set to 1, records the fixed-step Rigidbody probe instead of map dumps
 ///   SLORACLE_PICKUPS  if set to 1, records controlled drops of native pickup Rigidbody prototypes
+///   SLORACLE_PICKUPS=gameplay samples native inventory drops and activated throws from a local dummy
 ///   SLORACLE_CONTROLLER if set to 1, records Unity CharacterController trajectories
 ///   SLORACLE_FPC      if set to 1, records the original server FpcMotor on a local dummy
+///   SLORACLE_FPC=noclip records expiry and vertical motion after an authorized dummy toggle
 ///   SLORACLE_ELEVATORS if set to 1, records elevator chamber and panel assignments
+///   SLORACLE_ELEVATORS=transitions records native door locks and chamber travel across groups
 ///   SLORACLE_DECONTAMINATION if set to 1, records the original countdown and SyncVars
 ///   SLORACLE_DECONTAMINATION_START=enabled starts its probe with a normal enabled countdown
+///   SLORACLE_DECONTAMINATION_BOUNDARIES=1 tests crossing disabled phase deadlines (requires START=enabled)
 ///   SLORACLE_HITBOXES if set to 1, samples the native character Animator instead of map dumps
 ///   SLORACLE_EXTENDED if set to 1, also writes extended.json (spawnpoints, rooms, doors, raycasts, role stats)
 ///
@@ -56,11 +60,14 @@ public sealed class OraclePlugin : Plugin
     private bool _quitWhenDone;
     private bool _physicsProbe;
     private bool _pickupProbe;
+    private bool _gameplayPickupProbe;
     private bool _hitboxProbe;
     private bool _extendedProbe;
     private bool _controllerProbe;
     private bool _fpcProbe;
+    private bool _noclipProbe;
     private bool _elevatorProbe;
+    private bool _elevatorTransitionsProbe;
     private bool _decontaminationProbe;
     private bool _itemsDumped;
     // Pickups as created by the ItemDistributor (ItemSpawned fires before physics moves them).
@@ -74,11 +81,14 @@ public sealed class OraclePlugin : Plugin
         _quitWhenDone = Environment.GetEnvironmentVariable("SLORACLE_QUIT") == "1";
         _physicsProbe = Environment.GetEnvironmentVariable("SLORACLE_PHYSICS") == "1";
         _pickupProbe = Environment.GetEnvironmentVariable("SLORACLE_PICKUPS") == "1";
+        _gameplayPickupProbe = Environment.GetEnvironmentVariable("SLORACLE_PICKUPS") == "gameplay";
         _hitboxProbe = Environment.GetEnvironmentVariable("SLORACLE_HITBOXES") == "1";
         _extendedProbe = Environment.GetEnvironmentVariable("SLORACLE_EXTENDED") == "1";
         _controllerProbe = Environment.GetEnvironmentVariable("SLORACLE_CONTROLLER") == "1";
         _fpcProbe = Environment.GetEnvironmentVariable("SLORACLE_FPC") == "1";
+        _noclipProbe = Environment.GetEnvironmentVariable("SLORACLE_FPC") == "noclip";
         _elevatorProbe = Environment.GetEnvironmentVariable("SLORACLE_ELEVATORS") == "1";
+        _elevatorTransitionsProbe = Environment.GetEnvironmentVariable("SLORACLE_ELEVATORS") == "transitions";
         _decontaminationProbe = Environment.GetEnvironmentVariable("SLORACLE_DECONTAMINATION") == "1";
         Directory.CreateDirectory(_outDir);
         ServerEvents.MapGenerated += OnMapGenerated;
@@ -114,10 +124,24 @@ public sealed class OraclePlugin : Plugin
                 Segment.Update));
             return;
         }
+        if (_noclipProbe)
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                FpcProbe.RecordNoclip(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.Update));
+            return;
+        }
         if (_pickupProbe)
         {
             Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
                 PickupProbe.Record(_outDir, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.FixedUpdate));
+            return;
+        }
+        if (_gameplayPickupProbe)
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                PickupProbe.RecordGameplay(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
                 Segment.FixedUpdate));
             return;
         }
@@ -136,6 +160,13 @@ public sealed class OraclePlugin : Plugin
                 catch (Exception e) { Logger.Error($"SLOracle: elevator probe failed: {e}"); }
                 finally { if (_quitWhenDone) ScheduleShutdown(); }
             });
+            return;
+        }
+        if (_elevatorTransitionsProbe)
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                ElevatorProbe.RecordTransitions(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.Update));
             return;
         }
         if (_controllerProbe)
