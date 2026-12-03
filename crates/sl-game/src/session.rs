@@ -2538,6 +2538,11 @@ impl Session {
         // item's `OnHolstered` on the server before the refresh; stop a transmitting headset first.
         self.holster_scp1576(conn, serial, players, world, server, now);
         let motion = self.drop_motion(conn, serial, &role, try_throw);
+        let spawn_position = if motion.is_some() {
+            role.position
+        } else {
+            add(role.position, [0.0, 0.25, 0.0])
+        };
         let id = {
             let Some(inv) = &mut self.inventories else {
                 return true;
@@ -2545,7 +2550,7 @@ impl Session {
             self.searches.drop_item_with_motion(
                 conn,
                 serial,
-                add(role.position, [0.0, 0.25, 0.0]),
+                spawn_position,
                 motion,
                 inv,
                 players,

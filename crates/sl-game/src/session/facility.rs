@@ -178,7 +178,16 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> usize {
-        self.searches.destroy_scp244_pickups(world, server, now)
+        self.searches
+            .destroy_scp244_pickups(world, server, now, &self.waypoints, |id, serial| {
+                Self::retire_pickup_state(
+                    &mut self.inventories,
+                    &mut self.lockers,
+                    &mut self.pocket_dimension,
+                    id,
+                    serial,
+                );
+            })
     }
 
     /// Flushes any `DoorOp`s queued during firearm/throwable/Micro-HID/Jailbird/SCP-079 updates

@@ -480,7 +480,7 @@ fn scp018_predicted_points_are_bounces_not_gravity_steps() {
 }
 
 #[test]
-fn scp018_spawn_uses_the_extracted_full_throw_velocity_and_no_custom_physics() {
+fn scp018_sends_rest_spawn_and_extracted_throw_velocity_on_first_update() {
     let Some(mut rig) = Rig::new() else {
         return;
     };
@@ -494,18 +494,17 @@ fn scp018_spawn_uses_the_extracted_full_throw_velocity_and_no_custom_physics() {
 
     let (relative, velocity) = rig.initial_motion(id).expect("the spawn SyncList snapshot");
     assert!(!relative.out_of_range);
-    // The extracted full-throw settings are StartVelocity 15 and UpwardsFactor 0.2, so the
-    // identity-rotation impulse is [0, 3, 15] before the standard physics step runs.
-    assert!(velocity[0].abs() < 1e-3, "{velocity:?}");
-    assert!((velocity[1] - 3.0).abs() < 1e-3, "{velocity:?}");
-    assert!((velocity[2] - 15.0).abs() < 1e-3, "{velocity:?}");
+    assert_eq!(
+        velocity, [0.0; 3],
+        "native sequence zero precedes PropelBody"
+    );
     assert!(
         !rig.rpcs(1.0)
             .iter()
             .any(|call| call.net_id == id && is_predicted_bounce(call)),
         "the custom module only appears after the activation bounce"
     );
-    rig.update(1.02);
+    rig.update(1.0);
     let call = rig
         .rpcs(1.02)
         .into_iter()
@@ -515,6 +514,10 @@ fn scp018_spawn_uses_the_extracted_full_throw_velocity_and_no_custom_physics() {
     let mut envelope = NetworkReader::new(&call.payload);
     let mut motion = NetworkReader::new(envelope.read_bytes_and_size().unwrap().unwrap());
     assert_eq!(motion.read_u8().unwrap(), 1);
+    RelativePosition::read(&mut motion).unwrap();
+    motion.read_bytes(4).unwrap();
+    let velocity = motion.read_vector3().unwrap();
+    assert_eq!(velocity, [0.0, 3.0, 15.0], "full throw after PropelBody");
 }
 
 #[test]

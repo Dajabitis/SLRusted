@@ -628,6 +628,32 @@ fn t_drop_inside_a_rotated_cabin_follows_the_world_view() {
             "the server decodes a world yaw of {decoded} for {target_yaw} in a cabin of {chamber_yaw}"
         );
         let id = drop_medkit(&mut session, &players, &mut world, &mut server, asset, 0.0);
+        let pickup = world.get(id).unwrap();
+        let camera = session.camera_of(THROWER).unwrap();
+        assert_eq!(
+            pickup.position, camera.position,
+            "the body starts at the camera"
+        );
+        let template = &templates.prefabs[&asset];
+        let index = template
+            .behaviours
+            .iter()
+            .position(|b| b.sync_var_index("Info").is_some())
+            .unwrap();
+        let bytes: Vec<_> = pickup.components[index].state().lists[0]
+            .items()
+            .iter()
+            .map(|b| b[0])
+            .collect();
+        let mut reader = NetworkReader::new(&bytes);
+        assert_eq!(reader.read_u8().unwrap(), 0);
+        let spawned_at = session
+            .waypoints
+            .world(&RelativePosition::read(&mut reader).unwrap());
+        assert!(
+            length(sub(spawned_at, inside)) < 0.02,
+            "spawn SyncList uses the owner's position: {spawned_at:?} vs {inside:?}"
+        );
         session.update_with_simulation(&players, &mut world, &mut server, &[], 0.0, 0.0, 0.02);
         let motion = session
             .physics()

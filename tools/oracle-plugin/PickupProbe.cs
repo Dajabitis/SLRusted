@@ -189,6 +189,8 @@ internal static class PickupProbe
                 json.Key("input").String(thrown ? "throw_full_force" : "inventory_drop");
                 json.Key("asset_id").Number((ulong)pickup.netIdentity.assetId);
                 json.Key("item_type").Number((long)type);
+                json.Key("spawn_physics_base64").String(Convert.ToBase64String(pickup.PhysicsModuleSyncData.ToArray()));
+                json.Key("locked_at_spawn").Bool(pickup.Info.Locked);
                 if (AttachmentCodeSync.TryGet(pickup.Info.Serial, out uint code))
                     json.Key("attachment_code").Number((ulong)code);
                 json.Key("source_position"); Vector(json, dummy.PlayerCameraReference.position);

@@ -334,15 +334,14 @@ impl Searches {
         let weight = inventories.pickup_weight(serial, default_weight);
         let pickup = SpawnedPickup {
             item_type,
-            position: motion.map_or(position, |motion| motion.position),
+            position,
             rotation: motion.map_or([0.0, 0.0, 0.0, 1.0], |motion| motion.rotation),
             weight,
             locked: false,
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped".into()),
             deferred: None,
         };
-        let mut object =
-            instantiate_with_motion(schema, &template, &pickup, serial, waypoints, motion).ok()?;
+        let mut object = instantiate_pickup(schema, &template, &pickup, serial, waypoints).ok()?;
         inventories
             .apply_pickup_state(schema, &template, &mut object, serial)
             .ok()?;
@@ -359,6 +358,13 @@ impl Searches {
         }
         inventories.release_item(conn, serial, players, world, server, now)?;
         let id = world.spawn(server, object, None, now);
+        // `Inventory.CmdDropItem` performs the throw after spawning the pickup at the owner's
+        // position. Keep the SyncList at its initial pose until standard physics sends an update.
+        if let Some(motion) = motion
+            && let Some(object) = world.get_mut(id)
+        {
+            object.position = motion.position;
+        }
         self.register(world, id, &template);
         if item_type == item::SCP330 {
             self.set_pickup_candies(id, inventories.take_candies(serial));
@@ -943,37 +949,6 @@ impl Searches {
         None
     }
 
-    /// Destroy spawned pickups whose item type is affected by a world event.
-    pub fn destroy_item_pickups(
-        &mut self,
-        item_types: &[i32],
-        world: &mut World,
-        server: &mut MirrorServer,
-        now: f64,
-    ) -> usize {
-        let targets: std::collections::HashSet<u32> = self
-            .pickups
-            .iter()
-            .filter_map(|(&net_id, pickup)| item_types.contains(&pickup.item).then_some(net_id))
-            .collect();
-        if targets.is_empty() {
-            return 0;
-        }
-        let searching: Vec<_> = self
-            .active
-            .iter()
-            .filter_map(|(&conn, search)| targets.contains(&search.target).then_some(conn))
-            .collect();
-        for conn in searching {
-            self.cancel(conn, world, server, now);
-        }
-        for &net_id in &targets {
-            self.remove_tracked(net_id);
-            world.destroy(server, net_id, now);
-        }
-        targets.len()
-    }
-
     /// `Cleanup.ItemsCommand`: destroys up to `limit` spawned pickups (all with `usize::MAX`).
     pub fn cleanup_items(
         &mut self,
@@ -991,10 +966,21 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
-        mut retired: impl FnMut(u32, u16),
+        retired: impl FnMut(u32, u16),
     ) -> usize {
         let count = limit.min(self.pickups.len());
         let targets: Vec<u32> = self.pickups.keys().copied().take(count).collect();
+        self.destroy_targets(&targets, world, server, now, retired)
+    }
+
+    fn destroy_targets(
+        &mut self,
+        targets: &[u32],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        mut retired: impl FnMut(u32, u16),
+    ) -> usize {
         let searching: Vec<ConnectionId> = self
             .active
             .iter()
@@ -1003,7 +989,7 @@ impl Searches {
         for conn in searching {
             self.cancel(conn, world, server, now);
         }
-        for &net_id in &targets {
+        for &net_id in targets {
             if let Some(serial) = self.pickup_serial(net_id) {
                 retired(net_id, serial);
             }
@@ -1013,22 +999,27 @@ impl Searches {
         targets.len()
     }
 
-    /// `Warhead.Detonate`: deployed SCP-244a and SCP-244b pickups are destroyed.
-    pub fn destroy_scp244_pickups(
+    /// `AlphaWarheadController.Detonate`: SCP-244 pickups inside lift bounds are destroyed.
+    pub(crate) fn destroy_scp244_pickups(
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        waypoints: &Waypoints,
+        retired: impl FnMut(u32, u16),
     ) -> usize {
-        self.destroy_item_pickups(
-            &[
-                crate::inventory::item::SCP244A,
-                crate::inventory::item::SCP244B,
-            ],
-            world,
-            server,
-            now,
-        )
+        let targets: Vec<_> = self
+            .pickups
+            .iter()
+            .filter_map(|(&net_id, pickup)| {
+                (crate::scp244::is_jar(pickup.item)
+                    && world
+                        .get(net_id)
+                        .is_some_and(|object| waypoints.inside_elevator(object.position)))
+                .then_some(net_id)
+            })
+            .collect();
+        self.destroy_targets(&targets, world, server, now, retired)
     }
 
     /// `PickupSyncInfo.Locked`: locked pickups cannot be searched (locker contents until their
@@ -1457,17 +1448,6 @@ pub fn instantiate_pickup(
     serial: u16,
     waypoints: &Waypoints,
 ) -> Result<NetObject, ObjectError> {
-    instantiate_with_motion(schema, template, pickup, serial, waypoints, None)
-}
-
-fn instantiate_with_motion(
-    schema: &Schema,
-    template: &ObjectTemplate,
-    pickup: &SpawnedPickup,
-    serial: u16,
-    waypoints: &Waypoints,
-    motion: Option<Motion>,
-) -> Result<NetObject, ObjectError> {
     let mut object = instantiate(template);
     object.position = pickup.position;
     object.rotation = pickup.rotation;
@@ -1491,10 +1471,10 @@ fn instantiate_with_motion(
             "SyncedFlags": if pickup.locked { 1 } else { 0 },
         }),
     )?;
-    // `PickupStandardPhysics` initializes this list in its server-side constructor. The client
-    // applies every item from the initial SyncList during deserialization.
+    // `PickupStandardPhysics` initializes this list before a throw applies its linear and
+    // angular velocity. The first active RPC publishes the launched body's motion.
     let mut w = NetworkWriter::new();
-    let motion = motion.unwrap_or_else(|| Motion::at(pickup.position, pickup.rotation));
+    let motion = Motion::at(pickup.position, pickup.rotation);
     write_motion(&mut w, 0, motion, false, waypoints);
     let Some(physics_list) = object.components[physics].state_mut().lists.first_mut() else {
         return Err(ObjectError::MissingComponent(
@@ -1506,7 +1486,7 @@ fn instantiate_with_motion(
     Ok(object)
 }
 
-pub(crate) fn write_motion(
+fn write_motion(
     writer: &mut NetworkWriter,
     sequence: u8,
     motion: Motion,
@@ -1607,7 +1587,7 @@ mod pocket_tests {
     use mirror_proto::component::{ComponentState, SyncVars};
 
     #[test]
-    fn warhead_destroys_only_scp244_pickups_cancels_search_and_is_idempotent() {
+    fn warhead_destroys_only_scp244_pickups_inside_lifts_and_cancels_their_searches() {
         let mut server = MirrorServer::new(sl_net::ServerConfig::default());
         let mut world = World::new();
         let object = || {
@@ -1622,10 +1602,15 @@ mod pocket_tests {
         };
         let scp244 = world.spawn(&mut server, object(), None, 0.0);
         let regular = world.spawn(&mut server, object(), None, 0.0);
+        let outside = world.spawn(&mut server, object(), None, 0.0);
+        world.get_mut(outside).unwrap().position = [5.0, 0.0, 0.0];
+        let mut waypoints = Waypoints::default();
+        waypoints.set_movable(1, [0.0; 3], [0.0, 0.0, 0.0, 1.0], [0.0; 3], [2.0; 3]);
         let mut searches = Searches::default();
         for (id, item) in [
             (scp244, crate::inventory::item::SCP244A),
             (regular, crate::inventory::item::SCP500),
+            (outside, crate::inventory::item::SCP244B),
         ] {
             searches.pickups.insert(
                 id,
@@ -1654,16 +1639,29 @@ mod pocket_tests {
             },
         );
         assert_eq!(
-            searches.destroy_scp244_pickups(&mut world, &mut server, 1.0),
+            searches.destroy_scp244_pickups(
+                &mut world,
+                &mut server,
+                1.0,
+                &waypoints,
+                |id, _| assert_eq!(id, scp244)
+            ),
             1
         );
         assert!(world.get(scp244).is_none());
         assert!(world.get(regular).is_some());
+        assert!(world.get(outside).is_some());
         assert!(!searches.pickups.contains_key(&scp244));
         assert!(searches.pickups.contains_key(&regular));
         assert!(!searches.active.contains_key(&7));
         assert_eq!(
-            searches.destroy_scp244_pickups(&mut world, &mut server, 2.0),
+            searches.destroy_scp244_pickups(
+                &mut world,
+                &mut server,
+                2.0,
+                &waypoints,
+                |_, _| unreachable!()
+            ),
             0
         );
         assert!(world.get(regular).is_some());

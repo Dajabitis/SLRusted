@@ -25,8 +25,7 @@ use crate::geometry::{Vec3, add, dot, length, multiply, normalize_quaternion, ro
 use crate::inventory::item;
 use crate::objects::set_sync_var;
 use crate::pickups::{
-    MIN_PHYSICS_WEIGHT, MotionSync, instantiate_pickup, publish_motion, write_motion,
-    write_relative_motion,
+    MIN_PHYSICS_WEIGHT, MotionSync, instantiate_pickup, publish_motion, write_relative_motion,
 };
 use crate::waypoints::{RelativePosition, Waypoints};
 
@@ -624,18 +623,12 @@ impl Grenades {
         {
             return false;
         }
-        let bytes = match &projectile.flyby {
-            Some(flight) => Some(flyby::sync_data(flight, waypoints)),
-            None => projectile.initial_snapshot(waypoints),
-        };
-        let Some(bytes) = bytes else {
+        if let Some(flight) = &projectile.flyby {
+            let list = &mut object.components[component].state_mut().lists[0];
+            list.reset_bytes(&flyby::sync_data(flight, waypoints));
+        } else if waypoints.relative(position).out_of_range {
             return false;
-        };
-        let state = object.components[component].state_mut();
-        let Some(list) = state.lists.first_mut() else {
-            return false;
-        };
-        list.reset_bytes(&bytes);
+        }
         projectile.net_id = world.spawn(server, object, None, now);
         let motion = waypoints.spawn_motion(projectile.motion());
         if matches!(config.blast, Blast::He(_) | Blast::Flash(_))
@@ -960,14 +953,6 @@ impl Projectile {
 
     pub(crate) fn destroy(&self, world: &mut World, server: &mut MirrorServer, now: f64) {
         world.destroy(server, self.net_id, now);
-    }
-
-    fn initial_snapshot(&self, waypoints: &Waypoints) -> Option<Vec<u8>> {
-        let mut w = NetworkWriter::new();
-        if !write_motion(&mut w, 0, self.motion(), self.resting, waypoints) {
-            return None;
-        }
-        Some(w.into_bytes())
     }
 
     fn motion(&self) -> Motion {
