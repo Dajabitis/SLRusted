@@ -522,7 +522,7 @@ fn run_grenades(rapier: bool) {
         }
     }
     assert_eq!(blasts, [item::GRENADE_FLASH as u8, item::GRENADE_HE as u8]);
-    assert!(snapshots >= 3);
+    assert!(snapshots >= 2, "both throws sent an active motion RPC");
     // Idle scales rigidbody integration; TimeGrenade.TargetTime remains NetworkTime.
     let slow = give_and_select(
         &mut session,

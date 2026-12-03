@@ -109,6 +109,15 @@ impl MotionSync {
     }
 
     pub(crate) fn observe(&mut self, motion: Motion, now: f64) -> Option<MotionDelivery> {
+        self.observe_with_freeze_policy(motion, now, false)
+    }
+
+    pub(crate) fn observe_with_freeze_policy(
+        &mut self,
+        motion: Motion,
+        now: f64,
+        freeze_only_when_sleeping: bool,
+    ) -> Option<MotionDelivery> {
         let speed_squared = crate::geometry::dot(motion.velocity, motion.velocity);
         self.ever_decelerated |= motion.sleeping || speed_squared < self.previous_speed_squared;
         self.previous_speed_squared = speed_squared;
@@ -121,7 +130,8 @@ impl MotionSync {
         (running_update || stopped).then_some(MotionDelivery {
             snapshot_only: stopped,
             // `PickupStandardPhysics.UnfreezeVelocitySqr`.
-            frozen: motion.sleeping || (self.ever_decelerated && speed_squared < 6.25),
+            frozen: motion.sleeping
+                || (!freeze_only_when_sleeping && self.ever_decelerated && speed_squared < 6.25),
         })
     }
 
@@ -925,6 +935,7 @@ impl Searches {
             server,
             id,
             pickup.component as u8,
+            PHYSICS_RPC,
             snapshot.as_bytes(),
             delivery.snapshot_only,
             now,
@@ -1533,13 +1544,15 @@ pub(crate) fn write_relative_motion(
     !relative.out_of_range
 }
 
-/// `PickupPhysicsModule.ServerSetSyncData` / `ServerSendRpc`. Active RPC snapshots are also
-/// cached for new observers. A terminal snapshot sends the ordinary SyncList delta.
+/// `PickupPhysicsModule.ServerSetSyncData` / `ServerSendRpc`: only transitions to sleep can
+/// change the initialized SyncList. Periodic RPCs are independent of its pending delta.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn publish_motion(
     world: &mut World,
     server: &mut MirrorServer,
     net_id: u32,
     component_index: u8,
+    rpc: &str,
     snapshot: &[u8],
     snapshot_only: bool,
     now: f64,
@@ -1562,16 +1575,15 @@ pub(crate) fn publish_motion(
             );
         }
     }
-    let list = &mut object.components[usize::from(component_index)]
-        .state_mut()
-        .lists[0];
     if snapshot_only {
+        let list = &mut object.components[usize::from(component_index)]
+            .state_mut()
+            .lists[0];
         list.apply(ListChange::Clear);
         for &byte in snapshot {
             list.apply(ListChange::Add(vec![byte]));
         }
     } else {
-        list.reset_bytes(snapshot);
         let mut writer = NetworkWriter::new();
         writer.write_bytes_and_size(Some(snapshot));
         world.send_rpc(
@@ -1579,7 +1591,7 @@ pub(crate) fn publish_motion(
             RemoteCall {
                 net_id,
                 component_index,
-                function_hash: function_hash(PHYSICS_RPC),
+                function_hash: function_hash(rpc),
                 payload: writer.into_bytes(),
             },
             true,

@@ -25,8 +25,8 @@ use crate::geometry::{Vec3, add, dot, length, multiply, normalize_quaternion, ro
 use crate::inventory::item;
 use crate::objects::set_sync_var;
 use crate::pickups::{
-    MIN_PHYSICS_WEIGHT, MotionSync, PHYSICS_SYNC_INTERVAL, instantiate_pickup, publish_motion,
-    write_motion, write_relative_motion,
+    MIN_PHYSICS_WEIGHT, MotionSync, instantiate_pickup, publish_motion, write_motion,
+    write_relative_motion,
 };
 use crate::waypoints::{RelativePosition, Waypoints};
 
@@ -441,10 +441,9 @@ pub(crate) struct Projectile {
     pub(crate) angular: Vec3,
     pub(crate) end: f64,
     pub(crate) simulated: f64,
-    pub(crate) next_sync: f64,
-    pub(crate) sequence: u8,
     pub(crate) resting: bool,
-    motion_sync: Option<MotionSync>,
+    rapier_body: bool,
+    motion_sync: MotionSync,
     pub(crate) scp018: Option<scp018::ProjectileState>,
     pub(crate) scp2176: Option<scp2176::ProjectileState>,
     /// The precomputed `TrajectoryPhysics` flight of a `FlybyDetectorProjectile`.
@@ -594,10 +593,9 @@ impl Grenades {
             angular,
             end,
             simulated: now,
-            next_sync: now + PHYSICS_SYNC_INTERVAL,
-            sequence: 0,
             resting: false,
-            motion_sync: None,
+            rapier_body: false,
+            motion_sync: MotionSync::after_spawn(),
             scp018: scp018_state,
             scp2176: scp2176_state,
             flyby: flyby_state,
@@ -628,7 +626,7 @@ impl Grenades {
         }
         let bytes = match &projectile.flyby {
             Some(flight) => Some(flyby::sync_data(flight, waypoints)),
-            None => projectile.snapshot(waypoints),
+            None => projectile.initial_snapshot(waypoints),
         };
         let Some(bytes) = bytes else {
             return false;
@@ -649,13 +647,12 @@ impl Grenades {
                 weight.unwrap_or_default().max(MIN_PHYSICS_WEIGHT),
             )
         {
-            projectile.motion_sync = Some(MotionSync::after_spawn());
+            projectile.rapier_body = true;
         }
         if sl_physics::dynamics::traced_item() == Some(projectile.net_id) {
             eprintln!(
                 "grenade trace spawn id={} time={now:.6} fuse={end:.6} rapier={} motion={motion:?}",
-                projectile.net_id,
-                projectile.motion_sync.is_some()
+                projectile.net_id, projectile.rapier_body
             );
         }
         self.active.push(projectile);
@@ -697,7 +694,7 @@ impl Grenades {
                 );
             }
             let dynamics = physics.as_deref_mut().and_then(PhysicsWorld::dynamics_mut);
-            let force_explode = if p.motion_sync.is_some() {
+            let force_explode = if p.rapier_body {
                 let Some(motion) = dynamics.as_deref().and_then(|d| d.motion(p.net_id)) else {
                     if trace {
                         eprintln!("grenade trace remove id={} time={now:.6} cause=missing_body", p.net_id);
@@ -841,7 +838,7 @@ impl Grenades {
                     });
                 }
             }
-            let (motion, relative) = if p.motion_sync.is_some() {
+            let (motion, relative) = if p.rapier_body {
                 waypoints.project_physics(p.motion())
             } else {
                 (p.motion(), waypoints.relative(p.position))
@@ -853,7 +850,7 @@ impl Grenades {
                 if trace {
                     eprintln!("grenade trace exit id={} time={now:.6} fuse={:.6} out_of_range={out_of_range} despawned={despawned} detonated={detonated} relative={relative:?} position={:?}", p.net_id, p.end, motion.position);
                 }
-                if p.motion_sync.is_some()
+                if p.rapier_body
                     && let Some(dynamics) =
                         physics.as_deref_mut().and_then(PhysicsWorld::dynamics_mut)
                 {
@@ -868,16 +865,19 @@ impl Grenades {
                 }
                 return false;
             }
-            if let Some(sync) = p.motion_sync.as_mut() {
-                if let Some(object) = world.get_mut(p.net_id) {
-                    object.position = motion.position;
-                    object.rotation = motion.rotation;
-                }
-                if let Some(delivery) = sync.observe(motion, now) {
+            if let Some(object) = world.get_mut(p.net_id) {
+                object.position = motion.position;
+                object.rotation = motion.rotation;
+            }
+            // After activation SCP-018's overriding RPC already carries custom bounce points.
+            if !custom_physics {
+                let is_scp018 = p.scp018.is_some();
+                let rpc = if is_scp018 { scp018::RPC_PHYSICS } else { PHYSICS_RPC };
+                if let Some(delivery) = p.motion_sync.observe_with_freeze_policy(motion, now, is_scp018) {
                     let mut snapshot = NetworkWriter::new();
                     write_relative_motion(
                         &mut snapshot,
-                        sync.next_sequence(),
+                        p.motion_sync.next_sequence(),
                         motion,
                         delivery.frozen,
                         waypoints,
@@ -888,32 +888,9 @@ impl Grenades {
                         server,
                         p.net_id,
                         config.component,
+                        rpc,
                         snapshot.as_bytes(),
                         delivery.snapshot_only,
-                        now,
-                    );
-                }
-            } else if custom_physics {
-                // The overridden RPC carries `Scp018Physics.BounceData`, not the rigidbody
-                // snapshot the base `ItemPickupBase` RPC expects.
-                if let Some(object) = world.get_mut(p.net_id) {
-                    object.position = p.position;
-                    object.rotation = p.rotation;
-                }
-            } else if now >= p.next_sync {
-                p.next_sync = now + PHYSICS_SYNC_INTERVAL;
-                if let Some(bytes) = p.snapshot(waypoints) {
-                    if let Some(object) = world.get_mut(p.net_id) {
-                        object.position = p.position;
-                        object.rotation = p.rotation;
-                    }
-                    publish_motion(
-                        world,
-                        server,
-                        p.net_id,
-                        config.component,
-                        &bytes,
-                        false,
                         now,
                     );
                 }
@@ -987,18 +964,11 @@ impl Projectile {
         world.destroy(server, self.net_id, now);
     }
 
-    pub(crate) fn snapshot(&mut self, waypoints: &Waypoints) -> Option<Vec<u8>> {
+    fn initial_snapshot(&self, waypoints: &Waypoints) -> Option<Vec<u8>> {
         let mut w = NetworkWriter::new();
-        if !write_motion(
-            &mut w,
-            self.sequence,
-            self.motion(),
-            self.resting,
-            waypoints,
-        ) {
+        if !write_motion(&mut w, 0, self.motion(), self.resting, waypoints) {
             return None;
         }
-        self.sequence = self.sequence.wrapping_add(1);
         Some(w.into_bytes())
     }
 

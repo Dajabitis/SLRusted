@@ -187,7 +187,7 @@ fn every_pickup_template_gets_item_info_and_world_pose() {
 }
 
 #[test]
-fn dynamic_pickup_late_spawn_snapshot_tracks_sleep_and_wake() {
+fn dynamic_pickup_wake_rpc_preserves_sleep_snapshot_and_pending_delta() {
     use std::sync::Arc;
 
     use sl_game::inventory::item;
@@ -254,6 +254,8 @@ fn dynamic_pickup_late_spawn_snapshot_tracks_sleep_and_wake() {
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
     let id = world.spawn(&mut server, object, None, 0.0);
+    server.on_connected(1, 0.0);
+    world.on_ready(&mut server, 1, 0.0);
     let mut searches = Searches::with_schema(schema);
     searches.register(&world, id, template);
     searches.sync_bodies(sim, &world, &waypoints);
@@ -303,6 +305,12 @@ fn dynamic_pickup_late_spawn_snapshot_tracks_sleep_and_wake() {
         settled[1] > 0.0 && settled[1] < initial[1] - 0.5,
         "{settled:?}"
     );
+    let assert_sleep_delta_pending = |world: &World| {
+        let component = world.get(id).unwrap().components[component].state();
+        assert!(component.lists[0].has_changes());
+        assert_eq!(snapshot(world), (sequence, settled, 0));
+    };
+    assert_sleep_delta_pending(&world);
     assert!(sim.apply_impulse(id, [0.0, 4.0, 0.0]));
     sim.advance(step, &mut updates);
     for &(id, motion) in &updates {
@@ -315,10 +323,9 @@ fn dynamic_pickup_late_spawn_snapshot_tracks_sleep_and_wake() {
             300.0 * step,
         );
     }
-    let (sequence_after, raised, velocities) = snapshot(&world);
-    assert_eq!(sequence_after, sequence.wrapping_add(1));
-    assert_eq!(velocities, 24);
-    assert!(raised[1] > settled[1]);
+    // The wake RPC must not replace the sleep snapshot or clear its pending SyncList delta.
+    assert_sleep_delta_pending(&world);
+    assert!(world.get(id).unwrap().position[1] > settled[1]);
     assert_eq!(
         searches.cleanup_items(1, &mut world, &mut server, 301.0 * step),
         1

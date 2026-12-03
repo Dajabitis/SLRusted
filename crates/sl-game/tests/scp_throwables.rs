@@ -33,6 +33,16 @@ fn request(serial: u16, action: u8, pose: RelativePosition) -> Vec<u8> {
     w.into_bytes()
 }
 
+fn is_predicted_bounce(call: &mirror_proto::RemoteCall) -> bool {
+    call.function_hash == function_hash(scp018::RPC_PHYSICS)
+        && NetworkReader::new(&call.payload)
+            .read_bytes_and_size()
+            .unwrap()
+            .unwrap()
+            .len()
+            == 19
+}
+
 struct Rig {
     session: Session,
     world: World,
@@ -369,7 +379,6 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
         .expect("the superball was spawned");
 
     let bounce_hash = function_hash(scp018::RPC_BOUNCE);
-    let physics_hash = function_hash(scp018::RPC_PHYSICS);
     let base_hash = function_hash(grenades::PHYSICS_RPC);
     let mut heard_bounce = false;
     let mut predicted = false;
@@ -391,7 +400,7 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
                     }
                     heard_bounce = true;
                 }
-                hash if hash == physics_hash => {
+                _ if is_predicted_bounce(&call) => {
                     let mut reader = NetworkReader::new(&call.payload);
                     assert_eq!(reader.read_u32().unwrap(), 20, "RpcSize = 19 + size prefix");
                     assert_eq!(reader.remaining(), 19);
@@ -435,7 +444,6 @@ fn scp018_predicted_points_are_bounces_not_gravity_steps() {
         .projectile("Scp018Projectile")
         .expect("the superball was spawned");
     let bounce_hash = function_hash(scp018::RPC_BOUNCE);
-    let physics_hash = function_hash(scp018::RPC_PHYSICS);
     let mut activated = false;
     let mut sound_rpcs = 0;
     let mut point_rpcs = 0;
@@ -448,7 +456,7 @@ fn scp018_predicted_points_are_bounces_not_gravity_steps() {
             }
             if call.function_hash == bounce_hash {
                 sound_rpcs += 1;
-            } else if call.function_hash == physics_hash {
+            } else if is_predicted_bounce(&call) {
                 point_rpcs += 1;
                 activated = true;
             }
@@ -494,10 +502,19 @@ fn scp018_spawn_uses_the_extracted_full_throw_velocity_and_no_custom_physics() {
     assert!(
         !rig.rpcs(1.0)
             .iter()
-            .any(|call| call.net_id == id
-                && call.function_hash == function_hash(scp018::RPC_PHYSICS)),
+            .any(|call| call.net_id == id && is_predicted_bounce(call)),
         "the custom module only appears after the activation bounce"
     );
+    rig.update(1.02);
+    let call = rig
+        .rpcs(1.02)
+        .into_iter()
+        .find(|call| call.net_id == id && call.function_hash == function_hash(scp018::RPC_PHYSICS))
+        .expect("the first active update uses the overriding RPC even before activation");
+    assert!(!is_predicted_bounce(&call));
+    let mut envelope = NetworkReader::new(&call.payload);
+    let mut motion = NetworkReader::new(envelope.read_bytes_and_size().unwrap().unwrap());
+    assert_eq!(motion.read_u8().unwrap(), 1);
 }
 
 #[test]
@@ -545,7 +562,6 @@ fn scp018_custom_rpcs_reach_a_late_joining_client() {
     let id = rig
         .projectile("Scp018Projectile")
         .expect("the superball was spawned");
-    let physics_hash = function_hash(scp018::RPC_PHYSICS);
     let mut now = 1.0;
     let mut activated = false;
     for _step in 1..=160 {
@@ -554,7 +570,7 @@ fn scp018_custom_rpcs_reach_a_late_joining_client() {
         if rig
             .rpcs(now)
             .iter()
-            .any(|call| call.net_id == id && call.function_hash == physics_hash)
+            .any(|call| call.net_id == id && is_predicted_bounce(call))
         {
             activated = true;
             break;
@@ -567,9 +583,11 @@ fn scp018_custom_rpcs_reach_a_late_joining_client() {
     for _step in 1..=40 {
         now += 0.05;
         rig.update(now);
-        if rig.rpcs_by_conn(now).iter().any(|(conn, call)| {
-            *conn == 2 && call.net_id == id && call.function_hash == physics_hash
-        }) {
+        if rig
+            .rpcs_by_conn(now)
+            .iter()
+            .any(|(conn, call)| *conn == 2 && call.net_id == id && is_predicted_bounce(call))
+        {
             seen_by_late = true;
             break;
         }
