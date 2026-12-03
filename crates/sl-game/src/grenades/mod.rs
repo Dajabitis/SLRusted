@@ -649,7 +649,7 @@ impl Grenades {
                 weight.unwrap_or_default().max(MIN_PHYSICS_WEIGHT),
             )
         {
-            projectile.motion_sync = Some(MotionSync::after_spawn(now));
+            projectile.motion_sync = Some(MotionSync::after_spawn());
         }
         if sl_physics::dynamics::traced_item() == Some(projectile.net_id) {
             eprintln!(

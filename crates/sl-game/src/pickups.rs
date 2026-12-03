@@ -99,10 +99,11 @@ pub(crate) struct MotionDelivery {
 }
 
 impl MotionSync {
-    pub(crate) fn after_spawn(now: f64) -> Self {
+    /// The spawn carries sequence zero. The first active update is due immediately;
+    /// the periodic deadline starts when that update is sent.
+    pub(crate) fn after_spawn() -> Self {
         Self {
             sequence: 1,
-            next_update: now + PHYSICS_SYNC_INTERVAL,
             ..Default::default()
         }
     }
@@ -863,10 +864,9 @@ impl Searches {
                 continuous,
                 Some((pickup.item, pickup.attachment_code)),
             ) {
-                pickup.motion_sync.get_or_insert(MotionSync {
-                    sequence: 1,
-                    ..Default::default()
-                });
+                pickup
+                    .motion_sync
+                    .get_or_insert_with(MotionSync::after_spawn);
             } else {
                 pickup.motion_sync = None;
             }

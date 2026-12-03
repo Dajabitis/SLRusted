@@ -277,6 +277,7 @@ fn run_grenades(rapier: bool) {
     );
 
     send(&mut session, &mut world, &mut server, 1, flash, 0, 4.0);
+    advance(&mut session, &mut world, &mut server, 4.99);
     send(&mut session, &mut world, &mut server, 1, flash, 1, 5.0);
     let flash_id = grenade_id(&world, "FlashbangProjectile").unwrap();
     send(&mut session, &mut world, &mut server, 1, flash, 2, 5.1);
@@ -287,6 +288,28 @@ fn run_grenades(rapier: bool) {
         let sim = session.physics().unwrap().dynamics().unwrap();
         assert_eq!(sim.body_count(), 1);
         assert!(sim.motion(flash_id).is_some());
+
+        // The spawn's physics list sends sequence zero. PickupStandardPhysics immediately
+        // publishes its first active sample, then rate limits subsequent motion RPCs.
+        advance(&mut session, &mut world, &mut server, 5.02);
+        let rpc_hash = function_hash(sl_game::pickups::PHYSICS_RPC);
+        let has_motion = |server: &mut MirrorServer, now| {
+            server.broadcast(now, |_| Vec::new());
+            let mut found = false;
+            while let Some(tx) = server.poll_transmit() {
+                for bytes in unbatch(&tx.data).unwrap().1 {
+                    found |= matches!(Message::decode(bytes).unwrap(), Some(Message::Rpc(call))
+                        if call.net_id == flash_id && call.function_hash == rpc_hash);
+                }
+            }
+            found
+        };
+        assert!(has_motion(&mut server, 5.02), "first active motion RPC");
+        advance(&mut session, &mut world, &mut server, 5.15);
+        assert!(
+            !has_motion(&mut server, 5.15),
+            "next sample is still throttled"
+        );
     }
     advance(&mut session, &mut world, &mut server, 5.5);
     assert!(world.get(flash_id).unwrap().position[2] > 1.0);
