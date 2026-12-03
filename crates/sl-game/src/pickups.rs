@@ -841,11 +841,12 @@ impl Searches {
         }
     }
 
-    pub(crate) fn rebuild_attachment_body(
+    pub(crate) fn update_attachment_body(
         &mut self,
         id: u32,
         code: u32,
-        dynamics: Option<&Dynamics>,
+        world: &World,
+        dynamics: Option<&mut Dynamics>,
     ) {
         let Some(pickup) = self.pickups.get_mut(&id) else {
             return;
@@ -854,10 +855,8 @@ impl Searches {
             return;
         }
         pickup.attachment_code = code;
-        if let Some(motion) = dynamics.and_then(|dynamics| dynamics.motion(id)) {
-            pickup.initial_motion = Some(motion);
-            self.removed_bodies.push(id);
-            self.pending_bodies.insert(id);
+        if let (Some(dynamics), Some(object)) = (dynamics, world.get(id)) {
+            dynamics.update_pickup_attachments(id, object.asset_id, pickup.item, code);
         }
     }
 

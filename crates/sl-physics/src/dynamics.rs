@@ -976,44 +976,15 @@ impl Dynamics {
                 .ccd_enabled(ccd)
                 .user_data(u128::from(net_id)),
         );
-        let active: Vec<&Part> = active_parts().collect();
-        let merged = self
-            .compound_pickups
-            .then(|| Self::compound_builder(&active, total_mass))
-            .flatten();
-        if let Some(builder) = merged {
-            self.world.insert_collider(builder, Some(body));
-        } else {
-            for part in active {
-                let collider = part
-                    .builder
-                    .clone()
-                    .mass(total_mass * (part.volume / volume));
-                self.world.insert_collider(collider, Some(body));
-            }
-        }
-        self.world.bodies[body].recompute_mass_properties_from_colliders(&self.world.colliders);
-        let center = center.or(settings.center_of_mass);
-        if center.is_some() || settings.inertia.is_some() {
-            let rb = &mut self.world.bodies[body];
-            let mut properties = rb.mass_properties().local_mprops;
-            if let Some(center) = center {
-                properties.local_com = center.into();
-            }
-            if let Some(inertia) = settings.inertia {
-                properties = r::MassProperties::with_principal_inertia_frame(
-                    properties.local_com,
-                    total_mass,
-                    inertia.principal.into(),
-                    r::Rotation::from_array(inertia.rotation).normalize(),
-                );
-            }
-            for &part in rb.colliders() {
-                self.world.colliders[part].set_density(0.0);
-            }
-            rb.set_additional_mass_properties(properties, false);
-            rb.recompute_mass_properties_from_colliders(&self.world.colliders);
-        }
+        Self::install_pickup_colliders(
+            &mut self.world,
+            body,
+            active_parts().collect(),
+            total_mass,
+            volume,
+            self.compound_pickups,
+        );
+        Self::set_pickup_mass_properties(&mut self.world, body, settings, total_mass, center);
         if traced_item() == Some(net_id) {
             let properties = self.world.bodies[body].mass_properties().local_mprops;
             eprintln!(
@@ -1031,6 +1002,114 @@ impl Dynamics {
                 adaptive.ccd_bodies += 1;
             }
         }
+        self.dirty = true;
+        true
+    }
+
+    fn install_pickup_colliders(
+        world: &mut r::PhysicsWorld,
+        body: r::RigidBodyHandle,
+        active: Vec<&Part>,
+        total_mass: f32,
+        volume: f32,
+        compound_pickups: bool,
+    ) {
+        let merged = compound_pickups
+            .then(|| Self::compound_builder(&active, total_mass))
+            .flatten();
+        if let Some(builder) = merged {
+            world.insert_collider(builder, Some(body));
+        } else {
+            for part in active {
+                let collider = part
+                    .builder
+                    .clone()
+                    .mass(total_mass * (part.volume / volume));
+                world.insert_collider(collider, Some(body));
+            }
+        }
+    }
+
+    fn set_pickup_mass_properties(
+        world: &mut r::PhysicsWorld,
+        body: r::RigidBodyHandle,
+        settings: RigidBodyData,
+        total_mass: f32,
+        center: Option<Vec3>,
+    ) {
+        world.bodies[body].recompute_mass_properties_from_colliders(&world.colliders);
+        let center = center.or(settings.center_of_mass);
+        if center.is_some() || settings.inertia.is_some() {
+            let rb = &mut world.bodies[body];
+            let mut properties = rb.mass_properties().local_mprops;
+            if let Some(center) = center {
+                properties.local_com = center.into();
+            }
+            if let Some(inertia) = settings.inertia {
+                properties = r::MassProperties::with_principal_inertia_frame(
+                    properties.local_com,
+                    total_mass,
+                    inertia.principal.into(),
+                    r::Rotation::from_array(inertia.rotation).normalize(),
+                );
+            }
+            for &part in rb.colliders() {
+                world.colliders[part].set_density(0.0);
+            }
+            rb.set_additional_mass_properties(properties, false);
+            rb.recompute_mass_properties_from_colliders(&world.colliders);
+        }
+    }
+
+    /// `FirearmWorldmodel.Setup`: change the enabled geometry without replacing the pickup's
+    /// rigid body or re-evaluating the CCD mode from its current velocity.
+    pub fn update_pickup_attachments(
+        &mut self,
+        net_id: u32,
+        asset_id: u32,
+        item: i32,
+        code: u32,
+    ) -> bool {
+        let (Some(&body), Some(proto)) = (
+            self.items.get(&net_id),
+            Self::prototype(&self.prototypes, asset_id, Some(item)),
+        ) else {
+            return false;
+        };
+        let active: Vec<_> = proto
+            .parts
+            .iter()
+            .filter(|part| part.active(code))
+            .collect();
+        let volume: f32 = active.iter().map(|part| part.volume).sum();
+        if volume == 0.0 {
+            return false;
+        }
+        let rigid_body = &mut self.world.bodies[body];
+        let mass = rigid_body.mass();
+        let removed = rigid_body.colliders().to_vec();
+        // Discard the old mass contribution before making new properties from the new geometry.
+        if proto.body.center_of_mass.is_some() || proto.body.inertia.is_some() {
+            rigid_body.set_additional_mass(0.0, false);
+        }
+        for handle in removed {
+            self.world.colliders.remove(
+                handle,
+                &mut self.world.islands,
+                &mut self.world.bodies,
+                &mut self.world.soft_bodies,
+                false,
+            );
+        }
+        Self::install_pickup_colliders(
+            &mut self.world,
+            body,
+            active,
+            mass,
+            volume,
+            self.compound_pickups,
+        );
+        Self::set_pickup_mass_properties(&mut self.world, body, proto.body, mass, None);
         self.dirty = true;
         true
     }
@@ -2188,6 +2267,26 @@ mod tests {
             angular_velocity: [0.0, 2.0, 0.0],
             sleeping: false,
         }
+    }
+
+    #[test]
+    fn changing_attachments_keeps_the_rigid_body_and_its_motion() {
+        let mut map = world_with_three_part_pickup();
+        let sim = map.dynamics_mut().unwrap();
+        let proto = sim.prototypes.get_mut(&(ASSET, None)).unwrap();
+        proto.parts[1].attachments = vec![1];
+        proto.parts[2].attachments = vec![2];
+        let motion = thrown([0.0, 3.0, 0.0]);
+        assert!(sim.spawn_item(ID, ASSET, motion, Some(0.8), true, Some((1, 3))));
+        let handle = sim.items[&ID];
+        assert_eq!(sim.world.bodies[handle].colliders().len(), 3);
+
+        assert!(sim.update_pickup_attachments(ID, ASSET, 1, 1));
+        assert_eq!(sim.items[&ID], handle);
+        assert_eq!(sim.world.bodies[handle].colliders().len(), 2);
+        assert!((sim.world.bodies[handle].mass() - 0.8).abs() < 1e-6);
+        assert!(sim.world.bodies[handle].is_ccd_enabled());
+        assert_eq!(sim.motion(ID), Some(motion));
     }
 
     /// The compound keeps the per-part mass distribution: same total mass, centre of mass and

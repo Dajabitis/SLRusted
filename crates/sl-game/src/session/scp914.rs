@@ -678,13 +678,13 @@ impl Session {
             if let Some(code) =
                 self.scp914_reroll_attachments(sl_net::world::HOST_CONNECTION, serial, item_type)
             {
-                // Rebuild attachment colliders on the moved pickup while retaining its serial.
-                self.searches.rebuild_attachment_body(
+                self.searches.update_attachment_body(
                     id,
                     code,
+                    world,
                     self.physics
-                        .as_ref()
-                        .and_then(sl_physics::PhysicsWorld::dynamics),
+                        .as_mut()
+                        .and_then(sl_physics::PhysicsWorld::dynamics_mut),
                 );
             }
         } else {
