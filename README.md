@@ -1,5 +1,10 @@
 # SLRusted
 
+Round 5.5 fixes the launch timers and layer selection of thrown SCP items, pickup attachment
+updates during SCP-914, local LCZ subtitle routing, spectator eligibility, consumable clocks,
+and respawn pauses. See the [Round 5.5 implementation report](docs/round5-5-gameplay-restoration.md)
+for the candidate build and current coverage.
+
 Round 5.4 fixes pickup spawn and wake replication, SCP-018 bounce prediction, facility device
 timing, and command dispatch during scene changes. The implementation build and the remaining
 acceptance scenarios are listed in the [Round 5.4 report](docs/round5-4-gameplay-restoration.md).
@@ -684,10 +689,10 @@ approximates the client-side announcement length).
 Not yet: the remaining specialized item and SCP voice mechanics, the Halloween lantern in
 lockers, exact Pocket Dimension exit triggers and item return, and the remaining Marshmallow
 effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
-but still need broader official-client verification. `sl_physics::sphere_cast` now sweeps even
-radii below 0.05 m, but SCP-018 still rounds its radius up to 0.05 m and has no
-`_lastSafeOrigin` recovery, so exact bounce geometry remains an open item. The round 2 sound
-fix avoids reporting free-fall steps as bounces ([report](docs/qa-network-round2.md)). The SCP-079
+but still need broader official-client verification. SCP-018 uses its authored radius and
+recovers from an overlapping cast origin. Its long-flight trajectory still diverges from the
+native capture. The round 2 sound fix avoids reporting free-fall steps as bounces
+([report](docs/qa-network-round2.md)). The SCP-079
 reward for stopping a Micro HID is implemented
 on both the wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
@@ -1115,7 +1120,7 @@ their collider group. Blasts damage both, and bullets also damage windows.
 Not yet: a locker clip is interpolated linearly between its extracted start and stop poses (not
 Unity's `m_StreamedClip` curves); `m_Size` animation of a `BoxCollider` is not applied (`m_Center`
 is); see [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
-Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
+Warhead detonation removes SCP-244a/b pickups inside elevator chambers and cancels their active searches.
 
 SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
 and dropped-pickup recipes. The intake checks the pickup's Rapier colliders when available.
