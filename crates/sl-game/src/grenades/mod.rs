@@ -15,8 +15,8 @@ use sl_mapgen::curve::AnimationCurve;
 use sl_mapgen::data::AnimationCurveData;
 use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
 use sl_net::{ConnectionId, MirrorServer, world::World};
-use sl_physics::PhysicsWorld;
 use sl_physics::dynamics::Motion;
+use sl_physics::{Filter, PhysicsWorld};
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
 use crate::damage::Attacker;
@@ -726,7 +726,6 @@ impl Grenades {
                 {
                     state.prediction = Some(scp018::Prediction::new(
                         cfg,
-                        config.raw.projectile.radius,
                         activation,
                         now,
                         waypoints,
@@ -743,7 +742,6 @@ impl Grenades {
                 {
                     prediction.advance(
                         cfg,
-                        config.raw.projectile.radius,
                         physics,
                         flight_mask,
                         waypoints,
@@ -1004,7 +1002,13 @@ impl Projectile {
             // `Collision.relativeVelocity` before the integrator's own response.
             let incoming = self.velocity;
             let hit = physics.and_then(|world| {
-                world.sphere_cast(self.position, p.radius.max(0.05), travel, distance, mask)
+                world.sphere_cast(
+                    self.position,
+                    p.radius,
+                    travel,
+                    distance,
+                    Filter::solid(mask),
+                )
             });
             if let Some(hit) = hit {
                 let contact = add(from, scale(travel, hit.distance / distance));

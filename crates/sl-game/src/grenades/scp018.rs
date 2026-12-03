@@ -10,11 +10,12 @@
 use std::collections::VecDeque;
 
 use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
+use rand::Rng;
 use sl_mapgen::curve::AnimationCurve;
 use sl_mapgen::data::AnimationCurveData;
 use sl_net::server::RELIABLE;
 use sl_net::{MirrorServer, world::World};
-use sl_physics::{Hit, PhysicsWorld};
+use sl_physics::{Filter, Hit, PhysicsWorld};
 
 use crate::geometry::{Vec3, add, dot, length, scale, sub};
 use crate::waypoints::{RelativePosition, Waypoints};
@@ -40,6 +41,7 @@ pub(crate) struct Config {
     pub(crate) max_velocity: f32,
     pub(crate) on_bounce_velocity_addition: f32,
     pub(crate) activation_velocity_sqr: f32,
+    radius: f32,
     pub(crate) door_damage_multiplier: f32,
     pub(crate) scp_damage_multiplier: f32,
     pub(crate) bounce_hitreg_radius: f32,
@@ -55,11 +57,13 @@ impl Config {
         };
         let damage_over_velocity = raw.curves.get("_damageOverVelocity")?.clone();
         AnimationCurve::new(&damage_over_velocity).ok()?;
+        let radius = field("_radius").filter(|radius| *radius > 0.0)?;
         Some(Self {
             friendly_fire_time: f64::from(field("_friendlyFireTime")?),
             max_velocity: field("_maximumVelocity")?,
             on_bounce_velocity_addition: field("_onBounceVelocityAddition")?,
             activation_velocity_sqr: field("_activationVelocitySqr")?,
+            radius,
             door_damage_multiplier: field("_doorDamageMultiplier")?,
             scp_damage_multiplier: field("_scpDamageMultiplier")?,
             bounce_hitreg_radius: field("_bounceHitregRadius")?,
@@ -159,6 +163,7 @@ pub(crate) struct Prediction {
     last_time: f64,
     last_velocity: Vec3,
     last_position: RelativePosition,
+    last_safe_origin: Option<Vec3>,
     out_of_bounds: bool,
     /// `_prevBounce`: the point the ball left; started from the rigidbody state at `SetupModule`.
     prev: BounceData,
@@ -179,7 +184,6 @@ impl Prediction {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         cfg: &Config,
-        radius: f32,
         activation: Activation,
         time: f64,
         waypoints: &Waypoints,
@@ -196,6 +200,7 @@ impl Prediction {
             last_time: time,
             last_velocity: activation.velocity,
             last_position: relative,
+            last_safe_origin: None,
             out_of_bounds: false,
             prev,
             next: BounceData {
@@ -207,9 +212,7 @@ impl Prediction {
             points_sent: 0,
             bounces_registered: 0,
         };
-        prediction.next = prediction
-            .precompute_next(cfg, radius, physics, mask, waypoints)
-            .unwrap_or(prediction.next);
+        prediction.next = prediction.precompute_next(cfg, physics, mask, waypoints);
         prediction
     }
 
@@ -274,7 +277,6 @@ impl Prediction {
     pub(crate) fn advance(
         &mut self,
         cfg: &Config,
-        radius: f32,
         physics: &PhysicsWorld,
         mask: u32,
         waypoints: &Waypoints,
@@ -285,9 +287,7 @@ impl Prediction {
         now: f64,
     ) {
         while !self.out_of_bounds && self.last_time - PRECALC_TIME < now {
-            let Some(data) = self.precompute_next(cfg, radius, physics, mask, waypoints) else {
-                return;
-            };
+            let data = self.precompute_next(cfg, physics, mask, waypoints);
             self.buffer.push_back(data);
             world.send_rpc(
                 server,
@@ -314,11 +314,10 @@ impl Prediction {
     fn precompute_next(
         &mut self,
         cfg: &Config,
-        radius: f32,
         physics: &PhysicsWorld,
         mask: u32,
         waypoints: &Waypoints,
-    ) -> Option<BounceData> {
+    ) -> BounceData {
         loop {
             let speed = length(self.last_velocity);
             let max_dis = speed * PREDICTION_STEP;
@@ -327,43 +326,76 @@ impl Prediction {
             } else {
                 [0.0; 3]
             };
-            let origin = waypoints.world(&self.last_position);
+            let (origin, direction) = self.cast_start(
+                physics,
+                mask,
+                cfg.radius,
+                waypoints.world(&self.last_position),
+                direction,
+            );
             let hit = (max_dis > f32::EPSILON).then(|| {
                 physics.sphere_cast(
                     origin,
-                    radius.max(0.05),
+                    cfg.radius,
                     direction,
                     max_dis + CAST_MARGIN,
-                    mask,
+                    Filter::solid(mask),
                 )
             });
             if let Some(hit) = hit.flatten() {
                 let point = sub(
-                    add(hit.point, scale(hit.normal, radius)),
+                    add(hit.point, scale(hit.normal, cfg.radius)),
                     scale(direction, CAST_MARGIN),
                 );
                 self.last_time += f64::from(hit.distance / speed.max(f32::EPSILON));
                 self.last_velocity = bounce_velocity(cfg, self.last_velocity, hit.normal);
                 self.last_position = waypoints.relative(point);
+                self.last_safe_origin = Some(origin);
                 if self.last_position.out_of_range {
                     self.out_of_bounds = true;
                 }
-                return Some(BounceData {
+                return BounceData {
                     time: self.last_time,
                     relative: self.last_position,
                     vertical_speed: self.last_velocity[1],
-                });
+                };
             }
             self.last_time += f64::from(PREDICTION_STEP);
             self.last_velocity = add(self.last_velocity, scale(GRAVITY, PREDICTION_STEP));
             self.last_position = waypoints.relative(add(origin, scale(direction, max_dis)));
             if self.last_position.out_of_range {
                 self.out_of_bounds = true;
-                return Some(BounceData {
+                return BounceData {
                     time: self.last_time,
                     relative: self.last_position,
                     vertical_speed: self.last_velocity[1],
-                });
+                };
+            }
+        }
+    }
+
+    /// `Scp018Physics.TrySphereCast`: a waypoint transition or rounded bounce may leave the
+    /// next cast inside geometry. Use the previous origin and sample a direction only then.
+    fn cast_start(
+        &self,
+        physics: &PhysicsWorld,
+        mask: u32,
+        radius: f32,
+        origin: Vec3,
+        direction: Vec3,
+    ) -> (Vec3, Vec3) {
+        let Some(safe) = self.last_safe_origin else {
+            return (origin, direction);
+        };
+        if !physics.check_sphere(origin, radius, Filter::solid(mask)) {
+            return (origin, direction);
+        }
+        let mut rng = rand::thread_rng();
+        loop {
+            let sampled = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
+            let squared = dot(sampled, sampled);
+            if squared > f32::EPSILON && squared <= 1.0 {
+                return (safe, sampled);
             }
         }
     }
@@ -494,6 +526,7 @@ mod tests {
                 "_maximumVelocity": 60.0,
                 "_onBounceVelocityAddition": 0.15,
                 "_activationVelocitySqr": 16.0,
+                "_radius": 0.0467,
                 "_doorDamageMultiplier": 1.2,
                 "_scpDamageMultiplier": 10.0,
                 "_bounceHitregRadius": 0.2,
@@ -684,6 +717,7 @@ mod tests {
             last_time: 3.0,
             last_velocity: [10.0; 3],
             last_position: waypoints.relative([30.0; 3]),
+            last_safe_origin: None,
             out_of_bounds: false,
             prev,
             next,
@@ -773,8 +807,7 @@ mod tests {
             velocity: [0.0, 0.0, 10.0],
         };
         let now = 10.0;
-        let mut prediction =
-            Prediction::new(&cfg, 0.05, activation, now, &waypoints, &physics, u32::MAX);
+        let mut prediction = Prediction::new(&cfg, activation, now, &waypoints, &physics, u32::MAX);
         assert!(
             prediction.next.time > now + 0.5,
             "the constructor must precompute a real hit, not the next gravity step: {}",
@@ -787,7 +820,6 @@ mod tests {
         let mut server = MirrorServer::new(sl_net::ServerConfig::default());
         prediction.advance(
             &cfg,
-            0.05,
             &physics,
             u32::MAX,
             &waypoints,
@@ -805,7 +837,6 @@ mod tests {
         let first_time = prediction.next.time;
         prediction.advance(
             &cfg,
-            0.05,
             &physics,
             u32::MAX,
             &waypoints,
@@ -850,7 +881,7 @@ mod tests {
             velocity: [0.0, 0.0, 10.0],
         };
         assert!(physics.set_body_pose(1, [0.0, 2.0, 2.0], [0.0, 0.0, 0.0, 1.0]));
-        let closed = Prediction::new(&cfg, 0.0467, activation, 0.0, &waypoints, &physics, 1);
+        let closed = Prediction::new(&cfg, activation, 0.0, &waypoints, &physics, 1);
         assert!(
             closed.next.time < 0.3,
             "closed panel should be hit: {}",
@@ -858,7 +889,7 @@ mod tests {
         );
 
         assert!(physics.set_body_pose(1, [10.0, 2.0, 2.0], [0.0, 0.0, 0.0, 1.0]));
-        let open = Prediction::new(&cfg, 0.0467, activation, 0.0, &waypoints, &physics, 1);
+        let open = Prediction::new(&cfg, activation, 0.0, &waypoints, &physics, 1);
         assert!(
             open.next.time > 0.5,
             "moved panel must not cause a hit: {}",
@@ -879,17 +910,32 @@ mod tests {
             [0.0, 1.0, 0.0, -0.5],
             [0.0, 0.0, 100.0, 0.0],
         ]);
+        let mut trigger = floor;
+        trigger.0[1][3] += 0.1;
         let physics = sl_physics::PhysicsWorld::new(
             layers,
             vec![],
-            vec![(sl_physics::Shape::Box, floor, 0, false, 0, 0)],
+            vec![
+                (sl_physics::Shape::Box, floor, 0, false, 0, 0),
+                (sl_physics::Shape::Box, trigger, 0, true, 0, 0),
+            ],
         );
         let activation = Activation {
             position: [0.0, 0.2, 0.0],
             velocity: [0.0, -5.0, 0.0],
         };
         let mut prediction =
-            Prediction::new(&cfg, 0.05, activation, 10.0, &waypoints, &physics, u32::MAX);
+            Prediction::new(&cfg, activation, 10.0, &waypoints, &physics, u32::MAX);
+        let start = waypoints.world(&prediction.prev.relative);
+        let expected = 10.0 + f64::from((start[1] - cfg.radius) / 5.0);
+        assert!(
+            (prediction.next.time - expected).abs() < 1e-5,
+            "the physical floor and authored radius determine the first bounce"
+        );
+        let (origin, direction) =
+            prediction.cast_start(&physics, 1, cfg.radius, [0.0, -0.02, 0.0], [0.0, -1.0, 0.0]);
+        assert_eq!(Some(origin), prediction.last_safe_origin);
+        assert!(dot(direction, direction) <= 1.0);
         assert!(
             prediction.next.time > 10.0,
             "the constructor precomputes the first bounce"
@@ -906,7 +952,6 @@ mod tests {
         let before = prediction.next.time;
         prediction.advance(
             &cfg,
-            0.05,
             &physics,
             u32::MAX,
             &waypoints,
