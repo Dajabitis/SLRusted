@@ -133,15 +133,18 @@ impl Session {
     ) {
         let delta = sub(to, from);
         let distance = length(delta);
-        if distance <= f32::EPSILON {
-            return;
-        }
-        let direction = scale(delta, 1.0 / distance);
+        // A degenerate `OverlapCapsule` still checks the sphere at the ball's position.
+        let moving = distance > f32::EPSILON;
+        let direction = if moving {
+            scale(delta, 1.0 / distance)
+        } else {
+            [0.0; 3]
+        };
         // Reuse one scratch buffer across events; taken out so `deal_damage` can mutate `self`.
         let mut hits = std::mem::take(&mut self.grenades.scp018_flyby_scratch);
         hits.clear();
         // Skip the conservative prefilter when there are too few players to reduce exact tests.
-        let filter = self.order.len() >= FLYBY_FILTER_MIN_PLAYERS;
+        let filter = moving && self.order.len() >= FLYBY_FILTER_MIN_PLAYERS;
         for &conn in &self.order {
             if self
                 .scp018_damaged
@@ -159,6 +162,8 @@ impl Session {
             let radius = radius * scale[0].max(scale[2]);
             let height = height * scale[1];
             let hit_radius = radius + cfg.flyby_hitreg_radius;
+            // Expanding the capsule by the projectile radius must keep its spine length.
+            let hit_half_height = height / 2.0 + cfg.flyby_hitreg_radius;
             // Conservative broadphase reject: skip the 33-sample `ray_capsule` when the
             // swept segment provably cannot touch this player's capsule. Same order, same
             // state reads, same exact test on every surviving candidate.
@@ -168,7 +173,7 @@ impl Session {
                     direction,
                     distance,
                     role.position,
-                    height / 2.0,
+                    hit_half_height,
                     hit_radius,
                 )
             {
@@ -179,7 +184,7 @@ impl Session {
                 direction,
                 distance,
                 role.position,
-                height / 2.0,
+                hit_half_height,
                 hit_radius,
             )
             .is_some()

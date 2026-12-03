@@ -150,7 +150,7 @@ internal static class PickupProbe
             json.Key("fixed_step").Float(Time.fixedDeltaTime);
             json.Key("seed").Number((long)seed);
             json.Key("cases").BeginArray();
-            foreach (ItemType type in Items)
+            foreach (ItemType type in Items.Concat(new[] { ItemType.SCP2176 }))
             {
                 // A previous projectile can kill the dummy near the launch point. Respawn at
                 // the same location so every trial starts with a valid player and waypoint.
@@ -191,6 +191,9 @@ internal static class PickupProbe
                 json.Key("item_type").Number((long)type);
                 json.Key("spawn_physics_base64").String(Convert.ToBase64String(pickup.PhysicsModuleSyncData.ToArray()));
                 json.Key("locked_at_spawn").Bool(pickup.Info.Locked);
+                json.Key("root_layer").Number((long)pickup.gameObject.layer);
+                json.Key("collision_detection").String(body.collisionDetectionMode.ToString());
+                json.Key("max_angular_speed").Float(body.maxAngularVelocity);
                 if (AttachmentCodeSync.TryGet(pickup.Info.Serial, out uint code))
                     json.Key("attachment_code").Number((ulong)code);
                 json.Key("source_position"); Vector(json, dummy.PlayerCameraReference.position);
@@ -207,7 +210,11 @@ internal static class PickupProbe
                     json.Key("angular_velocity"); Vector(json, body.angularVelocity);
                     json.Key("sleeping").Bool(body.IsSleeping());
                     json.Key("mass").Float(body.mass);
-                    json.Key("colliders").Number((long)pickup.GetComponentsInChildren<Collider>().Length);
+                    var colliders = pickup.GetComponentsInChildren<Collider>();
+                    json.Key("colliders").Number((long)colliders.Length);
+                    json.Key("active_solid_colliders").Number((long)colliders.Count(c => c.enabled && !c.isTrigger));
+                    if (pickup is TimeGrenade grenade)
+                        json.Key("target_time").Raw(grenade.TargetTime.ToString("R", CultureInfo.InvariantCulture));
                     json.Key("physics_module").String(pickup.PhysicsModule?.GetType().Name ?? "");
                     if (pickup.PhysicsModule is PickupStandardPhysics module)
                     {

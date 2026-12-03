@@ -133,6 +133,10 @@ pub(crate) struct RawProjectile {
     pub(crate) dynamic_friction: f32,
     pub(crate) linear_damping: f32,
     pub(crate) angular_damping: f32,
+    #[serde(default)]
+    pub(crate) layer: Option<u8>,
+    #[serde(default)]
+    pub(crate) root_layer: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -470,12 +474,13 @@ pub(crate) struct FlybyEvent {
     pub(crate) event: flyby::Event,
 }
 
-/// The layers a thrown projectile flies through: `Grenade`'s collision matrix row.
-pub(crate) fn flight_mask(physics: &PhysicsWorld) -> u32 {
-    physics
-        .layers()
-        .index("Grenade")
-        .map(|i| physics.layers().colliding_with(i))
+/// Older asset exports only support the grenade-layer fallback.
+fn flight_mask(physics: &PhysicsWorld, source_layer: Option<u8>) -> u32 {
+    let layers = physics.layers();
+    source_layer
+        .filter(|&layer| usize::from(layer) < layers.collision_matrix.len())
+        .or_else(|| layers.index("Grenade"))
+        .map(|layer| layers.colliding_with(layer))
         .unwrap_or(u32::MAX)
 }
 
@@ -530,25 +535,25 @@ impl Grenades {
         let Some(config) = self.configs.get(&item) else {
             return false;
         };
-        let locked = !matches!(config.blast, Blast::Scp2176(_));
         let pickup = SpawnedPickup {
             item_type: item,
             position,
             rotation,
             weight,
-            locked,
+            // These throwable prefabs have `ThrowableItem._repickupable` disabled.
+            locked: true,
             source: PickupSource::Spawnpoint(String::new()),
             deferred: None,
         };
         let (end, scp018_state, scp2176_state, flyby_state) = match &config.blast {
-            Blast::Scp018(cfg) => (
-                cfg.initial_end(now, config.fuse),
+            Blast::Scp018(_) => (
+                now + config.fuse,
                 Some(scp018::ProjectileState::default()),
                 None,
                 None,
             ),
-            Blast::Scp2176(cfg) => (
-                cfg.initial_end(now, config.fuse),
+            Blast::Scp2176(_) => (
+                now + config.fuse,
                 None,
                 Some(scp2176::ProjectileState::default()),
                 None,
@@ -558,7 +563,8 @@ impl Grenades {
                 let (end_position, duration, vertical) = match physics.as_deref() {
                     Some(world) => flyby::flight(
                         world,
-                        flight_mask(world),
+                        cfg.collision_mask
+                            .unwrap_or_else(|| flight_mask(world, None)),
                         position,
                         velocity,
                         cfg.radius,
@@ -682,7 +688,6 @@ impl Grenades {
         Vec<Scp018Event>,
         Vec<FlybyEvent>,
     ) {
-        let flight_mask = physics.as_deref().map(flight_mask).unwrap_or(u32::MAX);
         let mut explosions = Vec::new();
         let mut scp_events = Vec::new();
         let mut flyby_events = Vec::new();
@@ -716,16 +721,25 @@ impl Grenades {
                 p.angular = motion.angular_velocity;
                 p.resting = motion.sleeping;
                 false
+            } else if p.scp018.as_ref().is_some_and(|s| s.activated_at.is_some()) {
+                false
             } else {
+                let mask = physics.as_deref().map_or(u32::MAX, |world| {
+                    flight_mask(world, config.raw.projectile.layer)
+                });
                 p.simulate(
                     config,
                     physics.as_deref(),
-                    flight_mask,
+                    mask,
                     now.min(p.end),
                     simulation_scale,
                 )
             };
             if let (Blast::Scp018(cfg), Some(state)) = (&config.blast, p.scp018.as_mut()) {
+                // `Scp018Physics` builds its detection mask from the projectile root layer.
+                let mask = physics.as_deref().map_or(u32::MAX, |world| {
+                    flight_mask(world, config.raw.projectile.root_layer)
+                });
                 // `ProcessCollision` sends the sound before `SetupModule` can publish bounce data.
                 for speed_squared in state.bounce_sounds.drain(..) {
                     world.send_rpc(
@@ -748,12 +762,8 @@ impl Grenades {
                         now,
                         waypoints,
                         physics,
-                        flight_mask,
+                        mask,
                     ));
-                    // `Update` seeds `_prevFlybyPos` and returns without sweeping on the first
-                    // frame after the module replacement.
-                    state.flyby_position = None;
-                    state.flyby_time = now;
                 }
                 if let Some(prediction) = state.prediction.as_mut()
                     && let Some(physics) = physics.as_deref()
@@ -761,7 +771,7 @@ impl Grenades {
                     prediction.advance(
                         cfg,
                         physics,
-                        flight_mask,
+                        mask,
                         waypoints,
                         world,
                         server,
@@ -773,20 +783,7 @@ impl Grenades {
                     // client read the transform from `Scp018Physics.Position`. Integrating with
                     // the standard solver as well made the ball drift away from its own RPCs.
                     let (position, bounce) = prediction.position(waypoints, now);
-                    let previous = state.flyby_position;
-                    let elapsed = now - state.flyby_time;
-                    let velocity = match previous {
-                        Some(from) if elapsed > 0.0 => {
-                            scale(sub(position, from), (1.0 / elapsed) as f32)
-                        }
-                        // `RecreatedVelocity` on the setup frame: keep the seeded rigidbody
-                        // velocity instead of dividing by a zero or frame-sized delta.
-                        _ => p.velocity,
-                    };
-                    state.flyby_position = Some(position);
-                    state.flyby_time = now;
                     p.position = position;
-                    p.velocity = velocity;
                     if let Some((speed, point)) = bounce {
                         // `Scp018Physics.Position` calls `RegisterBounce` once per frame in
                         // which the queue advanced; it sets `_lastVelocity` before the damage.
@@ -796,18 +793,10 @@ impl Grenades {
                             damage: cfg.damage_at(speed),
                         });
                     }
-                    if let Some(from) = previous
-                        && elapsed > 0.0
-                        && length(sub(position, from)) > f32::EPSILON
+                    if let Some(velocity) =
+                        state.update_flyby(cfg, position, waypoints, now, simulation_scale)
                     {
-                        state.events.push(scp018::Event::Flyby {
-                            from,
-                            to: position,
-                            velocity,
-                            damage: cfg.damage_at(state.last_velocity),
-                            ignore_ff: now
-                                > state.activated_at.unwrap_or(now) + cfg.friendly_fire_time,
-                        });
+                        p.velocity = velocity;
                     }
                 }
             }
@@ -1022,7 +1011,6 @@ impl Projectile {
             });
             if let Some(hit) = hit {
                 let contact = add(from, scale(travel, hit.distance / distance));
-                self.emit_scp018_flyby(config, from, contact, dt);
                 self.position = add(contact, scale(hit.normal, CONTACT_MARGIN));
                 let normal_velocity = scale(hit.normal, dot(self.velocity, hit.normal).min(0.0));
                 let tangent = sub(self.velocity, normal_velocity);
@@ -1082,7 +1070,6 @@ impl Projectile {
                 }
             } else {
                 self.position = add(self.position, travel);
-                self.emit_scp018_flyby(config, from, self.position, dt);
             }
             self.angular = scale(self.angular, (1.0 - p.angular_damping * dt).max(0.0));
             let speed = length(self.angular);
@@ -1093,29 +1080,5 @@ impl Projectile {
             }
         }
         false
-    }
-
-    /// `Scp018Projectile.Update`'s flyby capsule, once per physics step.
-    fn emit_scp018_flyby(&mut self, config: &Config, from: Vec3, to: Vec3, dt: f32) {
-        if dt <= 0.0 {
-            return;
-        }
-        let (Blast::Scp018(cfg), Some(state)) = (&config.blast, &mut self.scp018) else {
-            return;
-        };
-        let Some(activated_at) = state.activated_at else {
-            return;
-        };
-        let delta = sub(to, from);
-        if length(delta) <= f32::EPSILON {
-            return;
-        }
-        state.events.push(scp018::Event::Flyby {
-            from,
-            to,
-            velocity: scale(delta, 1.0 / dt),
-            damage: cfg.damage_at(state.last_velocity),
-            ignore_ff: self.simulated > activated_at + cfg.friendly_fire_time,
-        });
     }
 }

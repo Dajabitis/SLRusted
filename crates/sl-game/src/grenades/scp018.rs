@@ -72,12 +72,6 @@ impl Config {
         })
     }
 
-    /// `TimeGrenade.TargetTime` stays zero until `ServerActivate`, so the ball does not detonate
-    /// before its first hard bounce.
-    pub(crate) fn initial_end(&self, _now: f64, _fuse: f64) -> f64 {
-        f64::INFINITY
-    }
-
     /// `Scp018Projectile.CurrentDamage` (`_damageOverVelocity.Evaluate(_lastVelocity)`).
     pub(crate) fn damage_at(&self, velocity: f32) -> f32 {
         AnimationCurve::new(&self.damage_over_velocity)
@@ -256,7 +250,7 @@ impl Prediction {
             let y = from[1] + freefall(elapsed) + delta_y * (elapsed / duration);
             from[1] = y;
             to[1] = y;
-            let t = elapsed / duration;
+            let t = (elapsed / duration).clamp(0.0, 1.0);
             return (
                 [
                     from[0] + (to[0] - from[0]) * t,
@@ -416,13 +410,49 @@ pub(crate) struct ProjectileState {
     pub(crate) last_velocity: f32,
     pub(crate) activation: Option<Activation>,
     pub(crate) prediction: Option<Prediction>,
-    /// `Scp018Projectile._prevFlybyPos`: set on the first activated `Update`, then swept to the
-    /// predicted position on every later frame.
-    pub(crate) flyby_position: Option<Vec3>,
-    pub(crate) flyby_time: f64,
+    flight_sample: Option<FlightSample>,
     /// Squared collision speeds for `RpcPlayBounce`, before the custom physics stream.
     pub(crate) bounce_sounds: Vec<f32>,
     pub(crate) events: Vec<Event>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FlightSample {
+    world: Vec3,
+    relative: RelativePosition,
+    time: f64,
+}
+
+impl ProjectileState {
+    /// `Scp018Projectile.Update` computes the impulse velocity from world-space positions but
+    /// resolves the previous capsule endpoint from its waypoint at the time of the sweep.
+    pub(crate) fn update_flyby(
+        &mut self,
+        cfg: &Config,
+        position: Vec3,
+        waypoints: &Waypoints,
+        now: f64,
+        simulation_scale: f32,
+    ) -> Option<Vec3> {
+        let previous = self.flight_sample.replace(FlightSample {
+            world: position,
+            relative: waypoints.relative(position),
+            time: now,
+        })?;
+        let dt = (now - previous.time) as f32 * simulation_scale;
+        if dt <= 0.0 {
+            return None;
+        }
+        let velocity = scale(sub(position, previous.world), 1.0 / dt);
+        self.events.push(Event::Flyby {
+            from: waypoints.world(&previous.relative),
+            to: position,
+            velocity,
+            damage: cfg.damage_at(self.last_velocity),
+            ignore_ff: now > self.activated_at.unwrap_or(now) + cfg.friendly_fire_time,
+        });
+        Some(velocity)
+    }
 }
 
 /// `Scp018Physics.BounceTrajectory`: reflect the velocity and add
@@ -537,6 +567,8 @@ mod tests {
             dynamic_friction: 0.3,
             linear_damping: 0.0,
             angular_damping: 0.0,
+            layer: None,
+            root_layer: None,
         }
     }
 
@@ -618,7 +650,6 @@ mod tests {
         assert_eq!(cfg.activation_velocity_sqr, 16.0);
         assert_eq!(cfg.damage_at(0.0), 0.0);
         assert!(cfg.damage_at(60.0) > 59.0);
-        assert_eq!(cfg.initial_end(5.0, 80.0), f64::INFINITY);
         assert!(
             Config::resolve(&RawProjectile {
                 curves: HashMap::new(),
@@ -844,6 +875,32 @@ mod tests {
         let (_, bounce) = prediction.position(&waypoints, first_time + 0.01);
         assert!(bounce.is_some(), "the real hit still registers one bounce");
         assert_eq!(prediction.bounces_registered, 1);
+    }
+
+    #[test]
+    fn flyby_sweep_tracks_the_cabin_but_impulse_uses_world_motion() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let mut state = ProjectileState::default();
+        let mut waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let rotation = [0.0, 0.0, 0.0, 1.0];
+        let cabin = waypoints.claim_id().unwrap();
+        waypoints.set_movable(cabin, [0.0; 3], rotation, [0.0; 3], [8.0; 3]);
+        assert_eq!(
+            state.update_flyby(&cfg, [0.0, 1.0, 0.0], &waypoints, 1.0, 1.0),
+            None
+        );
+        assert!(state.events.is_empty());
+
+        waypoints.set_movable(cabin, [0.0, 2.0, 0.0], rotation, [0.0; 3], [8.0; 3]);
+        assert_eq!(
+            state.update_flyby(&cfg, [1.0, 3.0, 0.0], &waypoints, 1.5, 0.5),
+            Some([4.0, 8.0, 0.0])
+        );
+        let [Event::Flyby { from, to, .. }] = state.events.as_slice() else {
+            panic!("expected one capsule sweep after the first sample");
+        };
+        assert_eq!(*from, [0.0, 3.0, 0.0]);
+        assert_eq!(*to, [1.0, 3.0, 0.0]);
     }
 
     #[test]

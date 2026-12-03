@@ -340,7 +340,8 @@ fn scp018_activates_on_a_hard_bounce_and_detonates_after_its_fuse() {
     let id = rig
         .projectile("Scp018Projectile")
         .expect("the superball was spawned");
-    assert_eq!(rig.sync_f64(id, "_syncTargetTime"), Some(0.0));
+    let launch_deadline = rig.sync_f64(id, "_syncTargetTime").unwrap();
+    assert_eq!(launch_deadline, 81.0, "ServerThrow starts the fuse");
 
     let mut now = 1.0;
     let mut target = None;
@@ -348,7 +349,7 @@ fn scp018_activates_on_a_hard_bounce_and_detonates_after_its_fuse() {
         now += 0.5;
         rig.update(now);
         if let Some(value) = rig.sync_f64(id, "_syncTargetTime")
-            && value > 0.0
+            && value > launch_deadline
         {
             target = Some(value);
             break;
@@ -494,7 +495,7 @@ fn scp018_sends_rest_spawn_and_extracted_throw_velocity_on_first_update() {
     let id = rig
         .projectile("Scp018Projectile")
         .expect("the superball was spawned");
-    assert_eq!(rig.sync_f64(id, "_syncTargetTime"), Some(0.0));
+    assert_eq!(rig.sync_f64(id, "_syncTargetTime"), Some(81.0));
 
     let (relative, velocity) = rig.initial_motion(id).expect("the spawn SyncList snapshot");
     assert!(!relative.out_of_range);
@@ -616,19 +617,20 @@ fn scp018_despawn_stops_the_predicted_module_and_keeps_the_explosion() {
     let id = rig
         .projectile("Scp018Projectile")
         .expect("the superball was spawned");
+    let launch_deadline = rig.sync_f64(id, "_syncTargetTime").unwrap();
     let mut now = 1.0;
     let mut target = None;
     while now < 10.0 {
         now += 0.5;
         rig.update(now);
         if let Some(value) = rig.sync_f64(id, "_syncTargetTime")
-            && value > 0.0
+            && value > launch_deadline
         {
             target = Some(value);
             break;
         }
     }
-    let target = target.expect("the ball started its fuse");
+    let target = target.expect("the first bounce reset the fuse");
     rig.update(target + 0.05);
     assert!(rig.world.get(id).is_none());
 
@@ -653,12 +655,28 @@ fn scp2176_shatters_on_a_full_throw_and_destroys_itself() {
     let id = rig
         .projectile("Scp2176Projectile")
         .expect("the Ghostlight was spawned");
+    assert_eq!(rig.sync_f64(id, "_syncTargetTime"), Some(11.0));
+    let object = rig.world.get(id).unwrap();
+    let template = &rig.templates.prefabs[&object.asset_id];
+    let (component, info) = template
+        .behaviours
+        .iter()
+        .enumerate()
+        .find_map(|(index, b)| b.sync_var_index("Info").map(|var| (index, var)))
+        .unwrap();
+    assert_eq!(
+        object.components[component].state().sync_vars.get(info)[7] & 1,
+        1
+    );
 
     let mut now = 1.0;
     while rig.world.get(id).is_some() {
         now += 0.05;
         rig.update(now);
-        assert!(now < 20.0, "the full throw must shatter the Ghostlight");
+        assert!(
+            now < 11.0,
+            "the full throw shatters before the fuse expires"
+        );
     }
     assert!(
         rig.explosion_types(now + 0.1)
