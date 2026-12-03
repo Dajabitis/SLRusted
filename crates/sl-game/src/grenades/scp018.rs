@@ -124,8 +124,6 @@ pub(crate) fn physics_rpc(
 /// bounce (the original `Scp018Physics.RegisterBounce`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
-    /// A pre-activation `ProcessCollision` collision, rendered as `MakeCollisionSound` on clients.
-    BounceSound { vel_sqr: f32 },
     /// The ball bounced; windows and doors at `position` take `damage`.
     Bounce { position: Vec3, damage: f32 },
     /// `Scp018Projectile.Update`'s `OverlapCapsule` between two positions.
@@ -422,6 +420,8 @@ pub(crate) struct ProjectileState {
     /// predicted position on every later frame.
     pub(crate) flyby_position: Option<Vec3>,
     pub(crate) flyby_time: f64,
+    /// Squared collision speeds for `RpcPlayBounce`, before the custom physics stream.
+    pub(crate) bounce_sounds: Vec<f32>,
     pub(crate) events: Vec<Event>,
 }
 
@@ -463,10 +463,9 @@ pub(crate) fn on_bounce(
     }
     // `ProcessCollision` sends the sound before it tests the activation threshold.
     state.diagnostics.bounce_sound_events += 1;
-    state.events.push(Event::BounceSound {
-        vel_sqr: dot(incoming, incoming),
-    });
-    if dot(incoming, incoming) < cfg.activation_velocity_sqr {
+    let impact_speed_squared = dot(incoming, incoming);
+    state.bounce_sounds.push(impact_speed_squared);
+    if impact_speed_squared < cfg.activation_velocity_sqr {
         return false;
     }
     state.activated_at = Some(sim_time);
@@ -637,9 +636,7 @@ mod tests {
         assert_eq!(state.activated_at, None);
         assert_eq!(velocity, [9.0, 9.0, 9.0]);
         assert_eq!(end, f64::INFINITY);
-        assert!(
-            matches!(state.events.as_slice(), [Event::BounceSound { vel_sqr }] if *vel_sqr == 9.0)
-        );
+        assert_eq!(state.bounce_sounds, [9.0]);
         assert_eq!(
             state.diagnostics,
             Diagnostics {
@@ -668,11 +665,8 @@ mod tests {
         );
         // `_lastVelocity` belongs to `Scp018Projectile` and is only written by `RegisterBounce`.
         assert_eq!(state.last_velocity, 0.0);
-        assert!(
-            matches!(state.events.as_slice(), [Event::BounceSound { vel_sqr }] if *vel_sqr == 25.0),
-            "the activation bounce plays a sound but deals no damage: {:?}",
-            state.events
-        );
+        assert_eq!(state.bounce_sounds, [25.0]);
+        assert!(state.events.is_empty());
         assert_eq!(
             state.diagnostics,
             Diagnostics {
@@ -696,7 +690,7 @@ mod tests {
             },
             "`Scp018Physics` owns the ball after activation, so a contact cannot emit a second RPC"
         );
-        assert_eq!(state.events.len(), 1);
+        assert_eq!(state.bounce_sounds.len(), 1);
     }
 
     fn bounce_data(waypoints: &Waypoints, time: f64, position: Vec3, vertical: f32) -> BounceData {

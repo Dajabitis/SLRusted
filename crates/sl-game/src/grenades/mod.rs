@@ -14,6 +14,7 @@ use serde_json::json;
 use sl_mapgen::curve::AnimationCurve;
 use sl_mapgen::data::AnimationCurveData;
 use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
+use sl_net::server::RELIABLE;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 use sl_physics::dynamics::Motion;
 use sl_physics::{Filter, PhysicsWorld};
@@ -725,6 +726,16 @@ impl Grenades {
                 )
             };
             if let (Blast::Scp018(cfg), Some(state)) = (&config.blast, p.scp018.as_mut()) {
+                // `ProcessCollision` sends the sound before `SetupModule` can publish bounce data.
+                for speed_squared in state.bounce_sounds.drain(..) {
+                    world.send_rpc(
+                        server,
+                        scp018::bounce_rpc(p.net_id, config.component, speed_squared),
+                        true,
+                        RELIABLE,
+                        now,
+                    );
+                }
                 // `SetupModule` creates `Scp018Physics`, whose constructor precomputes the first
                 // bounce and whose server update keeps sending the following ones.
                 if state.prediction.is_none()

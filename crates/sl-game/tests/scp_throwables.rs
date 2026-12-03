@@ -74,6 +74,10 @@ fn extracted_throwable_fixture_is_usable_when_data_exists() {
 
 impl Rig {
     fn new() -> Option<Self> {
+        Self::with_wall_distance(5.0)
+    }
+
+    fn with_wall_distance(wall_distance: f32) -> Option<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let paths = [
             "schema/schema.json",
@@ -123,24 +127,24 @@ impl Rig {
         // fuse (the real facility contains it just as well).
         let walls = [
             Affine([
-                [0.5, 0.0, 0.0, 5.0],
+                [0.5, 0.0, 0.0, wall_distance],
                 [0.0, 3.0, 0.0, 1.5],
                 [0.0, 0.0, 10.0, 0.0],
             ]),
             Affine([
-                [0.5, 0.0, 0.0, -5.0],
+                [0.5, 0.0, 0.0, -wall_distance],
                 [0.0, 3.0, 0.0, 1.5],
                 [0.0, 0.0, 10.0, 0.0],
             ]),
             Affine([
                 [10.0, 0.0, 0.0, 0.0],
                 [0.0, 3.0, 0.0, 1.5],
-                [0.0, 0.0, 0.5, 5.0],
+                [0.0, 0.0, 0.5, wall_distance],
             ]),
             Affine([
                 [10.0, 0.0, 0.0, 0.0],
                 [0.0, 3.0, 0.0, 1.5],
-                [0.0, 0.0, 0.5, -5.0],
+                [0.0, 0.0, 0.5, -wall_distance],
             ]),
         ];
         let mut colliders = vec![(Shape::Box, floor, 0, false, 0, 0)];
@@ -368,7 +372,8 @@ fn scp018_activates_on_a_hard_bounce_and_detonates_after_its_fuse() {
 
 #[test]
 fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
-    let Some(mut rig) = Rig::new() else {
+    // The nearby walls produce future bounce RPCs on the activation frame itself.
+    let Some(mut rig) = Rig::with_wall_distance(0.65) else {
         return;
     };
     let serial = rig.give_and_select(item::SCP018, 0.1);
@@ -379,15 +384,14 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
         .expect("the superball was spawned");
 
     let bounce_hash = function_hash(scp018::RPC_BOUNCE);
-    let base_hash = function_hash(grenades::PHYSICS_RPC);
+    let standard_hash = function_hash(scp018::RPC_PHYSICS);
     let mut heard_bounce = false;
     let mut predicted = false;
-    let mut base_after_custom = false;
+    let mut standard_after_custom = false;
     let mut bounce_sound_after_custom = false;
     for step in 1..=360 {
         let now = 1.0 + step as f64 * 0.25;
         rig.update(now);
-        let predicted_before = predicted;
         for call in rig.rpcs(now) {
             if call.net_id != id {
                 continue;
@@ -395,7 +399,7 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
             match call.function_hash {
                 hash if hash == bounce_hash => {
                     assert_eq!(call.payload.len(), 4, "RpcPlayBounce(float)");
-                    if predicted_before {
+                    if predicted {
                         bounce_sound_after_custom = true;
                     }
                     heard_bounce = true;
@@ -406,7 +410,7 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
                     assert_eq!(reader.remaining(), 19);
                     predicted = true;
                 }
-                hash if hash == base_hash && predicted => base_after_custom = true,
+                hash if hash == standard_hash && predicted => standard_after_custom = true,
                 _ => {}
             }
         }
@@ -423,12 +427,12 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
         "the custom module sends Scp018Physics bounce data"
     );
     assert!(
-        !base_after_custom,
+        !standard_after_custom,
         "PickupStandardPhysics RPCs stop once SetupModule replaces the module"
     );
     assert!(
         !bounce_sound_after_custom,
-        "predicted bounces call RegisterBounce locally; RpcPlayBounce is only for the activation"
+        "ProcessCollision sends RpcPlayBounce before the first custom physics packet"
     );
 }
 

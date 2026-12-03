@@ -4,7 +4,6 @@
 //! `Lockdown2176`).
 
 use mirror_proto::{NetworkWriter, message_id, pack};
-use sl_net::server::RELIABLE;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use super::Session;
@@ -48,15 +47,6 @@ impl Session {
             return;
         };
         match event.event {
-            scp018::Event::BounceSound { vel_sqr } => {
-                world.send_rpc(
-                    server,
-                    scp018::bounce_rpc(event.net_id, config.component, vel_sqr),
-                    true,
-                    RELIABLE,
-                    now,
-                );
-            }
             scp018::Event::Bounce { position, damage } => {
                 // `_damagedPlayersSinceLastBounce.Clear()`.
                 self.scp018_damaged.remove(&event.net_id);
