@@ -1,5 +1,8 @@
 # Gameplay coverage — night operation
 
+> Historical planning snapshot. Its missing-role and integration statuses are stale;
+> see [the consolidation matrix](../gameplay-coverage-matrix.md).
+
 Baseline source: `STATUS.md` at `103520a`. This file tracks night-run changes; it does not
 claim client acceptance. No official client has been started.
 

@@ -1,5 +1,10 @@
 # SLRusted
 
+The [consolidation ledger](docs/project-consolidation.md),
+[coverage worklist](docs/gameplay-coverage-matrix.md), and
+[integration plan](docs/main-integration-plan.md) describe the development baseline,
+known gaps and validation limits. They do not establish production readiness.
+
 Round 5.5 fixes the launch timers and layer selection of thrown SCP items, pickup attachment
 updates during SCP-914, local LCZ subtitle routing, spectator eligibility, consumable clocks,
 and respawn pauses. See the [Round 5.5 implementation report](docs/round5-5-gameplay-restoration.md)
@@ -1131,10 +1136,10 @@ an available slot even when the player already carries armor.
 The knob and start button colliders live outside the controller's own NetworkIdentity subtree
 in the room prefab; the identities extractor now collects them from the parent, so activation
 reaches the server and the client plays its Refining sound and chamber door animations.
-Pocket Dimension has state/API groundwork and tests, but SCP-106 attack dispatch, exact exit
-trigger registration, item tracking/return synchronization and native exit selection are still
-pending. SCP termination CASSIE is implemented for Marshmallow Man deaths; other death handlers
-still need their own announcement overrides.
+SCP-106 attack dispatch can capture a player in the Pocket Dimension, and the server has exit
+triggers and item-return handling. Exact trigger and return behavior and client presentation
+still need comparison with the original. SCP termination CASSIE is implemented for Marshmallow
+Man deaths; other death handlers still need their own announcement overrides.
 
 Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
 `data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game
