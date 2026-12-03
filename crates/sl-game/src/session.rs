@@ -3482,6 +3482,17 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
+        self.on_usable_with_simulation(conn, payload, server, now, now)
+    }
+
+    pub fn on_usable_with_simulation(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        server: &mut MirrorServer,
+        now: f64,
+        simulation_now: f64,
+    ) -> bool {
         let role = self.roles.get(&conn).map_or(role::NONE, |r| r.role);
         // A disguised SCP-3114 carries items but cannot use them (ItemPrimaryAction);
         // the strangled victim cannot either (ItemUsage).
@@ -3554,10 +3565,14 @@ impl Session {
                 item,
             )
         });
-        let transition = match self
-            .medicines
-            .request_with_speed(conn, payload, held, speed_mult, now)
-        {
+        let transition = match self.medicines.request_with_clocks(
+            conn,
+            payload,
+            held,
+            speed_mult,
+            now,
+            simulation_now,
+        ) {
             Ok(t) => t,
             Err(_) => return false,
         };
@@ -3609,10 +3624,16 @@ impl Session {
                 }
             }
         }
-        for event in self
-            .medicines
-            .advance_with_simulation(&held, now, simulation_now)
-        {
+        let effects = &self.effects;
+        let events =
+            self.medicines
+                .advance_with_speeds(&held, now, simulation_now, |conn, item| {
+                    Some(f64::from(crate::scp1853::usable_speed_multiplier(
+                        effects.intensity(conn, Status::Scp1853),
+                        item,
+                    )))
+                });
+        for event in events {
             use crate::medicines::Event;
             let heal = match event {
                 Event::Activated(c, s, item) => {
@@ -4645,10 +4666,16 @@ impl Session {
     pub fn wave_debug(&self, wave: Wave, now: f64) -> respawn::WaveDebug {
         let base_paused =
             self.waves.pause_time_left(wave, now) > 0.0 || self.waves.tokens(wave) <= 0;
-        let deadman_paused =
-            self.deadman.sequence_active() && !self.warhead.as_ref().is_some_and(|w| w.detonated());
-        self.waves
-            .debug(wave, self.order.len(), now, base_paused || deadman_paused)
+        self.waves.debug(
+            wave,
+            self.order.len(),
+            now,
+            base_paused || self.wave_deadman_paused(),
+        )
+    }
+
+    fn wave_deadman_paused(&self) -> bool {
+        self.deadman.sequence_active() && !self.warhead.as_ref().is_some_and(|w| w.detonated())
     }
 
     fn send_wave_state(
@@ -4800,7 +4827,11 @@ impl Session {
                     .then_some(*c)
             })
             .collect();
-        let event = self.waves.advance(now, !spectators.is_empty());
+        let event = self.waves.advance_with_deadman_pause(
+            now,
+            !spectators.is_empty(),
+            self.wave_deadman_paused(),
+        );
         let log = match event {
             Some(respawn::Event::Trigger(wave)) => {
                 self.deadman.on_wave_spawned(wave.is_mini());

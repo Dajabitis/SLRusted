@@ -2911,7 +2911,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                 ServerEvent::Message { conn, id, payload }
                     if id == message_id(sl_game::medicines::STATUS) =>
                 {
-                    if !session.on_usable(conn, &payload, &mut driver.mirror, now) {
+                    if !session.on_usable_with_simulation(
+                        conn,
+                        &payload,
+                        &mut driver.mirror,
+                        now,
+                        idle.simulation_time(Instant::now()),
+                    ) {
                         driver.mirror.disconnect(conn);
                     }
                 }
