@@ -988,9 +988,12 @@ impl Projectile {
         simulation_scale: f32,
     ) -> bool {
         let p = &config.raw.projectile;
-        while !self.resting && self.simulated + PHYSICS_STEP <= end + f64::EPSILON {
-            self.simulated += PHYSICS_STEP;
-            let dt = PHYSICS_STEP as f32 * simulation_scale;
+        let step = physics
+            .and_then(PhysicsWorld::dynamics)
+            .map_or(PHYSICS_STEP, sl_physics::dynamics::Dynamics::fixed_step);
+        while !self.resting && self.simulated + step <= end + f64::EPSILON {
+            self.simulated += step;
+            let dt = step as f32 * simulation_scale;
             let from = self.position;
             self.velocity = scale(
                 add(self.velocity, scale(GRAVITY, dt)),
@@ -1012,11 +1015,21 @@ impl Projectile {
             if let Some(hit) = hit {
                 let contact = add(from, scale(travel, hit.distance / distance));
                 self.position = add(contact, scale(hit.normal, CONTACT_MARGIN));
-                let normal_velocity = scale(hit.normal, dot(self.velocity, hit.normal).min(0.0));
+                let normal_speed = dot(self.velocity, hit.normal).min(0.0);
+                let normal_velocity = scale(hit.normal, normal_speed);
                 let tangent = sub(self.velocity, normal_velocity);
+                let restitution = physics
+                    .and_then(|world| {
+                        world.pickup_restitution_at(
+                            config.template.asset_id,
+                            hit.instance,
+                            -normal_speed,
+                        )
+                    })
+                    .unwrap_or(p.bounciness);
                 self.velocity = sub(
                     scale(tangent, 1.0 - p.dynamic_friction),
-                    scale(normal_velocity, p.bounciness),
+                    scale(normal_velocity, restitution),
                 );
                 if hit.normal[1] > 0.5 && length(self.velocity) < 0.4 {
                     self.velocity = [0.0; 3];

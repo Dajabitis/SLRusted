@@ -201,7 +201,7 @@ fn split(affine: &Affine) -> (r::Pose, r::Matrix) {
     )
 }
 
-fn combine(mode: u8) -> r::CoefficientCombineRule {
+pub(super) fn combine(mode: u8) -> r::CoefficientCombineRule {
     use r::CoefficientCombineRule::{Average, Max, Min, Multiply};
     // UnityEngine.PhysicsMaterialCombine.
     match mode {

@@ -1201,6 +1201,36 @@ impl Dynamics {
         ))
     }
 
+    /// The fixed simulation interval exported from the Unity time settings.
+    pub fn fixed_step(&self) -> f64 {
+        self.fixed_step
+    }
+
+    pub(super) fn pickup_restitution(
+        &self,
+        asset_id: u32,
+        surface: Material,
+        incoming_normal_speed: f32,
+    ) -> Option<f32> {
+        let part = &Self::prototype(&self.prototypes, asset_id, None)?
+            .parts
+            .first()?
+            .builder;
+        if self
+            .contacts
+            .bounce_threshold
+            .is_some_and(|min| incoming_normal_speed < min)
+        {
+            return Some(0.0);
+        }
+        Some(r::CoefficientCombineRule::combine(
+            part.restitution,
+            surface.restitution,
+            part.restitution_combine_rule,
+            geometry::combine(surface.restitution_combine),
+        ))
+    }
+
     /// The world positions of a door group's rigid-body panel colliders (the ones pickups
     /// collide with), for diagnostics and tests that compare them with the query world.
     pub fn group_panel_positions(&self, group: u32) -> Vec<[f32; 3]> {
@@ -2287,6 +2317,15 @@ mod tests {
         assert!((sim.world.bodies[handle].mass() - 0.8).abs() < 1e-6);
         assert!(sim.world.bodies[handle].is_ccd_enabled());
         assert_eq!(sim.motion(ID), Some(motion));
+    }
+
+    #[test]
+    fn pickup_sweep_combines_restitution_and_suppresses_slow_bounces() {
+        let mut map = world_with_three_part_pickup();
+        map.dynamics_mut().unwrap().contacts.bounce_threshold = Some(2.0);
+        // The extracted HE material has 0.6 restitution and the fixture floor has 0.
+        assert_eq!(map.pickup_restitution_at(ASSET, 0, 15.0), Some(0.3));
+        assert_eq!(map.pickup_restitution_at(ASSET, 0, 1.0), Some(0.0));
     }
 
     /// The compound keeps the per-part mass distribution: same total mass, centre of mass and

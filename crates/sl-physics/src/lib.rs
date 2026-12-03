@@ -876,6 +876,20 @@ impl PhysicsWorld {
         }
     }
 
+    /// Effective restitution for a simplified sweep using a pickup's first authored collider.
+    pub fn pickup_restitution_at(
+        &self,
+        asset_id: u32,
+        collider: usize,
+        incoming_normal_speed: f32,
+    ) -> Option<f32> {
+        self.dynamics()?.pickup_restitution(
+            asset_id,
+            self.instance(collider)?.material,
+            incoming_normal_speed,
+        )
+    }
+
     /// A point inside a collider's current shape: the box's origin, the sphere's or capsule's
     /// centre, or the mesh's transformed bounds centre. For diagnostics and tests that probe a
     /// moving flap where it is now (a mesh's transform origin can sit outside its geometry).

@@ -1018,3 +1018,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/scp_throwables/native_scp018.rs"]
+mod native_replay;
