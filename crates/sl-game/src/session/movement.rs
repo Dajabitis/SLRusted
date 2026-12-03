@@ -294,6 +294,7 @@ struct MotorSolveInput {
     gravity: Vec3,
     dt: f32,
     vertical: Vertical,
+    recently_noclipped: bool,
     mask: u32,
 }
 
@@ -358,6 +359,7 @@ fn solve_motor(
         gravity,
         dt,
         mut vertical,
+        recently_noclipped,
         mask,
     } = input;
     let solid = Filter::solid(mask);
@@ -384,13 +386,14 @@ fn solve_motor(
     };
     let mut body = position;
     body[1] -= center;
-    let step = vertical.step(
+    let step = vertical.step_with_rebase(
         body,
         &capsule,
         step,
         jump_speed,
         gravity,
         dt,
+        recently_noclipped,
         |origin, dir, max| {
             physics
                 .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
@@ -781,6 +784,7 @@ impl Session {
                             gravity: self.gravity(conn),
                             dt,
                             vertical: motor.vertical,
+                            recently_noclipped: false,
                             mask,
                         },
                         output: None,
@@ -1228,6 +1232,7 @@ impl Session {
                 gravity,
                 dt,
                 vertical: motor.vertical,
+                recently_noclipped: recent_target.is_some(),
                 mask,
             };
             let cached = prepared_solve.filter(|(owner, stamp, prepared, _)| {
@@ -1536,6 +1541,7 @@ mod tests {
                 gravity: [0.0, -9.81, 0.0],
                 dt: 0.2,
                 vertical: Vertical::default(),
+                recently_noclipped: false,
                 mask: 1,
             };
             let mut job = MotorSolveJob {
@@ -1877,6 +1883,7 @@ mod tests {
             gravity: DEFAULT_GRAVITY,
             dt: 1.0 / 60.0,
             vertical: Vertical::default(),
+            recently_noclipped: false,
             mask: 1,
         };
         // The previous overwrite reset the grounded flag. Its low cast starts inside the

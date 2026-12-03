@@ -928,6 +928,7 @@ fn recent_authorized_noclip_rebases_but_revocation_restores_position_checks() {
     };
     let mut h = Harness::new(&data, 12345);
     h.session.set_noclip_permitted(1, true);
+    assert!(h.session.fpc_state(1).unwrap().grounded);
     h.session.set_admin_flag(
         1,
         sl_game::session::admin::admin_flag::NOCLIP,
@@ -953,10 +954,17 @@ fn recent_authorized_noclip_rebases_but_revocation_restores_position_checks() {
         "recent Noclip did not rebase: {:?}",
         h.position()
     );
-    assert!(
-        h.position()[1] < target[1],
-        "gravity must still run after Noclip"
-    );
+    // The native motor enters UpdateGrounded with the retained ground contact. One
+    // stick-to-ground step is applied at the rebased airborne pose, then velocity clears.
+    let decoded_target = h.waypoints.world(&h.waypoints.relative(target));
+    let drop = decoded_target[1] - h.position()[1];
+    assert!((drop - 10.0 / 60.0).abs() < 0.002, "first drop: {drop}");
+    assert!(!h.session.fpc_state(1).unwrap().grounded);
+    let next = h.position();
+    h.send(state::WALKING, next);
+    h.tick();
+    let next_drop = h.waypoints.world(&h.waypoints.relative(next))[1] - h.position()[1];
+    assert!((0.0..0.02).contains(&next_drop), "second drop: {next_drop}");
     h.session.set_noclip_permitted(1, false);
     let before = h.position();
     let forged = [before[0] + 10.0, before[1], before[2]];

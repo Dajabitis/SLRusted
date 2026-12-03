@@ -640,6 +640,30 @@ impl Vertical {
         dt: f32,
         cast: impl Fn(Vec3, f32, f32) -> Option<f32>,
     ) -> VerticalStep {
+        self.step_with_rebase(
+            position,
+            capsule,
+            step_offset,
+            jump_speed,
+            gravity,
+            dt,
+            false,
+            cast,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_with_rebase(
+        &mut self,
+        position: Vec3,
+        capsule: &Capsule,
+        step_offset: f32,
+        jump_speed: f32,
+        gravity: Vec3,
+        dt: f32,
+        recently_noclipped: bool,
+        cast: impl Fn(Vec3, f32, f32) -> Option<f32>,
+    ) -> VerticalStep {
         let half = capsule.half();
         let mut out = VerticalStep {
             y: position[1],
@@ -666,6 +690,13 @@ impl Vertical {
                 // Walked off a ledge: the vertical speed starts from zero.
                 self.grounded = false;
                 self.velocity = 0.0;
+                if recently_noclipped {
+                    // The native UpdateGrounded moves once at StickToGroundForce after
+                    // DesiredMove rebases the pose. With no contact, it then clears the
+                    // vertical component and starts gravity on the following update.
+                    out.y -= STICK_TO_GROUND * dt;
+                    return out;
+                }
             }
         }
         // UpdateFloating: `MoveDirection += 0.5 * dt * Gravity` before the move and again
