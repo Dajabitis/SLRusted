@@ -24,7 +24,6 @@ const UNLOCKED: u8 = 2;
 const OPEN: u8 = 4;
 const ACTIVATING: u8 = 8;
 const ENGAGED: u8 = 16;
-const INTERACT_DISTANCE: f32 = 2.42 * 1.4;
 const RPC_DENIED: &str = "System.Void MapGeneration.Distributors.Scp079Generator::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
 
 pub mod collider {
@@ -188,6 +187,11 @@ impl Generators {
         let colliders = template
             .colliders
             .iter()
+            .filter(|c| {
+                c.target
+                    .as_ref()
+                    .is_some_and(|target| target.script == SCRIPT)
+            })
             .map(|c| Collider {
                 id: c.collider_id,
                 point: geometry::add(position, rotate(rotation, c.point)),
@@ -295,7 +299,7 @@ impl Generators {
         if !player.alive
             || !player.position.iter().all(|v| v.is_finite())
             || geometry::sqr_distance(player.position, collider.point)
-                >= INTERACT_DISTANCE * INTERACT_DISTANCE
+                > crate::doors::MAX_DISTANCE * crate::doors::MAX_DISTANCE
             || now < g.next_interaction
             || (collider_id != collider::DOOR && g.flags & OPEN == 0)
         {
@@ -308,7 +312,12 @@ impl Generators {
                 g.next_interaction = now + g.target_cooldown as f64;
             }
             collider::DOOR
-                if player.permissions & g.required_permission != g.required_permission =>
+                if !player.bypass
+                    && !crate::doors::check_permissions(
+                        g.required_permission,
+                        false,
+                        player.permissions,
+                    ) =>
             {
                 if now < g.next_denied {
                     return Interaction::Ignored;

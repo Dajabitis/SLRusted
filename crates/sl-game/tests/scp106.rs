@@ -318,6 +318,7 @@ fn pocket_decay_kills_a_captive() {
 #[test]
 fn stalk_submerges_and_drains_vigor() {
     let Some(mut f) = fixture() else { return };
+    assert!(f.session.can_interact(1));
     place(&mut f.session, 1, 0.0, 0);
     f.update(1.0);
     // Without vigor the stalk is refused (NotEnoughVigor to the owner).
@@ -338,6 +339,10 @@ fn stalk_submerges_and_drains_vigor() {
     f.command(1, f.params.stalk, &[], now + 0.1);
     let rpcs = f.rpcs(1, f.params.stalk, now + 0.1);
     assert!(rpcs.iter().any(|p| p[0] == 0), "StalkActive");
+    assert!(
+        !f.session.can_interact(1),
+        "stalking blocks general interactions"
+    );
     // After 3.1 s the sinkhole is fully submerged.
     let mut t = now + 0.1;
     for _ in 0..40 {

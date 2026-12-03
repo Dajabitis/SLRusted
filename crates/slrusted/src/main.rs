@@ -3253,7 +3253,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                             continue;
                         }
                         if session.workstation_handles(target) {
-                            if !session.on_workstation_interact(conn, &mut world, &call.payload) {
+                            if !session.on_workstation_interact(
+                                conn,
+                                &mut world,
+                                &call.payload,
+                                now,
+                            ) {
                                 driver.mirror.disconnect(conn);
                             }
                             continue;

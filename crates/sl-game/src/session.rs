@@ -1820,12 +1820,16 @@ impl Session {
         self.elevators.handles(net_id)
     }
 
-    /// An elevator panel used by a player: the target net id and the player's position.
-    /// `StandardDistanceVerification`: detained players need the config override.
+    /// `StandardDistanceVerification`: a live first-person role and no general blocker.
     pub fn can_interact(&self, conn: ConnectionId) -> bool {
         self.roles.get(&conn).is_some_and(|r| r.is_alive())
+            && self.fpc.contains_key(&conn)
             && (self.config.allow_disarmed_interaction || !self.is_disarmed(conn))
             && !self.has_severed_hands(conn)
+            && !self
+                .scp106
+                .get(&conn)
+                .is_some_and(|state| state.stalk_active)
     }
 
     pub fn elevator_interact(
@@ -2803,7 +2807,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<crate::admin_toys::Interact> {
-        if !self.can_interact(conn) || !self.fpc.contains_key(&conn) {
+        if !self.can_interact(conn) {
             return None;
         }
         let state = self.roles.get(&conn).copied()?;
@@ -5119,9 +5123,6 @@ impl Session {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY);
         self.simulation_now = simulation_now;
-        let wall_dt = self
-            .last_update
-            .map_or(0.0, |previous| (now - previous).max(0.0)) as f32;
         let mut logs = Vec::new();
         #[cfg(feature = "profiling")]
         let join_span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY_JOIN);
@@ -5154,7 +5155,7 @@ impl Session {
         self.facility
             .update(&self.schema, world, simulation_dt as f32);
         self.update_intercom(world, server, now);
-        self.update_workstations(world, wall_dt);
+        self.update_workstations(world, now);
         self.update_disarming(players, world, server, now);
         self.update_generators(world, server, now, simulation_dt as f32);
         if let Some(inv) = &mut self.inventories {

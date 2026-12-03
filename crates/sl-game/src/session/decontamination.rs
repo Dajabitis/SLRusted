@@ -222,7 +222,8 @@ impl Session {
                 }
                 Event::Evacuate => logs.push("LCZ decontamination: checkpoints open".into()),
                 Event::Finish => {
-                    self.decontamination_check = now + KILL_CHECK_INTERVAL;
+                    // `KillPlayers` advances with Unity Time.deltaTime, like the effect ticks.
+                    self.decontamination_check = simulation_now + KILL_CHECK_INTERVAL;
                     logs.push("LCZ decontamination started".into());
                 }
                 Event::Reset => {
@@ -239,9 +240,9 @@ impl Session {
             .decontamination
             .as_ref()
             .is_some_and(Decontamination::killing)
-            && now >= self.decontamination_check
+            && simulation_now >= self.decontamination_check
         {
-            self.decontamination_check = now + KILL_CHECK_INTERVAL;
+            self.decontamination_check = simulation_now + KILL_CHECK_INTERVAL;
             for &(conn, _) in &alive {
                 let inside = self.rooms.last_known_zone(conn) == zone::LIGHT_CONTAINMENT;
                 let active = self

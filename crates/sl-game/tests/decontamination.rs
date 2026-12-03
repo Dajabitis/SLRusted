@@ -501,6 +501,22 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
     }
     assert_eq!(session.elevators().destination(group::LCZ_A01), Some(1));
 
+    let before_effect = t + 1.01;
+    session.update_with_simulation(
+        &players,
+        &mut world,
+        &mut server,
+        &ready,
+        before_effect,
+        t + 0.1,
+        0.1,
+    );
+    assert_eq!(
+        session.effect_intensity_for_test(1, "CustomPlayerEffects.Decontaminating"),
+        0,
+        "passing a wall-clock second does not elapse the native zone check"
+    );
+
     // A second later the zone check gives the effect; it ticks every second from then:
     // 100 / 10 = 10 damage, then 5 more each tick.
     let enabled = t + 1.05;

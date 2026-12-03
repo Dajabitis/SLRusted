@@ -232,6 +232,19 @@ impl Chamber {
         self.sequence == Sequence::Ready && self.queued.is_none()
     }
 
+    /// `ElevatorChamber.UpdateDynamicLock`: apply it on arrival or an explicit admin toggle.
+    fn sync_dynamic_lock(&self, world: &mut World, doors: &mut Doors) {
+        for (i, door) in self.doors.iter().enumerate() {
+            let locked = self.dynamic_lock && i != self.destination;
+            doors.change_lock(
+                world,
+                door.net_id,
+                crate::doors::lock::ADMIN_COMMAND,
+                locked,
+            );
+        }
+    }
+
     fn next_level(&self) -> usize {
         (self.destination + 1) % self.doors.len()
     }
@@ -674,6 +687,9 @@ impl Elevators {
                         c.rotation = dest.rotation;
                         c.last_arrived = Some(c.destination);
                         c.sequence = Sequence::Ready;
+                        if c.dynamic_lock {
+                            c.sync_dynamic_lock(world, doors);
+                        }
                     }
                 }
                 c.last_set = Some(c.destination);
@@ -718,6 +734,9 @@ impl Elevators {
                         if f >= 1.0 {
                             doors.set_open(world, dest.net_id, true);
                             c.last_arrived = Some(c.destination);
+                            if c.dynamic_lock {
+                                c.sync_dynamic_lock(world, doors);
+                            }
                             c.sequence = Sequence::DoorOpening;
                             c.started = now;
                         }
@@ -748,20 +767,6 @@ impl Elevators {
                 size,
             );
         }
-        // `ElevatorChamber.UpdateDynamicLock`: the AdminCommand lock follows the destination.
-        for c in &self.chambers {
-            if !c.dynamic_lock {
-                continue;
-            }
-            for (i, d) in c.doors.iter().enumerate() {
-                doors.change_lock(
-                    world,
-                    d.net_id,
-                    crate::doors::lock::ADMIN_COMMAND,
-                    i != c.destination,
-                );
-            }
-        }
     }
 
     /// `ElevatorChamber.TryGetChamber`: the group has a spawned chamber.
@@ -789,10 +794,7 @@ impl Elevators {
             return;
         };
         c.dynamic_lock = state;
-        for (i, d) in c.doors.iter().enumerate() {
-            let locked = state && i != c.destination;
-            doors.change_lock(world, d.net_id, crate::doors::lock::ADMIN_COMMAND, locked);
-        }
+        c.sync_dynamic_lock(world, doors);
     }
 
     /// `ElevatorDoor.GetDoorsForGroup(group).Count`.

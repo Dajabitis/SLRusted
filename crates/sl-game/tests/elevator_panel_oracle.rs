@@ -214,4 +214,38 @@ fn compare_panels(trace_path: &str) {
             "group {group} delta SyncVars"
         );
     }
+
+    let group = sl_game::elevators::group::NUKE_01;
+    let mut waypoints = sl_game::waypoints::Waypoints::default();
+    elevators.update(&mut world, &mut doors, &mut waypoints, 0.0);
+    let from = elevators.destination(group).unwrap();
+    let to = elevators.next_level(group).unwrap();
+    let floors = elevators.group_doors(group);
+    let old_door = floors[from].0;
+    let next_door = floors[to].0;
+    let admin = sl_game::doors::lock::ADMIN_COMMAND;
+    let warhead = sl_game::doors::lock::WARHEAD;
+    doors.change_lock(&mut world, next_door, warhead, true);
+    elevators.set_dynamic_lock(&mut world, &mut doors, group, true);
+    elevators.set_destination(&schema, &mut world, group, to, false);
+    elevators.update(&mut world, &mut doors, &mut waypoints, 0.02);
+    assert_eq!(doors.locks(&world, old_door), 0);
+    assert_eq!(doors.locks(&world, next_door), admin | warhead);
+    for frame in 2..600 {
+        elevators.update(
+            &mut world,
+            &mut doors,
+            &mut waypoints,
+            f64::from(frame) * 0.02,
+        );
+        if elevators.chamber_ready(group) {
+            break;
+        }
+    }
+    assert!(elevators.chamber_ready(group));
+    assert_eq!(doors.locks(&world, old_door), admin);
+    assert_eq!(doors.locks(&world, next_door), warhead);
+    elevators.set_dynamic_lock(&mut world, &mut doors, group, false);
+    assert_eq!(doors.locks(&world, old_door), 0);
+    assert_eq!(doors.locks(&world, next_door), warhead);
 }

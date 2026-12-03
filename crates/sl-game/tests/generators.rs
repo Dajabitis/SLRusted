@@ -210,4 +210,23 @@ fn generator_native_collider_sequence_unlocks_opens_and_engages() {
         engaged[0].actor,
         Some((4, HubFootprint::new("D-9341", role::CLASS_D)))
     );
+
+    let admin_case = world.spawn(&mut server, instantiate(template), None, 132.0);
+    assert!(generators.add(admin_case, template, position, rotation, 132.0));
+    let (result, feedback) = generators.interact_with_feedback(
+        admin_case,
+        sl_game::generators::collider::DOOR,
+        Interactor {
+            bypass: true,
+            ..denied
+        },
+        false,
+        4,
+        HubFootprint::new("D-9341", role::CLASS_D),
+        132.1,
+        &mut world,
+        &mut server,
+    );
+    assert_eq!(result, Interaction::Changed(admin_case));
+    assert!(feedback.is_none(), "admin bypass uses no keycard callback");
 }
