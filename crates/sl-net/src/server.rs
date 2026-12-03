@@ -594,6 +594,12 @@ impl MirrorServer {
                 ServerEvent::Ready(conn)
             }
             Ok(Some(Message::AddPlayer)) => ServerEvent::AddPlayer(conn),
+            // `NetworkServer.OnCommandMessage`: scene transitions can leave commands in flight.
+            // Preserve the connection, but wait for Ready before they reach gameplay handlers.
+            Ok(Some(Message::Command(_))) if !c.ready => {
+                c.last_message_time = now;
+                return true;
+            }
             Ok(Some(Message::Command(call))) => ServerEvent::Command { conn, call },
             Ok(Some(Message::EntityState { net_id, payload })) => ServerEvent::EntityState {
                 conn,
