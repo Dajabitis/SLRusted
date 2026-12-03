@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use mirror_proto::{Message, message_id, unbatch, unpack};
+use mirror_proto::{Message, NetworkWriter, message_id, unbatch, unpack};
 use serde::Deserialize;
 use sl_game::decontamination::{self, Decontamination, Status};
 use sl_game::doors::{Doors, lock};
@@ -16,8 +16,10 @@ use sl_game::objects::instantiate;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
+use sl_game::scp079::{Cameras, Params, switch_state};
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::subroutines::SubroutineMessage;
 use sl_game::waypoints::Waypoints;
 use sl_game::zones::{Rooms, zone};
 use sl_mapgen::{MapGenData, MapGenerator};
@@ -320,12 +322,20 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
             > 1,
         "regenerate identities.json (extract.py ... identities)"
     );
-    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
-        .unwrap()
-        .generate(12345);
+    let map_data = MapGenData::load(&paths[2]).unwrap();
+    let facility = MapGenerator::new(&map_data).unwrap().generate(12345);
     let rooms = Rooms::new(&facility);
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[4]).unwrap()).unwrap();
+    let cameras = Cameras::build(&map_data, &facility);
+    let camera = cameras
+        .cameras()
+        .iter()
+        .find(|camera| rooms.room_zone(camera.room) == zone::LIGHT_CONTAINMENT)
+        .expect("an extracted LCZ camera")
+        .id;
+    let scp079 = Params::from_roles(&roles).expect("extracted SCP-079 subroutines");
+    let camera_module = scp079.camera;
 
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
@@ -382,6 +392,7 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
     );
     session.set_elevators(elevators);
     session.set_rooms(rooms);
+    session.set_scp079(scp079, cameras);
     assert!(session.set_decontamination(controller_id, controller));
 
     let mut players = Players::new(
@@ -389,8 +400,13 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         "salt".into(),
     );
     players.spawn_host(&mut world, &mut server, 0.0).unwrap();
-    let ready = [(1, "lcz".into()), (2, "hcz".into())];
-    for conn in [1, 2] {
+    let ready = [
+        (1, "lcz".into()),
+        (2, "hcz".into()),
+        (3, "camera".into()),
+        (4, "spectator".into()),
+    ];
+    for (conn, _) in ready.iter().cloned() {
         server.on_connected(conn, 0.0);
         players
             .on_add_player(&mut world, &mut server, conn, 0.0)
@@ -452,6 +468,53 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         session.update_map(world, doors, t);
         session.update(&players, world, server, &ready, t);
     };
+    session.set_role(
+        4,
+        role::SPECTATOR,
+        &players,
+        &mut world,
+        &mut server,
+        now,
+        &mut rng,
+    );
+    session.set_role(
+        3,
+        role::SCP_079,
+        &players,
+        &mut world,
+        &mut server,
+        now,
+        &mut rng,
+    );
+    let handle = players.get(3).unwrap();
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(switch_state::NONE).write_u16(camera);
+    let mut request = NetworkWriter::new();
+    SubroutineMessage {
+        index: camera_module,
+        target: handle.player_id,
+        role: role::SCP_079,
+        payload: payload.into_bytes(),
+    }
+    .write(&mut request);
+    session
+        .on_subroutine(
+            3,
+            request.as_bytes(),
+            &players,
+            &mut world,
+            &mut server,
+            now,
+        )
+        .unwrap();
+    assert_eq!(session.scp079_camera(3), Some(camera));
+    assert!(session.on_spectated_net_id(
+        4,
+        &handle.net_id.to_le_bytes(),
+        &players,
+        &mut server,
+        now
+    ));
     step(
         &mut session,
         &mut world,
@@ -464,7 +527,9 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
     // 0.7 minutes in: the first announcement, heard in the zone only.
     let t = start + 0.7 * 60.0 + 0.1;
     step(&mut session, &mut world, &mut doors, &mut server, t);
-    assert_eq!(subtitled(&mut server, t), [1]);
+    let mut heard = subtitled(&mut server, t);
+    heard.sort_unstable();
+    assert_eq!(heard, [1, 3, 4]);
 
     // 11.25 minutes in (one phase per frame): the zone's checkpoints open for the evacuation.
     let t = start + 11.25 * 60.0 + 0.1;

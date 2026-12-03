@@ -174,10 +174,13 @@ impl Session {
             .collect();
         let mut current = Vec::with_capacity(alive.len());
         for &(conn, position) in &alive {
-            current.push((
-                conn,
-                self.rooms.track(conn, position, self.physics.as_ref()),
-            ));
+            let body_zone = self.rooms.track(conn, position, self.physics.as_ref());
+            // `IsAudibleForClient`: SCP-079 listens from its camera room. Gas still uses
+            // `GetLastKnownZone` of the tracked body.
+            let listening_zone = self
+                .scp079_camera(conn)
+                .map_or(body_zone, |camera| self.room_zone_of_camera(camera));
+            current.push((conn, listening_zone));
         }
         for event in std::mem::take(&mut self.decontamination_events) {
             match event {
