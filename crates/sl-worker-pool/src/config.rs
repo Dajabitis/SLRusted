@@ -223,7 +223,7 @@ pub fn affinity_cpu_count() -> Option<usize> {
         if result != 0 {
             return None;
         }
-        return Some(set.bits.iter().map(|word| word.count_ones() as usize).sum());
+        Some(set.bits.iter().map(|word| word.count_ones() as usize).sum())
     }
     #[cfg(target_os = "windows")]
     {
@@ -272,7 +272,7 @@ pub fn cgroup_cpu_limit() -> Option<usize> {
         if quota <= 0 || period <= 0 {
             return None;
         }
-        return Some(((quota + period - 1) / period) as usize);
+        Some(((quota + period - 1) / period) as usize)
     }
     #[cfg(not(target_os = "linux"))]
     {
