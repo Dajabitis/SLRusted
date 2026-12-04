@@ -1,5 +1,13 @@
 # SLRusted
 
+The parity branch preserves moving panel targets when another body is removed and fixes the
+SCP-018 transition into predicted motion. The first predicted contact now matches all three
+local Oracle throws. Later contacts still diverge. Hitscan uses separate shooter and target
+rewind windows and checks visibility before forecasting shooter motion. Authentication
+validates signed global badges and applies the configured visibility and permission rules.
+Public verification and listing are disabled. See the [parity report](docs/full-gameplay-physics-parity.md)
+and [Central Server status](docs/central-server-gaps.md).
+
 The [consolidation ledger](docs/project-consolidation.md),
 [coverage worklist](docs/gameplay-coverage-matrix.md), and
 [integration plan](docs/main-integration-plan.md) describe the development baseline,
