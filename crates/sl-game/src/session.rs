@@ -5200,6 +5200,16 @@ impl Session {
         let _span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY);
         self.simulation_now = simulation_now;
         self.runtime.physics_events.clear();
+        let fixed_step = self
+            .physics
+            .as_ref()
+            .and_then(PhysicsWorld::dynamics)
+            .map_or(
+                crate::grenades::PHYSICS_STEP,
+                sl_physics::dynamics::Dynamics::fixed_step,
+            );
+        self.waypoints
+            .sample_toy_history(simulation_now, fixed_step);
         let mut logs = Vec::new();
         #[cfg(feature = "profiling")]
         let join_span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY_JOIN);

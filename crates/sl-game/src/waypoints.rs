@@ -6,15 +6,20 @@
 //! movable waypoints of elevator chambers (`ElevatorWaypoint`), whose ids are synced and which
 //! take every position inside the chamber's bounds.
 
+use std::collections::{HashMap, VecDeque};
+
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use sl_physics::dynamics::Motion;
 
-use crate::geometry::{add, multiply, sub};
+use crate::geometry::{Vec3, add, multiply, normalize_quaternion, sub};
 
 /// `NetIdWaypoint.Offset`.
 const FIRST_ID: u8 = 32;
 /// `RelativePosition.Accuracy`.
 const ACCURACY: f32 = 256.0;
+/// `AdminToyWaypoint.BacktrackFrameCount` and `BacktrackFixedUpdateCooldown + 1`.
+const TOY_POSE_SAMPLES: usize = 15;
+const TOY_SAMPLE_STEPS: f64 = 4.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct Waypoints {
@@ -23,6 +28,39 @@ pub struct Waypoints {
     movable: Vec<Movable>,
     /// `AdminToyWaypoint`s of spawned `WaypointToy`s.
     toy: Vec<AdminToyWaypoint>,
+    toy_history: HashMap<u8, VecDeque<ToyPose>>,
+    toy_sample_slot: Option<u64>,
+    toy_sample_period: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ToyPose {
+    position: Vec3,
+    rotation: [f32; 4],
+}
+
+impl ToyPose {
+    fn interpolate(self, older: Self, fraction: f32) -> Self {
+        let facing: f32 = self
+            .rotation
+            .into_iter()
+            .zip(older.rotation)
+            .map(|(a, b)| a * b)
+            .sum();
+        let older_rotation = if facing < 0.0 {
+            older.rotation.map(|v| -v)
+        } else {
+            older.rotation
+        };
+        Self {
+            position: std::array::from_fn(|i| {
+                self.position[i] + (older.position[i] - self.position[i]) * fraction
+            }),
+            rotation: normalize_quaternion(std::array::from_fn(|i| {
+                self.rotation[i] + (older_rotation[i] - self.rotation[i]) * fraction
+            })),
+        }
+    }
 }
 
 /// An `AdminToyWaypoint`: the waypoint of a `WaypointToy`, with the toy's bounds, priority and
@@ -174,8 +212,7 @@ impl Waypoints {
             .collect();
         Self {
             list,
-            movable: Vec::new(),
-            toy: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -221,12 +258,16 @@ impl Waypoints {
     pub fn remove_toy_waypoint(&mut self, id: u8) -> bool {
         let before = self.toy.len();
         self.toy.retain(|t| t.id != id);
+        self.toy_history.remove(&id);
         self.toy.len() != before
     }
 
     /// `AdminToyWaypoint.IsStatic`/`Priority` changes (the toy's `LateUpdate`).
     pub fn set_toy_waypoint_params(&mut self, id: u8, priority: f32, is_static: bool) {
         if let Some(t) = self.toy.iter_mut().find(|t| t.id == id) {
+            if t.is_static != is_static {
+                self.toy_history.remove(&id);
+            }
             t.priority = priority;
             t.is_static = is_static;
         }
@@ -245,6 +286,54 @@ impl Waypoints {
             t.position = position;
             t.rotation = rotation;
         }
+    }
+
+    /// Sample movable admin toy transforms on the cadence of `AdminToyWaypoint.FixedUpdate`.
+    pub(crate) fn sample_toy_history(&mut self, simulation_now: f64, fixed_step: f64) {
+        if self.toy.is_empty() {
+            return;
+        }
+        let period = fixed_step * TOY_SAMPLE_STEPS;
+        let slot = (simulation_now / period + 1e-6) as u64;
+        if self.toy_sample_slot == Some(slot) {
+            return;
+        }
+        self.toy_sample_period = period;
+        self.toy_sample_slot = Some(slot);
+        for toy in self.toy.iter().filter(|toy| !toy.is_static) {
+            let history = self.toy_history.entry(toy.id).or_default();
+            if history.len() == TOY_POSE_SAMPLES {
+                history.pop_back();
+            }
+            history.push_front(ToyPose {
+                position: toy.position,
+                rotation: toy.rotation,
+            });
+        }
+    }
+
+    /// `WaypointBacktracker`: only admin toys keep a negative-time transform. Resolve in that
+    /// frame for the shot without changing the live transform used by movement or replication.
+    pub(crate) fn shot_frame(
+        &self,
+        relative: &RelativePosition,
+        rotation: [f32; 4],
+        lag: f64,
+    ) -> (Vec3, [f32; 4]) {
+        let Some(history) = self.toy_history.get(&relative.waypoint) else {
+            return (
+                self.world(relative),
+                self.world_rotation(relative.waypoint, rotation),
+            );
+        };
+        let age = (lag / self.toy_sample_period).clamp(0.0, (history.len() - 1) as f64);
+        let frame = age.floor() as usize;
+        let older = (frame + 1).min(history.len() - 1);
+        let pose = history[frame].interpolate(history[older], (age - frame as f64) as f32);
+        (
+            add(pose.position, rotate(pose.rotation, relative.offset())),
+            multiply(pose.rotation, rotation),
+        )
     }
 
     pub fn len(&self) -> usize {
@@ -403,11 +492,7 @@ impl Waypoints {
 
     /// `RelativePosition.Position`.
     pub fn world(&self, rel: &RelativePosition) -> [f32; 3] {
-        let offset = [
-            rel.x as f32 / ACCURACY,
-            rel.y as f32 / ACCURACY,
-            rel.z as f32 / ACCURACY,
-        ];
+        let offset = rel.offset();
         if let Some(m) = self.movable.iter().find(|m| m.id == rel.waypoint) {
             return crate::geometry::add(m.position, rotate(m.rotation, offset));
         }
@@ -472,6 +557,10 @@ impl RelativePosition {
         out_of_range: false,
     };
 
+    fn offset(&self) -> Vec3 {
+        [self.x, self.y, self.z].map(|value| f32::from(value) / ACCURACY)
+    }
+
     /// `ReadRelativePosition`.
     pub fn read(r: &mut NetworkReader) -> Result<Self, ReadError> {
         let waypoint = r.read_u8()?;
@@ -498,6 +587,32 @@ impl RelativePosition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_shots_use_the_sampled_toy_position_and_rotation() {
+        let mut waypoints = Waypoints::default();
+        let identity = crate::geometry::yaw_rotation(0.0);
+        let turned = crate::geometry::yaw_rotation(90.0);
+        let id = waypoints
+            .add_toy_waypoint([0.0; 3], identity, [20.0; 3], 0.0, false)
+            .unwrap();
+        let relative = waypoints.relative([0.0, 0.0, 1.0]);
+        let step = crate::grenades::PHYSICS_STEP;
+        waypoints.sample_toy_history(0.0, step);
+        waypoints.move_toy_waypoint(id, [4.0, 0.0, 0.0], turned);
+        waypoints.sample_toy_history(step * TOY_SAMPLE_STEPS, step);
+        let (position, aim) =
+            waypoints.shot_frame(&relative, identity, step * TOY_SAMPLE_STEPS / 2.0);
+        let root_half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(crate::geometry::length(sub(position, [2.0 + root_half, 0.0, root_half])) < 1e-5);
+        assert!((crate::geometry::yaw_of(aim) - 45.0).abs() < 1e-4);
+        assert!(crate::geometry::length(sub(waypoints.world(&relative), [5.0, 0.0, 0.0])) < 1e-5);
+        waypoints.set_toy_waypoint_params(id, 0.0, true);
+        assert_eq!(
+            waypoints.shot_frame(&relative, identity, 0.08).0,
+            waypoints.world(&relative)
+        );
+    }
 
     #[test]
     fn closest_waypoint_by_net_id_order() {

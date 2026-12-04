@@ -424,15 +424,21 @@ impl Session {
         let Some(attacker) = self.attacker(owner, players) else {
             return Vec::new();
         };
-        let claimed = self.waypoints.world(&shot.backtrack.owner_position);
+        let lag = server
+            .rtt(owner)
+            .filter(|rtt| rtt.is_finite() && *rtt > 0.0)
+            .unwrap_or_default()
+            / 2.0;
+        let (claimed, rotation) = self.waypoints.shot_frame(
+            &shot.backtrack.owner_position,
+            shot.backtrack.owner_rotation,
+            lag,
+        );
         let camera_height = self.camera_height(owner, state.role);
         let position = self.backtrack_shooter(owner, state.position, camera_height, claimed, now);
         // `ShotBacktrackData.ProcessShot` resolves both origin and camera rotation through
         // the shooter's waypoint. On a rotated waypoint the wire quaternion is local to it.
-        let rotation = normalize_quaternion(self.waypoints.world_rotation(
-            shot.backtrack.owner_position.waypoint,
-            shot.backtrack.owner_rotation,
-        ));
+        let rotation = normalize_quaternion(rotation);
         let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
         let right = normalized(rotate(rotation, [1.0, 0.0, 0.0]));
         let up = normalized(rotate(rotation, [0.0, 1.0, 0.0]));
@@ -474,7 +480,11 @@ impl Session {
             };
             let mut center = r.position;
             if Some(conn) == primary {
-                let claim = self.waypoints.world(&shot.backtrack.target_position);
+                let (claim, _) = self.waypoints.shot_frame(
+                    &shot.backtrack.target_position,
+                    [0.0, 0.0, 0.0, 1.0],
+                    lag,
+                );
                 center = self
                     .recent_bounds(conn, r.position, TARGET_BACKTRACKING, now)
                     .closest_point(claim);
