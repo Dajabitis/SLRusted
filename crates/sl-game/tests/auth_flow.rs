@@ -135,6 +135,7 @@ impl Game {
             None,
             20,
         );
+        session.on_player_added(1);
         let mut ctx = Ctx {
             handlers: &Default::default(),
             handler: HandlerKind::RemoteAdmin,
