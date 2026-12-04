@@ -190,6 +190,8 @@ pub enum AuthError {
     PreauthMismatch,
     #[error("invalid ECDH exchange public key signature.")]
     EcdhSignature,
+    #[error("invalid ECDH exchange public key.")]
+    EcdhKey,
     #[error("You are banned from this server.")]
     Banned,
     #[error("{0}")]
@@ -264,7 +266,10 @@ pub fn authenticate(
         return Err(AuthError::EcdhSignature);
     }
     let global_mute = check_bans(&token, &unsalted, ctx)?;
-    let encryption_key = ctx.ecdh.and_then(|keys| keys.derive_key(ecdh_key).ok());
+    let encryption_key = ctx
+        .ecdh
+        .map(|keys| keys.derive_key(ecdh_key).map_err(|_| AuthError::EcdhKey))
+        .transpose()?;
     Ok(Authenticated {
         nickname: base64_utf8(&token.nickname).unwrap_or_default(),
         do_not_track: response.do_not_track || token.do_not_track,

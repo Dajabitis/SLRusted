@@ -128,11 +128,21 @@ impl Setup {
         edit_token: impl FnOnce(&mut serde_json::Value),
         edit_ctx: impl FnOnce(&mut AuthContext<'s>),
     ) -> Result<sl_auth::auth::Authenticated, AuthError> {
+        self.run_with_response(edit_token, edit_ctx, |_| {})
+    }
+
+    fn run_with_response<'s>(
+        &'s self,
+        edit_token: impl FnOnce(&mut serde_json::Value),
+        edit_ctx: impl FnOnce(&mut AuthContext<'s>),
+        edit_response: impl FnOnce(&mut AuthResponse),
+    ) -> Result<sl_auth::auth::Authenticated, AuthError> {
         let signed = sign_token(
             &self.central,
             &token_json(&self.client, self.now, edit_token),
         );
-        let response = response(&self.client, signed);
+        let mut response = response(&self.client, signed);
+        edit_response(&mut response);
         let key = &self.central_key;
         let mut ctx: AuthContext<'s> = AuthContext {
             challenge: "challenge-abc",
@@ -172,6 +182,24 @@ fn successful_authentication_sets_up_the_encrypted_channel() {
     assert_eq!(
         server_key, client_key,
         "both ends derive the same channel key"
+    );
+}
+
+#[test]
+fn configured_encryption_requires_a_usable_peer_key() {
+    let s = Setup::new();
+    let result = s.run_with_response(
+        |_| {},
+        |_| {},
+        |response| {
+            let invalid = "invalid key".to_owned();
+            response.ecdh_public_key_signature = Some(s.client.key.sign(&invalid));
+            response.ecdh_public_key = Some(invalid);
+        },
+    );
+    assert_eq!(
+        result.expect_err("incomplete key exchange was accepted"),
+        AuthError::EcdhKey
     );
 }
 
