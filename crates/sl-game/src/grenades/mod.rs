@@ -754,12 +754,13 @@ impl Grenades {
                 // bounce and whose server update keeps sending the following ones.
                 if state.prediction.is_none()
                     && let Some(activation) = state.activation.take()
+                    && let Some(activation_time) = state.activated_at
                     && let Some(physics) = physics.as_deref()
                 {
                     state.prediction = Some(scp018::Prediction::new(
                         cfg,
                         activation,
-                        now,
+                        activation_time,
                         waypoints,
                         physics,
                         mask,
@@ -992,6 +993,7 @@ impl Projectile {
             .and_then(PhysicsWorld::dynamics)
             .map_or(PHYSICS_STEP, sl_physics::dynamics::Dynamics::fixed_step);
         while !self.resting && self.simulated + step <= end + f64::EPSILON {
+            let step_start = self.simulated;
             self.simulated += step;
             let dt = step as f32 * simulation_scale;
             let from = self.position;
@@ -1038,20 +1040,21 @@ impl Projectile {
                 }
                 match (&config.blast, &mut self.scp018, &mut self.scp2176) {
                     (Blast::Scp018(cfg), Some(st), _) => {
-                        if scp018::on_bounce(
+                        // The native speculative contact integrates the resolved velocity from
+                        // the step's original pose. Its collision callback uses the step's
+                        // starting network time for both the prediction and the fuse.
+                        scp018::on_bounce(
                             cfg,
                             st,
                             incoming,
-                            &mut self.position,
-                            &mut self.velocity,
+                            scp018::Activation {
+                                position: add(from, scale(self.velocity, dt)),
+                                velocity: self.velocity,
+                            },
                             &mut self.end,
-                            &mut self.resting,
-                            &hit,
                             config.fuse,
-                            self.simulated,
-                        ) {
-                            return true;
-                        }
+                            step_start,
+                        );
                     }
                     (Blast::Scp2176(cfg), _, Some(st)) => {
                         if scp2176::on_bounce(

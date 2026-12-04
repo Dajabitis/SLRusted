@@ -1,6 +1,9 @@
 //! Compare the native gameplay capture with the authoritative projectile path.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use super::*;
 
@@ -25,6 +28,13 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
     struct Case {
         item_type: i32,
         samples: Vec<Sample>,
+        #[serde(default)]
+        breakable_doors: Vec<DoorSample>,
+    }
+    #[derive(Deserialize)]
+    struct DoorSample {
+        position: Vec3,
+        destroyed: bool,
     }
     #[derive(Deserialize)]
     struct Sample {
@@ -35,11 +45,23 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         angular_velocity: Vec3,
         mass: f32,
         physics_module: String,
+        previous_bounce: Option<BounceSample>,
+        next_bounce: Option<BounceSample>,
+    }
+    #[derive(Deserialize)]
+    struct BounceSample {
+        network_time: f64,
+        position: Vec3,
+        vertical_speed: f32,
     }
 
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let trace_override = std::env::var_os("SLRUSTED_NATIVE_PICKUP_TRACE");
+    let explicit_trace = trace_override.is_some();
+    let trace_path = trace_override
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data.join("research/round55-reference/gameplay-pickups-v1.json"));
     let paths = [
-        "research/round55-reference/gameplay-pickups-v1.json",
         "schema/schema.json",
         "world/identities.json",
         "world/mapgen.json",
@@ -47,10 +69,10 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         "world/colliders.json",
     ]
     .map(|path| data.join(path));
-    if paths.iter().any(|path| !path.exists()) {
+    if !explicit_trace && (!trace_path.exists() || paths.iter().any(|path| !path.exists())) {
         return Ok(());
     }
-    let trace: Trace = serde_json::from_slice(&std::fs::read(&paths[0])?)?;
+    let trace: Trace = serde_json::from_slice(&std::fs::read(&trace_path)?)?;
     assert_eq!(trace.game_version, "14.2.9");
     let trace_case = trace
         .cases
@@ -58,10 +80,10 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         .find(|case| case.item_type == item::SCP018)
         .ok_or("native trace lacks SCP-018")?;
     let first = trace_case.samples.first().ok_or("empty SCP-018 trace")?;
-    let schema = sl_proto::Schema::load(&paths[1])?;
-    let templates = sl_proto::Templates::load(&schema, &paths[2])?;
-    let facility = MapGenerator::new(&MapGenData::load(&paths[3])?)?.generate(trace.seed);
-    let items = ItemData::parse(&std::fs::read_to_string(&paths[4])?)?;
+    let schema = sl_proto::Schema::load(&paths[0])?;
+    let templates = sl_proto::Templates::load(&schema, &paths[1])?;
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2])?)?.generate(trace.seed);
+    let items = ItemData::parse(&std::fs::read_to_string(&paths[3])?)?;
     let (map, _) = map_objects(&facility, &templates);
     let mut owners = HashMap::new();
     let mut anchors = Vec::new();
@@ -72,8 +94,32 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
             anchors.push((id, object.world_position));
         }
     }
-    let colliders = ColliderFile::load(&paths[5])?;
+    let colliders = ColliderFile::load(&paths[4])?;
     let (mut physics, _) = build_collisions(&colliders, &facility, &owners, Default::default())?;
+    for door in trace_case
+        .breakable_doors
+        .iter()
+        .filter(|door| door.destroyed)
+    {
+        let mut matches = map.iter().enumerate().filter(|(_, object)| {
+            object
+                .template
+                .behaviours
+                .iter()
+                .any(|behaviour| behaviour.door.is_some())
+                && length(sub(object.world_position, door.position)) < 0.05
+        });
+        let (index, _) = matches
+            .next()
+            .ok_or_else(|| format!("missing captured door at {:?}", door.position))?;
+        assert!(
+            matches.next().is_none(),
+            "ambiguous captured door at {:?}",
+            door.position
+        );
+        let group = index as u32 + 2;
+        physics.set_group_enabled(group, false);
+    }
     let waypoints = Waypoints::from_net_ids(anchors);
     let mut world = World::new();
     let mut server = MirrorServer::new(sl_net::ServerConfig::default());
@@ -107,8 +153,11 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
     let mut rust_active = None;
     let mut solver_end = None;
     let mut compared = 0;
+    let mut before_switch_error = 0.0f32;
+    let mut first_flight_error = 0.0f32;
     let mut max_error = 0.0f32;
-    for sample in &trace_case.samples {
+    let trace_frames = std::env::var_os("SLRUSTED_TRACE_NATIVE_018").is_some();
+    for (index, sample) in trace_case.samples.iter().enumerate() {
         grenades.update(
             Some(&mut physics),
             &schema,
@@ -125,16 +174,63 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         if sample.physics_module == "Scp018Physics" {
             native_active.get_or_insert(sample.network_time);
         }
-        if ball
+        let error = length(sub(ball.position, sample.position));
+        let elapsed = sample.network_time - first.network_time;
+        let prediction = ball
             .scp018
             .as_ref()
-            .is_some_and(|state| state.prediction.is_some())
-        {
+            .and_then(|state| state.prediction.as_ref());
+        if let Some(prediction) = prediction {
             rust_active.get_or_insert(sample.network_time);
             assert_eq!(ball.simulated, *solver_end.get_or_insert(ball.simulated));
+            if let Some(native) = &sample.previous_bounce {
+                assert!((prediction.prev.time - native.network_time).abs() < 0.001);
+                let position_error = length(sub(
+                    waypoints.world(&prediction.prev.relative),
+                    native.position,
+                ));
+                assert!(
+                    position_error < 0.015,
+                    "wrong handoff position ({position_error:.4} m)"
+                );
+            }
             if native_active.is_some() {
                 compared += 1;
-                max_error = max_error.max(length(sub(ball.position, sample.position)));
+                max_error = max_error.max(error);
+                if elapsed <= 0.76 {
+                    first_flight_error = first_flight_error.max(error);
+                }
+            }
+        } else if native_active.is_none() {
+            before_switch_error = before_switch_error.max(error);
+        }
+        if trace_frames {
+            eprintln!(
+                "sample {index} t={:.6} native {:?} v={:?} rust {:?} v={:?} w={:?} distance={:.6} next={:?}",
+                elapsed,
+                sample.position,
+                sample.velocity,
+                ball.position,
+                ball.velocity,
+                ball.angular,
+                error,
+                prediction.map(|p| (
+                    p.next.time - first.network_time,
+                    waypoints.world(&p.next.relative)
+                )),
+            );
+            for (name, bounce) in [
+                ("previous", sample.previous_bounce.as_ref()),
+                ("next", sample.next_bounce.as_ref()),
+            ] {
+                if let Some(bounce) = bounce {
+                    eprintln!(
+                        "native {name} bounce t={:.6} position={:?} vertical_speed={:.6}",
+                        bounce.network_time - first.network_time,
+                        bounce.position,
+                        bounce.vertical_speed,
+                    );
+                }
             }
         }
     }
@@ -144,8 +240,14 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         compared > 100,
         "the comparison must reach the custom module"
     );
+    if trace.seed == 260866326 && trace_case.breakable_doors.iter().any(|door| door.destroyed) {
+        assert!(
+            first_flight_error < 1.0,
+            "the ball must clear the recorded destroyed doors on its first flight ({first_flight_error:.3} m)"
+        );
+    }
     eprintln!(
-        "SCP-018 seed {}: {compared} active samples, activation delay {difference:.4} s, max position error {max_error:.4} m",
+        "SCP-018 seed {}: {compared} active samples, activation delay {difference:.4} s, pre-switch error {before_switch_error:.4} m, first flight error {first_flight_error:.4} m, max position error {max_error:.4} m",
         trace.seed
     );
     Ok(())

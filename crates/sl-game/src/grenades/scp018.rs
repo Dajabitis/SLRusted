@@ -15,7 +15,7 @@ use sl_mapgen::curve::AnimationCurve;
 use sl_mapgen::data::AnimationCurveData;
 use sl_net::server::RELIABLE;
 use sl_net::{MirrorServer, world::World};
-use sl_physics::{Filter, Hit, PhysicsWorld};
+use sl_physics::{Filter, PhysicsWorld};
 
 use crate::geometry::{Vec3, add, dot, length, scale, sub};
 use crate::waypoints::{RelativePosition, Waypoints};
@@ -472,41 +472,33 @@ fn bounce_velocity(cfg: &Config, incoming: Vec3, normal: Vec3) -> Vec3 {
 /// `PickupStandardPhysics.Rb.linearVelocity` — the velocity *after* Unity resolved the contact.
 /// The original does not apply `BounceTrajectory` at activation; that happens at the first
 /// predicted bounce. Later `RegisterBounce` damage comes from the predicted queue, not here.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn on_bounce(
+pub(super) fn on_bounce(
     cfg: &Config,
     state: &mut ProjectileState,
     incoming: Vec3,
-    position: &mut Vec3,
-    _velocity: &mut Vec3,
+    activation: Activation,
     end: &mut f64,
-    _resting: &mut bool,
-    _hit: &Hit,
     fuse: f64,
     sim_time: f64,
-) -> bool {
+) {
     state.diagnostics.physical_collisions += 1;
     if state.activated_at.is_some() {
         // `Scp018Projectile.ProcessCollision` returns immediately once `Scp018Physics` owns the
         // ball; the predicted queue, not a collision callback, drives the remaining sounds.
-        return false;
+        return;
     }
     // `ProcessCollision` sends the sound before it tests the activation threshold.
     state.diagnostics.bounce_sound_events += 1;
     let impact_speed_squared = dot(incoming, incoming);
     state.bounce_sounds.push(impact_speed_squared);
     if impact_speed_squared < cfg.activation_velocity_sqr {
-        return false;
+        return;
     }
     state.activated_at = Some(sim_time);
     // `SetupModule` + `ServerActivate`: the post-collision rigidbody velocity seeds the module.
     // The projectile's own `_lastVelocity` stays zero until the first `RegisterBounce`.
-    state.activation = Some(Activation {
-        position: *position,
-        velocity: *_velocity,
-    });
+    state.activation = Some(activation);
     *end = sim_time + fuse;
-    false
 }
 
 #[cfg(test)]
@@ -516,7 +508,6 @@ mod tests {
     use mirror_proto::{NetworkReader, NetworkWriter, function_hash};
     use serde_json::json;
     use sl_mapgen::data::{AnimationCurveData, KeyframeData};
-    use sl_physics::Hit;
 
     use super::*;
 
@@ -572,41 +563,21 @@ mod tests {
         }
     }
 
-    fn hit(normal: Vec3) -> Hit {
-        Hit {
-            distance: 0.0,
-            point: [0.0; 3],
-            normal,
-            layer: 0,
-            group: 0,
-            owner: 0,
-            instance: 0,
-        }
-    }
-
-    fn bounce(
-        cfg: &Config,
-        state: &mut ProjectileState,
-        incoming: Vec3,
-        time: f64,
-    ) -> (Vec3, f64, bool) {
-        let mut position = [0.0; 3];
-        let mut velocity = [9.0, 9.0, 9.0];
+    fn bounce(cfg: &Config, state: &mut ProjectileState, incoming: Vec3, time: f64) -> f64 {
         let mut end = f64::INFINITY;
-        let mut resting = false;
-        let exploded = on_bounce(
+        on_bounce(
             cfg,
             state,
             incoming,
-            &mut position,
-            &mut velocity,
+            Activation {
+                position: [0.0; 3],
+                velocity: [9.0, 9.0, 9.0],
+            },
             &mut end,
-            &mut resting,
-            &hit([0.0, 1.0, 0.0]),
             80.0,
             time,
         );
-        (velocity, end, exploded || resting)
+        end
     }
 
     #[test]
@@ -663,9 +634,8 @@ mod tests {
     fn a_slow_pickup_bounce_keeps_the_standard_physics() {
         let cfg = Config::resolve(&raw()).unwrap();
         let mut state = ProjectileState::default();
-        let (velocity, end, _) = bounce(&cfg, &mut state, [0.0, -3.0, 0.0], 1.0);
+        let end = bounce(&cfg, &mut state, [0.0, -3.0, 0.0], 1.0);
         assert_eq!(state.activated_at, None);
-        assert_eq!(velocity, [9.0, 9.0, 9.0]);
         assert_eq!(end, f64::INFINITY);
         assert_eq!(state.bounce_sounds, [9.0]);
         assert_eq!(
@@ -683,10 +653,9 @@ mod tests {
         let mut state = ProjectileState::default();
         // The caller passes the post-collision rigidbody velocity ([9, 9, 9] here) after the
         // standard solver has resolved the contact. `Scp018Physics` seeds from exactly that.
-        let (velocity, end, _) = bounce(&cfg, &mut state, [0.0, -5.0, 0.0], 2.0);
+        let end = bounce(&cfg, &mut state, [0.0, -5.0, 0.0], 2.0);
         assert_eq!(state.activated_at, Some(2.0));
         assert_eq!(end, 82.0);
-        assert_eq!(velocity, [9.0, 9.0, 9.0]);
         assert_eq!(
             state.activation,
             Some(Activation {

@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using Interactables.Interobjects;
+using Interactables.Interobjects.DoorUtils;
 using InventorySystem;
 using InventorySystem.Items;
 using InventorySystem.Items.Firearms.Attachments;
@@ -14,6 +16,7 @@ using Mirror;
 using NetworkManagerUtils.Dummies;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
+using RelativePositioning;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Logger = LabApi.Features.Console.Logger;
@@ -132,6 +135,8 @@ internal static class PickupProbe
         var clock = typeof(PickupStandardPhysics).GetField("_serverOrderClock", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var deadline = typeof(PickupStandardPhysics).GetField("_serverNextUpdateTime", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var ready = typeof(ThrowableItem).GetProperty("ReadyToThrow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var previousBounce = typeof(Scp018Physics).GetField("_prevBounce", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var nextBounce = typeof(Scp018Physics).GetField("_nextBounce", BindingFlags.Instance | BindingFlags.NonPublic)!;
         ReferenceHub? dummy = null;
         ItemPickupBase? pickup = null;
         try
@@ -198,7 +203,18 @@ internal static class PickupProbe
                     json.Key("attachment_code").Number((ulong)code);
                 json.Key("source_position"); Vector(json, dummy.PlayerCameraReference.position);
                 json.Key("source_rotation"); Rotation(json, dummy.PlayerCameraReference.rotation);
+                json.Key("breakable_doors").BeginArray();
+                foreach (var door in DoorVariant.AllDoors.OfType<BreakableDoor>().OrderBy(door => door.netId))
+                {
+                    json.BeginObject();
+                    json.Key("position"); Vector(json, door.transform.position);
+                    json.Key("open").Bool(door.TargetState);
+                    json.Key("destroyed").Bool(door.IsDestroyed);
+                    json.EndObject();
+                }
+                json.EndArray();
                 json.Key("samples").BeginArray();
+                bool recordedPredictionStart = false;
                 while (pickup != null && NetworkTime.time - started < 6.0)
                 {
                     json.BeginObject();
@@ -221,6 +237,12 @@ internal static class PickupProbe
                         json.Key("next_sequence").Number((long)(byte)clock.GetValue(module));
                         json.Key("next_update").Raw(((double)deadline.GetValue(module)).ToString("R", CultureInfo.InvariantCulture));
                     }
+                    if (!recordedPredictionStart && pickup.PhysicsModule is Scp018Physics prediction)
+                    {
+                        recordedPredictionStart = true;
+                        WriteBounce(json, "previous_bounce", previousBounce.GetValue(prediction)!);
+                        WriteBounce(json, "next_bounce", nextBounce.GetValue(prediction)!);
+                    }
                     json.EndObject();
                     yield return Timing.WaitForOneFrame;
                 }
@@ -240,5 +262,18 @@ internal static class PickupProbe
             if (dummy != null) NetworkServer.Destroy(dummy.gameObject);
             shutdown?.Invoke();
         }
+    }
+
+    private static void WriteBounce(OraclePlugin.JsonWriter json, string key, object sample)
+    {
+        var type = sample.GetType();
+        var time = (double)type.GetField("Time")!.GetValue(sample)!;
+        var position = (RelativePosition)type.GetField("RelPos")!.GetValue(sample)!;
+        var verticalSpeed = (float)type.GetField("VerticalSpeed")!.GetValue(sample)!;
+        json.Key(key).BeginObject();
+        json.Key("network_time").Raw(time.ToString("R", CultureInfo.InvariantCulture));
+        json.Key("position"); Vector(json, position.Position);
+        json.Key("vertical_speed").Float(verticalSpeed);
+        json.EndObject();
     }
 }
