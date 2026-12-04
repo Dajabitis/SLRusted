@@ -361,6 +361,68 @@ fn pickup_ripple_checks_velocity_range_and_payload() {
     assert_eq!(reader.remaining(), 0);
 }
 
+#[test]
+fn late_spectator_receives_ripples_only_while_watching_scp939() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 0);
+    f.update(1.0);
+    f.server.on_connected(3, 1.1);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, 1.1)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(3);
+    f.ready.push((3, "ID_Offline_3".into()));
+    f.session.set_role(
+        3,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.2,
+        &mut f.rng,
+    );
+    f.update(1.3);
+    let mut target = NetworkWriter::new();
+    target.write_u32(f.players.get(1).unwrap().net_id);
+    assert!(
+        f.session
+            .on_spectated_net_id(3, target.as_bytes(), &f.players, &mut f.server, 1.4)
+    );
+    let _ = f.messages(1.4);
+    let index = ripple_index(".FootstepRippleTrigger");
+    f.session
+        .on_player_footstep_sound(2, 8.0, &f.players, &mut f.server, 1.5);
+    let messages = f.messages(1.5);
+    let mut recipients: Vec<_> = messages
+        .iter()
+        .filter_map(|(conn, bytes)| {
+            let (id, payload) = unpack(bytes).ok()?;
+            if id != message_id(SUBROUTINE_MESSAGE) {
+                return None;
+            }
+            let msg = SubroutineMessage::read(&mut NetworkReader::new(payload)).ok()?;
+            (msg.index == index).then_some(*conn)
+        })
+        .collect();
+    recipients.sort_unstable();
+    assert_eq!(recipients, vec![1, 3]);
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+        &mut f.rng,
+    );
+    let _ = f.messages(2.0);
+    f.session
+        .on_player_footstep_sound(2, 8.0, &f.players, &mut f.server, 2.1);
+    assert!(f.rpcs(3, index, 2.1).is_empty());
+}
+
 fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
     let mut w = NetworkWriter::new();
     RelativePosition {
