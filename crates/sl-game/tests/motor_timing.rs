@@ -33,6 +33,33 @@ use sl_physics::data::ColliderFile;
 
 const OVERRIDE: &str = "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
 
+#[test]
+fn movement_events_describe_the_committed_motor_step_and_expire_on_the_next_tick() {
+    let Some(data) = load() else { return };
+    let mut h = Harness::new(&data, 12345);
+    let start = h.position();
+    let target = [
+        start[0] + h.heading[0] * 0.1,
+        start[1],
+        start[2] + h.heading[2] * 0.1,
+    ];
+    h.send(state::WALKING, target);
+    h.tick_scaled(1.0 / 60.0, 1.0 / 60.0);
+    let batch = h.session.physics_events();
+    let event = batch
+        .movement()
+        .iter()
+        .find(|event| event.connection == 1)
+        .unwrap();
+    assert_eq!(event.role, role::CLASS_D);
+    assert_eq!(event.from, start);
+    assert_eq!(event.to, h.position());
+    assert_ne!(event.from, event.to);
+    assert!(!event.noclip);
+    h.tick_scaled(1.0 / 60.0, 0.0);
+    assert!(h.session.physics_events().movement().is_empty());
+}
+
 #[derive(Deserialize)]
 struct UnityMotorTrace {
     format: String,

@@ -867,7 +867,8 @@ impl Session {
         let scale = self.scale(conn);
         let radius = stats.radius * scale[0].max(scale[2]);
         let height = stats.height * scale[1];
-        let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
+        let role_started_at = self.role_started_at.get(&conn).copied().unwrap_or(now);
+        let active_time = now - role_started_at;
         let scp1853_immune =
             crate::scp1853::heavy_item_immune(self.effects.intensity(conn, Status::Scp1853));
         // `Inventory.RefreshModifiers`: body armor and the equipped item. `BodyArmor`'s
@@ -1153,6 +1154,7 @@ impl Session {
         let jump_speed = jump_speed * effect_jump;
         let mut contact: Option<(Vec3, u32, usize, String)> = None;
         let start = continuous_position.unwrap_or_else(|| self.waypoints.world(&fpc.position));
+        let was_grounded = fpc.grounded;
         let mut position = start;
         let mut rejected = false;
         let mut landing = None;
@@ -1337,6 +1339,29 @@ impl Session {
                 r.position = position;
             }
             self.record_position(conn, position, now);
+        }
+        if dt > 0.0
+            && (moved || was_grounded != grounded)
+            && let Some(player) = players.get(conn)
+        {
+            self.runtime
+                .physics_events
+                .movement
+                .push(crate::physics_events::MovementEvent {
+                    connection: conn,
+                    net_id: player.net_id,
+                    role,
+                    role_started_at,
+                    network_time: now,
+                    simulation_time: self.simulation_now,
+                    simulation_dt: dt,
+                    from: start,
+                    to: position,
+                    movement_state,
+                    was_grounded,
+                    grounded,
+                    noclip,
+                });
         }
         if rejected {
             if trace {

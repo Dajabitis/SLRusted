@@ -26,6 +26,7 @@ use crate::math::Vec3;
 use crate::{
     Body, ColliderPlacement, Layers, PhysicsWorld, TriangleMesh, make_instance, scaled_placement,
 };
+pub use contacts::ItemContact;
 use geometry::{Shapes, pose};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -1060,12 +1061,16 @@ impl Dynamics {
             .then(|| Self::compound_builder(&active, total_mass))
             .flatten();
         if let Some(builder) = merged {
-            world.insert_collider(builder, Some(body));
+            world.insert_collider(
+                builder.active_events(r::ActiveEvents::COLLISION_EVENTS),
+                Some(body),
+            );
         } else {
             for part in active {
                 let collider = part
                     .builder
                     .clone()
+                    .active_events(r::ActiveEvents::COLLISION_EVENTS)
                     .mass(total_mass * (part.volume / volume));
                 world.insert_collider(collider, Some(body));
             }
@@ -1453,6 +1458,26 @@ impl Dynamics {
     /// buffer. It receives awake bodies and their final transition to sleep, without a walk over
     /// the sleeping population.
     pub fn advance(&mut self, game_dt: f64, updated: &mut Vec<(u32, Motion)>) {
+        self.advance_inner(game_dt, updated, None);
+    }
+
+    /// Also records solid contact starts during every fixed substep of this update.
+    pub fn advance_with_contacts(
+        &mut self,
+        game_dt: f64,
+        updated: &mut Vec<(u32, Motion)>,
+        item_contacts: &mut Vec<ItemContact>,
+    ) {
+        item_contacts.clear();
+        self.advance_inner(game_dt, updated, Some(item_contacts));
+    }
+
+    fn advance_inner(
+        &mut self,
+        game_dt: f64,
+        updated: &mut Vec<(u32, Motion)>,
+        mut item_contacts: Option<&mut Vec<ItemContact>>,
+    ) {
         updated.clear();
         #[cfg(feature = "physics-profiler")]
         {
@@ -1551,7 +1576,18 @@ impl Dynamics {
             }
             #[cfg(feature = "profiling")]
             let _step_span = sl_profiling::begin(sl_profiling::scopes::RAPIER_STEP);
-            self.world.step_with_events(&self.contacts, &());
+            if let Some(output) = item_contacts.as_deref_mut() {
+                let first = output.len();
+                let events = contacts::ContactStarts::new(
+                    &self.items,
+                    frame_dt * (1.0 - f64::from(t)),
+                    output,
+                );
+                self.world.step_with_events(&self.contacts, &events);
+                output[first..].sort_unstable_by(ItemContact::compare);
+            } else {
+                self.world.step_with_events(&self.contacts, &());
+            }
             if let Some(net_id) = trace {
                 self.trace_step += 1;
                 if let Some(motion) = self.motion(net_id) {
@@ -1982,6 +2018,34 @@ mod tests {
 
     fn world() -> PhysicsWorld {
         world_with_executor(None)
+    }
+
+    #[test]
+    fn publishes_the_start_of_solid_pickup_contacts_at_every_game_tick_rate() {
+        for rate in [60, 120, 255] {
+            let mut map = world();
+            let sim = map.dynamics_mut().unwrap();
+            let mut motion = Motion::at([0.0, 1.0, 0.0], ROTATION);
+            motion.velocity = [0.0, -2.0, 0.0];
+            assert!(sim.spawn(ID, ASSET, motion, None, false));
+            let mut updated = Vec::new();
+            let mut contacts = Vec::new();
+            let mut floor_contacts = Vec::new();
+            for _ in 0..rate {
+                sim.advance_with_contacts(1.0 / f64::from(rate), &mut updated, &mut contacts);
+                floor_contacts.extend(contacts.iter().copied());
+            }
+            let [contact] = floor_contacts.as_slice() else {
+                panic!("expected one solid contact at {rate} TPS, got {floor_contacts:?}");
+            };
+            assert_eq!(contact.net_id, ID);
+            assert_eq!(contact.other_item, None);
+            assert_eq!(contact.mass, 2.0);
+            assert!(contact.position[1].abs() < 0.03, "{contact:?}");
+            assert!(contact.normal[1] > 0.99, "{contact:?}");
+            assert!(contact.relative_velocity[1] < -2.0, "{contact:?}");
+            assert!((0.0..1.0 / f64::from(rate)).contains(&contact.seconds_before_update));
+        }
     }
 
     fn world_with_executor(executor: Option<&PhysicsExecutor>) -> PhysicsWorld {

@@ -45,6 +45,7 @@ pub mod newbroadcast;
 pub mod nickname;
 pub mod objectives;
 pub mod objects;
+pub mod physics_events;
 pub mod pickups;
 pub mod player;
 pub mod players;

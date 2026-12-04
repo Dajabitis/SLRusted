@@ -1346,6 +1346,10 @@ impl Session {
         self.physics.as_ref()
     }
 
+    pub fn physics_events(&self) -> &crate::physics_events::PhysicsEvents {
+        &self.runtime.physics_events
+    }
+
     /// The live owner sets this once per frame when adaptive Rapier is enabled.
     pub fn set_pickup_physics_deadline(&mut self, deadline: std::time::Instant) {
         self.runtime.pickup_physics_deadline = Some(deadline);
@@ -1370,7 +1374,23 @@ impl Session {
         } else {
             dynamics.clear_physics_cpu_budget();
         }
-        dynamics.advance(simulation_dt, &mut self.runtime.physics_updates);
+        dynamics.advance_with_contacts(
+            simulation_dt,
+            &mut self.runtime.physics_updates,
+            &mut self.runtime.pickup_contact_scratch,
+        );
+        for contact in self.runtime.pickup_contact_scratch.drain(..) {
+            if let Some(item_type) = self.searches.pickup_item(contact.net_id) {
+                self.runtime.physics_events.pickup_contacts.push(
+                    crate::physics_events::PickupContactEvent {
+                        item_type,
+                        network_time: now,
+                        simulation_time: self.simulation_now - contact.seconds_before_update,
+                        contact,
+                    },
+                );
+            }
+        }
         Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
         for (id, motion) in self.runtime.physics_updates.drain(..) {
             if let Some(serial) =
@@ -5176,6 +5196,7 @@ impl Session {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY);
         self.simulation_now = simulation_now;
+        self.runtime.physics_events.clear();
         let mut logs = Vec::new();
         #[cfg(feature = "profiling")]
         let join_span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY_JOIN);
