@@ -239,6 +239,53 @@ fn dropped_ammo_is_split_at_the_pickup_max_and_weighs_the_prefab_default() {
 }
 
 #[test]
+fn an_unusable_pickup_template_keeps_the_ammo_in_reserve() {
+    let Some(mut f) = fixture() else {
+        return;
+    };
+    let mut broken = f
+        .templates
+        .prefabs
+        .values()
+        .find(|template| {
+            template
+                .behaviours
+                .iter()
+                .any(|b| b.sync_var_index("SavedAmmo").is_some())
+        })
+        .unwrap()
+        .clone();
+    broken
+        .behaviours
+        .retain(|b| b.sync_var_index("SavedAmmo").is_none());
+    f.searches.add_template(item::AMMO_9, broken, None);
+    f.inv.give(
+        1,
+        item::AMMO_9,
+        15,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.0,
+    );
+
+    let ids = f.searches.drop_ammo(
+        1,
+        item::AMMO_9,
+        15,
+        [0.0; 3],
+        &mut f.inv,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.0,
+        &waypoints(),
+    );
+    assert!(ids.is_empty());
+    assert_eq!(f.inv.reserve_ammo(1, item::AMMO_9), 15);
+}
+
+#[test]
 fn whole_inventory_drop_does_not_raise_small_stacks() {
     let Some(mut f) = fixture() else {
         return;

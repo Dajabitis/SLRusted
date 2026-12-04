@@ -475,9 +475,7 @@ impl Searches {
                 to_drop = minimum;
             }
         }
-        if to_drop == 0
-            || !inventories.remove_ammo(conn, item_type, to_drop, players, world, server, now)
-        {
+        if to_drop == 0 {
             return Vec::new();
         }
         // `AmmoPickup.MaxAmmo` limits each spawned pickup; `AmmoItem.Weight` uses the drop
@@ -501,16 +499,16 @@ impl Searches {
             return Vec::new();
         };
         let script = component.script.clone();
-        let mut ids = Vec::new();
-        while to_drop > 0 {
-            let chunk = to_drop.min(max_ammo);
+        let mut remaining = to_drop;
+        let mut objects = Vec::new();
+        while remaining > 0 {
+            let chunk = remaining.min(max_ammo);
             // `ServerDropAmmo` passes serial 0 to `PickupSyncInfo`; its constructor replaces
             // that with `ItemSerialGenerator.GenerateNext()` for each spawned stack.
             let serial = inventories.next_serial();
             let Ok(mut object) = instantiate_pickup(&schema, &template, &pickup, serial, waypoints)
             else {
-                to_drop -= 1;
-                continue;
+                return Vec::new();
             };
             if set_sync_var(
                 &schema,
@@ -522,15 +520,22 @@ impl Searches {
             )
             .is_err()
             {
-                to_drop -= 1;
-                continue;
+                return Vec::new();
             }
-            let id = world.spawn(server, object, None, now);
-            self.register(world, id, &template);
-            ids.push(id);
-            to_drop -= chunk;
+            objects.push(object);
+            remaining -= chunk;
         }
-        ids
+        if !inventories.remove_ammo(conn, item_type, to_drop, players, world, server, now) {
+            return Vec::new();
+        }
+        objects
+            .into_iter()
+            .map(|object| {
+                let id = world.spawn(server, object, None, now);
+                self.register(world, id, &template);
+                id
+            })
+            .collect()
     }
     pub fn add_template(&mut self, item_type: i32, template: ObjectTemplate, weight: Option<f32>) {
         self.catalog.insert(item_type, (template, weight));
