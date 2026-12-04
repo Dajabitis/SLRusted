@@ -1873,7 +1873,7 @@ Usage: executeas {}",
     let mask = execute_as_mask(sender, ctx);
     let mut affected_players = 0;
     for target in t.players {
-        let old = ctx.roles.get(target).map_or(0, |p| p.permissions);
+        let old = ctx.roles.get(target).and_then(|p| p.permission_mask);
         let text_log = format!(
             "{} executed the command {text} as {}",
             ctx.log_name(sender),
@@ -1885,11 +1885,11 @@ Usage: executeas {}",
             LogType::RemoteAdminActivityMisc,
         );
         if let Some(p) = ctx.roles.get_mut(target) {
-            p.permissions &= mask;
+            p.permission_mask = Some(old.unwrap_or(u64::MAX) & mask);
         }
         crate::admin::execute_command(ctx, &Sender::Player(target), &text);
         if let Some(p) = ctx.roles.get_mut(target) {
-            p.permissions = old;
+            p.permission_mask = old;
         }
         affected_players += 1;
     }

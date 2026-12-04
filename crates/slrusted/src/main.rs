@@ -22,7 +22,7 @@ use sl_admin::{AdminData, AdminPaths};
 use sl_auth::auth::random_string;
 use sl_auth::central::{
     CentralConfig, REFRESH_INTERVAL, TokenKey, parse_public_key_response,
-    select_and_fetch_token_key,
+    select_and_fetch_cached_token_key,
 };
 use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
@@ -793,6 +793,11 @@ fn apply_config_reload(
     auth.settings.use_global_bans = next.authentication.use_global_bans;
     auth.settings.global_mutes_voicechat = next.authentication.global_mutes_voicechat;
     auth.settings.global_mutes_intercom = next.authentication.global_mutes_intercom;
+    auth.settings.hide_patreon_badges_by_default =
+        next.authentication.hide_patreon_badges_by_default;
+    auth.settings.hide_staff_badges_by_default = next.authentication.hide_staff_badges_by_default;
+    auth.settings.hide_management_badges_by_default =
+        next.authentication.hide_management_badges_by_default;
     auth.settings.enforce_same_ip = next.authentication.enforce_same_ip;
     auth.settings.skip_enforcement_for_local = next.authentication.skip_enforcement_for_local;
     auth.settings.allow_same_account = next.authentication.same_account_joining;
@@ -1252,6 +1257,7 @@ impl NetHandler for SendFrame<'_> {
 
 /// Where the last verified `publickey.php` response is kept between runs.
 const KEY_CACHE: &str = "cache/central_token_key.json";
+const CENTRAL_SERVERS_CACHE: &str = "cache/CentralServers";
 
 /// The cached token key, verified with the master key again (a tampered cache is ignored).
 fn load_cached_key(data: &std::path::Path, master_pem: &str) -> Option<TokenKey> {
@@ -1279,7 +1285,11 @@ fn spawn_key_refresh(
             let mut failures: u32 = 0;
             loop {
                 let mut central = CentralConfig::default();
-                match select_and_fetch_token_key(&mut central, &master_pem) {
+                match select_and_fetch_cached_token_key(
+                    &mut central,
+                    &master_pem,
+                    &data.join(CENTRAL_SERVERS_CACHE),
+                ) {
                     Ok(key) => {
                         failures = 0;
                         log(format!(
@@ -2389,6 +2399,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         use_global_bans: config.authentication.use_global_bans,
         global_mutes_voicechat: config.authentication.global_mutes_voicechat,
         global_mutes_intercom: config.authentication.global_mutes_intercom,
+        hide_patreon_badges_by_default: config.authentication.hide_patreon_badges_by_default,
+        hide_staff_badges_by_default: config.authentication.hide_staff_badges_by_default,
+        hide_management_badges_by_default: config.authentication.hide_management_badges_by_default,
         enforce_same_ip: config.authentication.enforce_same_ip,
         skip_enforcement_for_local: config.authentication.skip_enforcement_for_local,
         allow_same_account: config.authentication.same_account_joining,
@@ -2994,7 +3007,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 {
                     let permissions: HashMap<ConnectionId, u64> = join_order
                         .iter()
-                        .map(|c| (*c, roles.get(*c).map_or(0, |p| p.permissions)))
+                        .map(|c| (*c, roles.get(*c).map_or(0, |p| p.effective_permissions())))
                         .collect();
                     let logged_names: HashMap<ConnectionId, String> = join_order
                         .iter()
@@ -3212,7 +3225,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         if session.admin_toy_handles(target) {
                             let permitted = roles.get(conn).is_some_and(|r| {
                                 sl_admin::PermissionsHandler::is_permitted(
-                                    r.permissions,
+                                    r.effective_permissions(),
                                     sl_admin::permissions::perm::FACILITY_MANAGEMENT,
                                 )
                             });
@@ -3781,7 +3794,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     session.set_sss_permissions(
                         join_order
                             .iter()
-                            .map(|c| (*c, roles.get(*c).map_or(0, |p| p.permissions)))
+                            .map(|c| (*c, roles.get(*c).map_or(0, |p| p.effective_permissions())))
                             .collect(),
                     );
                     let mut los = tick_runtime

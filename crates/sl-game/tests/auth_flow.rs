@@ -11,6 +11,7 @@ use mirror_proto::{
     Message, NetworkReader, NetworkWriter, RemoteCall, function_hash, message_id, pack, unbatch,
     unpack,
 };
+use sha2::{Digest, Sha512};
 use sl_auth::auth::AuthResponse;
 use sl_auth::channel::{Channel, EncryptedChannel, SecurityLevel, decode_outside};
 use sl_auth::token::SignedToken;
@@ -30,6 +31,8 @@ const REQUEST: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcR
 const DISCONNECT: &str = "System.Void CharacterClassManager::TargetSetDisconnectError(Mirror.NetworkConnection,System.String)";
 
 struct Game {
+    schema: Arc<sl_proto::Schema>,
+    templates: sl_proto::Templates,
     server: MirrorServer,
     world: World,
     players: Players,
@@ -50,9 +53,12 @@ fn game() -> Option<Game> {
     }
     let schema = Arc::new(sl_proto::Schema::load(&schema).unwrap());
     let templates = sl_proto::Templates::load(&schema, &identities).unwrap();
-    let factory = PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap();
+    let factory =
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
     let central = SigningKey::generate();
     let mut g = Game {
+        schema,
+        templates,
         server: MirrorServer::new(ServerConfig::default()),
         world: World::new(),
         players: Players::new(factory, "salt".into()),
@@ -78,6 +84,90 @@ fn game() -> Option<Game> {
 }
 
 impl Game {
+    fn refresh_badge(&mut self, staff_access: bool) -> (String, String, u64) {
+        use sl_game::admin::{Ctx, HandlerKind, Sender, roles};
+        let permissions = sl_admin::PermissionsHandler::from_text(if staff_access {
+            "enable_staff_access: true\n"
+        } else {
+            "enable_staff_access: false\n"
+        });
+        let mut data = sl_admin::AdminData::in_memory();
+        data.permissions = permissions;
+        let mut roles = roles::ServerRoles::default();
+        roles.on_player_added(1);
+        let mut session = sl_game::session::Session::new(
+            Default::default(),
+            self.schema.clone(),
+            sl_game::spawnpoints::RoleSpawnpoints::new(
+                &[],
+                &Default::default(),
+                &mut rand::thread_rng(),
+            ),
+            Default::default(),
+            None,
+            20,
+        );
+        let mut ctx = Ctx {
+            handlers: &Default::default(),
+            handler: HandlerKind::RemoteAdmin,
+            invoked_as: String::new(),
+            info: &Default::default(),
+            session: &mut session,
+            players: &mut self.players,
+            world: &mut self.world,
+            server: &mut self.server,
+            doors: &mut sl_game::doors::Doors::new(self.schema.clone()),
+            auth: &mut self.auth,
+            roles: &mut roles,
+            data: &mut data,
+            join_order: &[1],
+            schema: &self.schema,
+            now: self.now,
+            utc: Utc::now(),
+            requests: &mut Default::default(),
+            query: None,
+        };
+        roles::refresh_permissions(&mut ctx, 1, false);
+        let permissions = ctx.permissions(&Sender::Player(1));
+        let handle = ctx.players.get(1).unwrap();
+        let object = ctx.world.get(handle.net_id).unwrap();
+        let component = usize::from(ctx.players.factory.component_index("ServerRoles").unwrap());
+        let template = &self.templates.prefabs[&object.asset_id].behaviours[component];
+        let read = |key| {
+            let index = template.sync_var_index(key).unwrap();
+            NetworkReader::new(object.components[component].state().sync_vars.get(index))
+                .read_string()
+                .unwrap()
+                .unwrap_or_default()
+        };
+        (
+            read("GlobalBadge"),
+            read("GlobalBadgeSignature"),
+            permissions,
+        )
+    }
+
+    fn badge(&self, edit: impl FnOnce(&mut serde_json::Value)) -> SignedToken {
+        let now = Utc::now();
+        let hash: String = Sha512::digest(USER.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        let nickname = sl_game::nickname::update_nickname(Some("Paw <mii>")).synced();
+        let mut token = serde_json::json!({
+            "BadgeText": "Local fixture", "BadgeColor": "default", "BadgeType": 1,
+            "RemoteAdmin": true, "RaPermissions": sl_admin::permissions::perm::FACILITY_MANAGEMENT,
+            "UserId": hash, "Nickname": B64.encode(nickname), "Serial": "SERIAL-1",
+            "IssuanceTime": (now - Duration::minutes(1)).to_rfc3339(),
+            "ExpirationTime": (now + Duration::minutes(10)).to_rfc3339(),
+            "Usage": "Badge request", "TokenVersion": 2,
+        });
+        edit(&mut token);
+        let token = B64.encode(token.to_string());
+        let signature = B64.encode(self.central.sign(&token));
+        SignedToken { token, signature }
+    }
+
     fn fixed_update(&mut self) {
         self.now += 0.02;
         self.auth
@@ -197,6 +287,48 @@ fn encoded_string(s: &str) -> Vec<u8> {
     let mut w = NetworkWriter::new();
     w.write_string(Some(s));
     w.into_bytes()
+}
+
+#[test]
+fn verified_badge_sync_obeys_visibility_and_configured_access() {
+    let Some(mut g) = game() else { return };
+    let (challenge, _) = g.request();
+    let mut response = g.answer(&challenge, &SigningKey::generate(), &EcdhKeys::generate());
+    let signed = g.badge(|_| {});
+    response.signed_badge_token = Some(signed.clone());
+    assert!(g.respond(&response).is_some());
+
+    assert_eq!(
+        g.refresh_badge(false),
+        (signed.token.clone(), signed.signature.clone(), 0)
+    );
+    let permit = sl_admin::permissions::perm::FACILITY_MANAGEMENT;
+    assert_eq!(
+        g.refresh_badge(true),
+        (signed.token, signed.signature, permit)
+    );
+    g.auth.settings.hide_staff_badges_by_default = true;
+    assert_eq!(g.refresh_badge(false), (String::new(), String::new(), 0));
+}
+
+#[test]
+fn rejected_badge_never_publishes_or_grants_access() {
+    for reason in ["signature", "nickname", "serial"] {
+        let Some(mut g) = game() else { return };
+        let (challenge, _) = g.request();
+        let mut response = g.answer(&challenge, &SigningKey::generate(), &EcdhKeys::generate());
+        let mut signed = g.badge(|token| match reason {
+            "nickname" => token["Nickname"] = B64.encode("Another fixture").into(),
+            "serial" => token["Serial"] = "different session".into(),
+            _ => {}
+        });
+        if reason == "signature" {
+            signed.signature.clear();
+        }
+        response.signed_badge_token = Some(signed);
+        assert_eq!(g.respond(&response).is_some(), reason != "serial");
+        assert_eq!(g.refresh_badge(true), (String::new(), String::new(), 0));
+    }
 }
 
 #[test]

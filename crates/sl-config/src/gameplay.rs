@@ -262,6 +262,9 @@ pub const KNOWN_KEYS: &[&str] = &[
     "use_global_bans",
     "global_mutes_voicechat",
     "global_mutes_intercom",
+    "hide_patreon_badges_by_default",
+    "hide_staff_badges_by_default",
+    "hide_management_badges_by_default",
     "gban_ban_ip",
     "enable_fast_round_restart",
     "fast_round_restart_delay",
@@ -402,6 +405,9 @@ fn supported(key: &str) -> bool {
             | "use_global_bans"
             | "global_mutes_voicechat"
             | "global_mutes_intercom"
+            | "hide_patreon_badges_by_default"
+            | "hide_staff_badges_by_default"
+            | "hide_management_badges_by_default"
             | "enforce_same_ip"
             | "no_enforcement_for_local_ip_addresses"
             | "broadcast_kicks"
@@ -691,6 +697,12 @@ pub fn overlay(
         c.authentication.use_global_bans = yaml.get_bool("use_global_bans", true);
         c.authentication.global_mutes_voicechat = yaml.get_bool("global_mutes_voicechat", true);
         c.authentication.global_mutes_intercom = yaml.get_bool("global_mutes_intercom", true);
+        c.authentication.hide_patreon_badges_by_default =
+            yaml.get_bool("hide_patreon_badges_by_default", false);
+        c.authentication.hide_staff_badges_by_default =
+            yaml.get_bool("hide_staff_badges_by_default", false);
+        c.authentication.hide_management_badges_by_default =
+            yaml.get_bool("hide_management_badges_by_default", false);
         c.authentication.same_account_joining = yaml.get_bool("same_account_joining", false);
     }
     if has("idle") {

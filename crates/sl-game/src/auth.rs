@@ -12,7 +12,9 @@ use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash, mess
 use serde_json::json;
 use sha2::{Digest, Sha512};
 use sl_auth::auth::{AuthContext, AuthError, AuthResponse, authenticate, random_string};
+use sl_auth::badge::{BadgeError, BadgeToken, verify_badge_token};
 use sl_auth::channel::{Channel, EncryptedChannel, decode_outside, encode_outside};
+use sl_auth::token::SignedToken;
 use sl_crypto::{EcdhKeys, PublicKey};
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE};
@@ -57,6 +59,9 @@ pub struct AuthSettings {
     pub use_global_bans: bool,
     pub global_mutes_voicechat: bool,
     pub global_mutes_intercom: bool,
+    pub hide_patreon_badges_by_default: bool,
+    pub hide_staff_badges_by_default: bool,
+    pub hide_management_badges_by_default: bool,
     pub enforce_same_ip: bool,
     pub skip_enforcement_for_local: bool,
     /// `same_account_joining`.
@@ -74,6 +79,9 @@ impl Default for AuthSettings {
             use_global_bans: true,
             global_mutes_voicechat: true,
             global_mutes_intercom: true,
+            hide_patreon_badges_by_default: false,
+            hide_staff_badges_by_default: false,
+            hide_management_badges_by_default: false,
             enforce_same_ip: true,
             skip_enforcement_for_local: true,
             allow_same_account: false,
@@ -107,6 +115,7 @@ struct PlayerAuth {
     do_not_track: bool,
     /// `GetAuthToken`: the signed token as JSON.
     auth_token: Option<String>,
+    badge: Option<VerifiedBadge>,
     /// `SyncedUserId`.
     synced_user_id: Option<String>,
     /// `_passwordAttempts`.
@@ -114,6 +123,13 @@ struct PlayerAuth {
     /// `_passwordCooldown`, seconds.
     password_cooldown: f32,
     disconnect_in: Option<u32>,
+}
+
+/// Available only after the badge and its association with the account were verified.
+pub(crate) struct VerifiedBadge {
+    pub(crate) claims: BadgeToken,
+    pub(crate) signed: SignedToken,
+    pub(crate) hidden_by_player: bool,
 }
 
 /// An authenticated player, for logs and the game.
@@ -142,6 +158,10 @@ pub struct Authentication {
 }
 
 impl Authentication {
+    pub(crate) fn badge(&self, conn: ConnectionId) -> Option<&VerifiedBadge> {
+        self.players.get(&conn)?.badge.as_ref()
+    }
+
     pub fn new(settings: AuthSettings, token_key: Option<PublicKey>) -> Self {
         Self {
             settings,
@@ -448,6 +468,27 @@ impl Authentication {
                 return None;
             }
         };
+        let nickname = update_nickname(Some(&auth.nickname));
+        let (badge, badge_error) = match response.signed_badge_token.as_ref().map(|signed| {
+            let claims = verify_badge_token(signed, token_key, utc, self.settings.test_server)
+                .map_err(|error| (false, error.to_string()))?;
+            claims
+                .check_against_auth(&auth.token.serial, &auth.token.user_id, &nickname.synced())
+                .map_err(|error| (error == BadgeError::Serial, error.to_string()))?;
+            Ok(VerifiedBadge {
+                claims,
+                signed: signed.clone(),
+                hidden_by_player: response.hide_badge,
+            })
+        }) {
+            Some(Ok(badge)) => (Some(badge), None),
+            Some(Err((true, reason))) => {
+                self.reject(players, world, server, conn, &reason, now);
+                return None;
+            }
+            Some(Err((false, reason))) => (None, Some(reason)),
+            None => (None, None),
+        };
         let p = self.players.get_mut(&conn).unwrap();
         if let Some(key) = auth.encryption_key {
             p.channel.set_key(key);
@@ -461,6 +502,7 @@ impl Authentication {
             .signed_auth_token
             .as_ref()
             .map(|t| json!({ "token": t.token, "signature": t.signature }).to_string());
+        p.badge = badge;
         let synced = if raw_id.ends_with("@steam") && !auth.do_not_track && !auth.token.sync_hashed
         {
             raw_id.clone()
@@ -470,7 +512,6 @@ impl Authentication {
                 .map(|b| format!("{b:02X}"))
                 .collect()
         };
-        let nickname = update_nickname(Some(&auth.nickname));
         let object = world.get_mut(handle.net_id)?;
         let factory = &players.factory;
         // The setters only fail on a malformed template, which PlayerFactory::new rules out.
@@ -498,6 +539,15 @@ impl Authentication {
             "green",
             now,
         );
+        if let Some(reason) = badge_error {
+            self.console(
+                server,
+                conn,
+                &format!("Your global badge token is invalid. Reason: {reason}"),
+                "red",
+                now,
+            );
+        }
         if !self.settings.allow_same_account {
             let others: Vec<ConnectionId> = self
                 .players

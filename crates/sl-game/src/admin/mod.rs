@@ -319,7 +319,10 @@ impl Ctx<'_> {
     pub fn permissions(&self, sender: &Sender) -> u64 {
         match sender {
             Sender::Console => u64::MAX,
-            Sender::Player(conn) => self.roles.get(*conn).map_or(0, |p| p.permissions),
+            Sender::Player(conn) => self
+                .roles
+                .get(*conn)
+                .map_or(0, |p| p.effective_permissions()),
             Sender::Query(q) => q.permissions,
         }
     }

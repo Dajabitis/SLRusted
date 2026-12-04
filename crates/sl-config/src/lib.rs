@@ -133,6 +133,10 @@ use_global_bans = true
 # Apply global mutes independently on the voice and intercom channels.
 global_mutes_voicechat = true
 global_mutes_intercom = true
+# Default display policy for signed global badges.
+hide_patreon_badges_by_default = false
+hide_staff_badges_by_default = false
+hide_management_badges_by_default = false
 # Let one account join more than once (same_account_joining).
 same_account_joining = false
 
@@ -405,6 +409,9 @@ pub struct Authentication {
     pub use_global_bans: bool,
     pub global_mutes_voicechat: bool,
     pub global_mutes_intercom: bool,
+    pub hide_patreon_badges_by_default: bool,
+    pub hide_staff_badges_by_default: bool,
+    pub hide_management_badges_by_default: bool,
     pub same_account_joining: bool,
     /// `enable_crypto_debug`: exposes players' encryption keys to the `enkey` command.
     /// A security risk; keep it off unless debugging the encrypted channel.
@@ -420,6 +427,9 @@ impl Default for Authentication {
             use_global_bans: true,
             global_mutes_voicechat: true,
             global_mutes_intercom: true,
+            hide_patreon_badges_by_default: false,
+            hide_staff_badges_by_default: false,
+            hide_management_badges_by_default: false,
             same_account_joining: false,
             enable_crypto_debug: false,
         }
