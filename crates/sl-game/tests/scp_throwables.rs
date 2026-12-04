@@ -531,12 +531,12 @@ fn scp018_flyby_damages_a_player_in_the_predicted_path() {
         return;
     };
     // The ball leaves [0, 1.6, 0] at [0, 3, 15] and bounces off the z=5 wall near y=2.05.
-    // The second player stands just in front of that wall, inside the return sweep.
-    rig.add_player(2, [0.0, 2.05, 4.8], 0.5);
+    // Put the second player on the outgoing segment, after the handoff to prediction.
+    rig.add_player(2, [0.0, 2.05, 3.8], 0.5);
     let before = rig.session.health(2).expect("the victim is alive").health;
     let serial = rig.give_and_select(item::SCP018, 0.1);
     rig.throw(serial, 0, 0.2);
-    rig.throw(serial, 1, 1.0);
+    rig.throw(serial, 2, 1.0);
 
     // The fixture is a fresh spawn, so the vanilla spawn protection would swallow every hit;
     // friendly fire is enabled to exercise the SCP-018 detector path.
