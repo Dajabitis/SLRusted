@@ -569,15 +569,10 @@ impl Clone for PhysicsWorld {
 
 /// One collider of an animated panel group: its index, closed-pose geometry and the motions it
 /// rides (outermost first). Body colliders live in `PhysicsWorld::dynamic` instead of
-/// `PhysicsWorld::instances`: `index` is the global hit index used by diagnostics, `local` is the
-/// offset inside the body's own collider list, and `dynamic` is the dynamic-list index used to
-/// re-pose the matching Rapier collider.
+/// A panel's static instance index, or its stable local index for a moving body.
 #[derive(Clone, Debug)]
 struct PanelEntry {
     index: usize,
-    local: usize,
-    dynamic: usize,
-    body: bool,
     closed: Affine,
     shape: Shape,
     motions: Vec<PanelMotion>,
@@ -1052,6 +1047,13 @@ impl PhysicsWorld {
             return false;
         };
         let body = self.bodies.remove(index);
+        if self
+            .panels
+            .get(&id)
+            .is_some_and(|group| group.body == Some(id))
+        {
+            self.panels.remove(&id);
+        }
         if let Some(dynamics) = self.dynamics.as_deref_mut() {
             dynamics.remove_chamber(&body);
         }
@@ -1182,9 +1184,6 @@ impl PhysicsWorld {
             })
             .map(|(index, i)| PanelEntry {
                 index,
-                local: index,
-                dynamic: index,
-                body: false,
                 closed: i.panel_closed,
                 shape: i.shape,
                 motions: i.panel_motions.clone(),
@@ -1212,8 +1211,6 @@ impl PhysicsWorld {
         let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
             return;
         };
-        let first = self.bodies[index].first;
-        let dynamic_base = self.instances.len();
         let entries: Vec<PanelEntry> = self.bodies[index]
             .local
             .iter()
@@ -1222,10 +1219,7 @@ impl PhysicsWorld {
             .map(|(k, p)| {
                 let (shape, closed, _, _, _, _) = p.geometry;
                 PanelEntry {
-                    index: dynamic_base + first + k,
-                    local: k,
-                    dynamic: first + k,
-                    body: true,
+                    index: k,
                     closed,
                     shape,
                     motions: p.panel_motions.clone(),
@@ -1295,14 +1289,11 @@ impl PhysicsWorld {
                 ],
                 _ => [transform.0[0][3], transform.0[1][3], transform.0[2][3]],
             };
-            if entry.body {
-                let Some(id) = body_id else {
-                    continue;
-                };
+            if let Some(id) = body_id {
                 let Some(body) = self.bodies.iter_mut().find(|b| b.id == id) else {
                     continue;
                 };
-                let Some(local) = body.local.get_mut(entry.local) else {
+                let Some(local) = body.local.get_mut(entry.index) else {
                     continue;
                 };
                 let (_, _, layer, trigger, group, owner) = local.geometry;
@@ -1322,15 +1313,7 @@ impl PhysicsWorld {
                 inst.mirrored = transform.determinant() < 0.0;
                 inst.shape = shape;
             }
-            moved.push((
-                if entry.body {
-                    entry.dynamic
-                } else {
-                    entry.index
-                },
-                translation,
-                rotation,
-            ));
+            moved.push((entry.index, translation, rotation));
         }
         if body_id.is_some() {
             if let Some(dynamics) = self.dynamics.as_deref_mut() {
@@ -1373,19 +1356,28 @@ impl PhysicsWorld {
         self.panels.get(&group).map_or(0, |p| p.entries.len())
     }
 
+    fn panel_instance_base(&self, group: &PanelGroup) -> usize {
+        group
+            .body
+            .and_then(|id| self.bodies.iter().find(|body| body.id == id))
+            .map_or(0, |body| self.instances.len() + body.first)
+    }
+
     /// Each of a group's panel colliders' current world pose: translation, rotation and prefab
     /// path, for diagnostics (`SLRUSTED_PHYSICS_TRACE=<group>`).
     pub fn group_panel_poses(&self, group: u32) -> Vec<(usize, Vec3, [f32; 4], &str)> {
         self.panels
             .get(&group)
             .map(|p| {
+                let base = self.panel_instance_base(p);
                 p.entries
                     .iter()
                     .filter_map(|e| {
-                        let inst = self.instance(e.index)?;
+                        let index = base + e.index;
+                        let inst = self.instance(index)?;
                         let t = &inst.transform.0;
                         Some((
-                            e.index,
+                            index,
                             [t[0][3], t[1][3], t[2][3]],
                             q_from_affine(&inst.transform),
                             inst.path.as_str(),
@@ -1402,12 +1394,14 @@ impl PhysicsWorld {
         self.panels
             .get(&group)
             .map(|p| {
+                let base = self.panel_instance_base(p);
                 p.entries
                     .iter()
                     .filter_map(|e| {
-                        let inst = self.instance(e.index)?;
+                        let index = base + e.index;
+                        let inst = self.instance(index)?;
                         let t = &inst.transform.0;
-                        Some((e.index, [t[0][3], t[1][3], t[2][3]], inst.path.as_str()))
+                        Some((index, [t[0][3], t[1][3], t[2][3]], inst.path.as_str()))
                     })
                     .collect()
             })

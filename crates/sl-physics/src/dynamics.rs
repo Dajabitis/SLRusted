@@ -554,7 +554,7 @@ impl Dynamics {
                         .sensor(triggers.contains(&inst.group)),
                     Some(body_handle),
                 );
-                self.body_collider_instance.insert(collider, body.first + k);
+                self.body_collider_instance.insert(collider, k);
                 if inst.group != 0 {
                     self.groups.entry(inst.group).or_default().push(collider);
                     if !inst.panel_motions.is_empty() || inst.panel_center != [0.0; 3] {
@@ -839,6 +839,11 @@ impl Dynamics {
         let mut any = false;
         for &handle in handles {
             let Some(&index) = (if body {
+                if self.world.colliders[handle].parent()
+                    != self.chambers.get(&group).map(|c| c.body)
+                {
+                    continue;
+                }
                 self.body_collider_instance.get(&handle)
             } else {
                 self.collider_instance.get(&handle)
@@ -2864,6 +2869,31 @@ mod tests {
             map.dynamics().unwrap().group_panel_positions(CHAMBER),
             vec![[12.0, 1.0, 2.0]],
         );
+    }
+
+    #[test]
+    fn removing_an_unrelated_body_keeps_panel_indices_valid() {
+        let mut map = world();
+        let panel_body = CHAMBER + 1;
+        let mut leaf =
+            crate::ColliderPlacement::from(cuboid([0.0; 3], [1.0; 3], panel_body, false));
+        leaf.panel_motions
+            .push(crate::PanelMotion::sliding([0.0, 0.0, 2.0], [0.0; 3]));
+        map.add_body_with_metadata(panel_body, [leaf]);
+        map.register_body_panels(panel_body);
+        assert!(map.set_body_pose(panel_body, [12.0, 1.0, 0.0], ROTATION));
+        assert!(map.remove_body(CHAMBER));
+        map.set_group_progress(panel_body, 1.0);
+
+        let poses = map.group_panel_poses(panel_body);
+        assert_eq!(poses.len(), 1);
+        assert_eq!(poses[0].1, [12.0, 1.0, 2.0]);
+        assert_eq!(
+            map.dynamics().unwrap().group_panel_positions(panel_body),
+            vec![poses[0].1]
+        );
+        assert!(map.remove_body(panel_body));
+        assert!(!map.has_group_panels(panel_body));
     }
 
     #[test]
