@@ -1,5 +1,9 @@
 # SLRusted
 
+The [final gameplay workstream report](docs/final-gameplay-report.md) tracks the current
+SCP-939 sound-event boundary, SCP-079 Tesla and SCP-914 corrections, test evidence, and
+remaining server and client acceptance. It does not claim complete gameplay parity.
+
 The parity branch preserves moving panel targets when another body is removed and fixes the
 SCP-018 transition into predicted motion. The first predicted contact now matches all three
 local Oracle throws. Later contacts still diverge. Hitscan uses separate shooter and target
