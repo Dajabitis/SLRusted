@@ -117,8 +117,7 @@ impl BadgeToken {
         if self.user_id != hashed {
             return Err(BadgeError::UserId);
         }
-        let decoded = crate::token::base64_utf8(&self.nickname).unwrap_or_default();
-        if decoded != nickname {
+        if crate::token::base64_utf8(&self.nickname).as_deref() != Some(nickname) {
             return Err(BadgeError::Nickname);
         }
         Ok(())
@@ -239,6 +238,12 @@ mod tests {
         );
         assert_eq!(
             t.check_against_auth("serial-1", "76561198000000000@steam$salt", "Other"),
+            Err(BadgeError::Nickname)
+        );
+        let mut malformed = t;
+        malformed.nickname = "%%%".into();
+        assert_eq!(
+            malformed.check_against_auth("serial-1", "76561198000000000@steam$salt", ""),
             Err(BadgeError::Nickname)
         );
     }
