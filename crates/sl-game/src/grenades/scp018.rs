@@ -367,8 +367,10 @@ impl Prediction {
         loop {
             let speed = length(self.last_velocity);
             let max_dis = speed * PREDICTION_STEP;
-            let direction = if speed > f32::EPSILON {
-                scale(self.last_velocity, 1.0 / speed)
+            // Vector3.Normalize divides by the magnitude above Vector3.kEpsilon.
+            const VECTOR_NORMALIZE_EPSILON: f32 = 1e-5;
+            let direction = if speed > VECTOR_NORMALIZE_EPSILON {
+                self.last_velocity.map(|component| component / speed)
             } else {
                 [0.0; 3]
             };
@@ -560,8 +562,10 @@ fn bounce_velocity(cfg: &Config, incoming: Vec3, normal: Vec3) -> Vec3 {
     if speed <= f32::EPSILON {
         return [0.0; 3];
     }
-    let target = (length(incoming) + cfg.on_bounce_velocity_addition).min(cfg.max_velocity);
-    scale(reflected, target / speed)
+    // Measure the reflected vector before applying the boost, as in BounceTrajectory.
+    // Normalization and scaling are separate floating-point operations in Unity.
+    let target = (speed + cfg.on_bounce_velocity_addition).min(cfg.max_velocity);
+    reflected.map(|component| (component / speed) * target)
 }
 
 /// `Scp018Projectile.ProcessCollision`. The activation sound uses the pre-impact
@@ -607,6 +611,16 @@ mod tests {
     use sl_mapgen::data::{AnimationCurveData, KeyframeData};
 
     use super::*;
+
+    #[test]
+    fn bounce_boost_uses_the_magnitude_after_reflection() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let incoming = [3.0, -4.0, 0.0];
+        let normal = [0.0, 0.99999, 0.0];
+        let reflected = sub(incoming, scale(normal, 2.0 * dot(incoming, normal)));
+        let expected = length(reflected) + cfg.on_bounce_velocity_addition;
+        assert!((length(bounce_velocity(&cfg, incoming, normal)) - expected).abs() < 1e-6);
+    }
 
     fn curve() -> AnimationCurveData {
         AnimationCurveData {
