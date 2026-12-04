@@ -861,13 +861,18 @@ mod tests {
 
     #[test]
     fn temporary_command_mask_restricts_local_and_global_rights() {
-        let player = AdminPlayer {
+        let mut player = AdminPlayer {
             permissions: perm::FACILITY_MANAGEMENT,
             global_perms: perm::SET_GROUP,
             permission_mask: Some(perm::FACILITY_MANAGEMENT),
             ..Default::default()
         };
         assert_eq!(player.effective_permissions(), perm::FACILITY_MANAGEMENT);
+        player.permission_mask = None;
+        assert_eq!(
+            player.effective_permissions(),
+            perm::FACILITY_MANAGEMENT | perm::SET_GROUP
+        );
     }
 
     #[test]
