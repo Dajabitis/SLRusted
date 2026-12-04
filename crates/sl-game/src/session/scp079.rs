@@ -132,6 +132,9 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        // Deferred signal loss belongs to the role that occupied the camera at impact.
+        self.scp079_pending_signal_loss
+            .retain(|(owner, _)| *owner != conn);
         let Some(p) = self.scp079_params.clone() else {
             return;
         };

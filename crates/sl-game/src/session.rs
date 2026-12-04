@@ -8390,6 +8390,31 @@ mod view_yaw_tests {
     }
 
     #[test]
+    fn role_change_discards_pending_signal_loss_for_the_old_role() {
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let schema_path = data.join("schema/schema.json");
+        let identities_path = data.join("world/identities.json");
+        if !schema_path.exists() || !identities_path.exists() {
+            return;
+        }
+        let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
+        let templates = sl_proto::Templates::load(&schema, &identities_path).unwrap();
+        let factory =
+            crate::player::PlayerFactory::new(schema, &templates, Default::default(), 0).unwrap();
+        let players = Players::new(factory, "signal loss fixture".into());
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let mut session = test_session();
+        session
+            .scp079_pending_signal_loss
+            .extend([(1, 10.0), (2, 10.0)]);
+
+        session.scp079_on_role_changed(1, role::SCP_079, &players, &mut world, &mut server, 10.0);
+
+        assert_eq!(session.scp079_pending_signal_loss, [(2, 10.0)]);
+    }
+
+    #[test]
     fn disconnect_clears_every_per_connection_pending_table() {
         let mut session = test_session();
         let conn: sl_net::ConnectionId = 7;
