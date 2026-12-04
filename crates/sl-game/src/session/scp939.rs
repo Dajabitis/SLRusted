@@ -873,6 +873,118 @@ impl Session {
         }
     }
 
+    /// Delivers an actual player footstep sound to interested listeners.
+    /// `range` is the sound's maximum audible distance, in metres.
+    pub fn on_player_footstep_sound(
+        &self,
+        source: ConnectionId,
+        range: f32,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(index) = self.scp939_params.as_ref().and_then(|p| p.footstep_ripple) else {
+            return;
+        };
+        let Some(source_hub) = players.get(source) else {
+            return;
+        };
+        if !range.is_finite()
+            || range < 0.0
+            || !self.fpc.contains_key(&source)
+            || !crate::scp173::is_enemy_of_scps(self.team_of(source))
+            || self
+                .effects
+                .active(source, Effect::Invisible, self.simulation_now)
+        {
+            return;
+        }
+        let position = self.position_of(source);
+        for &owner in self.scp939.keys() {
+            if sqr_distance(self.position_of(owner), position) > range * range {
+                continue;
+            }
+            let Some(hub) = players.get(owner) else {
+                continue;
+            };
+            let mut writer = mirror_proto::NetworkWriter::new();
+            crate::fpc::write_player_id(&mut writer, source_hub.player_id);
+            self.waypoints.relative(position).write(&mut writer);
+            writer.write_u8(range.min(255.0) as u8);
+            let mut observers = self.spectating.observers_of(hub.net_id);
+            observers.push(owner);
+            self.send_subroutine(
+                owner,
+                index,
+                writer.into_bytes(),
+                &Recipients::Only(observers),
+                players,
+                server,
+                now,
+            );
+        }
+    }
+
+    /// Delivers a pickup collision with a contact point and the source's sound range.
+    /// The caller resolves the sound range for the squared relative velocity from item data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_pickup_collision_sound(
+        &mut self,
+        position: Vec3,
+        relative_velocity_squared: f32,
+        weight_kg: f32,
+        sound_range: f32,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(index) = self.scp939_params.as_ref().and_then(|p| p.pickup_ripple) else {
+            return;
+        };
+        // PickupRippleTrigger.MinVelSqr, SoundRangeMin and SoundRangeKg.
+        if !position.iter().all(|v| v.is_finite())
+            || !relative_velocity_squared.is_finite()
+            || relative_velocity_squared < 8.5
+            || !weight_kg.is_finite()
+            || weight_kg < 0.0
+            || !sound_range.is_finite()
+            || sound_range < 0.0
+            || !now.is_finite()
+        {
+            return;
+        }
+        let range = 4.0_f32.max(weight_kg * 0.75).max(sound_range);
+        let owners: Vec<_> = self.scp939.keys().copied().collect();
+        for owner in owners {
+            if sqr_distance(self.position_of(owner), position) >= range * range {
+                continue;
+            }
+            let Some(hub) = players.get(owner) else {
+                continue;
+            };
+            if !self
+                .scp939
+                .get_mut(&owner)
+                .is_some_and(|s| s.mimicry.pickup_ripple(now))
+            {
+                continue;
+            }
+            let mut writer = mirror_proto::NetworkWriter::new();
+            self.waypoints.relative(position).write(&mut writer);
+            let mut observers = self.spectating.observers_of(hub.net_id);
+            observers.push(owner);
+            self.send_subroutine(
+                owner,
+                index,
+                writer.into_bytes(),
+                &Recipients::Only(observers),
+                players,
+                server,
+                now,
+            );
+        }
+    }
+
     /// FirearmRippleTrigger: send the position and shooter to nearby SCP-939 observers.
     pub(super) fn scp939_firearm_ripple(
         &self,

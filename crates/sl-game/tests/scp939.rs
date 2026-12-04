@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::Ragdolls;
-use sl_game::fpc::{SyncData, write_player_id};
+use sl_game::fpc::{SyncData, read_player_id, write_player_id};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -264,6 +264,101 @@ fn environmental_mimicry_rejects_trailing_command_bytes() {
             )
             .is_err()
     );
+}
+
+fn ripple_index(name: &str) -> u8 {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/roles.json");
+    let roles: Vec<HumanRoleData> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let role = roles
+        .iter()
+        .find(|r| r.role == i32::from(role::SCP_939))
+        .unwrap();
+    (role
+        .subroutines
+        .iter()
+        .position(|s| s.script.ends_with(name))
+        .expect("regenerate roles.json with SCP-939 ripple subroutines")
+        + 1) as u8
+}
+
+#[test]
+fn footstep_ripple_carries_source_position_and_distance_only_to_939() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 0);
+    f.update(1.0);
+    let _ = f.messages(1.0);
+    let index = ripple_index(".FootstepRippleTrigger");
+    f.session
+        .on_player_footstep_sound(2, 0.99, &f.players, &mut f.server, 1.1);
+    assert!(f.rpcs(1, index, 1.1).is_empty());
+    f.session
+        .on_player_footstep_sound(2, 1.0, &f.players, &mut f.server, 1.2);
+    let messages = f.messages(1.2);
+    let matching: Vec<_> = messages
+        .iter()
+        .filter_map(|(conn, bytes)| {
+            let (id, payload) = unpack(bytes).ok()?;
+            if id != message_id(SUBROUTINE_MESSAGE) {
+                return None;
+            }
+            let msg = SubroutineMessage::read(&mut NetworkReader::new(payload)).ok()?;
+            (msg.index == index).then_some((*conn, msg.payload))
+        })
+        .collect();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].0, 1);
+    let mut reader = NetworkReader::new(&matching[0].1);
+    assert_eq!(
+        read_player_id(&mut reader).unwrap(),
+        f.players.get(2).unwrap().player_id
+    );
+    let position = RelativePosition::read(&mut reader).unwrap();
+    assert_eq!(position.z, 256);
+    assert_eq!(reader.read_u8().unwrap(), 1);
+    assert_eq!(reader.remaining(), 0);
+}
+
+#[test]
+fn pickup_ripple_checks_velocity_range_and_payload() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    let _ = f.messages(1.0);
+    let index = ripple_index(".PickupRippleTrigger");
+    f.session.on_pickup_collision_sound(
+        [0.0, 0.0, 1.0],
+        8.49,
+        1.0,
+        0.0,
+        &f.players,
+        &mut f.server,
+        1.1,
+    );
+    f.session.on_pickup_collision_sound(
+        [0.0, 0.0, 4.0],
+        8.5,
+        1.0,
+        0.0,
+        &f.players,
+        &mut f.server,
+        1.1,
+    );
+    assert!(f.rpcs(1, index, 1.1).is_empty());
+    f.session.on_pickup_collision_sound(
+        [0.0, 0.0, 3.0],
+        8.5,
+        1.0,
+        0.0,
+        &f.players,
+        &mut f.server,
+        1.2,
+    );
+    let rpcs = f.rpcs(1, index, 1.2);
+    assert_eq!(rpcs.len(), 1);
+    let mut reader = NetworkReader::new(&rpcs[0]);
+    assert_eq!(RelativePosition::read(&mut reader).unwrap().z, 768);
+    assert_eq!(reader.remaining(), 0);
 }
 
 fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {

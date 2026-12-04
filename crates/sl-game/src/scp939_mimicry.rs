@@ -1,7 +1,7 @@
 //! Server authority for SCP-939's client-side mimicry recordings and surface ripples.
 //! No audio is stored by the server: the stock client owns the playback buffer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use sl_net::ConnectionId;
@@ -17,6 +17,9 @@ const ALLOW_RECORDING: u8 = 4;
 const CONSENT: u8 = SETTINGS_SELECTED | ALLOW_MIC_CAPTURE | ALLOW_RECORDING;
 const NATURAL_RIPPLE_COOLDOWN: f64 = 20.0;
 const SURFACE_RIPPLE_COOLDOWN: f64 = 10.0;
+// PickupRippleTrigger uses RateLimiter(0f, 8, 0.2f).
+const PICKUP_RIPPLE_LIMIT: usize = 8;
+const PICKUP_RIPPLE_WINDOW: f64 = 0.2_f32 as f64;
 
 /// `MimicPointController.RpcStateMsg` values in the 14.2.9 schema.
 pub(crate) mod point_rpc {
@@ -51,6 +54,7 @@ pub(crate) struct Mimicry {
     pending_revocations: HashSet<ConnectionId>,
     // (last time, whether natural)
     ripples: HashMap<ConnectionId, (f64, bool)>,
+    pickup_ripples: VecDeque<f64>,
     pub(crate) point: Option<RelativePosition>,
     pub(crate) environmental: AbilityCooldown,
 }
@@ -109,6 +113,21 @@ impl Mimicry {
 
     pub(crate) fn natural_ripple(&mut self, victim: ConnectionId, now: f64) {
         self.ripples.insert(victim, (now, true));
+    }
+
+    pub(crate) fn pickup_ripple(&mut self, now: f64) -> bool {
+        while self
+            .pickup_ripples
+            .front()
+            .is_some_and(|&last| now - last >= PICKUP_RIPPLE_WINDOW)
+        {
+            self.pickup_ripples.pop_front();
+        }
+        if self.pickup_ripples.len() >= PICKUP_RIPPLE_LIMIT {
+            return false;
+        }
+        self.pickup_ripples.push_back(now);
+        true
     }
 
     pub(crate) fn surface_ripple(&mut self, victim: ConnectionId, now: f64) -> bool {
@@ -190,5 +209,18 @@ mod tests {
         assert!(state.surface_ripple(4, 31.0));
         state.forget(4);
         assert!(!state.surface_ripple(4, 100.0));
+    }
+
+    #[test]
+    fn pickup_ripples_are_limited_per_owner_and_recover_after_the_window() {
+        let mut first = Mimicry::default();
+        let mut second = Mimicry::default();
+        for _ in 0..PICKUP_RIPPLE_LIMIT {
+            assert!(first.pickup_ripple(0.0));
+        }
+        assert!(!first.pickup_ripple(PICKUP_RIPPLE_WINDOW - 0.0001));
+        assert!(second.pickup_ripple(1.0));
+        assert!(first.pickup_ripple(PICKUP_RIPPLE_WINDOW));
+        assert!(Mimicry::default().pickup_ripple(1.0));
     }
 }
