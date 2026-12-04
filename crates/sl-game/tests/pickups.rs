@@ -187,6 +187,105 @@ fn every_pickup_template_gets_item_info_and_world_pose() {
 }
 
 #[test]
+fn extracted_pickup_bodies_fall_and_receive_solid_support() {
+    use sl_physics::{
+        data::{ColliderData, ColliderFile, WorldBuilder},
+        dynamics::Motion,
+    };
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world");
+    let collider_path = root.join("colliders.json");
+    let items_path = root.join("items.json");
+    if !collider_path.exists() || !items_path.exists() {
+        return;
+    }
+    let mut colliders = ColliderFile::load(&collider_path).unwrap();
+    let default = colliders
+        .layers
+        .iter()
+        .position(|name| name == "Default")
+        .unwrap();
+    let floor: ColliderData = serde_json::from_value(serde_json::json!({
+        "layer": default, "matrix": [1,0,0,0,0,1,0,0,0,0,1,0], "path": "test/floor",
+        "shape": "box", "center": [0.0, -0.5, 0.0], "size": [80.0, 1.0, 80.0],
+    }))
+    .unwrap();
+    let key = "test:pickup-floor";
+    colliders.prefabs.insert(key.into(), vec![floor]);
+    let items: serde_json::Value =
+        serde_json::from_reader(std::fs::File::open(items_path).unwrap()).unwrap();
+    let specs = colliders
+        .dynamics
+        .as_ref()
+        .expect("regenerate colliders.json");
+    let mut builder = WorldBuilder::new(&colliders);
+    let rotation = [0.0, 0.0, 0.0, 1.0];
+    assert!(
+        builder
+            .add_prefab(key, [0.0; 3], rotation, 0, |_| 0)
+            .unwrap()
+    );
+    let mut world = builder.build_with_dynamics().unwrap();
+    let sim = world.dynamics_mut().unwrap();
+    let mut bodies = Vec::new();
+    for entry in items["items"].as_array().unwrap() {
+        let Some(asset) = entry["pickup"]["asset_id"].as_u64() else {
+            continue;
+        };
+        let item = entry["item_type"].as_i64().unwrap() as i32;
+        let asset = asset as u32;
+        let spec = &specs.pickups[&asset];
+        let id = bodies.len() as u32;
+        let origin = [(id % 10) as f32 * 4.0, 2.0, (id / 10) as f32 * 4.0];
+        assert!(
+            sim.spawn_item(
+                id,
+                asset,
+                Motion::at(origin, spec.rotation),
+                None,
+                true,
+                Some((item, 0))
+            ),
+            "item {item}"
+        );
+        bodies.push((item, spec.gravity && !spec.kinematic));
+    }
+    let mut updated = Vec::new();
+    let mut contacts = Vec::new();
+    let mut floor_contacts = vec![false; bodies.len()];
+    for _ in 0..180 {
+        sim.advance_with_contacts(1.0 / 60.0, &mut updated, &mut contacts);
+        for contact in &contacts {
+            floor_contacts[contact.net_id as usize] |=
+                contact.other_item.is_none() && contact.normal[1] > 0.9;
+        }
+    }
+    for (id, (item, falls)) in bodies.iter().copied().enumerate() {
+        let end = sim.motion(id as u32).unwrap();
+        assert!(
+            end.position
+                .into_iter()
+                .chain(end.velocity)
+                .all(f32::is_finite),
+            "item {item}: {end:?}"
+        );
+        if falls {
+            assert!(
+                floor_contacts[id] && (-0.75..1.5).contains(&end.position[1]),
+                "item {item} lost support: {end:?}"
+            );
+        } else {
+            assert_eq!(end.position[1], 2.0, "item {item}: {end:?}");
+        }
+    }
+    eprintln!(
+        "checked {} pickup entries, {} supported dynamic bodies",
+        bodies.len(),
+        floor_contacts.into_iter().filter(|hit| *hit).count()
+    );
+}
+
+#[test]
 fn dynamic_pickup_wake_rpc_preserves_sleep_snapshot_and_pending_delta() {
     use std::sync::Arc;
 
