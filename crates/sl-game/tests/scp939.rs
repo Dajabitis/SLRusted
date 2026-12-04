@@ -423,6 +423,68 @@ fn late_spectator_receives_ripples_only_while_watching_scp939() {
     assert!(f.rpcs(3, index, 2.1).is_empty());
 }
 
+#[test]
+fn recording_requires_consent_and_revocation_reaches_only_the_recorder() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.0);
+    let _ = f.messages(1.0);
+    let recorder = ripple_index(".MimicryRecorder");
+    let victim_id = f.players.get(2).unwrap().player_id;
+    for now in [1.1, 1.9, 2.7] {
+        f.command(
+            1,
+            f.params.claw,
+            &claw_payload(0.0, &[(victim_id, 1.0)]),
+            now,
+        );
+    }
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert!(f.rpcs(1, recorder, 2.7).is_empty());
+
+    f.session.set_role(
+        2,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        3.0,
+        &mut f.rng,
+    );
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(3.1);
+    assert!(f.session.on_vc_privacy(2, &[7], &f.players));
+    let _ = f.messages(3.1);
+    for now in [3.6, 4.4, 5.2] {
+        f.command(
+            1,
+            f.params.claw,
+            &claw_payload(0.0, &[(victim_id, 1.0)]),
+            now,
+        );
+    }
+    let grant = f.rpcs(1, recorder, 5.2);
+    assert_eq!(grant.len(), 1);
+    let mut reader = NetworkReader::new(&grant[0]);
+    assert!(!reader.read_bool().unwrap());
+    assert_eq!(read_player_id(&mut reader).unwrap(), victim_id);
+    assert_eq!(reader.remaining(), 0);
+    let mut payload = NetworkWriter::new();
+    write_player_id(&mut payload, victim_id);
+    f.command(1, recorder, payload.as_bytes(), 5.3);
+    let confirmation = f.rpcs(2, recorder, 5.3);
+    assert_eq!(confirmation.len(), 1);
+    assert!(f.session.on_vc_privacy(2, &[0], &f.players));
+    f.update(5.4);
+    let revoked = f.rpcs(1, recorder, 5.4);
+    assert_eq!(revoked.len(), 1);
+    let mut reader = NetworkReader::new(&revoked[0]);
+    assert!(reader.read_bool().unwrap());
+    assert_eq!(read_player_id(&mut reader).unwrap(), victim_id);
+    assert_eq!(reader.remaining(), 0);
+}
+
 fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
     let mut w = NetworkWriter::new();
     RelativePosition {
