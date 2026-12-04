@@ -371,12 +371,13 @@ fn pickup_ripple_checks_velocity_range_and_payload() {
 fn motor_steps_and_pickup_contacts_send_ripples_in_the_gameplay_tick() {
     let Some(mut f) = fixture() else { return };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world");
-    let (Ok(items), Ok(mut colliders)) = (
-        std::fs::read_to_string(root.join("items.json")),
-        sl_physics::data::ColliderFile::load(&root.join("colliders.json")),
-    ) else {
+    let items = root.join("items.json");
+    let colliders = root.join("colliders.json");
+    if !items.exists() || !colliders.exists() {
         return;
-    };
+    }
+    let items = std::fs::read_to_string(items).unwrap();
+    let mut colliders = sl_physics::data::ColliderFile::load(&colliders).unwrap();
     let floor_layer = colliders
         .layers
         .iter()
@@ -467,9 +468,7 @@ fn motor_steps_and_pickup_contacts_send_ripples_in_the_gameplay_tick() {
         .find(|entry| entry["item_type"].as_i64() == Some(i64::from(item::SCP018)))
         .unwrap();
     let asset = ball["pickup"]["asset_id"].as_u64().unwrap() as u32;
-    let weight = ball["fields"]["<Weight>k__BackingField"]
-        .as_f64()
-        .map(|value| value as f32);
+    let weight = ball["fields"]["_weight"].as_f64().map(|value| value as f32);
     f.session
         .add_pickup_template(item::SCP018, f.templates.prefabs[&asset].clone(), weight);
     let net_id = f
