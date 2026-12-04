@@ -43,6 +43,7 @@ this review. Online mode does start a public-key refresh; the review did not sta
 
 `cargo test --locked -p sl-auth -p sl-crypto --jobs 2` passed 53 tests; the live Central
 Server key test was ignored. The test target and build directory were local to this worktree.
+`cargo fmt --all -- --check` and `git diff --check` passed.
 The first workspace build failed because a badge field type changed while Cargo was compiling
 against an older dependency; the workspace test was restarted on the final source state. The
 strict `cargo clippy --locked --workspace --all-targets --jobs 2 -- -D warnings` passed again
