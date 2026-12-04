@@ -34,6 +34,9 @@ sl-telemetry = { path = "../sl-telemetry" }
 slforge-inprocess = { path = "../slforge-inprocess" }
 slforge-modules = { path = "../slforge-modules" }
 
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
+
 [features]
 default = []
 # Opt-in while owner assistance and cost-based admission await isolated acceptance.

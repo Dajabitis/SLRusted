@@ -1344,7 +1344,21 @@ fn spawn_key_refresh(
 #[global_allocator]
 static PROFILE_ALLOCATOR: sl_profiling::CountingAllocator = sl_profiling::CountingAllocator;
 
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("SLRUSTED_GIT_COMMIT"),
+    ")"
+);
+
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("slrusted {VERSION}");
+        return;
+    }
     #[cfg(feature = "profiling")]
     sl_profiling::mark_counting_allocator_installed();
     if let Err(e) = run() {
@@ -2006,6 +2020,14 @@ fn pocket_teleport_triggers(
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
+    #[cfg(unix)]
+    let shutdown_signal = {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+            signal_hook::flag::register(signal, Arc::clone(&flag))?;
+        }
+        flag
+    };
     // ServerStatic.ProcessServerArgs: what LocalAdmin passes (-console, -port, -appdatapath...).
     let server_args = ServerArgs::parse(std::env::args())?;
     let mut console = Console::from_args(&server_args)?;
@@ -2033,7 +2055,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(path) = &server_args.app_data_path {
         config.admin.app_folder = PathBuf::from(path);
     }
-    log(format!("slrusted {}", env!("CARGO_PKG_VERSION")));
+    log(format!("slrusted {VERSION}"));
     log(format!(
         "app folder: {} (source: {app_folder_source:?})",
         config.admin.app_folder.display()
@@ -4049,6 +4071,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 NextRoundAction::Restart => OutputCode::ExitActionRestart,
                 NextRoundAction::Shutdown => OutputCode::ExitActionShutdown,
             });
+        }
+        #[cfg(unix)]
+        {
+            requests.shutdown |= shutdown_signal.load(std::sync::atomic::Ordering::Relaxed);
         }
         if std::mem::take(&mut requests.shutdown) {
             // ServerShutdown: players are told the server is going down (a full restart
