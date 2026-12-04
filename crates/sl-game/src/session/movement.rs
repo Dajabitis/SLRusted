@@ -11,7 +11,7 @@ use sl_physics::Filter;
 use super::{GameplayPreparation, Session};
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
-use crate::geometry::Vec3;
+use crate::geometry::{Vec3, dot, normalized, scale, sub};
 use crate::motor::{
     Capsule, Crouch, DEFAULT_GRAVITY, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings,
     Vertical, follow, role_speed, state as movement, sweep,
@@ -370,7 +370,25 @@ fn solve_motor(
     let walkable = slope_limit.to_radians().cos();
     let followed = target.map_or(Follow::Moved(start), |target| {
         let limit = jump_speed.max(vertical.speed_for(rise));
-        follow(start, target, max_speed, limit, dt, |from, to| {
+        follow(start, target, max_speed, limit, dt, |from, mut to| {
+            // FpcMotor.UpdatePosition projects DesiredMove on the support plane before
+            // normalizing it. GetFrameMove then limits each horizontal axis to the claim.
+            if let Some(hit) = physics.sphere_cast(
+                from,
+                capsule.radius,
+                [0.0, -1.0, 0.0],
+                capsule.height / 2.0,
+                solid,
+            ) && (hit.normal[0] != 0.0 || hit.normal[2] != 0.0)
+            {
+                let delta = [target[0] - from[0], 0.0, target[2] - from[2]];
+                let projected = sub(delta, scale(hit.normal, dot(delta, hit.normal)));
+                let movement = scale(normalized(projected), max_speed * dt);
+                for axis in [0, 2] {
+                    let remaining = delta[axis].abs();
+                    to[axis] = from[axis] + movement[axis].clamp(-remaining, remaining);
+                }
+            }
             // FpcStateProcessor lowers the CharacterController's center as well as its height.
             let body_y = from[1] - center;
             let body_from = [from[0], body_y, from[2]];
@@ -1631,6 +1649,57 @@ mod tests {
         assert_eq!(
             solve_motor(&physics, input, |_| {}).position,
             [1.0, 0.9, 0.0]
+        );
+    }
+
+    #[test]
+    fn horizontal_progress_is_projected_onto_the_walkable_slope() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, TriangleMesh, math::Affine};
+
+        let ramp = TriangleMesh::new(
+            vec![
+                [-3.0, -1.5, -2.0],
+                [-3.0, -1.5, 2.0],
+                [3.0, 1.5, 2.0],
+                [3.0, 1.5, -2.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Player".into()],
+                collision_matrix: vec![1],
+            },
+            vec![ramp],
+            vec![(Shape::Mesh(0), Affine::IDENTITY, 0, false, 0, 0)],
+        );
+        let input = MotorSolveInput {
+            position_epoch: 0,
+            player_incarnation: None,
+            start: [0.0, 0.95, 0.0],
+            target: Some([2.0, 0.95, 0.0]),
+            capsule: Capsule {
+                radius: 0.3,
+                height: 1.8,
+                step_offset: 0.3,
+                skin_width: 0.03,
+            },
+            center: 0.0,
+            max_speed: 4.0,
+            jump_speed: 5.0,
+            slope_limit: 45.0,
+            gravity: [0.0; 3],
+            dt: 0.25,
+            vertical: Vertical::default(),
+            recently_noclipped: false,
+            mask: 1,
+        };
+        let output = solve_motor(&physics, input, |_| {});
+        let horizontal = 1.0 / 1.25_f32.sqrt();
+        assert!(
+            (output.position[0] - horizontal).abs() < 1e-5,
+            "{:?}",
+            output.position
         );
     }
 
