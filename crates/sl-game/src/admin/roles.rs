@@ -550,9 +550,9 @@ fn refresh_global_badge(ctx: &mut Ctx, conn: ConnectionId) {
     let show = !hidden && !covered;
     let update_hidden = if hidden && !covered {
         let changed = !player.global_hidden
-            || player.hidden_badge.as_deref() != Some(&badge.claims.badge_text);
+            || player.hidden_badge.as_deref() != badge.claims.badge_text.as_deref();
         player.global_hidden = true;
-        player.hidden_badge = Some(badge.claims.badge_text.clone());
+        player.hidden_badge.clone_from(&badge.claims.badge_text);
         changed
     } else {
         if player.global_hidden {
