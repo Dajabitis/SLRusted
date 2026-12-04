@@ -17,7 +17,7 @@ this review. Online mode does start a public-key refresh; the review did not sta
 | Signatures and token validity | `SignedToken::verify` checks signature, version, usage, expiry, issuance and test mode; authentication tests include negative cases. Exhaustive review of binding and boundary cases remains outstanding. |
 | Preauth and refusal order | Existing tests exercise signed flags, rate limits, challenges and malformed inputs. Full 14.2.9 ordering and every combination remain to be independently verified. |
 | ECDH, AES-GCM, replay | Existing channel and crypto tests exercise agreement, authenticated encryption and replay rejection. 14.2.9 `EncryptedChannelManager` resets its receive counter at `u32::MAX`, as this implementation does; after wrap an old authenticated message can be accepted again. A safe interoperable remedy needs Northwood's decision; parity here is not a claim of unlimited replay protection. Cryptographic failure coverage remains incomplete. |
-| Remote Admin | Existing `execute_as` code intersects the caller's mask with any existing target mask. Complete command-by-command authorization review remains outstanding. |
+| Remote Admin | Existing `execute_as` code intersects the caller's mask with any existing target mask. `sl-game/tests/ra_commands_more.rs::execute_as_uses_full_perm_for_console_and_sender_permissions_for_players` covers denial, bounded execution and restoration of the target's local permissions. `admin::roles::tests::temporary_command_mask_restricts_local_and_global_rights` verifies masking and restoration of combined local and global bits. End-to-end `execute as` with global claims and a complete command-by-command authorization review remain outstanding. |
 | Configuration and caches | The token-key cache now limits reads to 64 KiB and rechecks the master signature. Tests cover missing, invalid, oversized, wrong-key and recovered cache. Discovery cache has separate tests. Full reload and freshness review remains outstanding. |
 | Central Server responses | `Authenticator.AuthenticatorQuery.ProcessResponse` in 14.2.9 returns immediately on failure after recording a complete challenge pair. The isolated model now does the same; failure cannot yield verification, token storage, actions or revocations. Legacy parsing chooses the first matching action. The model does not itself execute actions, disconnect players, register or verify a server. |
 | Other security differences | Full review remains outstanding. Debug output for the encrypted channel and authenticator response now redacts the fields changed in this review; this is not a claim that every type or log path is redacted. |
@@ -44,10 +44,20 @@ this review. Online mode does start a public-key refresh; the review did not sta
 `cargo test --locked -p sl-auth -p sl-crypto --jobs 2` passed 53 tests; the live Central
 Server key test was ignored. The test target and build directory were local to this worktree.
 `cargo fmt --all -- --check` and `git diff --check` passed.
+During workspace `server_ops` tests the temporary server ran offline and the observed Query
+client connected over IPv4 loopback, but the server also bound the Query listener to IPv6
+`[::]`. Thus that test was not strictly loopback-isolated; the listener was stopped with the
+temporary server. No Central Server request was made by the offline test.
 The first workspace build failed because a badge field type changed while Cargo was compiling
-against an older dependency; the workspace test was restarted on the final source state. The
+against an older dependency. The next run reached the tests but `sl-bot` failed because its
+expected `target/release/slrusted.exe` was absent. The successfully built executable was copied
+there; the same test then passed with its explicitly offline loopback server. The repeated
+`cargo test --locked --workspace --jobs 2` completed successfully (exit code 0; ignored tests
+remain ignored). The additional global-permission mask test was changed after this run began
+and passed separately with `cargo test --locked -p sl-game --lib
+temporary_command_mask_restricts_local_and_global_rights --jobs 2`. The
 strict `cargo clippy --locked --workspace --all-targets --jobs 2 -- -D warnings` passed again
-after the last test addition. The restarted workspace test is still in progress.
+after the last test addition.
 
 `cargo build --locked --release -p slrusted --jobs 2` passed and was repeated against the
 current source. The executable is `target/security-release/release/slrusted.exe`; its SHA-256
