@@ -1041,15 +1041,16 @@ impl Projectile {
                 match (&config.blast, &mut self.scp018, &mut self.scp2176) {
                     (Blast::Scp018(cfg), Some(st), _) => {
                         // The native speculative contact integrates the resolved velocity from
-                        // the step's original pose. Its collision callback uses the step's
-                        // starting network time for both the prediction and the fuse.
+                        // the step's original pose. The activation samples preserve the tangent
+                        // across a planar impact before the standard module is replaced.
+                        let activation_velocity = sub(tangent, scale(normal_velocity, restitution));
                         scp018::on_bounce(
                             cfg,
                             st,
                             incoming,
                             scp018::Activation {
-                                position: add(from, scale(self.velocity, dt)),
-                                velocity: self.velocity,
+                                position: add(from, scale(activation_velocity, dt)),
+                                velocity: activation_velocity,
                             },
                             &mut self.end,
                             config.fuse,

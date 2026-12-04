@@ -231,9 +231,8 @@ impl Prediction {
             // queue advanced, even when several points were crossed.
             self.bounces_registered += 1;
         }
-        let mut from = waypoints.world(&self.prev.relative);
-        let mut to = waypoints.world(&self.next.relative);
-        let elapsed = (now - self.prev.time) as f32;
+        let from = waypoints.world(&self.prev.relative);
+        let to = waypoints.world(&self.next.relative);
         let duration = (self.next.time - self.prev.time) as f32;
         let bounce = crossed.then(|| {
             let velocity = if duration > f32::EPSILON {
@@ -243,24 +242,16 @@ impl Prediction {
             };
             (velocity, from)
         });
-        if duration > f32::EPSILON {
-            // `GetFreefallHeight(elapsed)`, with Unity's `Physics.gravity.y`.
-            let freefall = |t: f32| self.prev.vertical_speed * t + GRAVITY[1] * 0.5 * t * t;
-            let delta_y = to[1] - from[1] - freefall(duration);
-            let y = from[1] + freefall(elapsed) + delta_y * (elapsed / duration);
-            from[1] = y;
-            to[1] = y;
-            let t = (elapsed / duration).clamp(0.0, 1.0);
-            return (
-                [
-                    from[0] + (to[0] - from[0]) * t,
-                    y,
-                    from[2] + (to[2] - from[2]) * t,
-                ],
-                bounce,
-            );
-        }
-        (waypoints.world(&self.next.relative), bounce)
+        (
+            interpolate_segment(
+                from,
+                to,
+                self.prev.vertical_speed,
+                duration,
+                (now - self.prev.time) as f32,
+            ),
+            bounce,
+        )
     }
 
     /// `Scp018Physics.ServerUpdatePrediction`: keep the client's queue at least `PrecalcTime`
@@ -335,6 +326,8 @@ impl Prediction {
                 )
             });
             if let Some(hit) = hit.flatten() {
+                #[cfg(test)]
+                let incoming_velocity = self.last_velocity;
                 let point = sub(
                     add(hit.point, scale(hit.normal, cfg.radius)),
                     scale(direction, CAST_MARGIN),
@@ -343,6 +336,27 @@ impl Prediction {
                 self.last_velocity = bounce_velocity(cfg, self.last_velocity, hit.normal);
                 self.last_position = waypoints.relative(point);
                 self.last_safe_origin = Some(origin);
+                #[cfg(test)]
+                if std::env::var_os("SLRUSTED_TRACE_NATIVE_018").is_some() {
+                    let outgoing_speed = length(self.last_velocity);
+                    eprintln!(
+                        "contact rust time={:.9} position={point:?} waypoint={} origin={origin:?} direction={direction:?} incoming={incoming_velocity:?} outgoing={:?} normal={:?} radius={} distance={} speed_ratio={:.6} energy_per_unit_mass={:.6}->{:.6} layer={} group={} collider={:?}",
+                        self.last_time,
+                        self.last_position.waypoint,
+                        self.last_velocity,
+                        hit.normal,
+                        cfg.radius,
+                        hit.distance,
+                        outgoing_speed / speed,
+                        0.5 * speed * speed,
+                        0.5 * outgoing_speed * outgoing_speed,
+                        hit.layer,
+                        hit.group,
+                        physics
+                            .instance(hit.instance)
+                            .map(|instance| &instance.path),
+                    );
+                }
                 if self.last_position.out_of_range {
                     self.out_of_bounds = true;
                 }
@@ -391,6 +405,27 @@ impl Prediction {
             }
         }
     }
+}
+
+fn interpolate_segment(
+    from: Vec3,
+    to: Vec3,
+    vertical_speed: f32,
+    duration: f32,
+    elapsed: f32,
+) -> Vec3 {
+    if duration <= f32::EPSILON {
+        return to;
+    }
+    let freefall = |t: f32| vertical_speed * t + GRAVITY[1] * 0.5 * t * t;
+    let delta_y = to[1] - from[1] - freefall(duration);
+    let progress = elapsed / duration;
+    let horizontal = progress.clamp(0.0, 1.0);
+    [
+        from[0] + (to[0] - from[0]) * horizontal,
+        from[1] + freefall(elapsed) + delta_y * progress,
+        from[2] + (to[2] - from[2]) * horizontal,
+    ]
 }
 
 /// Counters for QA: physical collisions seen by `ProcessCollision`, the sound RPCs they

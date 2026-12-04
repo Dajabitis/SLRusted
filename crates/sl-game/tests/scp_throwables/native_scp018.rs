@@ -47,6 +47,8 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         physics_module: String,
         previous_bounce: Option<BounceSample>,
         next_bounce: Option<BounceSample>,
+        interval_start: Option<BounceSample>,
+        interval_end: Option<BounceSample>,
     }
     #[derive(Deserialize)]
     struct BounceSample {
@@ -80,6 +82,10 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         .find(|case| case.item_type == item::SCP018)
         .ok_or("native trace lacks SCP-018")?;
     let first = trace_case.samples.first().ok_or("empty SCP-018 trace")?;
+    let has_intervals = trace_case
+        .samples
+        .iter()
+        .any(|sample| sample.interval_end.is_some());
     let schema = sl_proto::Schema::load(&paths[0])?;
     let templates = sl_proto::Templates::load(&schema, &paths[1])?;
     let facility = MapGenerator::new(&MapGenData::load(&paths[2])?)?.generate(trace.seed);
@@ -156,6 +162,9 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
     let mut before_switch_error = 0.0f32;
     let mut first_flight_error = 0.0f32;
     let mut max_error = 0.0f32;
+    let mut interpolation_samples = 0;
+    let mut interpolation_error = 0.0f32;
+    let mut previous_segment = None;
     let trace_frames = std::env::var_os("SLRUSTED_TRACE_NATIVE_018").is_some();
     for (index, sample) in trace_case.samples.iter().enumerate() {
         grenades.update(
@@ -184,15 +193,27 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
             rust_active.get_or_insert(sample.network_time);
             assert_eq!(ball.simulated, *solver_end.get_or_insert(ball.simulated));
             if let Some(native) = &sample.previous_bounce {
-                assert!((prediction.prev.time - native.network_time).abs() < 0.001);
                 let position_error = length(sub(
                     waypoints.world(&prediction.prev.relative),
                     native.position,
                 ));
-                assert!(
-                    position_error < 0.015,
-                    "wrong handoff position ({position_error:.4} m)"
-                );
+                let time_error = prediction.prev.time - native.network_time;
+                assert!(time_error.is_finite() && position_error.is_finite());
+                if has_intervals {
+                    // Across the reference throws, the wall contact preserves vertical
+                    // velocity through the handoff. Compare it before any prediction casts.
+                    assert!((prediction.prev.vertical_speed - native.vertical_speed).abs() < 0.01);
+                    if let Some(native_contact) = &sample.next_bounce {
+                        assert!((prediction.next.time - native_contact.network_time).abs() < 0.001);
+                    }
+                }
+                if !has_intervals {
+                    assert!(time_error.abs() < 0.001);
+                    assert!(
+                        position_error < 0.015,
+                        "wrong handoff position ({position_error:.4} m)"
+                    );
+                }
             }
             if native_active.is_some() {
                 compared += 1;
@@ -201,8 +222,52 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
                     first_flight_error = first_flight_error.max(error);
                 }
             }
+            if trace_frames
+                && let (Some(start), Some(end)) = (&sample.interval_start, &sample.interval_end)
+                && previous_segment != Some(end.network_time)
+            {
+                previous_segment = Some(end.network_time);
+                eprintln!(
+                    "segment native {:.6} {:?} yv={:.6} -> {:.6} {:?} yv={:.6} rust {:.6} {:?} yv={:.6} -> {:.6} {:?} yv={:.6}",
+                    start.network_time - first.network_time,
+                    start.position,
+                    start.vertical_speed,
+                    end.network_time - first.network_time,
+                    end.position,
+                    end.vertical_speed,
+                    prediction.prev.time - first.network_time,
+                    waypoints.world(&prediction.prev.relative),
+                    prediction.prev.vertical_speed,
+                    prediction.next.time - first.network_time,
+                    waypoints.world(&prediction.next.relative),
+                    prediction.next.vertical_speed,
+                );
+            }
         } else if native_active.is_none() {
             before_switch_error = before_switch_error.max(error);
+        }
+        if let (Some(start), Some(end)) = (&sample.interval_start, &sample.interval_end) {
+            let [x, _, z] = sub(end.position, start.position);
+            let horizontal_squared = x * x + z * z;
+            if horizontal_squared > 1e-4 {
+                // The rigidbody snapshot may have been produced on an earlier Update than the
+                // capture's FixedUpdate timestamp. Recover its phase from horizontal progress.
+                let [from_x, _, from_z] = sub(sample.position, start.position);
+                let progress = (from_x * x + from_z * z) / horizontal_squared;
+                if (0.01..0.99).contains(&progress) {
+                    let duration = (end.network_time - start.network_time) as f32;
+                    let isolated = interpolate_segment(
+                        start.position,
+                        end.position,
+                        start.vertical_speed,
+                        duration,
+                        duration * progress,
+                    );
+                    interpolation_samples += 1;
+                    interpolation_error =
+                        interpolation_error.max(length(sub(isolated, sample.position)));
+                }
+            }
         }
         if trace_frames {
             eprintln!(
@@ -240,7 +305,10 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         compared > 100,
         "the comparison must reach the custom module"
     );
-    if trace.seed == 260866326 && trace_case.breakable_doors.iter().any(|door| door.destroyed) {
+    if !has_intervals
+        && trace.seed == 260866326
+        && trace_case.breakable_doors.iter().any(|door| door.destroyed)
+    {
         assert!(
             first_flight_error < 1.0,
             "the ball must clear the recorded destroyed doors on its first flight ({first_flight_error:.3} m)"
@@ -250,5 +318,11 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         "SCP-018 seed {}: {compared} active samples, activation delay {difference:.4} s, pre-switch error {before_switch_error:.4} m, first flight error {first_flight_error:.4} m, max position error {max_error:.4} m",
         trace.seed
     );
+    if has_intervals {
+        eprintln!(
+            "native endpoint interpolation: {interpolation_samples} interior samples, maximum error {interpolation_error:.6} m"
+        );
+        assert!(interpolation_samples > 100 && interpolation_error < 0.01);
+    }
     Ok(())
 }

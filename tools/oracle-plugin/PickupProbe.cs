@@ -137,6 +137,10 @@ internal static class PickupProbe
         var ready = typeof(ThrowableItem).GetProperty("ReadyToThrow", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var previousBounce = typeof(Scp018Physics).GetField("_prevBounce", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var nextBounce = typeof(Scp018Physics).GetField("_nextBounce", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var predictionVelocity = typeof(Scp018Physics).GetField("_lastVelocity", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var predictionPosition = typeof(Scp018Physics).GetField("_lastPosition", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var predictionTime = typeof(Scp018Physics).GetField("_lastTime", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var predictionRadius = typeof(Scp018Physics).GetField("_radius", BindingFlags.Instance | BindingFlags.NonPublic)!;
         ReferenceHub? dummy = null;
         ItemPickupBase? pickup = null;
         try
@@ -243,6 +247,21 @@ internal static class PickupProbe
                         WriteBounce(json, "previous_bounce", previousBounce.GetValue(prediction)!);
                         WriteBounce(json, "next_bounce", nextBounce.GetValue(prediction)!);
                     }
+                    if (pickup.PhysicsModule is Scp018Physics currentPrediction)
+                    {
+                        WriteBounce(json, "interval_start", previousBounce.GetValue(currentPrediction)!);
+                        WriteBounce(json, "interval_end", nextBounce.GetValue(currentPrediction)!);
+                        var tail = (RelativePosition)predictionPosition.GetValue(currentPrediction)!;
+                        var velocity = (Vector3)predictionVelocity.GetValue(currentPrediction)!;
+                        json.Key("prediction_tail").BeginObject();
+                        json.Key("network_time").Raw(((double)predictionTime.GetValue(currentPrediction)!).ToString("R", CultureInfo.InvariantCulture));
+                        json.Key("position"); Vector(json, tail.Position);
+                        json.Key("waypoint").Number((long)tail.WaypointId);
+                        json.Key("velocity"); Vector(json, velocity);
+                        json.Key("radius").Float((float)predictionRadius.GetValue(currentPrediction)!);
+                        json.Key("kinetic_energy").Float(0.5f * body.mass * velocity.sqrMagnitude);
+                        json.EndObject();
+                    }
                     json.EndObject();
                     yield return Timing.WaitForOneFrame;
                 }
@@ -273,6 +292,7 @@ internal static class PickupProbe
         json.Key(key).BeginObject();
         json.Key("network_time").Raw(time.ToString("R", CultureInfo.InvariantCulture));
         json.Key("position"); Vector(json, position.Position);
+        json.Key("waypoint").Number((long)position.WaypointId);
         json.Key("vertical_speed").Float(verticalSpeed);
         json.EndObject();
     }
