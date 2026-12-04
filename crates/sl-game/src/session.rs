@@ -5339,6 +5339,14 @@ impl Session {
         } else {
             1.0
         };
+        // Publish this frame's moving colliders to both physics worlds before running pickup
+        // contacts, projectile casts, or motors. Door animation has already advanced in the map.
+        if let Some(doors) = doors {
+            self.sync_door_physics(world, doors);
+        }
+        self.lockers.update(simulation_dt as f32);
+        self.sync_locker_physics();
+        self.sync_chopper_physics(simulation_dt.max(0.0) as f32);
         #[cfg(feature = "profiling")]
         let pickup_span = sl_profiling::begin(sl_profiling::scopes::PICKUP_DYNAMICS);
         self.update_pickup_dynamics(world, server, now, simulation_dt);
@@ -5360,15 +5368,6 @@ impl Session {
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
         }
-        // Door panels follow their animation before the movement sweeps run.
-        if let Some(doors) = doors {
-            self.sync_door_physics(world, doors);
-        }
-        // Locker flaps use the same clock and must be solid where they are before the sweeps.
-        self.lockers.update(simulation_dt as f32);
-        self.sync_locker_physics();
-        // The OH-58D's Animator advances on Unity's scaled `Time.deltaTime`, like the motor.
-        self.sync_chopper_physics(simulation_dt.max(0.0) as f32);
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         // `FpcMotor` moves with `Time.deltaTime`, not wall time. `IdleMode` scales Unity time
         // to 0.01x, so wall time here would run the motor, gravity and stamina 100x too fast
