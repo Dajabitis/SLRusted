@@ -387,7 +387,7 @@ fn pocket_decay_drops_the_carried_item_and_clears_corrosion() {
     let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
     let templates =
         sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
-    let database = sl_world::ItemDatabase::load(&items, &root.join("schema/schema.json")).unwrap();
+    let database = sl_world::ItemDatabase::load(&items, root.join("schema/schema.json")).unwrap();
     let (_, medkit) = database
         .available(0)
         .into_iter()

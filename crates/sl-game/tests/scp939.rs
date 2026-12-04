@@ -485,6 +485,55 @@ fn recording_requires_consent_and_revocation_reaches_only_the_recorder() {
     assert_eq!(reader.remaining(), 0);
 }
 
+#[test]
+fn mimic_point_is_replayed_to_late_join_and_removed_at_max_distance() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    let _ = f.messages(1.0);
+    let index = ripple_index(".MimicPointController");
+    f.command(1, index, &[], 1.1);
+    let placed = f.rpcs(1, index, 1.1);
+    assert_eq!(placed.len(), 1);
+    let mut reader = NetworkReader::new(&placed[0]);
+    assert_eq!(reader.read_u8().unwrap(), 25);
+    let point = RelativePosition::read(&mut reader).unwrap();
+    assert_eq!(reader.remaining(), 0);
+
+    f.server.on_connected(3, 1.2);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, 1.2)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(3);
+    f.ready.push((3, "ID_Offline_3".into()));
+    f.update(1.3);
+    let replay = f.rpcs(3, index, 1.3);
+    assert_eq!(replay.len(), 1);
+    let mut reader = NetworkReader::new(&replay[0]);
+    assert_eq!(reader.read_u8().unwrap(), 25);
+    assert_eq!(RelativePosition::read(&mut reader).unwrap(), point);
+    assert_eq!(reader.remaining(), 0);
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/roles.json");
+    let roles: Vec<HumanRoleData> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let max = roles
+        .iter()
+        .find(|r| r.role == i32::from(role::SCP_939))
+        .unwrap()
+        .subroutines
+        .iter()
+        .find(|s| s.script.ends_with(".MimicPointController"))
+        .unwrap()
+        .fields["<MaxDistance>k__BackingField"]
+        .as_f64()
+        .expect("regenerate roles.json with Mimic Point distance") as f32;
+    place(&mut f.session, 1, max, 0);
+    f.update(2.0);
+    let removed = f.rpcs(1, index, 2.0);
+    assert_eq!(removed, vec![vec![27]]);
+}
+
 fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
     let mut w = NetworkWriter::new();
     RelativePosition {
