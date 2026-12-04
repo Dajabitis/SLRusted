@@ -156,6 +156,80 @@ def _movement(ex, obj, ref) -> dict | None:
         out["skin_width"] = cc_tree.get("SkinWidth", 0.08)
     out["hitboxes"] = _hitboxes(ex, reader, tree.get("CharacterModelTemplate"))
     out["model"] = _hitbox_colliders(ex, reader, tree.get("CharacterModelTemplate"))
+    footsteps = _footsteps(ex, reader, tree.get("CharacterModelTemplate"))
+    if footsteps is not None:
+        out["footsteps"] = footsteps
+    return out
+
+
+def _first_animator(go):
+    for comp in go.m_Component:
+        reader = comp.component.deref()
+        if reader.type.name == "Animator":
+            return reader
+    transform = _transform(go)
+    if transform is not None:
+        for child in transform.m_Children:
+            animator = _first_animator(child.read().m_GameObject.read())
+            if animator is not None:
+                return animator
+    return None
+
+
+def _footsteps(ex, owner, ref):
+    """AnimatedCharacterModel: phase markers, range, and forward walk-layer cadence."""
+    if not ref or not ref.get("m_PathID"):
+        return None
+    go = ex.pptr(owner, ref).deref().read()
+    for comp in go.m_Component:
+        reader = comp.component.deref()
+        if reader.type.name != "MonoBehaviour":
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader)) or {}
+        if "_footstepTimes" in tree:
+            break
+    else:
+        return None
+
+    out = {"phases": tree["_footstepTimes"], "range": tree["_footstepLoudness"], "cycles": []}
+    animator = _first_animator(go)
+    if animator is None or not animator.read().m_Controller.m_PathID:
+        return out
+    controller = animator.read().m_Controller.deref()
+    ctrl = controller.read_typetree()
+    if "m_Controller" not in ctrl:
+        return out
+    names = dict(ctrl["m_TOS"])
+    data = ctrl["m_Controller"]
+    walk_layer = f"(RefId={tree['_walkLayer']['Value']})"
+    for wrapped_layer in data["m_LayerArray"]:
+        layer = wrapped_layer["data"]
+        if not names.get(layer["m_Binding"], "").endswith(walk_layer):
+            continue
+        machine = data["m_StateMachineArray"][layer["m_StateMachineIndex"]]["data"]
+        state = machine["m_StateConstantArray"][machine["m_DefaultState"]]["data"]
+        if not state["m_Loop"] or names.get(state.get("m_SpeedParamID")) != "Speed":
+            break
+        # The first motion is the standing walk layer; synced layers supply alternate motions.
+        for wrapped_blend in state["m_BlendTreeConstantArray"][:1]:
+            nodes = wrapped_blend["data"]["m_NodeArray"]
+            root = nodes[0]["data"]
+            positions = root["m_Blend2dData"]["data"]["m_ChildPositionArray"]
+            for child, pos in zip(root["m_ChildIndices"], positions):
+                if pos["x"] != 0.0 or pos["y"] < 0.0:
+                    continue
+                clip_index = nodes[child]["data"]["m_ClipID"]
+                if clip_index >= len(ctrl["m_AnimationClips"]):
+                    continue
+                clip = ex.pptr(controller, ctrl["m_AnimationClips"][clip_index]).deref().read()
+                cycle = clip.m_MuscleClip
+                seconds = (cycle.m_StopTime - cycle.m_StartTime) / state["m_Speed"]
+                if seconds > 0.0:
+                    out["cycles"].append({"speed": pos["y"], "seconds": seconds})
+        out["cycles"].sort(key=lambda cycle: cycle["speed"])
+        if out["cycles"]:
+            out["speed_scale"] = _curve(tree.get("_walkVelocityScale"))
+        break
     return out
 
 

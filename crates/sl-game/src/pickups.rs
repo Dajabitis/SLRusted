@@ -722,6 +722,9 @@ impl Searches {
     pub(crate) fn pickup_item(&self, net_id: u32) -> Option<i32> {
         self.pickups.get(&net_id).map(|p| p.item)
     }
+    pub(crate) fn tracked_pickup_weight(&self, net_id: u32) -> Option<f32> {
+        self.pickups.get(&net_id).map(|p| p.weight)
+    }
     pub(crate) fn pickup_serial(&self, net_id: u32) -> Option<u16> {
         self.pickups.get(&net_id).map(|p| p.serial)
     }

@@ -11,9 +11,12 @@ Gameplay can read accepted motor movement and Rapier pickup contact starts from
 `Session::physics_events()`. The [physics report](docs/final-physics-report.md) records the
 measurements, remaining parity gaps and release checksum.
 
-The [final gameplay workstream report](docs/final-gameplay-report.md) tracks the current
-SCP-939 sound-event boundary, SCP-079 Tesla and SCP-914 corrections, test evidence, and
-remaining server and client acceptance. It does not claim complete gameplay parity.
+SCP-939 receives footstep and pickup ripples from accepted motor movement and Rapier contacts.
+Footstep phase markers, range, forward gait timing and pickup impact sound thresholds come from
+the 14.2.9 prefabs. The phase estimate uses the forward locomotion blend. SCP-1507's relocation
+footsteps remain to be implemented, and live client playback still needs verification.
+The [gameplay report](docs/final-gameplay-report.md) covers the SCP-079 Tesla and SCP-914 fixes
+and the remaining client checks.
 
 The security review is in progress. Local response handling rejects effects from failed
 Central Server updates, cached token-key reads are bounded and reverified, and encrypted
@@ -301,6 +304,8 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 
 `data/world/server_roles.json` (the badge colours of `ServerRoles`) is written with the rest;
 `extract.py ... server_roles` writes only it. Without it badges fall back to the default colour.
+For SCP-939's physics-driven ripples, regenerate `data/world/items.json` and `roles.json` with
+`extract.py ... items` and `extract.py ... roles`.
 On 14.2.9 the full extraction can report 31 typetree failures for
 `KeycardWordsCollection`; the item extractor reads those collections through its raw-data fallback.
 

@@ -107,9 +107,57 @@ pub struct MovementData {
     /// The model's hitbox colliders.
     #[serde(default)]
     pub model: Option<crate::hitboxes::ModelData>,
+    #[serde(default)]
+    pub footsteps: Option<FootstepData>,
     /// `Scp106MovementModule._stalkSpeed`: the speed while submerged.
     #[serde(default)]
     pub stalk_speed: Option<f32>,
+}
+
+/// `AnimatedCharacterModel` phase markers and the walk layer's forward blend samples.
+#[derive(Clone, Debug, Deserialize)]
+pub struct FootstepData {
+    pub(crate) phases: Vec<f64>,
+    pub(crate) range: f32,
+    cycles: Vec<FootstepCycle>,
+    #[serde(default)]
+    speed_scale: Option<sl_mapgen::data::AnimationCurveData>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct FootstepCycle {
+    speed: f32,
+    seconds: f32,
+}
+
+impl FootstepData {
+    /// Approximate walk-layer duration from the forward clips and its `Speed` multiplier.
+    pub(crate) fn cycle_seconds(&self, normalized_speed: f32) -> Option<f64> {
+        let first = self.cycles.first()?;
+        let last = self.cycles.last()?;
+        let seconds = self
+            .cycles
+            .windows(2)
+            .find(|pair| normalized_speed > pair[0].speed && normalized_speed <= pair[1].speed)
+            .map_or_else(
+                || {
+                    if normalized_speed <= first.speed {
+                        first.seconds
+                    } else {
+                        last.seconds
+                    }
+                },
+                |pair| {
+                    let t = (normalized_speed - pair[0].speed) / (pair[1].speed - pair[0].speed);
+                    pair[0].seconds + (pair[1].seconds - pair[0].seconds) * t
+                },
+            );
+        let speed_scale = sl_mapgen::curve::AnimationCurve::new(self.speed_scale.as_ref()?)
+            .ok()?
+            .evaluate(normalized_speed);
+        let duration = seconds / speed_scale;
+        (duration.is_finite() && duration > 0.0).then_some(f64::from(duration))
+    }
 }
 
 fn default_radius() -> f32 {
@@ -492,6 +540,7 @@ pub struct RoleSpawnpoints {
     stats: HashMap<i32, RoleStats>,
     shields: HashMap<i32, HumeShieldData>,
     models: HashMap<i32, std::sync::Arc<crate::hitboxes::ModelHitboxes>>,
+    footsteps: HashMap<i32, FootstepData>,
     heads: HashMap<i32, [f32; 3]>,
 }
 
@@ -501,6 +550,7 @@ impl RoleSpawnpoints {
         let mut teams = HashMap::new();
         let mut stats = HashMap::new();
         let mut models = HashMap::new();
+        let mut footsteps = HashMap::new();
         let mut shields = HashMap::new();
         let mut heads = HashMap::new();
         for r in roles.iter().filter(|r| {
@@ -518,6 +568,9 @@ impl RoleSpawnpoints {
                 .and_then(crate::hitboxes::ModelHitboxes::new)
             {
                 models.insert(r.role, std::sync::Arc::new(m));
+            }
+            if let Some(data) = r.movement.as_ref().and_then(|m| m.footsteps.as_ref()) {
+                footsteps.insert(r.role, data.clone());
             }
             let hume_shield = r.hume_shield.as_ref().and_then(|shield| {
                 shields.insert(r.role, shield.clone());
@@ -575,6 +628,7 @@ impl RoleSpawnpoints {
             stats,
             shields,
             models,
+            footsteps,
             heads,
         }
     }
@@ -582,6 +636,10 @@ impl RoleSpawnpoints {
     /// The role's model hitboxes, when extracted.
     pub fn model(&self, role: i32) -> Option<&crate::hitboxes::ModelHitboxes> {
         self.models.get(&role).map(|m| m.as_ref())
+    }
+
+    pub(crate) fn footsteps(&self, role: i8) -> Option<&FootstepData> {
+        self.footsteps.get(&i32::from(role))
     }
 
     /// `Scp096CharacterModel.Head` in the model root's space, when extracted.

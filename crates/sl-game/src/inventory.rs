@@ -346,9 +346,17 @@ struct RawDetail {
     script: String,
     #[serde(default)]
     fields: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    collision_sounds: Option<Vec<CollisionSound>>,
     /// `NametagDetail`'s `KeycardWordsCollection` references (`items.py`).
     #[serde(default)]
     nametag: Option<RawNametag>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct CollisionSound {
+    min_speed_squared: f32,
+    range: f32,
 }
 
 #[derive(Deserialize)]
@@ -406,6 +414,7 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 #[derive(Clone, Debug, Default)]
 pub struct ItemData {
     tiers: HashMap<i32, u8>,
+    collision_sounds: HashMap<i32, Vec<CollisionSound>>,
     consumables: HashSet<i32>,
     /// Items whose prefab has a `UsableItem` component (`items.json` scripts).
     usable_items: HashSet<i32>,
@@ -530,6 +539,14 @@ impl ItemData {
         let mut data = ItemData::default();
         for i in raw.items {
             data.tiers.insert(i.item_type, i.tier_flags);
+            if let Some(pickup) = &i.pickup {
+                if let Some(sounds) = &pickup.collision_sounds {
+                    data.collision_sounds.insert(i.item_type, sounds.clone());
+                } else if pickup.fields.contains_key("_soundsOverVelocity") {
+                    // Legacy exports retained the empty arrays but omitted the sound entries.
+                    data.collision_sounds.insert(i.item_type, Vec::new());
+                }
+            }
             if let Some(torque) = i.throw_torque {
                 data.drop_torques.insert(i.item_type, torque);
             }
@@ -1309,6 +1326,18 @@ impl Inventories {
 
     pub fn pickup_weight(&self, serial: u16, default_weight: Option<f32>) -> Option<f32> {
         self.firearms.weight_kg(serial).or(default_weight)
+    }
+
+    /// `CollisionDetectionPickup.GetRangeOfCollisionVelocity`. None is a different pickup class.
+    pub(crate) fn pickup_sound_range(&self, item_type: i32, speed_squared: f32) -> Option<f32> {
+        let sounds = self.data.collision_sounds.get(&item_type)?;
+        Some(
+            sounds
+                .iter()
+                .rev()
+                .find(|sound| speed_squared >= sound.min_speed_squared)
+                .map_or(0.0, |sound| sound.range),
+        )
     }
 
     pub(crate) fn drop_torque(&self, item: i32, t: f32) -> [f32; 3] {

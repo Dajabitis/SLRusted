@@ -4,7 +4,7 @@ Layout of items.json (consumed by crates/sl-world and crates/sl-game):
   items  one entry per ItemBase prefab, in database order:
            item_type, script, prefab, category, tier_flags,
            fields         scalar (and scalar list) serialized fields of the item script,
-           pickup         the PickupDropModel prefab: its script, name, network asset id and fields
+           pickup         the PickupDropModel prefab, including CollisionDetectionPickup sound ranges
            deterioration  for Jailbird: damage and charge wear-state AnimationCurves
            subcomponents  for non-firearm ModularAutosyncItems (MicroHID): AllSubcomponents in sync-id order
            firearm        for firearms (including ParticleDisruptor): AllSubcomponents in sync-id order,
@@ -649,13 +649,21 @@ def _pickup(ex, owner, ref: dict | None) -> dict | None:
     fields = {k: v for k, v in tree.items() if _is_scalar_field(k, v)}
     if ex.script_name(reader) == "InventorySystem.Items.Usables.Scp244.Scp244DeployablePickup":
         fields["_growSpeedOverLifetime"] = _curve(tree["_growSpeedOverLifetime"])
-    return {
+    out = {
         "script": ex.script_name(reader),
         "prefab": go.m_Name,
         "asset_id": asset_id,
         "fields": fields,
         "physics": _rigidbody(ex, go),
     }
+    if "_soundsOverVelocity" in tree:
+        # Presence identifies CollisionDetectionPickup even when it has no configured sounds.
+        # GetRangeOfCollisionVelocity passes the squared speed into TryPlaySound unchanged.
+        out["collision_sounds"] = [
+            {"min_speed_squared": sound["_minimalVelocity"], "range": sound["_maxRange"]}
+            for sound in tree["_soundsOverVelocity"]
+        ]
+    return out
 
 
 def _rigidbody(ex, go) -> dict:

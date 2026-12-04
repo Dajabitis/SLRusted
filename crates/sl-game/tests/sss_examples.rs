@@ -775,7 +775,8 @@ fn abilities_example_boosts_and_drains_health() {
     .write(&mut movement);
     assert!(f.session.on_fpc_from_client(1, movement.as_bytes()));
     for now in [3.3, 3.4] {
-        f.session.update(&f.players, &mut f.world, &mut f.server, &[], now);
+        f.session
+            .update(&f.players, &mut f.world, &mut f.server, &[], now);
     }
     let health_after = f.session.health(1).unwrap().health;
     assert!(

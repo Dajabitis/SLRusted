@@ -8,6 +8,8 @@ use std::sync::Arc;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::Ragdolls;
 use sl_game::fpc::{SyncData, read_player_id, write_player_id};
+use sl_game::inventory::{Inventories, ItemData, item};
+use sl_game::motor::state;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -82,6 +84,8 @@ struct Fixture {
     params: Scp939Params,
     ready: Vec<(ConnectionId, String)>,
     rng: rand::rngs::ThreadRng,
+    templates: sl_proto::Templates,
+    roles: Vec<HumanRoleData>,
 }
 
 fn fixture() -> Option<Fixture> {
@@ -175,6 +179,8 @@ fn fixture() -> Option<Fixture> {
         params,
         ready,
         rng,
+        templates,
+        roles,
     })
 }
 
@@ -359,6 +365,148 @@ fn pickup_ripple_checks_velocity_range_and_payload() {
     let mut reader = NetworkReader::new(&rpcs[0]);
     assert_eq!(RelativePosition::read(&mut reader).unwrap().z, 768);
     assert_eq!(reader.remaining(), 0);
+}
+
+#[test]
+fn motor_steps_and_pickup_contacts_send_ripples_in_the_gameplay_tick() {
+    let Some(mut f) = fixture() else { return };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world");
+    let (Ok(items), Ok(mut colliders)) = (
+        std::fs::read_to_string(root.join("items.json")),
+        sl_physics::data::ColliderFile::load(&root.join("colliders.json")),
+    ) else {
+        return;
+    };
+    let floor_layer = colliders
+        .layers
+        .iter()
+        .position(|name| name == "Default")
+        .unwrap();
+    let floor = "test:ripple-floor";
+    colliders.prefabs.insert(
+        floor.into(),
+        vec![
+            serde_json::from_value(serde_json::json!({
+                "layer": floor_layer, "matrix": [1,0,0,0,0,1,0,0,0,0,1,0], "path": "floor",
+                "shape": "box", "center": [0.0, -0.5, 0.0], "size": [30.0, 1.0, 30.0],
+            }))
+            .unwrap(),
+        ],
+    );
+    let rotation = sl_game::geometry::yaw_rotation(0.0);
+    let mut builder = sl_physics::data::WorldBuilder::new(&colliders);
+    assert!(
+        builder
+            .add_prefab(floor, [0.0; 3], rotation, 0, |_| 0)
+            .unwrap()
+    );
+    f.session
+        .set_physics(builder.build_with_dynamics().unwrap(), &f.world);
+    f.session
+        .set_inventories(Inventories::new(ItemData::parse(&items).unwrap()));
+    let grounded_y = |role| {
+        sl_game::spawnpoints::base_role(&f.roles, i32::from(role))
+            .and_then(|r| r.movement.as_ref())
+            .map(|m| m.height * 0.5)
+            .unwrap()
+    };
+    let class_d_y = grounded_y(role::CLASS_D);
+    assert!(
+        f.session
+            .teleport(1, [0.0, grounded_y(role::SCP_939), 0.0], &mut f.server, 0.6,)
+    );
+    assert!(
+        f.session
+            .teleport(2, [0.0, class_d_y, 1.0], &mut f.server, 0.6)
+    );
+    f.update(1.0);
+    let footsteps = ripple_index(".FootstepRippleTrigger");
+    let pickups = ripple_index(".PickupRippleTrigger");
+    let _ = f.messages(1.0);
+
+    let mut walking_ripples = Vec::new();
+    for frame in 1..=36 {
+        let now = 1.0 + f64::from(frame) / 60.0;
+        let mut writer = NetworkWriter::new();
+        SyncData {
+            movement_state: state::WALKING,
+            position: Some(f.session.waypoints.relative([
+                0.0,
+                class_d_y,
+                1.0 + frame as f32 * 0.06,
+            ])),
+            rotation: None,
+            custom: false,
+        }
+        .write(&mut writer);
+        assert!(f.session.on_fpc_from_client(2, writer.as_bytes()));
+        f.update(now);
+        walking_ripples.extend(f.rpcs(1, footsteps, now));
+    }
+    assert!(
+        !walking_ripples.is_empty(),
+        "regenerate roles.json and check the walk cycle"
+    );
+    assert!(walking_ripples.len() < 4, "steps must follow phase markers");
+    for payload in walking_ripples {
+        let mut reader = NetworkReader::new(&payload);
+        assert_eq!(
+            read_player_id(&mut reader).unwrap(),
+            f.players.get(2).unwrap().player_id
+        );
+        assert!(RelativePosition::read(&mut reader).unwrap().z > 256);
+        // AnimatedCharacterModel.FootstepLoudness.Civilian.
+        assert_eq!(reader.read_u8().unwrap(), 8);
+    }
+
+    let raw: serde_json::Value = serde_json::from_str(&items).unwrap();
+    let ball = raw["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["item_type"].as_i64() == Some(i64::from(item::SCP018)))
+        .unwrap();
+    let asset = ball["pickup"]["asset_id"].as_u64().unwrap() as u32;
+    let weight = ball["fields"]["<Weight>k__BackingField"]
+        .as_f64()
+        .map(|value| value as f32);
+    f.session
+        .add_pickup_template(item::SCP018, f.templates.prefabs[&asset].clone(), weight);
+    let net_id = f
+        .session
+        .place_pickup(
+            &sl_mapgen::pickups::SpawnedPickup {
+                item_type: item::SCP018,
+                position: [6.0, 2.0, 0.0],
+                rotation,
+                weight,
+                locked: false,
+                source: sl_mapgen::pickups::PickupSource::Spawnpoint("ripple floor".into()),
+                deferred: None,
+            },
+            &mut f.world,
+            &mut f.server,
+            1.6,
+        )
+        .unwrap();
+    for frame in 1..=60 {
+        let now = 1.6 + f64::from(frame) / 60.0;
+        f.update(now);
+        let ripples = f.rpcs(1, pickups, now);
+        if !ripples.is_empty() {
+            assert!(
+                f.session
+                    .physics_events()
+                    .pickup_contacts()
+                    .iter()
+                    .any(|e| e.contact.net_id == net_id)
+            );
+            // Six metres exceeds the four-metre default. The impact needs its exported range.
+            assert_eq!(ripples.len(), 1);
+            return;
+        }
+    }
+    panic!("expected a ripple from the ball hitting the floor; regenerate items.json");
 }
 
 #[test]

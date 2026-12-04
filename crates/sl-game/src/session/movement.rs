@@ -132,6 +132,7 @@ pub(crate) struct Motor {
     last_noclip_at: Option<f64>,
     /// Local receive ordinal for opt-in diagnostics; this is not a wire sequence number.
     trace_packet_ordinal: u64,
+    pub(super) footstep_phase: f64,
 }
 
 impl Motor {
@@ -155,6 +156,7 @@ impl Motor {
             lock_grace_at: f64::NEG_INFINITY,
             last_noclip_at: None,
             trace_packet_ordinal: 0,
+            footstep_phase: 0.0,
         }
     }
 
@@ -163,6 +165,7 @@ impl Motor {
         self.received = None;
         self.position_epoch = self.position_epoch.wrapping_add(1);
         self.vertical.reset();
+        self.footstep_phase = 0.0;
     }
 
     /// `ServerOverridePosition`: restart the motor at the authoritative destination.
@@ -180,6 +183,7 @@ impl Motor {
         self.vertical.velocity = 0.0;
         self.immunity_since = now;
         self.last_noclip_at = Some(now);
+        self.footstep_phase = 0.0;
     }
 
     fn recently_noclipped(&self, now: f64, permitted: bool) -> bool {
@@ -1393,6 +1397,7 @@ impl Session {
                     from: start,
                     to: position,
                     movement_state,
+                    max_horizontal_speed: max_horiz_speed,
                     was_grounded,
                     grounded,
                     noclip,

@@ -8,8 +8,9 @@ use sl_net::{ConnectionId, MirrorServer};
 use super::{Log, Session};
 use crate::damage::{DamageHandler, Outcome};
 use crate::effects::Effect;
-use crate::geometry::{Vec3, add, normalized, rotate, scale, sqr_distance};
+use crate::geometry::{Vec3, add, dot, normalized, rotate, scale, sqr_distance};
 use crate::objects::instantiate;
+use crate::physics_events::MovementEvent;
 use crate::players::Players;
 use crate::roles::role;
 use crate::scp173::{Recipients, TARGET_BACKTRACKING};
@@ -17,7 +18,107 @@ use crate::scp939::{self, Action, Collisions, Context, Destructible, Me, Target}
 use crate::subroutines::SubroutineMessage;
 use crate::waypoints::RelativePosition;
 
+/// `AnimatedCharacterModel.UpdateFootsteps` and `OnGrounded`, driven by accepted motor motion.
+fn footstep_played(
+    event: &MovementEvent,
+    profile: &crate::spawnpoints::FootstepData,
+    speeds: crate::motor::Speeds,
+    phase: &mut f64,
+) -> bool {
+    if event.noclip || !event.grounded {
+        return false;
+    }
+    if !event.was_grounded && event.network_time - event.role_started_at >= 0.3 {
+        // AnimatedCharacterModel.SpawnGroundedSuppression = 0.3.
+        return true;
+    }
+    let dx = event.to[0] - event.from[0];
+    let dz = event.to[2] - event.from[2];
+    let speed = dx.hypot(dz) / event.simulation_dt;
+    if speed <= 0.0 || !speed.is_finite() {
+        return false;
+    }
+    let normalized_speed = if speeds.walk == 0.0 {
+        1.0
+    } else {
+        speed / speeds.walk
+    };
+    let Some(seconds) = profile.cycle_seconds(normalized_speed) else {
+        return false;
+    };
+    let end = *phase + f64::from(event.simulation_dt) / seconds;
+    let crossed = profile
+        .phases
+        .iter()
+        .any(|marker| *marker + (*phase - *marker).floor() + 1.0 <= end);
+    *phase = end.fract();
+    // FootstepPlayable compares the un-crouched sneak speed to MaxMovementSpeed, and then
+    // checks the horizontal motor velocity against SilentVelocityMultiplier = 0.7.
+    crossed && event.max_horizontal_speed > speeds.sneak && speed >= speeds.sneak * 0.7
+}
+
 impl Session {
+    pub(super) fn publish_scp939_footstep_ripples(
+        &mut self,
+        players: &Players,
+        server: &mut MirrorServer,
+    ) {
+        if self.scp939.is_empty() {
+            return;
+        }
+        for event in &self.runtime.physics_events.movement {
+            let source = event.connection;
+            let (Some(profile), Some(stats), Some(motor)) = (
+                self.spawnpoints.footsteps(event.role),
+                self.spawnpoints.stats(i32::from(event.role)),
+                self.motors.get_mut(&source),
+            ) else {
+                continue;
+            };
+            if footstep_played(event, profile, stats.speeds, &mut motor.footstep_phase) {
+                // AnimatedCharacterModel.SprintingLoudnessMultiplier = 2.
+                let range = if event.movement_state == crate::motor::state::SPRINTING {
+                    profile.range * 2.0
+                } else {
+                    profile.range
+                };
+                self.on_player_footstep_sound(source, range, players, server, event.network_time);
+            }
+        }
+    }
+
+    pub(super) fn publish_scp939_pickup_ripples(
+        &mut self,
+        players: &Players,
+        server: &mut MirrorServer,
+    ) {
+        if self.scp939.is_empty() {
+            return;
+        }
+        for index in 0..self.runtime.physics_events.pickup_contacts.len() {
+            let event = self.runtime.physics_events.pickup_contacts[index];
+            let contact = event.contact;
+            let speed_squared = dot(contact.relative_velocity, contact.relative_velocity);
+            let (Some(range), Some(weight)) = (
+                self.inventories.as_ref().and_then(|inventory| {
+                    inventory.pickup_sound_range(event.item_type, speed_squared)
+                }),
+                self.searches.tracked_pickup_weight(contact.net_id),
+            ) else {
+                continue;
+            };
+            self.on_pickup_collision_sound(
+                contact.position,
+                speed_squared,
+                weight,
+                range,
+                players,
+                server,
+                event.network_time,
+            );
+        }
+    }
+
     fn scp939_context(&self, now: f64) -> Context<'_> {
         Context {
             waypoints: &self.waypoints,

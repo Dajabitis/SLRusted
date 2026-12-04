@@ -19,6 +19,7 @@ pub struct MovementEvent {
     pub to: Vec3,
     /// FPC movement state after stamina and movement modifiers.
     pub movement_state: u8,
+    pub max_horizontal_speed: f32,
     pub was_grounded: bool,
     pub grounded: bool,
     pub noclip: bool,

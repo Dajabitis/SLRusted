@@ -5360,6 +5360,7 @@ impl Session {
         #[cfg(feature = "profiling")]
         let pickup_span = sl_profiling::begin(sl_profiling::scopes::PICKUP_DYNAMICS);
         self.update_pickup_dynamics(world, server, now, simulation_dt);
+        self.publish_scp939_pickup_ripples(players, server);
         #[cfg(feature = "profiling")]
         drop(pickup_span);
         #[cfg(feature = "profiling")]
@@ -5394,6 +5395,7 @@ impl Session {
             los.as_mut()
                 .map(|executor| &mut **executor as &mut dyn GameplayPreparation),
         );
+        self.publish_scp939_footstep_ripples(players, server);
         self.update_hitbox_motion(
             now,
             los.as_mut()
