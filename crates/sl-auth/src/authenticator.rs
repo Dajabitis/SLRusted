@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// `AuthenticatorResponse` (JSON field names as in the game; the C# uses camelCase here).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AuthenticatorResponse {
     pub success: bool,
@@ -28,6 +28,29 @@ pub struct AuthenticatorResponse {
     pub verification_challenge: Option<String>,
     #[serde(rename = "verificationResponse")]
     pub verification_response: Option<String>,
+}
+
+impl std::fmt::Debug for AuthenticatorResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthenticatorResponse")
+            .field("success", &self.success)
+            .field("verified", &self.verified)
+            .field("error", &self.error)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .field("messages", &self.messages)
+            .field("actions", &self.actions)
+            .field("auth_accepted", &self.auth_accepted)
+            .field("auth_rejected", &self.auth_rejected)
+            .field(
+                "verification_challenge",
+                &self.verification_challenge.as_ref().map(|_| "[redacted]"),
+            )
+            .field(
+                "verification_response",
+                &self.verification_response.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
 }
 
 /// `AuthenticatiorAuthReject` (the game's typo kept): a player whose token the Central
@@ -79,7 +102,7 @@ pub struct GlobalBanningResponse {
 
 /// What the game does with a response (`ProcessResponse`), as data so the loop can apply it
 /// without owning any HTTP code. Secrets (the token) are carried but must never be logged.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ResponseEffects {
     pub verified: bool,
     /// A verification challenge/response pair to arm the preauth check with.
@@ -91,6 +114,24 @@ pub struct ResponseEffects {
     pub actions: Vec<String>,
     pub auth_accepted: Vec<String>,
     pub auth_rejected: Vec<AuthReject>,
+}
+
+impl std::fmt::Debug for ResponseEffects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResponseEffects")
+            .field("verified", &self.verified)
+            .field(
+                "verification",
+                &self.verification.as_ref().map(|_| "[redacted]"),
+            )
+            .field("new_token", &self.new_token)
+            .field("error", &self.error)
+            .field("messages", &self.messages)
+            .field("actions", &self.actions)
+            .field("auth_accepted", &self.auth_accepted)
+            .field("auth_rejected", &self.auth_rejected)
+            .finish()
+    }
 }
 
 impl AuthenticatorResponse {
@@ -110,15 +151,20 @@ impl AuthenticatorResponse {
             }
             _ => None,
         };
+        // ProcessResponse records the challenge before returning on failure. All other
+        // effects, including the verified result, are gated by success.
+        if !self.success {
+            return ResponseEffects {
+                verification,
+                error: Some(self.error.clone().unwrap_or_default()),
+                ..ResponseEffects::default()
+            };
+        }
         ResponseEffects {
             verified: self.verified,
             verification,
             new_token: self.token.as_deref().is_some_and(|t| !t.is_empty()),
-            error: if self.success {
-                None
-            } else {
-                Some(self.error.clone().unwrap_or_default())
-            },
+            error: None,
             messages: self.messages.clone().unwrap_or_default(),
             actions: self.actions.clone().unwrap_or_default(),
             auth_accepted: self.auth_accepted.clone().unwrap_or_default(),
@@ -152,19 +198,30 @@ pub fn parse_legacy_response(body: &str) -> LegacyResponse {
         out.actions.push("UpdateData".to_owned());
         return out;
     }
+    out.verified = true;
     for (marker, action) in [
         (":Restart:", "Restart"),
         (":RoundRestart:", "RoundRestart"),
         (":UpdateData:", "UpdateData"),
         (":RefreshKey:", "RefreshKey"),
-        (":GetContactAddress:", "GetContactAddress"),
     ] {
         if body.contains(marker) {
             out.actions.push(action.to_owned());
+            return out;
         }
     }
     if let Some(rest) = body.split(":Message - ").nth(1) {
-        out.message = Some(rest.split(":::").next().unwrap_or_default().to_owned());
+        let Some((message, _)) = rest.split_once(":::") else {
+            out.verified = false;
+            out.error = Some("malformed legacy message".to_owned());
+            return out;
+        };
+        out.message = Some(message.to_owned());
+        return out;
+    }
+    if body.contains(":GetContactAddress:") {
+        out.actions.push("GetContactAddress".to_owned());
+        return out;
     }
     if body.contains("Server is not verified.") {
         out.verified = false;
@@ -190,7 +247,13 @@ mod tests {
             "verificationChallenge": "chal", "verificationResponse": "resp"
         }"#;
         let r = AuthenticatorResponse::parse(body).unwrap();
+        let debug = format!("{r:?}");
+        assert!(!debug.contains("secret-token"));
+        assert!(!debug.contains("\"chal\""));
+        assert!(!debug.contains("\"resp\""));
         let e = r.effects();
+        assert!(!format!("{e:?}").contains("chal"));
+        assert!(!format!("{e:?}").contains("resp"));
         assert!(e.verified);
         assert!(e.new_token);
         assert_eq!(e.verification, Some(("chal".into(), "resp".into())));
@@ -254,7 +317,7 @@ mod tests {
         assert!(code.new_token && code.verified);
         assert_eq!(code.actions, ["UpdateData"]);
         let actions = parse_legacy_response(":Restart::RoundRestart:");
-        assert_eq!(actions.actions, ["Restart", "RoundRestart"]);
+        assert_eq!(actions.actions, ["Restart"]);
         let message = parse_legacy_response("x:Message - hello there:::y");
         assert_eq!(message.message.as_deref(), Some("hello there"));
         assert!(!parse_legacy_response("Server is not verified.").verified);

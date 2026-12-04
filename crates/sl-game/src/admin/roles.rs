@@ -550,9 +550,9 @@ fn refresh_global_badge(ctx: &mut Ctx, conn: ConnectionId) {
     let show = !hidden && !covered;
     let update_hidden = if hidden && !covered {
         let changed = !player.global_hidden
-            || player.hidden_badge.as_deref() != Some(&badge.claims.badge_text);
+            || player.hidden_badge.as_deref() != badge.claims.badge_text.as_deref();
         player.global_hidden = true;
-        player.hidden_badge = Some(badge.claims.badge_text.clone());
+        player.hidden_badge.clone_from(&badge.claims.badge_text);
         changed
     } else {
         if player.global_hidden {
@@ -861,13 +861,18 @@ mod tests {
 
     #[test]
     fn temporary_command_mask_restricts_local_and_global_rights() {
-        let player = AdminPlayer {
+        let mut player = AdminPlayer {
             permissions: perm::FACILITY_MANAGEMENT,
             global_perms: perm::SET_GROUP,
             permission_mask: Some(perm::FACILITY_MANAGEMENT),
             ..Default::default()
         };
         assert_eq!(player.effective_permissions(), perm::FACILITY_MANAGEMENT);
+        player.permission_mask = None;
+        assert_eq!(
+            player.effective_permissions(),
+            perm::FACILITY_MANAGEMENT | perm::SET_GROUP
+        );
     }
 
     #[test]

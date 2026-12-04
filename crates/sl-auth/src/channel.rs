@@ -50,11 +50,21 @@ pub enum ChannelError {
 }
 
 /// One side of a player's encrypted channel.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct EncryptedChannel {
     key: Option<[u8; 32]>,
     tx_counter: u32,
     rx_counter: u32,
+}
+
+impl std::fmt::Debug for EncryptedChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncryptedChannel")
+            .field("has_key", &self.key.is_some())
+            .field("tx_counter", &self.tx_counter)
+            .field("rx_counter", &self.rx_counter)
+            .finish()
+    }
 }
 
 impl EncryptedChannel {
@@ -168,6 +178,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn debug_does_not_expose_the_channel_key() {
+        let mut channel = EncryptedChannel::default();
+        channel.set_key([42; 32]);
+        let debug = format!("{channel:?}");
+        assert!(debug.contains("has_key: true"));
+        assert!(!debug.contains("42"));
+    }
+
+    #[test]
     fn encrypted_round_trip_and_replay() {
         let (mut server, mut client) = (EncryptedChannel::default(), EncryptedChannel::default());
         assert_eq!(
@@ -184,6 +203,25 @@ mod tests {
         );
         assert!(matches!(
             client.unpack(level, &data),
+            Err(ChannelError::Replay { .. })
+        ));
+    }
+
+    #[test]
+    fn invalid_ciphertext_does_not_advance_the_receive_counter() {
+        let (mut sender, mut receiver) = (EncryptedChannel::default(), EncryptedChannel::default());
+        sender.set_key([7; 32]);
+        receiver.set_key([7; 32]);
+        let (level, packet) = sender.pack(Channel::RemoteAdmin, b"command").unwrap();
+        let mut tampered = packet.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            receiver.unpack(level, &tampered),
+            Err(ChannelError::Decrypt)
+        );
+        assert_eq!(receiver.unpack(level, &packet).unwrap().1, b"command");
+        assert!(matches!(
+            receiver.unpack(level, &packet),
             Err(ChannelError::Replay { .. })
         ));
     }

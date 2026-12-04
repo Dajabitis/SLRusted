@@ -21,8 +21,7 @@ use rand::Rng;
 use sl_admin::{AdminData, AdminPaths};
 use sl_auth::auth::random_string;
 use sl_auth::central::{
-    CentralConfig, REFRESH_INTERVAL, TokenKey, parse_public_key_response,
-    select_and_fetch_cached_token_key,
+    CentralConfig, REFRESH_INTERVAL, TokenKey, select_and_fetch_cached_token_key,
 };
 use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
@@ -1261,9 +1260,7 @@ const CENTRAL_SERVERS_CACHE: &str = "cache/CentralServers";
 
 /// The cached token key, verified with the master key again (a tampered cache is ignored).
 fn load_cached_key(data: &std::path::Path, master_pem: &str) -> Option<TokenKey> {
-    let body = std::fs::read_to_string(data.join(KEY_CACHE)).ok()?;
-    let master = sl_crypto::PublicKey::from_pem(master_pem).ok()?;
-    parse_public_key_response(&body, &master).ok()
+    sl_auth::central::load_cached_token_key(&data.join(KEY_CACHE), master_pem)
 }
 
 /// Fetches the token key off the game loop: right away, then every `REFRESH_INTERVAL` like

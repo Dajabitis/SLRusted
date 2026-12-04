@@ -19,6 +19,8 @@ use sl_crypto::PublicKey;
 /// How often the game refreshes the key (`Thread.Sleep(360000)`).
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(360);
 const MAX_SERVER_LIST_BYTES: usize = 16 * 1024;
+/// Bound the on-disk response before parsing or allocating it.
+const MAX_TOKEN_KEY_CACHE_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct CentralConfig {
@@ -143,6 +145,21 @@ pub fn parse_public_key_response(body: &str, master: &PublicKey) -> Result<Token
     })
 }
 
+/// Loads a cached response only after bounding its size and rechecking its master signature.
+pub fn load_cached_token_key(path: &Path, master_pem: &str) -> Option<TokenKey> {
+    let mut body = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_TOKEN_KEY_CACHE_BYTES + 1)
+        .read_to_string(&mut body)
+        .ok()?;
+    if body.len() as u64 > MAX_TOKEN_KEY_CACHE_BYTES {
+        return None;
+    }
+    let master = PublicKey::from_pem(master_pem).ok()?;
+    parse_public_key_response(&body, &master).ok()
+}
+
 /// `ECDSA.KeyToString`: the key re-encoded the way BouncyCastle's `PemWriter` writes it
 /// (base64 in 64-character lines, CRLF line endings, trailing CRLF).
 pub fn key_to_string(pem: &str) -> String {
@@ -226,6 +243,32 @@ fn cached_server_list(fresh: Result<Vec<String>, CentralError>, cache: &Path) ->
 mod tests {
     use super::*;
     use sl_crypto::SigningKey;
+
+    #[test]
+    fn cached_key_is_bounded_and_always_reverified() {
+        use base64::Engine;
+        let master = SigningKey::generate();
+        let other = SigningKey::generate();
+        let token_key = SigningKey::generate();
+        let pem = token_key.public_key_pem();
+        let signature = base64::engine::general_purpose::STANDARD.encode(master.sign(&pem));
+        let body = serde_json::json!({"key": pem, "signature": signature}).to_string();
+        let dir =
+            std::env::temp_dir().join(format!("slrusted-key-cache-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("key.json");
+        assert!(load_cached_token_key(&path, &master.public_key_pem()).is_none());
+        std::fs::write(&path, &body).unwrap();
+        assert!(load_cached_token_key(&path, &master.public_key_pem()).is_some());
+        assert!(load_cached_token_key(&path, &other.public_key_pem()).is_none());
+        std::fs::write(&path, b"{corrupt").unwrap();
+        assert!(load_cached_token_key(&path, &master.public_key_pem()).is_none());
+        std::fs::write(&path, vec![b' '; MAX_TOKEN_KEY_CACHE_BYTES as usize + 1]).unwrap();
+        assert!(load_cached_token_key(&path, &master.public_key_pem()).is_none());
+        std::fs::write(&path, &body).unwrap();
+        assert!(load_cached_token_key(&path, &master.public_key_pem()).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn discovery_uses_only_valid_cached_names_after_a_failed_refresh() {
