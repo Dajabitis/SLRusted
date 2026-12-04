@@ -1,5 +1,16 @@
 # SLRusted
 
+The final physics branch improves SCP-018's initial speculative contact and bounds the handoff
+against three 14.2.9 captures. Some later contacts still diverge. The player motor uses the
+crouched capsule center, applies the native horizontal dead zone and projects movement onto
+the support plane. Hitscan uses the current motor and animation pose, clears rewind history on
+server teleports and resolves shot claims through the waypoint's rotation and moving toy
+history. Doors and other animated colliders publish their poses before item physics.
+
+Gameplay can read accepted motor movement and Rapier pickup contact starts from
+`Session::physics_events()`. The [physics report](docs/final-physics-report.md) records the
+measurements, remaining parity gaps and release checksum.
+
 The parity branch preserves moving panel targets when another body is removed and fixes the
 SCP-018 transition into predicted motion. The first predicted contact now matches all three
 local Oracle throws. Later contacts still diverge. Hitscan uses separate shooter and target
@@ -337,8 +348,9 @@ movement, jumps with horizontal movement, item layers and SCP poses still need n
 Falls end in the role's `FallDamageSettings`
 damage and `FpcFallDamageMessage`. The height is the server's: it falls with gravity, jumps when
 the client sends the jump bit, stands on what a sphere cast finds below the capsule and steps up
-as far as the controller's step offset allows; a client more than the jump speed above or below
-is overridden. Walls stop the capsule a skin width short (sphere casts of its end spheres, the
+as far as the controller's step offset allows. Beyond the horizontal dead zone, the motor checks
+the claim against horizontal and vertical limits before issuing an override. Walls stop the
+capsule a skin width short (sphere casts of its end spheres, the
 lower one above the step offset) and it slides along them. SCP movement modules give their own
 speed: SCP-173 its normal or breakneck speed and none once observed for 0.4 s, SCP-049, -049-2
 and -106 their walk speed, SCP-096 its docile 3.9 m/s, slowing to 3.3 m/s while distressed or calming, 8 m/s enraged and
