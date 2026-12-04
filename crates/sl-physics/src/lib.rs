@@ -1817,6 +1817,7 @@ impl PhysicsWorld {
 
     /// The closest swept-sphere hit of one instance within `limit`: distance, contact point and
     /// world normal.
+    #[allow(clippy::too_many_arguments)]
     fn sphere_instance(
         &self,
         inst: &Instance,
@@ -1825,9 +1826,10 @@ impl PhysicsWorld {
         dir: Vec3,
         limit: f32,
         initial_overlap: bool,
+        accepts_normal: impl Fn(Vec3) -> bool,
     ) -> Option<(f32, Vec3, Vec3)> {
         let inv_dir = dir.map(|v| 1.0 / v);
-        match inst.shape {
+        let hit = match inst.shape {
             Shape::Mesh(m) => {
                 let mesh = &self.meshes[m as usize];
                 let o = inst.inverse.point(origin);
@@ -1858,7 +1860,8 @@ impl PhysicsWorld {
                         c,
                         inst.mirrored,
                         initial_overlap,
-                    ) {
+                    ) && accepts_normal(normal)
+                    {
                         if dist == 0.0 {
                             let d0 = sub(origin, point);
                             let d2 = dot(d0, d0);
@@ -1912,7 +1915,8 @@ impl PhysicsWorld {
                         tri[2],
                         inst.mirrored,
                         initial_overlap,
-                    ) && best.is_none_or(|(bt, _, _)| hit.0 < bt)
+                    ) && accepts_normal(hit.2)
+                        && best.is_none_or(|(bt, _, _)| hit.0 < bt)
                     {
                         best = Some(hit);
                     }
@@ -1959,7 +1963,8 @@ impl PhysicsWorld {
                 let n = normalized(sub(p_s, axis));
                 Some((t, add(axis, scale(n, r)), n))
             }
-        }
+        };
+        hit.filter(|(_, _, normal)| accepts_normal(*normal))
     }
 
     /// `sphere_instance` as a `Hit` when `inst` is active and its padded box is entered within
@@ -1976,6 +1981,7 @@ impl PhysicsWorld {
         limit: f32,
         mask: Filter,
         initial_overlap: bool,
+        accepts_normal: impl Fn(Vec3) -> bool,
     ) -> Option<Hit> {
         if !self.active(inst, mask)
             || inst
@@ -1985,8 +1991,15 @@ impl PhysicsWorld {
         {
             return None;
         }
-        let (distance, point, normal) =
-            self.sphere_instance(inst, origin, radius, dir, limit, initial_overlap)?;
+        let (distance, point, normal) = self.sphere_instance(
+            inst,
+            origin,
+            radius,
+            dir,
+            limit,
+            initial_overlap,
+            accepts_normal,
+        )?;
         Some(Hit {
             distance,
             point,
@@ -2008,6 +2021,7 @@ impl PhysicsWorld {
         mut max: f32,
         mask: Filter,
         initial_overlap: bool,
+        accepts_normal: impl Fn(Vec3) -> bool,
         mut visit: impl FnMut(Hit) -> f32,
     ) {
         if max < 0.0 || dir == [0.0; 3] {
@@ -2027,6 +2041,7 @@ impl PhysicsWorld {
                 limit,
                 mask,
                 initial_overlap,
+                &accepts_normal,
             ) {
                 max = max.min(visit(hit));
                 return Some(max);
@@ -2047,6 +2062,7 @@ impl PhysicsWorld {
                     max,
                     mask,
                     initial_overlap,
+                    &accepts_normal,
                 ) {
                     max = max.min(visit(hit));
                 }
@@ -2067,20 +2083,44 @@ impl PhysicsWorld {
         max: f32,
         filter: impl Into<Filter>,
     ) -> Option<Hit> {
+        self.sphere_cast_with_normal(origin, radius, dir, max, filter, |_| true)
+    }
+
+    /// Sweeps a sphere for the first contact whose normal is accepted. Rejected faces leave the
+    /// sweep's distance unchanged, including when a later face belongs to the same mesh. A
+    /// non-positive radius uses the closest ray hit of each collider.
+    pub fn sphere_cast_with_normal(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+        accepts_normal: impl Fn(Vec3) -> bool,
+    ) -> Option<Hit> {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
         let mask = filter.into();
-        if radius <= 0.0 {
-            return self.raycast(origin, dir, max, mask);
-        }
         let mut best: Option<Hit> = None;
-        self.walk_sphere(origin, radius, normalized(dir), max, mask, false, |hit| {
+        let mut visit = |hit: Hit| {
             let d = hit.distance;
             if best.is_none_or(|b| d < b.distance) {
                 best = Some(hit);
             }
             best.map_or(max, |b| b.distance)
-        });
+        };
+        let dir = normalized(dir);
+        if radius <= 0.0 {
+            self.walk_ray(origin, dir, max, mask, |hit| {
+                if accepts_normal(hit.normal) {
+                    visit(hit)
+                } else {
+                    max
+                }
+            });
+        } else {
+            self.walk_sphere(origin, radius, dir, max, mask, false, accepts_normal, visit);
+        }
         best
     }
 
@@ -2102,10 +2142,19 @@ impl PhysicsWorld {
             return self.raycast_all(origin, dir, max, mask);
         }
         let mut hits = Vec::new();
-        self.walk_sphere(origin, radius, normalized(dir), max, mask, true, |hit| {
-            hits.push(hit);
-            max
-        });
+        self.walk_sphere(
+            origin,
+            radius,
+            normalized(dir),
+            max,
+            mask,
+            true,
+            |_| true,
+            |hit| {
+                hits.push(hit);
+                max
+            },
+        );
         hits.sort_by(|a, b| {
             a.distance
                 .total_cmp(&b.distance)

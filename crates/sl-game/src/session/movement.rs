@@ -367,12 +367,15 @@ fn solve_motor(
     // The horizontal sweep and the vertical step must use the same offset for one frame. Compute
     // it once so a later refactor cannot make the two passes disagree about the step height.
     let step = capsule.step_offset(rise, jump_speed);
+    let walkable = slope_limit.to_radians().cos();
     let followed = target.map_or(Follow::Moved(start), |target| {
         let limit = jump_speed.max(vertical.speed_for(rise));
         follow(start, target, max_speed, limit, dt, |from, to| {
             sweep(from, to, &capsule, step, slope_limit, |origin, dir, max| {
                 physics
-                    .sphere_cast(origin, capsule.radius, dir, max, solid)
+                    .sphere_cast_with_normal(origin, capsule.radius, dir, max, solid, |normal| {
+                        normal[1] < walkable
+                    })
                     .map(|hit| {
                         contact(&hit);
                         (hit.distance, hit.normal)
@@ -1490,6 +1493,60 @@ fn write_fall_damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_walkable_ramp_does_not_hide_a_low_wall() {
+        use sl_physics::math::Affine;
+        use sl_physics::{Layers, PhysicsWorld, Shape, TriangleMesh};
+
+        let mesh = TriangleMesh::new(
+            vec![
+                [0.0, 0.35, -2.0],
+                [0.0, 0.35, 2.0],
+                [1.0, 0.60, 2.0],
+                [1.0, 0.60, -2.0],
+                [0.75, 0.0, -2.0],
+                [0.75, 0.0, 2.0],
+                [0.75, 1.1, 2.0],
+                [0.75, 1.1, -2.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+        );
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Player".into()],
+                collision_matrix: vec![1],
+            },
+            vec![mesh],
+            vec![(Shape::Mesh(0), Affine::IDENTITY, 0, false, 0, 0)],
+        );
+        let input = MotorSolveInput {
+            position_epoch: 0,
+            player_incarnation: None,
+            start: [0.0, 1.0, 0.0],
+            target: Some([0.75, 1.0, 0.0]),
+            capsule: Capsule {
+                radius: 0.3,
+                height: 1.8,
+                step_offset: 0.3,
+                skin_width: 0.03,
+            },
+            center: 0.0,
+            max_speed: 4.0,
+            jump_speed: 5.0,
+            slope_limit: 45.0,
+            gravity: [0.0, -9.81, 0.0],
+            dt: 0.2,
+            vertical: Vertical::default(),
+            recently_noclipped: false,
+            mask: 1,
+        };
+        let output = solve_motor(&physics, input, |_| {});
+        let Follow::Moved(position) = output.follow else {
+            panic!("the motor rejected a reachable target");
+        };
+        assert!((position[0] - 0.42).abs() < 1e-4, "{position:?}");
+    }
 
     #[test]
     fn speculative_motor_solves_match_original_collision_path() {
