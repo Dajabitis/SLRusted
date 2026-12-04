@@ -211,7 +211,12 @@ pub fn parse_legacy_response(body: &str) -> LegacyResponse {
         }
     }
     if let Some(rest) = body.split(":Message - ").nth(1) {
-        out.message = Some(rest.split(":::").next().unwrap_or_default().to_owned());
+        let Some((message, _)) = rest.split_once(":::") else {
+            out.verified = false;
+            out.error = Some("malformed legacy message".to_owned());
+            return out;
+        };
+        out.message = Some(message.to_owned());
         return out;
     }
     if body.contains(":GetContactAddress:") {

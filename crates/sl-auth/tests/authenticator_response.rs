@@ -45,5 +45,8 @@ fn legacy_response_only_uses_the_first_matching_action() {
     let message = parse_legacy_response(":Message - hi::::GetContactAddress:");
     assert_eq!(message.message.as_deref(), Some("hi"));
     assert!(message.actions.is_empty());
+    let malformed = parse_legacy_response(":Message - missing delimiter");
+    assert!(!malformed.verified);
+    assert!(malformed.error.is_some());
     assert!(!parse_legacy_response("Server is not verified.").verified);
 }
