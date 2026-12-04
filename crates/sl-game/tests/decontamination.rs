@@ -551,6 +551,7 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
     let t = start + 11.75 * 60.0 + 0.1;
     step(&mut session, &mut world, &mut doors, &mut server, t);
     assert!(session.decontamination().unwrap().killing());
+    assert!(session.decontamination().unwrap().gas_enabled());
     assert_eq!(
         decontamination_override(&world, controller, controller_id),
         2,
@@ -613,6 +614,7 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         "Cancelled: the same SyncVar cancels the client countdown; there is no RPC"
     );
     assert!(!session.decontamination().unwrap().killing());
+    assert!(!session.decontamination().unwrap().gas_enabled());
     step(
         &mut session,
         &mut world,
@@ -649,6 +651,7 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         "a restart sets the same override SyncVar again"
     );
     assert!(session.decontamination().unwrap().killing());
+    assert!(session.decontamination().unwrap().gas_enabled());
     step(
         &mut session,
         &mut world,
@@ -705,6 +708,7 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         1
     );
     assert!(!session.decontamination().unwrap().killing());
+    assert!(!session.decontamination().unwrap().gas_enabled());
     step(
         &mut session,
         &mut world,

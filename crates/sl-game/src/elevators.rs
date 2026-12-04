@@ -166,6 +166,34 @@ pub enum Sequence {
     Ready,
 }
 
+/// Expected stock-client material, derived from the chamber phase and the target door's locks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelDisplay {
+    Locked,
+    Floor(usize),
+    MovingUp,
+    MovingDown,
+}
+
+fn panel_display_for(
+    sequence: Sequence,
+    going_up: bool,
+    destination: usize,
+    locks: u16,
+) -> PanelDisplay {
+    if matches!(sequence, Sequence::DoorOpening | Sequence::Ready) {
+        if locks != 0 {
+            PanelDisplay::Locked
+        } else {
+            PanelDisplay::Floor(destination)
+        }
+    } else if going_up {
+        PanelDisplay::MovingUp
+    } else {
+        PanelDisplay::MovingDown
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FloorDoor {
     net_id: u32,
@@ -443,6 +471,20 @@ impl Elevators {
             .map(|i| (i, Some(net_id)))
     }
 
+    /// Diagnostic equivalent of ElevatorPanel.RefreshPanel. The stock client derives
+    /// this material locally from the destination and ActiveLocks; there is no material RPC.
+    pub fn panel_display(&self, world: &World, doors: &Doors, net_id: u32) -> Option<PanelDisplay> {
+        let (index, floor_door) = self.chamber_for(net_id)?;
+        let c = &self.chambers[index];
+        let door = floor_door.or_else(|| c.doors.get(c.destination).map(|d| d.net_id))?;
+        Some(panel_display_for(
+            c.sequence,
+            c.going_up,
+            c.destination,
+            doors.locks(world, door),
+        ))
+    }
+
     /// Whether a door interaction is about an elevator.
     pub fn handles(&self, net_id: u32) -> bool {
         self.chamber_for(net_id).is_some()
@@ -546,7 +588,7 @@ impl Elevators {
                 )
             };
             eprintln!(
-                "interact trace: elevator target={net_id} dispatch_now={now:?} chamber={} group={} current={:?} target_level={} phase={:?} phase_elapsed={:?} ready={} queued={:?} floor_locks={floor_locks:#06x} destination_locks={destination_locks:#06x} distance={distance:.3} point={near:?} verification_point={verification_point:?} verification_distance={verification_distance:?} player={player:?} cooldown=none wire_group={:?} wire_destination={:?} wire_waypoint={:?} reason={reason}",
+                "interact trace: elevator target={net_id} dispatch_now={now:?} chamber={} group={} current={:?} target_level={} phase={:?} phase_elapsed={:?} ready={} queued={:?} floor_locks={floor_locks:#06x} destination_locks={destination_locks:#06x} distance={distance:.3} point={near:?} verification_point={verification_point:?} verification_distance={verification_distance:?} player={player:?} cooldown=none wire_group={:?} wire_destination={:?} wire_waypoint={:?} expected_panel={:?} reason={reason}",
                 c.net_id,
                 c.group,
                 c.last_arrived,
@@ -557,7 +599,8 @@ impl Elevators {
                 c.queued,
                 wire("AssignedGroup"),
                 wire("_syncDestinationLevel"),
-                wire("_waypointId")
+                wire("_waypointId"),
+                self.panel_display(world, doors, net_id)
             );
         }
         if reason != "accepted" {
@@ -892,5 +935,30 @@ impl Elevators {
             .iter()
             .map(|c| (c.net_id, c.door_progress))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod panel_display_tests {
+    use super::*;
+
+    #[test]
+    fn stationary_panels_follow_their_door_locks_but_moving_panels_show_direction() {
+        for phase in [Sequence::DoorOpening, Sequence::Ready] {
+            assert_eq!(panel_display_for(phase, true, 1, 0), PanelDisplay::Floor(1));
+            assert_eq!(panel_display_for(phase, false, 1, 1), PanelDisplay::Locked);
+        }
+        for phase in [
+            Sequence::StartingSequence,
+            Sequence::DoorClosing,
+            Sequence::MovingAway,
+            Sequence::Arriving,
+        ] {
+            assert_eq!(panel_display_for(phase, true, 1, 1), PanelDisplay::MovingUp);
+            assert_eq!(
+                panel_display_for(phase, false, 0, 0),
+                PanelDisplay::MovingDown
+            );
+        }
     }
 }

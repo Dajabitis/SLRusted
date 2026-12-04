@@ -110,6 +110,7 @@ impl Session {
         let mut count = 0;
         for state in self.order.iter().filter_map(|conn| self.roles.get(conn)) {
             if !state.is_alive()
+                || !crate::roles::is_fpc(state.role)
                 || self
                     .rooms
                     .room_at(state.position, Some(physics))
@@ -218,6 +219,54 @@ impl Session {
         actions
     }
 
+    /// ServerSetState for PocketCorroding: capture on the zero-to-nonzero transition.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_pocket_effect(
+        &mut self,
+        victim: ConnectionId,
+        intensity: u8,
+        duration: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let clock = self.simulation_now;
+        if intensity == 0 {
+            self.pocket_dimension.forget(victim);
+        } else if duration.is_finite()
+            && !self.effects.active(victim, Status::PocketCorroding, clock)
+            && players
+                .factory
+                .effect_available(Status::PocketCorroding.script())
+            && let Some(position) = self
+                .roles
+                .get(&victim)
+                .filter(|r| r.is_alive() && crate::roles::is_fpc(r.role))
+                .map(|r| r.position)
+            && let Some(mut entrance) = self
+                .rooms_named(room_name::POCKET)
+                .first()
+                .and_then(|&room| self.room_position(room))
+        {
+            entrance[1] += 1.5;
+            if intensity >= 106 || self.teleport(victim, entrance, server, now) {
+                self.pocket_dimension.capture(victim, position, clock);
+                let current = if intensity >= 106 { position } else { entrance };
+                self.rooms.track(victim, current, self.physics.as_ref());
+            }
+        }
+        self.effects.set_state(
+            victim,
+            Status::PocketCorroding,
+            intensity,
+            duration,
+            clock,
+            players,
+            world,
+        );
+    }
+
     /// Called by SCP-106's validated attack subroutine after the target receives its initial hit.
     /// A target already carrying Corroding is captured on the next successful hit.
     pub fn capture_in_pocket_dimension(
@@ -240,9 +289,17 @@ impl Session {
         if !self.teleport(victim, pocket_position, server, now) {
             return false;
         }
-        self.pocket_dimension.capture(victim, position, now);
-        self.effects
-            .enable_until_disabled(victim, Status::PocketCorroding, now, players, world);
+        self.pocket_dimension
+            .capture(victim, position, self.simulation_now);
+        self.rooms
+            .track(victim, pocket_position, self.physics.as_ref());
+        self.effects.enable_until_disabled(
+            victim,
+            Status::PocketCorroding,
+            self.simulation_now,
+            players,
+            world,
+        );
         true
     }
 
@@ -415,13 +472,24 @@ impl Session {
         // `PocketCorroding.OnTick` only damages while the victim's last known room is Pocket;
         // outside it the effect disables itself (and the captive is released).
         let pocket_rooms = self.rooms_named(room_name::POCKET);
-        for (victim, amount) in self.pocket_dimension.take_damage_ticks(now) {
+        for (victim, amount) in self.pocket_dimension.take_damage_ticks(self.simulation_now) {
+            if !self.pocket_dimension.is_captive(victim) {
+                continue;
+            }
+            if !self
+                .effects
+                .active(victim, Status::PocketCorroding, self.simulation_now)
+            {
+                self.pocket_dimension.forget(victim);
+                continue;
+            }
             let in_pocket = self.roles.get(&victim).is_some_and(|r| r.is_alive())
                 && self
                     .current_room(victim)
+                    .or_else(|| self.rooms.last_known_room(victim))
                     .is_some_and(|room| pocket_rooms.contains(&room));
             if !in_pocket {
-                self.pocket_dimension.decayed(victim);
+                self.pocket_dimension.forget(victim);
                 self.effects
                     .disable(victim, Status::PocketCorroding, players, world);
                 continue;

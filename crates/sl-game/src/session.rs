@@ -2015,8 +2015,7 @@ impl Session {
     }
 
     /// `VoiceChatPrivacySettings.VcPrivacyMessage`: the client's consent flags. Their only
-    /// reader is `MimicryRecorder.IsPrivacyAccepted` (SCP-939 mimicry), which this server does
-    /// not implement; the flags are kept so that path can use them later.
+    /// reader is `MimicryRecorder.IsPrivacyAccepted` (SCP-939 mimicry).
     pub fn on_vc_privacy(&mut self, conn: ConnectionId, payload: &[u8], players: &Players) -> bool {
         let Ok(flags) = NetworkReader::new(payload).read_u8() else {
             return false;
@@ -2024,6 +2023,11 @@ impl Session {
         // `ReferenceHub.TryGetHub(conn, out hub)`: a connection without a player is ignored.
         if players.get(conn).is_some() {
             self.player_meta.vc_privacy.insert(conn, flags);
+            if !crate::scp939_mimicry::consent(Some(flags)) {
+                for state in self.scp939.values_mut() {
+                    state.mimicry.queue_revocation(conn);
+                }
+            }
         }
         true
     }
@@ -2633,6 +2637,14 @@ impl Session {
         Some(motion)
     }
 
+    fn blocks_item_search(&self, conn: ConnectionId) -> bool {
+        self.is_disarmed(conn)
+            || self.has_severed_hands(conn)
+            || self.scp3114_blocks_grab(conn)
+            || self.scp3114_strangle_victim(conn)
+            || self.marshmallow_blocks(conn, crate::marshmallow::interaction::GRAB_ITEMS)
+    }
+
     pub fn on_search(
         &mut self,
         conn: ConnectionId,
@@ -2661,12 +2673,7 @@ impl Session {
                 return true;
             }
         };
-        if self.is_disarmed(conn)
-            || self.has_severed_hands(conn)
-            || self.scp3114_blocks_grab(conn)
-            || self.scp3114_strangle_victim(conn)
-            || self.marshmallow_blocks(conn, crate::marshmallow::interaction::GRAB_ITEMS)
-        {
+        if self.blocks_item_search(conn) {
             self.searches.cancel(conn, world, server, now);
             self.admin_toys.cancel(conn, world, server, now);
             SearchMessage::invalidate(server, conn, request_id, now);
@@ -3238,7 +3245,8 @@ impl Session {
         }
         // `Inventory.UserCode_CmdSelectItem`: `CmdSelectItem` is ignored while
         // `BlockedInteraction.OpenInventory` is active.
-        if self.marshmallow_blocks(conn, crate::marshmallow::interaction::OPEN_INVENTORY)
+        if self.scp3114_blocks_grab(conn)
+            || self.marshmallow_blocks(conn, crate::marshmallow::interaction::OPEN_INVENTORY)
             || self
                 .effects
                 .active(conn, Status::Strangled, self.simulation_now)
@@ -4164,6 +4172,7 @@ impl Session {
         self.scp1576.reset(conn);
         self.scp268.reset(conn);
         self.effects.forget(conn);
+        self.pocket_dimension.forget(conn);
         self.hume_shield.forget(conn);
         self.shields.forget(conn);
         self.scp1853.reset(conn);
@@ -4205,6 +4214,7 @@ impl Session {
         self.scp106.remove(&conn);
         self.detach_scp939_cloud(conn);
         for state in self.scp939.values_mut() {
+            state.mimicry.forget(conn);
             if let Some(cloud) = &mut state.cloud {
                 cloud.forget_player(conn);
             }
@@ -4947,6 +4957,12 @@ impl Session {
             .take_ticks_into(simulation_now, &mut effect_ticks);
         for &(conn, effect, ticks) in &effect_ticks {
             match effect {
+                Status::PocketCorroding => {
+                    if !self.pocket_dimension.is_captive(conn) {
+                        self.effects
+                            .disable(conn, Status::PocketCorroding, players, world);
+                    }
+                }
                 Status::Decontaminating => {
                     // Decontaminating.OnTick: a tenth of the max health, 5 more every tick.
                     let Some(max) = self.health.get(&conn).map(|h| h.max_health) else {
@@ -5165,6 +5181,7 @@ impl Session {
             }
             self.sync_deadman_to(conn, server, now);
             self.send_role_pack(conn, players, server, now);
+            self.send_mimic_points(conn, players, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
             if !server.has_connection(conn) {
@@ -5189,6 +5206,16 @@ impl Session {
         self.update_workstations(world, now);
         self.update_disarming(players, world, server, now);
         self.update_generators(world, server, now, simulation_dt as f32);
+        // The interaction blocker can change after the search promise was sent.
+        for &conn in &self.order {
+            if (self.searches.active_id(conn).is_some()
+                || self.admin_toys.active_id(conn).is_some())
+                && self.blocks_item_search(conn)
+            {
+                self.searches.cancel(conn, world, server, now);
+                self.admin_toys.cancel(conn, world, server, now);
+            }
+        }
         if let Some(inv) = &mut self.inventories {
             self.searches.update(
                 &self.roles,
@@ -5735,6 +5762,8 @@ impl Session {
         // effect survives becoming a flamingo but is cleared on every other role change.
         let keep = crate::roles::is_flamingo(r).then_some(Status::BecomingFlamingo);
         self.effects.reset(conn, players, world, keep);
+        self.pocket_dimension.forget(conn);
+        self.rooms.forget(conn);
         self.sugar_high.remove(&conn);
         self.scp1509_save_at.remove(&conn);
         self.hume_shield.reset(conn);
@@ -6056,6 +6085,29 @@ impl Session {
         // (who may receive them is decided then, once every role of the round is set).
         if !self.pending_stats.contains(&conn) {
             self.pending_stats.push(conn);
+        }
+        // PocketCorroding.OnRoleChanged: an FPC role already in Pocket is enabled
+        // at intensity 106 without moving it back to the chamber entrance.
+        if crate::roles::is_fpc(r)
+            && self
+                .rooms
+                .room_at(state.position, self.physics.as_ref())
+                .and_then(|room| self.rooms.room_name(room))
+                == Some(crate::zones::room_name::POCKET)
+        {
+            self.pocket_dimension
+                .capture(conn, state.position, self.simulation_now);
+            self.rooms
+                .track(conn, state.position, self.physics.as_ref());
+            self.effects.set_state(
+                conn,
+                Status::PocketCorroding,
+                106,
+                0.0,
+                self.simulation_now,
+                players,
+                world,
+            );
         }
         // Scp3114InitialRagdollSpawner.OnServerRoleSet: the first SCP-3114 of the round
         // spawns the two starting ragdolls in its containment chamber.
@@ -6610,6 +6662,8 @@ impl Session {
                 .find(|&c| players.get(c).is_some_and(|p| p.net_id == att.net_id))
         });
         // `PlayerStats.OnAnyPlayerDied` fires before the ragdoll and the drops.
+        self.mimicry_on_death(victim, kill, players, server, now);
+        self.pocket_dimension.decayed(victim);
         self.queue_friendly_fire_death(victim, kill, attacker_conn);
         // `HidStoppedReward.OnAnyPlayerDied`: dying while holding a wound-up Micro-HID.
         let hid_readiness = self.inventories.as_ref().and_then(|inv| {
@@ -7264,6 +7318,9 @@ impl Session {
             server,
             now,
         );
+        if outcome != Outcome::Nothing {
+            self.mimicry_on_damage(victim, attacker, &handler, now);
+        }
         match outcome {
             Outcome::Nothing => {}
             Outcome::Damaged {

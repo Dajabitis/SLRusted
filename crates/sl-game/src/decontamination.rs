@@ -138,6 +138,12 @@ impl Decontamination {
         })
     }
 
+    /// Client-side gas hook follows the replicated override, independently of
+    /// the damage coroutine and the local announcement audio.
+    pub fn gas_enabled(&self) -> bool {
+        self.status == Status::Forced
+    }
+
     pub fn status(&self) -> Status {
         self.status
     }

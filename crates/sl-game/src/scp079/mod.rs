@@ -1165,7 +1165,9 @@ impl Scp079 {
         }
         // Scp079AuxManager.Regenerate.
         let regen = p.aux_regen(self.tier) * self.regen_multiplier(p, now, ctx.speaking);
-        self.set_aux(p, self.aux + dt * regen);
+        if !self.lost(now) {
+            self.set_aux(p, self.aux + dt * regen);
+        }
         // Scp079SpeakerAbility.Update: the using flag is synced on change.
         let using = ctx.speaking && !self.lost(now);
         if using != self.speaker_using {
@@ -1581,7 +1583,8 @@ impl Scp079 {
 
     /// `Scp079BlackoutZoneAbility.ServerProcessCmd`.
     pub fn cmd_blackout_zone(&mut self, p: &Params, zone_requested: i32, now: f64) -> Vec<Action> {
-        if self.tier < p.zone_blackout_min_tier.max(0) as usize
+        if self.lost(now)
+            || self.tier < p.zone_blackout_min_tier.max(0) as usize
             || !p.zone_blackout_zones.contains(&zone_requested)
             || !self.zone_blackout_cooldown.is_ready(now)
             || self.aux_floored() < p.zone_blackout_cost
@@ -1644,7 +1647,7 @@ impl Scp079 {
         owner: ConnectionId,
         now: f64,
     ) -> Vec<Action> {
-        if self.aux < p.tesla_cost as f32 || self.tesla_next_use >= now {
+        if self.lost(now) || self.aux < p.tesla_cost as f32 || self.tesla_next_use >= now {
             return Vec::new();
         }
         if let Some(room) = room {
@@ -2173,6 +2176,29 @@ mod tests {
             scanner_baseline_radius: 10.0,
             scanner_additive_radius: 40.0,
         }
+    }
+
+    #[test]
+    fn lost_signal_keeps_aux_at_zero_until_recovery() {
+        let p = params();
+        let mut s = Scp079::spawn(&p, 1);
+        let _ = s.lose_signal(&p, 10.0);
+        let context = |now| UpdateContext {
+            now,
+            dt: 1.0,
+            camera_room: None,
+            locked_door: None,
+            lockdown_doors: &[],
+            speaking: false,
+            humans: &[],
+            room_center: &|p| p,
+            player_of: &|_| 0,
+            relative: &|_| RelativePosition::NONE,
+        };
+        s.update(&p, &context(10.0));
+        assert_eq!(s.aux, 0.0);
+        s.update(&p, &context(10.0 + f64::from(p.ghostlight_lockout) + 1.0));
+        assert!(s.aux > 0.0);
     }
 
     #[test]

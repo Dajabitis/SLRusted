@@ -1648,6 +1648,7 @@ fn pocket_dimension(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         ctx.now,
         ctx.players,
         ctx.world,
+        ctx.server,
     );
     (
         true,
@@ -1944,6 +1945,7 @@ Usage: effect {}'",
             ctx.now,
             ctx.players,
             ctx.world,
+            ctx.server,
         );
         let text = format!(
             "{} applied a status effect {name} for player {}. Intensity: {intensity} - Duration: {}.",

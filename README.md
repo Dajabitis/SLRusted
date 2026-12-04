@@ -1237,3 +1237,7 @@ network checkpoint. Compound pickup colliders remain experimental and opt-in via
 [inventory](docs/round3-p1c-inventory.md), and [network](docs/round35-network-optimization.md)
 reports. [Round 4 handoff](docs/round4-handoff.md) records independent work boundaries;
 client acceptance and network performance acceptance remain open.
+
+## Round 5.6 gameplay candidate
+
+See [the candidate report](docs/round5-6-candidate.md) for the proposed server-side changes, required `roles.json` regeneration and unresolved client parity. The archive's SCP-018 changes were rejected after a regression; the baseline implementation remains in use.

@@ -590,6 +590,11 @@ impl Firearms {
                     .new_player_sync(&tmpl.attachment_table, *serial, item_type, &mut out);
                 f.inaccuracy
                     .new_player_sync(&tmpl.inaccuracy_tmpl, *serial, item_type, &mut out);
+                if f.inspecting
+                    && let Some(inspector) = &tmpl.inspector
+                {
+                    out.push((*serial, item_type, vec![inspector.sync_id, 1]));
+                }
             }
         }
         out
@@ -1174,7 +1179,11 @@ impl Firearms {
             if r.remaining() != 0 {
                 return Err(ReadError::InvalidData("trailing firearm inspect"));
             }
-            if !f.busy() && f.inaccuracy.ads_amount() == 0.0 && !ctx.item_usage_blocked {
+            if !f.inspecting
+                && !f.busy()
+                && f.inaccuracy.ads_amount() == 0.0
+                && !ctx.item_usage_blocked
+            {
                 let inputs = DrawInputs {
                     table: &tmpl.attachment_table,
                     code: f.code,
@@ -1361,6 +1370,7 @@ impl Firearms {
         if f.inspecting
             && (f.busy()
                 || f.inaccuracy.ads_amount() > 0.0
+                || ctx.item_usage_blocked
                 || f.inspect_deadline.is_some_and(|deadline| now >= deadline))
         {
             f.inspecting = false;

@@ -55,6 +55,7 @@ pub struct Rooms {
     bounds: Vec<Option<Bounds>>,
     /// `CurrentRoomPlayerCache.TryGetLastValid`: the zone of the last room each player was in.
     last_known: HashMap<ConnectionId, i32>,
+    last_known_room: HashMap<ConnectionId, usize>,
 }
 
 impl Rooms {
@@ -86,6 +87,7 @@ impl Rooms {
                 .map(|r| r.world_bounds.map(|[min, max]| Bounds { min, max }))
                 .collect(),
             last_known: HashMap::new(),
+            last_known_room: HashMap::new(),
         }
     }
 
@@ -279,7 +281,11 @@ impl Rooms {
         position: Vec3,
         physics: Option<&PhysicsWorld>,
     ) -> i32 {
-        let zone = self.zone_at(position, physics);
+        let room = self.room_at(position, physics);
+        if let Some(room) = room {
+            self.last_known_room.insert(conn, room);
+        }
+        let zone = room.map_or_else(|| self.zone_at(position, physics), |i| self.room_zone(i));
         if zone != zone::NONE {
             self.last_known.insert(conn, zone);
         }
@@ -291,8 +297,13 @@ impl Rooms {
         self.last_known.get(&conn).copied().unwrap_or(zone::NONE)
     }
 
+    pub(crate) fn last_known_room(&self, conn: ConnectionId) -> Option<usize> {
+        self.last_known_room.get(&conn).copied()
+    }
+
     pub fn forget(&mut self, conn: ConnectionId) {
         self.last_known.remove(&conn);
+        self.last_known_room.remove(&conn);
     }
 }
 

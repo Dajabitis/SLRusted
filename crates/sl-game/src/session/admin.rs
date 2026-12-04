@@ -282,6 +282,11 @@ impl Session {
         } else {
             self.mute_flags.insert(conn, flags);
         }
+        if self.is_muted(conn) {
+            for state in self.scp939.values_mut() {
+                state.mimicry.queue_revocation(conn);
+            }
+        }
         server.send_packed(
             conn,
             &pack(message_id(SYNC_MUTE_MESSAGE), &[flags]),
@@ -404,7 +409,12 @@ impl Session {
         now: f64,
         players: &Players,
         world: &mut World,
+        server: &mut MirrorServer,
     ) {
+        if effect == crate::effects::Effect::PocketCorroding {
+            self.set_pocket_effect(conn, intensity, duration, players, world, server, now);
+            return;
+        }
         if effect == crate::effects::Effect::Hypothermia {
             self.force_cold(conn, intensity, duration);
             return;
@@ -416,6 +426,7 @@ impl Session {
     /// `ClearEffectsCommand`: every effect's intensity set to 0.
     pub fn clear_effects(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
         self.clear_forced_cold(conn);
+        self.pocket_dimension.forget(conn);
         self.effects.reset(conn, players, world, None);
     }
 

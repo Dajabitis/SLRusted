@@ -338,6 +338,10 @@ def _subroutines(ex, obj, ref) -> list[dict]:
                         "<SourceOffset>k__BackingField",
                     )
                 })
+        # _plain removes object references; the mimicry menu still needs their array length.
+        if script.endswith(".EnvironmentalMimicry"):
+            raw = ex.typetree(sub, script) or {}
+            fields["sequence_count"] = len(raw.get("<Sequences>k__BackingField") or [])
         out.append({"script": script, "fields": fields})
     return out
 

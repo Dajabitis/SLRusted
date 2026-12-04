@@ -233,6 +233,7 @@ impl Session {
                     }) {
                         server.send_packed(receiver, &packed, RELIABLE, now);
                     }
+                    self.scp939_firearm_ripple(o.owner, req.range, players, server, now);
                 }
                 Effect::BurnNearby {
                     radius,

@@ -14,6 +14,26 @@ use sl_game::roles::role;
 use sl_game::scp939::Scp939Params;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+
+#[test]
+fn extracted_environmental_mimicry_includes_sequence_count() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/roles.json");
+    if !path.exists() {
+        return;
+    }
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_slice(&std::fs::read(path).expect("read roles.json"))
+            .expect("parse roles.json");
+    let count = roles
+        .iter()
+        .flat_map(|role| &role.subroutines)
+        .find(|subroutine| subroutine.script.ends_with(".EnvironmentalMimicry"))
+        .and_then(|subroutine| subroutine.fields["sequence_count"].as_u64());
+    assert!(
+        count.is_some_and(|count| count > 0),
+        "regenerate roles.json with the current roles extractor"
+    );
+}
 use sl_game::stats::STAT_MESSAGE;
 use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
 use sl_game::waypoints::{RelativePosition, Waypoints};
@@ -205,6 +225,45 @@ impl Fixture {
     fn messages(&mut self, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
         received(&mut self.server, now)
     }
+}
+
+#[test]
+fn environmental_mimicry_rejects_trailing_command_bytes() {
+    let Some(mut f) = fixture() else {
+        return;
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/roles.json");
+    let roles: Vec<HumanRoleData> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let index = roles
+        .iter()
+        .find(|r| r.role == i32::from(role::SCP_939))
+        .and_then(|r| {
+            r.subroutines
+                .iter()
+                .position(|s| s.script.ends_with(".EnvironmentalMimicry"))
+        })
+        .expect("regenerate roles.json with EnvironmentalMimicry") as u8
+        + 1;
+    let msg = SubroutineMessage {
+        index,
+        target: f.players.get(1).unwrap().player_id,
+        role: role::SCP_939,
+        payload: vec![0, 0],
+    };
+    let mut writer = NetworkWriter::new();
+    msg.write(&mut writer);
+    assert!(
+        f.session
+            .on_subroutine(
+                1,
+                writer.as_bytes(),
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                1.0
+            )
+            .is_err()
+    );
 }
 
 fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {

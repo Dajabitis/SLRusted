@@ -168,6 +168,12 @@ impl PocketDimension {
         self.results.push((conn, ResultKind::Captured));
     }
 
+    /// Clear the old role/connection without claiming that the player died.
+    pub(crate) fn forget(&mut self, conn: ConnectionId) {
+        self.captives.remove(&conn);
+        self.inside.retain(|(player, _)| *player != conn);
+    }
+
     pub fn captive(&self, conn: ConnectionId) -> Option<Captive> {
         self.captives.get(&conn).copied()
     }
@@ -176,7 +182,7 @@ impl PocketDimension {
     pub fn take_damage_ticks(&mut self, now: f64) -> Vec<(ConnectionId, f32)> {
         let mut due = Vec::new();
         for (&conn, captive) in &mut self.captives {
-            while captive.next_damage <= now {
+            if captive.next_damage <= now {
                 due.push((conn, captive.damage));
                 captive.damage += POCKET_DAMAGE_PER_TICK;
                 captive.next_damage += POCKET_TICK_SECONDS;
@@ -358,6 +364,17 @@ mod tests {
             pd.take_results(),
             vec![(4, ResultKind::Captured), (4, ResultKind::Escaped)]
         );
+    }
+
+    #[test]
+    fn delayed_tick_does_not_burst_and_old_roles_are_forgotten() {
+        let mut pd = PocketDimension::default();
+        pd.capture(4, [0.0; 3], 10.0);
+        assert_eq!(pd.take_damage_ticks(30.0), vec![(4, 1.0)]);
+        assert_eq!(pd.take_damage_ticks(30.1), vec![(4, 1.15)]);
+        pd.forget(4);
+        assert!(pd.take_damage_ticks(31.0).is_empty());
+        assert!(!pd.is_captive(4));
     }
 
     #[test]

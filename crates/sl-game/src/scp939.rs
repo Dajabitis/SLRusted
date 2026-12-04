@@ -6,7 +6,7 @@
 //!
 //! The attack's detection sphere and the lunge's line of sight run against the collision world
 //! and the players' hitbox models; without one (no colliders.json) walls do not block them.
-//! Mimicry (the voice recorder/transmitter) and the ripple triggers are not ported.
+//! Mimicry and surface ripples are integrated separately by the session.
 
 use std::collections::HashMap;
 
@@ -73,6 +73,15 @@ pub struct Scp939Params {
     pub lunge: u8,
     pub damaged: u8,
     pub cloud: u8,
+    pub(crate) recorder: Option<u8>,
+    pub(crate) transmitter: Option<u8>,
+    pub(crate) mimic_point: Option<u8>,
+    pub(crate) mimic_point_max_distance: Option<f32>,
+    pub(crate) environmental: Option<u8>,
+    pub(crate) environmental_cooldown: Option<f64>,
+    pub(crate) environmental_sequences: usize,
+    pub(crate) surface_ripple: Option<u8>,
+    pub(crate) firearm_ripple: Option<u8>,
     /// `Scp939ClawAbility._detectionRadius` / `_detectionOffset`.
     pub detection_radius: f32,
     pub detection_offset: f32,
@@ -136,6 +145,19 @@ impl Scp939Params {
             lunge: index(".Scp939LungeAbility")?,
             damaged: index(".Scp939DamagedEffect")?,
             cloud: index(".Scp939AmnesticCloudAbility")?,
+            recorder: index(".MimicryRecorder"),
+            transmitter: index(".MimicryTransmitter"),
+            mimic_point: index(".MimicPointController"),
+            mimic_point_max_distance: fields(".MimicPointController")
+                .and_then(|f| float(&f["<MaxDistance>k__BackingField"])),
+            environmental: index(".EnvironmentalMimicry"),
+            environmental_cooldown: fields(".EnvironmentalMimicry")
+                .and_then(|f| f["_activationCooldown"].as_f64()),
+            environmental_sequences: fields(".EnvironmentalMimicry")
+                .and_then(|f| f["sequence_count"].as_u64())
+                .unwrap_or(0) as usize,
+            surface_ripple: index(".SurfaceRippleTrigger"),
+            firearm_ripple: index(".FirearmRippleTrigger"),
             detection_radius: float(&claw["_detectionRadius"])?,
             detection_offset: float(&claw["_detectionOffset"])?,
             focus_transition_speed: float(&focus["_transitionSpeed"])?,
@@ -285,6 +307,7 @@ pub enum Action {
 /// The server-side state of one SCP-939.
 #[derive(Clone, Debug)]
 pub struct Scp939 {
+    pub(crate) mimicry: crate::scp939_mimicry::Mimicry,
     /// `Scp939ClawAbility` (`ScpAttackAbilityBase`).
     claw_cooldown: AbilityCooldown,
     claw_triggered: bool,
@@ -400,6 +423,7 @@ impl Scp939 {
     /// `SpawnObject` / `ResetObject`.
     pub fn spawn(now: f64) -> Self {
         Self {
+            mimicry: Default::default(),
             claw_cooldown: AbilityCooldown::default(),
             claw_triggered: false,
             claw_result: attack_result::NONE,
@@ -1111,6 +1135,15 @@ mod tests {
             lunge: 4,
             damaged: 5,
             cloud: 6,
+            recorder: None,
+            transmitter: None,
+            mimic_point: None,
+            mimic_point_max_distance: None,
+            environmental: None,
+            environmental_cooldown: None,
+            environmental_sequences: 0,
+            surface_ripple: None,
+            firearm_ripple: None,
             detection_radius: 1.0,
             detection_offset: 0.8,
             focus_transition_speed: 0.5,
