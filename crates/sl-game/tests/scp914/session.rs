@@ -837,6 +837,39 @@ fn scp914_recharges_the_same_disruptor_serial_on_the_ground_and_in_inventory() {
 }
 
 #[test]
+fn scp914_rough_consumes_an_inventory_scp2176() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    let serial = f.give(item::SCP2176);
+    assert!(
+        f.session
+            .inventories()
+            .unwrap()
+            .items(OWNER)
+            .iter()
+            .any(|(s, _)| *s == serial)
+    );
+    f.session.scp914_upgrade_inventory(
+        OWNER,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        knob::ROUGH,
+        false,
+    );
+    assert!(
+        !f.session
+            .inventories()
+            .unwrap()
+            .items(OWNER)
+            .iter()
+            .any(|(s, _)| *s == serial)
+    );
+}
+
+#[test]
 fn scp914_places_upgrade_overflow_near_the_player() {
     let Some(mut f) = Fixture::new(false) else {
         return;

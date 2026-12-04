@@ -9,7 +9,7 @@ use sl_proto::ObjectTemplate;
 use super::{Log, PickupSpawnState, Session};
 use crate::doors::{Doors, MAX_DISTANCE};
 use crate::firearms::AddReason;
-use crate::geometry::{add, rotate, sqr_distance};
+use crate::geometry::{Vec3, add, rotate, sqr_distance};
 use crate::objects::set_sync_var;
 use crate::players::Players;
 use crate::scp914::{ItemState, Processor, SpecialAction, item_type::NONE};
@@ -296,6 +296,21 @@ impl Session {
                     }
                     continue;
                 }
+                SpecialAction::ShatterProjectile => {
+                    // Scp914ItemProcessor.UpgradeInventoryItem drops a temporary pickup and
+                    // Scp2176ItemProcessor immediately shatters it on Rough.
+                    let Some(inv) = self.inventories.as_mut() else {
+                        return;
+                    };
+                    if inv
+                        .release_item(conn, serial, players, world, server, now)
+                        .is_some()
+                    {
+                        inv.destroy_item_state(serial);
+                        self.scp914_shatter_scp2176(position, world, server, now);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if outputs.as_slice() == [item_type] {
@@ -504,10 +519,7 @@ impl Session {
                 self.scp914_move_pickup(id, output_pos, rotation, world);
             }
             Some(crate::scp914::SpecialAction::ShatterProjectile) => {
-                let cfg = crate::grenades::scp2176::Config {
-                    lockdown_duration: 13.0,
-                };
-                self.shatter_scp2176(&cfg, position, world, server, now);
+                self.scp914_shatter_scp2176(position, world, server, now);
                 self.scp914_destroy_pickup(id, serial, world, server, now);
             }
             Some(crate::scp914::SpecialAction::SetScp244Destroyed) => {
@@ -549,6 +561,19 @@ impl Session {
             Some(crate::scp914::SpecialAction::Unsupported(_)) => {}
             None => {}
         }
+    }
+
+    fn scp914_shatter_scp2176(
+        &mut self,
+        position: Vec3,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let cfg = crate::grenades::scp2176::Config {
+            lockdown_duration: 13.0,
+        };
+        self.shatter_scp2176(&cfg, position, world, server, now);
     }
 
     fn scp914_reroll_attachments(
