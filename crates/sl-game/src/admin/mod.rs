@@ -151,6 +151,7 @@ pub struct ServerInfo {
 pub struct BanSettings {
     /// `ip_banning`.
     pub ip_banning: bool,
+    pub gban_ban_ip: bool,
     /// `broadcast_kicks`, `broadcast_kick_text`, `broadcast_kick_duration`.
     pub broadcast_kicks: bool,
     pub broadcast_kick_text: String,
@@ -171,6 +172,7 @@ impl Default for BanSettings {
     fn default() -> Self {
         Self {
             ip_banning: true,
+            gban_ban_ip: false,
             broadcast_kicks: false,
             broadcast_kick_text: "%nick% has been kicked from this server.".to_owned(),
             broadcast_kick_duration: 5,

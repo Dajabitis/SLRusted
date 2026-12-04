@@ -15,7 +15,7 @@ use sl_admin::permissions::perm;
 use sl_net::ConnectionId;
 use sl_net::server::RELIABLE;
 
-use super::Ctx;
+use super::{Ctx, Sender};
 
 const SERVER_ROLES: &str = "ServerRoles";
 const QUERY_PROCESSOR: &str = "RemoteAdmin.QueryProcessor";
@@ -126,6 +126,24 @@ impl AdminPlayer {
     pub fn kick_power(&self) -> u8 {
         self.group.as_ref().map_or(0, |g| g.kick_power)
     }
+}
+
+/// `PlayerAuthenticationManager.RemoteAdminGlobalAccess` via the validated badge.
+/// A temporary command mask can delegate permissions but does not delegate the signed identity.
+pub(crate) fn may_globally_moderate(ctx: &Ctx, sender: &Sender) -> bool {
+    let Some(conn) = sender.conn() else {
+        return false;
+    };
+    ctx.auth.settings.online_mode
+        && ctx.auth.has_encryption_key(conn)
+        && ctx
+            .auth
+            .badge(conn)
+            .is_some_and(|badge| badge.claims.management || badge.claims.global_banning)
+        && ctx
+            .roles
+            .get(conn)
+            .is_some_and(|player| player.permission_mask.is_none())
 }
 
 /// `ServerRoles` of every player.

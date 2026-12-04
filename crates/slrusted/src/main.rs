@@ -60,6 +60,7 @@ use sl_physics::data::ColliderFile;
 use sl_physics::dynamics::PhysicsExecutor;
 use sl_proto::{Schema, Templates};
 
+mod central_listing;
 mod monitor_telemetry;
 mod slforge;
 mod tick_runtime;
@@ -732,6 +733,7 @@ fn apply_config_reload(
     next.network.bind = config.network.bind;
     next.network.port = config.network.port;
     next.network.online = config.network.online;
+    next.central_server = config.central_server.clone();
     next.world.data = config.world.data.clone();
     next.slforge = config.slforge.clone();
     next.admin.app_folder = config.admin.app_folder.clone();
@@ -867,6 +869,7 @@ fn apply_config_reload(
     server_info.query_port_shift = candidate.settings.query.port_shift;
     server_info.bans = admin::BanSettings {
         ip_banning: next.admin.ip_banning,
+        gban_ban_ip: next.admin.gban_ban_ip,
         broadcast_kicks: next.admin.broadcast_kicks,
         broadcast_kick_text: next.admin.broadcast_kick_text.clone(),
         broadcast_kick_duration: next.admin.broadcast_kick_duration,
@@ -1272,6 +1275,7 @@ fn spawn_key_refresh(
     master_pem: String,
     data: PathBuf,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
+    refresh: mpsc::Receiver<()>,
 ) -> mpsc::Receiver<TokenKey> {
     use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
@@ -1297,7 +1301,10 @@ fn spawn_key_refresh(
                         if let Some(dir) = path.parent() {
                             let _ = std::fs::create_dir_all(dir);
                         }
-                        if let Err(e) = std::fs::write(&path, &key.response) {
+                        let temporary = path.with_extension("tmp");
+                        if let Err(e) = std::fs::write(&temporary, &key.response)
+                            .and_then(|()| std::fs::rename(&temporary, &path))
+                        {
                             log(format!("could not cache the token key: {e}"));
                         }
                         if tx.send(key).is_err() {
@@ -1321,7 +1328,12 @@ fn spawn_key_refresh(
                     if shutdown.load(Ordering::Relaxed) {
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(200).min(deadline - Instant::now()));
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    match refresh.recv_timeout(Duration::from_millis(200).min(remaining)) {
+                        Ok(()) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => (),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
                 }
             }
         });
@@ -2137,6 +2149,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut token_key = None;
     let mut key_updates = None;
+    let (refresh_key, refresh_request) = mpsc::sync_channel(1);
     if config.network.online {
         let master = schema
             .central_master_key_pem
@@ -2150,15 +2163,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                 ));
                 token_key = Some(key.key);
             }
-            None => {
-                log("no cached Central Server key; players can authenticate once it is downloaded")
-            }
+            None => log("no cached Central Server key for online authentication"),
         }
-        key_updates = Some(spawn_key_refresh(
-            master,
-            config.world.data.clone(),
-            shutdown.clone(),
-        ));
+        if config.central_server.refresh_keys {
+            key_updates = Some(spawn_key_refresh(
+                master,
+                config.world.data.clone(),
+                shutdown.clone(),
+                refresh_request,
+            ));
+        }
     } else {
         log("offline mode: players are not authenticated");
     }
@@ -2361,6 +2375,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         crypto_debug: config.authentication.enable_crypto_debug,
         bans: admin::BanSettings {
             ip_banning: config.admin.ip_banning,
+            gban_ban_ip: config.admin.gban_ban_ip,
             broadcast_kicks: config.admin.broadcast_kicks,
             broadcast_kick_text: config.admin.broadcast_kick_text.clone(),
             broadcast_kick_duration: config.admin.broadcast_kick_duration,
@@ -2405,6 +2420,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut auth = Authentication::new(auth_settings, token_key.clone());
+    let mut listing = central_listing::Registration::start(&config)?;
+    let mut listing_failed = false;
+    auth.report_to_central = listing.is_some();
     auth.metrics = Some(metrics.clone());
     let mut preauth = Preauth::new(
         preauth_config(&config, game_settings.settings.preauth()),
@@ -2511,6 +2529,101 @@ fn run() -> Result<(), Box<dyn Error>> {
                 auth.token_key = Some(key.key);
             }
         }
+        if let Some(listing) = listing.as_mut() {
+            if let Some(reply) = listing.poll() {
+                let effects = match reply {
+                    Ok(reply) => reply.effects,
+                    Err(error) => sl_auth::authenticator::ResponseEffects {
+                        error: Some(error.to_string()),
+                        ..Default::default()
+                    },
+                };
+                let failed = effects.error.is_some();
+                if failed && !listing_failed {
+                    log("Central Server listing update rejected or unavailable");
+                }
+                listing_failed = failed;
+                if let Some(challenge) = effects.verification {
+                    preauth.verification = Some(challenge);
+                }
+                if auth.settings.verified != effects.verified {
+                    auth.settings.verified = effects.verified;
+                    preauth.config.verified = effects.verified;
+                    admin_data.permissions.set_verified(effects.verified);
+                    players.override_password_enabled = admin_data.permissions.override_enabled();
+                    let now = driver.now();
+                    let mut ctx = admin_ctx!(now);
+                    for &conn in &join_order {
+                        admin::roles::refresh_permissions(&mut ctx, conn, false);
+                    }
+                }
+                for message in effects.messages {
+                    log(format!("Central Server: {message}"));
+                }
+                let now = driver.now();
+                for conn in players.connections() {
+                    if let Some(rejected) = effects
+                        .auth_rejected
+                        .iter()
+                        .find(|rejected| auth.user_id(conn) == Some(rejected.id.as_str()))
+                    {
+                        let reason = rejected.reason.as_deref().unwrap_or("<ERROR>");
+                        auth.console(&mut driver.mirror, conn, reason, "red", now);
+                        auth.kick(&players, &world, &mut driver.mirror, conn, reason, now);
+                    }
+                }
+                for action in effects.actions {
+                    match action.as_str() {
+                        "Restart" => {
+                            requests.next_round = Some(NextRoundAction::Restart);
+                            requests.restart_round = true;
+                        }
+                        "RoundRestart" => requests.restart_round = true,
+                        "RefreshKey" => {
+                            let _ = refresh_key.try_send(());
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            listing.tick(frame_start, config.network.slots, || {
+                use sl_auth::{
+                    authenticator::{ListingInfo, PlayersList},
+                    preauth::Geoblocking,
+                };
+                const GEO_NONE: u8 = 0;
+                const GEO_WHITELIST: u8 = 1;
+                const GEO_BLACKLIST: u8 = 2;
+                let players_list = PlayersList {
+                    objects: players
+                        .connections()
+                        .into_iter()
+                        .filter(|&conn| conn > 0)
+                        .filter_map(|conn| auth.user_id(conn).map(str::to_owned))
+                        .collect(),
+                };
+                let info = ListingInfo {
+                    game_version: schema.game_version.clone().unwrap_or_default(),
+                    title: server_info.server_name.clone(),
+                    pastebin: config.central_server.pastebin.clone(),
+                    private_beta: false,
+                    staff_ra: admin_data.permissions.staff_access(),
+                    friendly_fire: config.gameplay.friendly_fire,
+                    geoblocking: match &preauth.config.geoblocking {
+                        Geoblocking::None => GEO_NONE,
+                        Geoblocking::Whitelist(_) => GEO_WHITELIST,
+                        Geoblocking::Blacklist(_) => GEO_BLACKLIST,
+                    },
+                    modded: true,
+                    transparently_modded: false,
+                    whitelist: admin_data.whitelist.enabled,
+                    access_restriction: false,
+                    contact_address: central_listing::contact_address(&config).to_owned(),
+                    enforce_same_ip: config.authentication.enforce_same_ip,
+                };
+                (players_list, info)
+            });
+        }
 
         server_info.idle = idle.active();
         server_info.seed = seed;
@@ -2566,6 +2679,26 @@ fn run() -> Result<(), Box<dyn Error>> {
                         if let Some(runtime) = &tick_runtime {
                             log(runtime.report());
                         }
+                    }
+                    continue;
+                }
+                if let Some((command, mode)) = trimmed.split_once(' ')
+                    && command.eq_ignore_ascii_case("!verify")
+                    && let Some(listing) = &listing
+                {
+                    use sl_auth::authenticator::VerificationMode;
+                    let mode = match mode.trim().to_ascii_lowercase().as_str() {
+                        "static" => Some(VerificationMode::Static),
+                        "dynamic" => Some(VerificationMode::Dynamic),
+                        _ => None,
+                    };
+                    match mode {
+                        Some(mode) => {
+                            if let Err(error) = listing.request_verification(mode) {
+                                log(error);
+                            }
+                        }
+                        None => log("Usage: !verify static or !verify dynamic"),
                     }
                     continue;
                 }
@@ -3084,6 +3217,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                         admin::on_channel_message(&mut admin_ctx!(now), from, channel, &content);
                     }
                     if let Some(j) = joined {
+                        if let Some(listing) = listing.as_mut()
+                            && let Some(player) = auth.take_central_player(j.conn)
+                        {
+                            listing.add_player(player);
+                        }
                         log(format!(
                             "{} authenticated as {:?} (connection {})",
                             j.user_id, j.nickname, j.conn

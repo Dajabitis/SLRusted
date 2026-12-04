@@ -296,7 +296,7 @@ fn roaming_config_drives_live_server_and_remote_admin() {
     std::fs::create_dir_all(&config_dir).unwrap();
     let gameplay = config_dir.join("config_gameplay.txt");
     let remote_admin = config_dir.join("config_remoteadmin.txt");
-    let query_settings = "enable_query: true\nquery_port_shift: 0\nquery_administrator_password: isolated-test-password\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: default\n";
+    let query_settings = "enable_query: true\nquery_port_shift: 0\nquery_administrator_password: isolated-test-password\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: \n";
     let game_text = format!(
         "server_name: Roaming Test\nmax_players: 31\nfriendly_fire: true\nserver_tickrate: 41\nlobby_waiting_time: 17\nauto_round_restart_time: 12\nmap_seed: 12345\n{query_settings}"
     );
@@ -460,7 +460,7 @@ fn configpath_and_cli_overrides_survive_reload() {
     ];
     let gameplay = custom.join("config_gameplay.txt");
     std::fs::write(&gameplay,
-        "server_name: Config Path Test\nmax_players: 29\nenable_query: true\nquery_port_shift: 0\nquery_administrator_password: isolated-path-password\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: default\n",
+        "server_name: Config Path Test\nmax_players: 29\nenable_query: true\nquery_port_shift: 0\nquery_administrator_password: isolated-path-password\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: \n",
     ).unwrap();
     let (mut server, toml, app, _) = start_reserved(&data, "", None, &extra, reservation);
     let deadline = Instant::now() + Duration::from_secs(40);
@@ -689,7 +689,7 @@ fn query_server_executes_commands_with_permissions() {
     std::fs::write(
         &gameplay,
         format!(
-            "enable_query: true\nquery_port_shift: {shift}\nquery_administrator_password: correct horse\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: default\n"
+            "enable_query: true\nquery_port_shift: {shift}\nquery_administrator_password: correct horse\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: \n"
         ),
     )
     .unwrap();
@@ -800,7 +800,7 @@ fn query_permissions_are_enforced() {
     std::fs::write(
         &gameplay,
         format!(
-            "enable_query: true\nquery_port_shift: {shift}\nquery_administrator_password: correct horse\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: default\nquery_permissions: 0\n"
+            "enable_query: true\nquery_port_shift: {shift}\nquery_administrator_password: correct horse\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: \nquery_permissions: 0\n"
         ),
     )
     .unwrap();

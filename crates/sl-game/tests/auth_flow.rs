@@ -85,7 +85,35 @@ fn game() -> Option<Game> {
 
 impl Game {
     fn refresh_badge(&mut self, staff_access: bool) -> (String, String, u64) {
-        use sl_game::admin::{Ctx, HandlerKind, Sender, roles};
+        self.with_admin(staff_access, &Default::default(), |ctx, templates| {
+            let permissions = ctx.permissions(&sl_game::admin::Sender::Player(1));
+            let handle = ctx.players.get(1).unwrap();
+            let object = ctx.world.get(handle.net_id).unwrap();
+            let component =
+                usize::from(ctx.players.factory.component_index("ServerRoles").unwrap());
+            let template = &templates.prefabs[&object.asset_id].behaviours[component];
+            let read = |key| {
+                let index = template.sync_var_index(key).unwrap();
+                NetworkReader::new(object.components[component].state().sync_vars.get(index))
+                    .read_string()
+                    .unwrap()
+                    .unwrap_or_default()
+            };
+            (
+                read("GlobalBadge"),
+                read("GlobalBadgeSignature"),
+                permissions,
+            )
+        })
+    }
+
+    fn with_admin<T>(
+        &mut self,
+        staff_access: bool,
+        info: &sl_game::admin::ServerInfo,
+        run: impl FnOnce(&mut sl_game::admin::Ctx, &sl_proto::Templates) -> T,
+    ) -> T {
+        use sl_game::admin::{Ctx, HandlerKind, roles};
         let permissions = sl_admin::PermissionsHandler::from_text(if staff_access {
             "enable_staff_access: true\n"
         } else {
@@ -111,7 +139,7 @@ impl Game {
             handlers: &Default::default(),
             handler: HandlerKind::RemoteAdmin,
             invoked_as: String::new(),
-            info: &Default::default(),
+            info,
             session: &mut session,
             players: &mut self.players,
             world: &mut self.world,
@@ -128,23 +156,7 @@ impl Game {
             query: None,
         };
         roles::refresh_permissions(&mut ctx, 1, false);
-        let permissions = ctx.permissions(&Sender::Player(1));
-        let handle = ctx.players.get(1).unwrap();
-        let object = ctx.world.get(handle.net_id).unwrap();
-        let component = usize::from(ctx.players.factory.component_index("ServerRoles").unwrap());
-        let template = &self.templates.prefabs[&object.asset_id].behaviours[component];
-        let read = |key| {
-            let index = template.sync_var_index(key).unwrap();
-            NetworkReader::new(object.components[component].state().sync_vars.get(index))
-                .read_string()
-                .unwrap()
-                .unwrap_or_default()
-        };
-        (
-            read("GlobalBadge"),
-            read("GlobalBadgeSignature"),
-            permissions,
-        )
+        run(&mut ctx, &self.templates)
     }
 
     fn badge(&self, edit: impl FnOnce(&mut serde_json::Value)) -> SignedToken {
@@ -245,6 +257,60 @@ impl Game {
         let signature = B64.encode(self.central.sign(&token));
         response.signed_auth_token = Some(SignedToken { token, signature });
         response
+    }
+}
+
+#[test]
+fn global_ban_kick_requires_a_signed_staff_claim_and_the_separate_ip_setting() {
+    use sl_game::admin::{BanSettings, Sender, ServerInfo, process_query};
+    for (staff, gban_ban_ip, ip_banning) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let Some(mut g) = game() else { return };
+        g.auth.on_player_added(
+            1,
+            ConnectionInfo {
+                address: "127.0.0.1".to_owned(),
+                preauth_user_id: Some(USER.to_owned()),
+                fast_reload: false,
+            },
+        );
+        let (challenge, _) = g.request();
+        let mut response = g.answer(&challenge, &SigningKey::generate(), &EcdhKeys::generate());
+        response.signed_badge_token = Some(g.badge(|claims| {
+            claims["GlobalBanning"] = serde_json::json!(staff);
+        }));
+        assert!(g.respond(&response).is_some());
+        let info = ServerInfo {
+            bans: BanSettings {
+                gban_ban_ip,
+                ip_banning,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let reason = "local proof of global moderation";
+        g.with_admin(true, &info, |ctx, _| {
+            let target = ctx.player_id(1).unwrap();
+            process_query(
+                ctx,
+                &Sender::Player(1),
+                &format!("gban-kick {target} {}", B64.encode(reason)),
+            );
+            let (_, ban) = ctx
+                .data
+                .bans
+                .query_ban(None, Some("127.0.0.1"), Utc::now())
+                .unwrap();
+            assert_eq!(ban.is_some(), staff && gban_ban_ip && ip_banning);
+        });
+        assert_eq!(
+            rpc(&g.sent(), DISCONNECT).as_ref().map(rpc_string),
+            staff.then(|| reason.to_owned())
+        );
     }
 }
 

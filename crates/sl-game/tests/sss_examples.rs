@@ -757,7 +757,8 @@ fn abilities_example_boosts_and_drains_health() {
         .lists[0]
         .items()[index][0];
     assert_eq!(intensity, 60);
-    // A server relocation resets velocity. Accepted movement then drives the 5 HP/s drain.
+    // SSAbilitiesExample.OnUpdate checks the FpcMotor's current horizontal velocity.
+    // ServerOverridePosition gets the player to a destination without a movement step.
     f.session
         .update(&f.players, &mut f.world, &mut f.server, &[], 2.9);
     assert!(f.session.teleport(1, [0.0, 0.0, 0.0], &mut f.server, 3.0));

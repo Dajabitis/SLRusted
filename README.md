@@ -28,7 +28,7 @@ SCP-018 transition into predicted motion. The first predicted contact now matche
 local Oracle throws. Later contacts still diverge. Hitscan uses separate shooter and target
 rewind windows and checks visibility before forecasting shooter motion. Authentication
 validates signed global badges and applies the configured visibility and permission rules.
-Public verification and listing are disabled. See the [parity report](docs/full-gameplay-physics-parity.md)
+Public verification and listing are disabled by default. See the [parity report](docs/full-gameplay-physics-parity.md)
 and [Central Server status](docs/central-server-gaps.md).
 
 The [consolidation ledger](docs/project-consolidation.md),
@@ -339,8 +339,17 @@ override the file.
 The server authenticates players with the Central Server's token key. The last verified key is
 cached in `data/cache/` (checked against the master key again when loaded), so the server
 starts without waiting for the network; a fresh key is fetched in the background at start and
-every 6 minutes. The server is not registered on the server list: join with Direct Connect (`127.0.0.1:7777` locally).
+every 6 minutes. Use Direct Connect (`127.0.0.1:7777` locally) with the default configuration.
 `--offline` skips authentication (the client must be in offline mode too).
+
+`[central_server]` controls listing separately from player authentication. `listing` defaults to
+`false`. An authorized public deployment can set `listing = true` and an explicit `address`
+while online. `port` overrides the advertised port. `pastebin` and `contact_address` supply
+listing information, with a fallback to `contact_email` for the address. Run `!verify static`
+or `!verify dynamic` from the server console when the approved setup requires verification.
+Northwood approval is required for public deployment. `refresh_keys = false` uses the last
+locally cached, master-signed key for online direct connections without fresh key requests.
+These settings are applied at startup.
 
 What works: preauthentication, the map seed (the client generates the facility), the Facility
 scene objects, the networked objects of the rooms and the room connectors (doors, lights,
@@ -944,11 +953,10 @@ protected shooter rule).
 
 Not yet: SCP role abilities that need a camera, target or ragdoll id for dummies, prefab-defined dummy item actions, the actual
 `Application.OpenURL` call in `config open` (the response and checks are registered), the
-`externallookup fullauth` HTTP coroutine and `ip` (Central Server), `gban-kick` and the seasonal
-`gift`/`tptree`, `stripdown` (reflection over live Unity objects), `audiopooldebug`, Unity-only crosshair/culling
-diagnostics, global badges and bans (the badge token parser and the Central Server audit are in
-`sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and public server-list
-registration (blocked on Northwood's agreement). The separate `version` command is deliberately
+`externallookup fullauth` HTTP coroutine and `ip` (Central Server), the seasonal
+`gift`/`tptree`, `stripdown` (reflection over live Unity objects), `audiopooldebug`, and
+Unity-only crosshair/culling diagnostics. Public listing and staff global bans still require
+acceptance on an approved official Central Server environment. The separate `version` command is deliberately
 not registered: `version` is an alias of `buildinfo` and resolves there first. Effect, door and
 wave handlers exist but still need a complete compatibility audit. The registration-level
 account of all 151 top-level and 64 nested commands is in

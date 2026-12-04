@@ -410,7 +410,7 @@ fn server_motor_on_the_facility() {
         peak - ground
     );
     assert!((session.role(1).unwrap().position[1] - ground).abs() < 0.05);
-    // Inside the horizontal dead zone the server owns height without issuing an override.
+    // FpcMotor.DesiredMove returns before its vertical check inside MinMoveDiff.
     let up = session.role(1).unwrap().position;
     send(
         &mut session,

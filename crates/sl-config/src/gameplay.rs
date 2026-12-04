@@ -397,6 +397,7 @@ fn supported(key: &str) -> bool {
             | "online_mode"
             | "authentication_timeout"
             | "ip_banning"
+            | "gban_ban_ip"
             | "enable_whitelist"
             | "ratelimit_kick"
             | "ratelimit_commands_threshold"
@@ -728,6 +729,7 @@ pub fn overlay(
         c.admin.ratelimit_commands_window = yaml.get_uint("ratelimit_commands_window", 3);
         c.admin.ratelimit_kick = yaml.get_bool("ratelimit_kick", true);
         c.admin.ip_banning = yaml.get_bool("ip_banning", true);
+        c.admin.gban_ban_ip = yaml.get_bool("gban_ban_ip", false);
         c.admin.broadcast_kicks = yaml.get_bool("broadcast_kicks", false);
         c.admin.broadcast_kick_text = yaml.get_string(
             "broadcast_kick_text",

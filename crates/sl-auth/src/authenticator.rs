@@ -1,12 +1,223 @@
-//! `AuthenticatorResponse` and the server-list payloads: isolated parsers and models.
-//!
-//! Nothing here contacts the Central Server. The registration/heartbeat loop
-//! (`ServerConsole.RefreshServerData` → `AuthenticatorQuery.SendData`) is deliberately not
-//! run by this server (public listing needs Northwood's agreement, see PLAN.md §2); these
-//! models exist so the response handling can be built and tested against recorded or mock
-//! payloads first. See docs/central-server-gaps.md.
+//! `AuthenticatorQuery` and the server-list payloads. Networking is blocking and belongs on
+//! the caller's background worker. World and authentication effects belong on the owner thread.
 
+use std::{io::Read, net::IpAddr, time::Duration};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+
+use crate::central::CentralError;
+
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_REPLY_BYTES: u64 = 256 * 1024;
+const MASTER_URL: &str = "https://api.scpslgame.com/";
+
+/// Values sent by `ServerConsole.RefreshServerData` on a full update.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ListingInfo {
+    pub game_version: String,
+    pub title: String,
+    pub pastebin: String,
+    pub private_beta: bool,
+    pub staff_ra: bool,
+    pub friendly_fire: bool,
+    pub geoblocking: u8,
+    pub modded: bool,
+    pub transparently_modded: bool,
+    pub whitelist: bool,
+    pub access_restriction: bool,
+    pub contact_address: String,
+    pub enforce_same_ip: bool,
+}
+
+/// Owned reporting snapshot; secrets are deliberately excluded from Debug output.
+pub struct ListingRequest {
+    pub address: IpAddr,
+    pub port: u16,
+    pub players: usize,
+    pub slots: u16,
+    pub new_players: PlayerObjects,
+    pub players_list: PlayersList,
+    pub full: Option<ListingInfo>,
+    pub passcode: String,
+}
+
+pub struct ListingReply {
+    pub effects: ResponseEffects,
+    pub token: Option<String>,
+}
+
+pub struct ListingClient {
+    base: String,
+    http: ureq::Agent,
+}
+
+#[derive(Clone, Copy)]
+pub enum VerificationMode {
+    Static,
+    Dynamic,
+}
+
+impl ListingClient {
+    pub fn official() -> Self {
+        Self::new(MASTER_URL.to_owned())
+    }
+
+    fn new(base: String) -> Self {
+        Self {
+            base,
+            http: ureq::AgentBuilder::new()
+                .redirects(0)
+                .try_proxy_from_env(false)
+                .timeout(Duration::from_secs(15))
+                .build(),
+        }
+    }
+
+    pub fn send(&self, request: &ListingRequest) -> Result<ListingReply, CentralError> {
+        let mut fields = vec![
+            ("ip", request.address.to_string()),
+            ("players", format!("{}/{}", request.players, request.slots)),
+            ("newPlayers", json_payload(&request.new_players)?),
+            ("port", request.port.to_string()),
+            ("version", "2".to_owned()),
+        ];
+        if let Some(full) = &request.full {
+            fields.extend([
+                ("playersList", json_payload(&request.players_list)?),
+                ("pastebin", full.pastebin.clone()),
+                ("gameVersion", full.game_version.clone()),
+                ("update", "1".to_owned()),
+                ("info", STANDARD.encode(&full.title).replace('+', "-")),
+                ("privateBeta", wire_bool(full.private_beta)),
+                ("staffRA", wire_bool(full.staff_ra)),
+                ("friendlyFire", wire_bool(full.friendly_fire)),
+                ("geoblocking", full.geoblocking.to_string()),
+                ("modded", wire_bool(full.modded)),
+                ("tModded", wire_bool(full.transparently_modded)),
+                ("whitelist", wire_bool(full.whitelist)),
+                ("accessRestriction", wire_bool(full.access_restriction)),
+                ("emailSet", wire_bool(!full.contact_address.is_empty())),
+                ("enforceSameIp", wire_bool(full.enforce_same_ip)),
+            ]);
+        }
+        if !request.passcode.is_empty() {
+            fields.push(("passcode", request.passcode.clone()));
+        }
+        let body = self.post("v5/authenticator.php", &fields)?;
+        if body.starts_with("{\"") || body == "{}" {
+            let response = AuthenticatorResponse::parse(&body)
+                .map_err(|_| CentralError::Response("invalid authenticator JSON".to_owned()))?;
+            let effects = response.effects();
+            return Ok(ListingReply {
+                token: response.token.filter(|_| effects.new_token),
+                effects,
+            });
+        }
+        let legacy = parse_legacy_response(&body);
+        Ok(ListingReply {
+            token: body
+                .strip_prefix("New code generated:")
+                .map(|code| code.replace(':', "")),
+            effects: ResponseEffects {
+                verified: legacy.verified && legacy.error.is_none(),
+                new_token: legacy.new_token,
+                actions: legacy.actions,
+                messages: legacy.message.into_iter().collect(),
+                error: legacy
+                    .error
+                    .map(|_| "unrecognized legacy response".to_owned()),
+                ..ResponseEffects::default()
+            },
+        })
+    }
+
+    pub fn send_contact(
+        &self,
+        address: IpAddr,
+        port: u16,
+        contact: &str,
+        passcode: &str,
+    ) -> Result<(), CentralError> {
+        let mut fields = vec![
+            ("ip", address.to_string()),
+            ("port", port.to_string()),
+            ("version", "2".to_owned()),
+            ("address", STANDARD.encode(contact)),
+        ];
+        if !passcode.is_empty() {
+            fields.push(("passcode", passcode.to_owned()));
+        }
+        self.post("v5/contactaddress.php", &fields).map(|_| ())
+    }
+
+    pub fn request_verification(
+        &self,
+        address: IpAddr,
+        port: u16,
+        mode: VerificationMode,
+        passcode: &str,
+    ) -> Result<(), CentralError> {
+        let mut fields = vec![
+            ("ip", address.to_string()),
+            ("port", port.to_string()),
+            ("cmd", STANDARD.encode("verify")),
+            (
+                "args",
+                STANDARD.encode(match mode {
+                    VerificationMode::Static => "static",
+                    VerificationMode::Dynamic => "dynamic",
+                }),
+            ),
+        ];
+        if !passcode.is_empty() {
+            fields.push(("passcode", passcode.to_owned()));
+        }
+        self.post("centralcommands/verify.php", &fields).map(|_| ())
+    }
+
+    fn post(&self, path: &str, fields: &[(&str, String)]) -> Result<String, CentralError> {
+        // HttpQuery.ToPostArgs escapes ampersands without URI-encoding the other bytes.
+        let form = fields
+            .iter()
+            .map(|(key, value)| format!("{key}={}", value.replace('&', "[AMP]")))
+            .collect::<Vec<_>>()
+            .join("&");
+        let answer = self
+            .http
+            .post(&format!("{}{path}", self.base))
+            .set("User-Agent", "SCPSL")
+            .set("Content-Type", "application/x-www-form-urlencoded")
+            .send_string(&form)
+            .map_err(|_| CentralError::Http(format!("POST {path} failed")))?;
+        if answer.status() != 200 {
+            return Err(CentralError::Http(format!(
+                "POST {path} did not return 200"
+            )));
+        }
+        let mut body = String::new();
+        answer
+            .into_reader()
+            .take(MAX_REPLY_BYTES + 1)
+            .read_to_string(&mut body)
+            .map_err(|_| CentralError::Response("invalid authenticator body".to_owned()))?;
+        if body.len() as u64 > MAX_REPLY_BYTES {
+            return Err(CentralError::Response(
+                "authenticator body too large".to_owned(),
+            ));
+        }
+        Ok(body)
+    }
+}
+
+fn wire_bool(value: bool) -> String {
+    if value { "True" } else { "False" }.to_owned()
+}
+
+fn json_payload(value: &impl Serialize) -> Result<String, CentralError> {
+    serde_json::to_string(value)
+        .map_err(|_| CentralError::Response("invalid listing payload".to_owned()))
+}
 
 /// `AuthenticatorResponse` (JSON field names as in the game; the C# uses camelCase here).
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -234,6 +445,145 @@ pub fn parse_legacy_response(body: &str) -> LegacyResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_heartbeat_challenge_and_revocation_over_ipv4_loopback() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::{Ipv4Addr, TcpListener},
+        };
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let responses = [
+            r#"{"success":true,"verified":true,"token":"local-key","actions":["GetContactAddress","UpdateData"],"verificationChallenge":"first","verificationResponse":"one"}"#,
+            "",
+            r#"{"success":false,"verified":true,"token":"ignored","actions":["Restart"],"authRejected":[{"Id":"test@steam"}],"verificationChallenge":"second","verificationResponse":"two"}"#,
+            r#"{"success":true,"verified":false,"actions":["RoundRestart","RefreshKey"],"authRejected":[{"Id":"test@steam","Reason":"local revocation"}]}"#,
+        ];
+        let mock = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let (mut stream, peer) = listener.accept().unwrap();
+                assert!(peer.is_ipv4() && peer.ip().is_loopback());
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                requests.push((request_line, String::from_utf8(body).unwrap()));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        let client = ListingClient::new(url);
+        let mut request = ListingRequest {
+            address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: 47984,
+            players: 1,
+            slots: 20,
+            new_players: PlayerObjects {
+                objects: vec![PlayerObject {
+                    id: "test@steam".to_owned(),
+                    auth_serial: "local-serial".to_owned(),
+                    ..Default::default()
+                }],
+            },
+            players_list: PlayersList {
+                objects: vec!["test@steam".to_owned()],
+            },
+            full: Some(ListingInfo {
+                game_version: "14.2.9".to_owned(),
+                title: "Test server".to_owned(),
+                pastebin: "fixture&info".to_owned(),
+                private_beta: false,
+                staff_ra: true,
+                friendly_fire: true,
+                geoblocking: 0,
+                modded: true,
+                transparently_modded: false,
+                whitelist: false,
+                access_restriction: false,
+                contact_address: "test@example.invalid".to_owned(),
+                enforce_same_ip: true,
+            }),
+            passcode: String::new(),
+        };
+        let registered = client.send(&request).unwrap();
+        assert!(registered.effects.verified);
+        assert_eq!(
+            registered.effects.verification,
+            Some(("first".to_owned(), "one".to_owned()))
+        );
+        assert_eq!(
+            registered.effects.actions,
+            ["GetContactAddress", "UpdateData"]
+        );
+        request.passcode = registered.token.unwrap();
+        client
+            .send_contact(
+                request.address,
+                request.port,
+                "test@example.invalid",
+                &request.passcode,
+            )
+            .unwrap();
+        request.full = None;
+        request.new_players.objects.clear();
+        let rejected = client.send(&request).unwrap();
+        assert!(!rejected.effects.verified);
+        assert!(rejected.token.is_none());
+        assert!(rejected.effects.actions.is_empty() && rejected.effects.auth_rejected.is_empty());
+        assert_eq!(
+            rejected.effects.verification,
+            Some(("second".to_owned(), "two".to_owned()))
+        );
+        let revoked = client.send(&request).unwrap();
+        assert!(!revoked.effects.verified && revoked.effects.error.is_none());
+        assert_eq!(
+            revoked.effects.auth_rejected[0].reason.as_deref(),
+            Some("local revocation")
+        );
+        assert_eq!(revoked.effects.actions, ["RoundRestart", "RefreshKey"]);
+        let requests = mock.join().unwrap();
+        assert!(requests[0].0.starts_with("POST /v5/authenticator.php "));
+        assert!(requests[0].1.contains("pastebin=fixture[AMP]info"));
+        assert!(requests[0].1.contains("&info=VGVzdCBzZXJ2ZXI=&"));
+        assert!(
+            requests[0]
+                .1
+                .contains("&playersList={\"objects\":[\"test@steam\"]}")
+        );
+        assert!(requests[0].1.contains("\"AuthSerial\":\"local-serial\""));
+        assert!(!requests[0].1.contains("passcode"));
+        assert!(requests[1].0.starts_with("POST /v5/contactaddress.php "));
+        assert!(
+            requests[1]
+                .1
+                .contains("&address=dGVzdEBleGFtcGxlLmludmFsaWQ=&passcode=local-key")
+        );
+        assert!(requests[2].1.ends_with("&passcode=local-key"));
+        assert!(!requests[2].1.contains("playersList") && !requests[2].1.contains("update=1"));
+    }
 
     #[test]
     fn json_response_effects() {

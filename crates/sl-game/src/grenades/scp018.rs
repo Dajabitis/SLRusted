@@ -28,7 +28,7 @@ pub const RPC_BOUNCE: &str = "System.Void InventorySystem.Items.ThrowableProject
 pub const RPC_PHYSICS: &str = "System.Void InventorySystem.Items.ThrowableProjectiles.Scp018Projectile::SendPhysicsModuleRpc(System.ArraySegment`1<System.Byte>)";
 
 /// `Scp018Physics.PrecalcTime` and `PrecomputeNextBounce`'s `0.1f` step.
-const PRECALC_TIME: f64 = 0.2;
+const PRECALC_TIME: f64 = 0.2_f32 as f64;
 const PREDICTION_STEP: f32 = 0.1;
 /// `Scp018Physics.TrySphereCast` casts `maxDis + 0.04f` and offsets the point back by it.
 const CAST_MARGIN: f32 = 0.04;
@@ -420,9 +420,8 @@ impl Prediction {
                             .map(|instance| &instance.path),
                     );
                 }
-                if self.last_position.out_of_range {
-                    self.out_of_bounds = true;
-                }
+                // The native hit branch queues the contact first. OutOfRange ends prediction
+                // only on a subsequent free-flight step; the fuse still owns the projectile.
                 return BounceData {
                     time: self.last_time,
                     relative: self.last_position,
@@ -1083,6 +1082,56 @@ mod tests {
             prediction.next.time >= before,
             "buffering must not move the current endpoint"
         );
+    }
+
+    #[test]
+    fn out_of_range_contact_is_queued_before_leaving_the_prediction_range() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let empty_position = Waypoints::default().relative([129.0, 0.0, 0.0]);
+        assert_eq!(empty_position.waypoint, 0);
+        assert!(!empty_position.out_of_range);
+        let floor = sl_physics::math::Affine([
+            [300.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, -0.5],
+            [0.0, 0.0, 100.0, 0.0],
+        ]);
+        let physics = sl_physics::PhysicsWorld::new(
+            sl_physics::Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            },
+            vec![],
+            vec![(sl_physics::Shape::Box, floor, 0, false, 0, 0)],
+        );
+        let mut prediction = Prediction::new(
+            &cfg,
+            Activation {
+                position: [127.9, 0.2, 0.0],
+                velocity: [10.0, -5.0, 0.0],
+            },
+            10.0,
+            &waypoints,
+            &physics,
+            1,
+        );
+        let contact = prediction.next;
+        assert!(contact.relative.out_of_range && contact.vertical_speed > 0.0);
+        assert!(!prediction.out_of_bounds);
+        prediction.advance(
+            &cfg,
+            &physics,
+            1,
+            &waypoints,
+            &mut World::new(),
+            &mut MirrorServer::new(sl_net::ServerConfig::default()),
+            7,
+            3,
+            10.0,
+        );
+        assert!(prediction.out_of_bounds);
+        assert_eq!(prediction.buffer.len(), 1);
+        assert!(prediction.buffer[0].time > contact.time);
     }
 }
 

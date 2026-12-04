@@ -118,6 +118,7 @@ struct PlayerAuth {
     badge: Option<VerifiedBadge>,
     /// `SyncedUserId`.
     synced_user_id: Option<String>,
+    central_player: Option<sl_auth::authenticator::PlayerObject>,
     /// `_passwordAttempts`.
     password_attempts: u32,
     /// `_passwordCooldown`, seconds.
@@ -155,6 +156,7 @@ pub struct Authentication {
     encrypted_id: u16,
     /// Decrypted Remote Admin and admin chat messages waiting for their handlers.
     inbox: Vec<(ConnectionId, Channel, String)>,
+    pub report_to_central: bool,
 }
 
 impl Authentication {
@@ -171,6 +173,7 @@ impl Authentication {
             response_id: message_id(AUTHENTICATION_RESPONSE),
             encrypted_id: message_id(ENCRYPTED_MESSAGE),
             inbox: Vec::new(),
+            report_to_central: false,
         }
     }
 
@@ -246,6 +249,13 @@ impl Authentication {
             .and_then(|p| p.auth_token.as_deref())
     }
 
+    pub fn take_central_player(
+        &mut self,
+        conn: ConnectionId,
+    ) -> Option<sl_auth::authenticator::PlayerObject> {
+        self.players.get_mut(&conn)?.central_player.take()
+    }
+
     /// Encrypted channel messages received since the last call: (sender, channel, text).
     pub fn take_inbox(&mut self) -> Vec<(ConnectionId, Channel, String)> {
         std::mem::take(&mut self.inbox)
@@ -261,6 +271,20 @@ impl Authentication {
     ) {
         let conns: Vec<ConnectionId> = self.players.keys().copied().collect();
         for conn in conns {
+            if self
+                .players
+                .get(&conn)
+                .is_some_and(|p| p.channel.exhausted() && p.disconnect_in.is_none())
+            {
+                self.kick(
+                    players,
+                    world,
+                    server,
+                    conn,
+                    "Encrypted channel exhausted. Please reconnect.",
+                    now,
+                );
+            }
             let p = self.players.get_mut(&conn).unwrap();
             if p.password_cooldown > 0.0 {
                 p.password_cooldown -= FIXED_DELTA_TIME;
@@ -570,6 +594,18 @@ impl Authentication {
         }
         if let Some(m) = &self.metrics {
             m.auth_ok.inc();
+        }
+        if self.report_to_central
+            && let Some(p) = self.players.get_mut(&conn)
+        {
+            p.central_player = Some(sl_auth::authenticator::PlayerObject {
+                id: auth.token.user_id.clone(),
+                ip: p.info.address.clone(),
+                request_ip: auth.token.request_ip,
+                asn: auth.token.asn.to_string(),
+                auth_serial: auth.token.serial,
+                vac_session: auth.token.vac_session,
+            });
         }
         Some(Joined {
             conn,

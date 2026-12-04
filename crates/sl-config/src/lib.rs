@@ -436,6 +436,32 @@ impl Default for Authentication {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CentralServer {
+    /// Fetch signed public keys for online direct connections.
+    pub refresh_keys: bool,
+    /// Publish this server through the official Central Server.
+    pub listing: bool,
+    pub address: Option<std::net::IpAddr>,
+    pub port: Option<u16>,
+    pub pastebin: String,
+    pub contact_address: String,
+}
+
+impl Default for CentralServer {
+    fn default() -> Self {
+        Self {
+            refresh_keys: true,
+            listing: false,
+            address: None,
+            port: None,
+            pastebin: "7wV681fT".to_owned(), // ServerConsole.RefreshServerData default.
+            contact_address: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -445,6 +471,7 @@ pub struct Config {
     pub roles: Roles,
     pub gameplay: Gameplay,
     pub authentication: Authentication,
+    pub central_server: CentralServer,
     pub respawning: Respawning,
     pub idle: Idle,
     pub warhead: Warhead,
@@ -739,6 +766,7 @@ pub struct Admin {
     pub ratelimit_kick: bool,
     /// `ip_banning`.
     pub ip_banning: bool,
+    pub gban_ban_ip: bool,
     pub broadcast_kicks: bool,
     pub broadcast_kick_text: String,
     pub broadcast_kick_duration: u16,
@@ -757,6 +785,7 @@ impl Default for Admin {
             ratelimit_commands_window: 3,
             ratelimit_kick: true,
             ip_banning: true,
+            gban_ban_ip: false,
             broadcast_kicks: false,
             broadcast_kick_text: "%nick% has been kicked from this server.".to_owned(),
             broadcast_kick_duration: 5,

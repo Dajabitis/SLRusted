@@ -614,6 +614,75 @@ fn token_checks() {
 }
 
 #[test]
+fn signed_s_and_c_flag_combinations_preserve_refusal_order() {
+    let key = SigningKey::generate();
+    let mut policy = server();
+    let account = "matrix@steam";
+    policy.user_bans.insert(account.into());
+    policy.whitelist = Some(HashSet::new());
+    policy.ban_team_bypass_geo = true;
+    policy.connected = policy.slots;
+    let cases = [
+        flags::IGNORE_BANS,
+        flags::AUTH_REJECTED,
+        flags::GLOBALLY_BANNED,
+        flags::IGNORE_WHITELIST,
+        flags::IGNORE_GEOBLOCK,
+        flags::RESERVED_SLOT,
+    ];
+    for combination in 0..(1 << cases.len()) {
+        let flags = cases.iter().enumerate().fold(0, |flags, (bit, flag)| {
+            flags
+                | if combination & (1 << bit) != 0 {
+                    *flag
+                } else {
+                    0
+                }
+        });
+        let token = Token {
+            flags,
+            ..Token::new(account)
+        };
+        let packet = request(None, Some((&token, &key)));
+        for verified in [false, true] {
+            for use_global_bans in [false, true] {
+                let mut p = preauth(&key, |config| {
+                    config.verified = verified;
+                    config.use_global_bans = use_global_bans;
+                    config.use_challenge = false;
+                    config.user_rate_limiting = false;
+                    config.ip_rate_limiting = false;
+                    config.geoblocking = Geoblocking::Blacklist(["PL".to_owned()].into());
+                });
+                let has = |flag| flags & flag != 0;
+                let expected = [
+                    (!(verified && has(flags::IGNORE_BANS)), R::Banned),
+                    (has(flags::AUTH_REJECTED), R::CentralServerAuthRejected),
+                    (
+                        has(flags::GLOBALLY_BANNED) && (verified || use_global_bans),
+                        R::GloballyBanned,
+                    ),
+                    (
+                        !(verified && has(flags::IGNORE_WHITELIST)),
+                        R::NotWhitelisted,
+                    ),
+                    (!has(flags::IGNORE_GEOBLOCK), R::Geoblocked),
+                    (!has(flags::RESERVED_SLOT), R::ServerFull),
+                ]
+                .into_iter()
+                .find_map(|(refused, reason)| refused.then_some(reason as u8));
+                let address = SocketAddr::from(([127, 0, 0, 1], 50000));
+                assert_eq!(
+                    p.process(address, &packet, 0, NOW, &policy).reason(),
+                    expected,
+                    "flags={flags:#04x} verified={verified} use_global_bans={use_global_bans}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn truncated_or_invalid_tokens() {
     let key = SigningKey::generate();
     let s = server();

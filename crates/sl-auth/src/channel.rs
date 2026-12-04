@@ -47,6 +47,8 @@ pub enum ChannelError {
     Decrypt,
     #[error("replayed message (counter {got} <= {last})")]
     Replay { got: u32, last: u32 },
+    #[error("encrypted channel counter exhausted; reconnect to establish a new channel")]
+    Exhausted,
 }
 
 /// One side of a player's encrypted channel.
@@ -78,6 +80,10 @@ impl EncryptedChannel {
         self.key.is_some()
     }
 
+    pub fn exhausted(&self) -> bool {
+        self.has_key() && (self.tx_counter == u32::MAX || self.rx_counter == u32::MAX)
+    }
+
     /// The AES key, for the `enkey` debug command (`enable_crypto_debug` gates it).
     pub fn key(&self) -> Option<[u8; 32]> {
         self.key
@@ -91,6 +97,9 @@ impl EncryptedChannel {
     ) -> Result<(SecurityLevel, Vec<u8>), ChannelError> {
         if channel.requires_encryption() && self.key.is_none() {
             return Err(ChannelError::NoKey);
+        }
+        if self.exhausted() {
+            return Err(ChannelError::Exhausted);
         }
         if self.tx_counter == u32::MAX {
             self.tx_counter = 0;
@@ -133,8 +142,8 @@ impl EncryptedChannel {
             }
             return Ok((channel, plain[5..].to_vec()));
         }
-        if self.rx_counter == u32::MAX {
-            self.rx_counter = 0;
+        if self.exhausted() {
+            return Err(ChannelError::Exhausted);
         }
         if counter <= self.rx_counter {
             return Err(ChannelError::Replay {
@@ -176,6 +185,23 @@ pub fn decode_outside(payload: &[u8]) -> Option<(SecurityLevel, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_encrypted_counter_requires_a_fresh_channel() {
+        let mut sender = EncryptedChannel::default();
+        let mut receiver = EncryptedChannel::default();
+        sender.set_key([7; 32]);
+        receiver.set_key([7; 32]);
+        sender.tx_counter = u32::MAX - 1;
+        receiver.rx_counter = u32::MAX - 1;
+        let (level, final_packet) = sender.pack(Channel::RemoteAdmin, b"last").unwrap();
+        assert_eq!(receiver.unpack(level, &final_packet).unwrap().1, b"last");
+        assert!(receiver.exhausted());
+        assert_eq!(
+            sender.pack(Channel::RemoteAdmin, b"next"),
+            Err(ChannelError::Exhausted)
+        );
+    }
 
     #[test]
     fn debug_does_not_expose_the_channel_key() {

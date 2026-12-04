@@ -329,6 +329,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn global_ban_and_mute_switches_are_independent() {
+        let key = sl_crypto::SigningKey::generate().public_key();
+        for state in 0..64 {
+            let enabled = |bit| state & (1 << bit) != 0;
+            let verified = enabled(0);
+            let bypass = enabled(1);
+            let local_ban = enabled(2);
+            let use_global_bans = enabled(3);
+            let voice = enabled(4);
+            let intercom = enabled(5);
+            let ctx = AuthContext {
+                challenge: "",
+                player_id: 0,
+                server_version: (14, 2, 9),
+                preauth_user_id: None,
+                fast_reload: false,
+                token_key: &key,
+                now: Utc::now(),
+                test_server: false,
+                verified,
+                use_global_bans,
+                global_mutes_voicechat: voice,
+                global_mutes_intercom: intercom,
+                client_address: "127.0.0.1",
+                enforce_same_ip: false,
+                skip_enforcement_for_local: true,
+                ecdh: None,
+                is_user_banned: &|_| local_ban,
+            };
+            for status in ["NO", "M1", "M2", "fixture global ban"] {
+                let token = AuthenticationToken {
+                    global_ban: status.to_owned(),
+                    bypass_bans: bypass,
+                    ..Default::default()
+                };
+                let expected = if local_ban && !(verified && bypass) {
+                    Err(AuthError::Banned)
+                } else {
+                    match status {
+                        "NO" => Ok(None),
+                        "M1" => Ok((!bypass && (verified || voice)).then(|| status.to_owned())),
+                        "M2" => Ok((!bypass && (verified || intercom)).then(|| status.to_owned())),
+                        _ if verified || use_global_bans => {
+                            Err(AuthError::GloballyBanned(status.to_owned()))
+                        }
+                        _ => Ok(None),
+                    }
+                };
+                assert_eq!(
+                    check_bans(&token, "matrix@steam", &ctx),
+                    expected,
+                    "{state}: {status}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn salt_and_local_addresses() {
         assert_eq!(remove_salt("1@steam$abc"), "1@steam");
         assert_eq!(remove_salt("1@steam"), "1@steam");
