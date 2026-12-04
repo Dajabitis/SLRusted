@@ -609,7 +609,7 @@ fn reveal_and_role_change_drop_the_inventory_and_clear_the_disguise() {
     f.tick(7.8);
     assert!(f.session.scp3114_disguised(1));
     // Give the disguised SCP-3114 an item, then reveal: it is dropped.
-    {
+    let serial = {
         let world = &mut f.world;
         let server = &mut f.server;
         let players = &f.players;
@@ -624,12 +624,27 @@ fn reveal_and_role_change_drop_the_inventory_and_clear_the_disguise() {
                 7.9,
             )
         });
-        assert!(added.is_some(), "medkit added");
-    }
+        added.expect("medkit added")
+    };
     assert_eq!(
         f.session.inventories().map(|inv| inv.items(1).len()),
         Some(1),
         "the disguised SCP-3114 holds the medkit"
+    );
+    let payload = serial.to_le_bytes();
+    assert_eq!(
+        f.session
+            .on_select_item(1, &payload, &f.players, &mut f.world, &mut f.server, 7.95),
+        Some((serial, sl_game::inventory::item::MEDKIT))
+    );
+    assert!(
+        f.session
+            .on_select_item(1, &payload, &f.players, &mut f.world, &mut f.server, 7.96)
+            .is_none()
+    );
+    assert_eq!(
+        f.session.inventories().and_then(|i| i.current(1)),
+        Some((serial, sl_game::inventory::item::MEDKIT))
     );
     f.send(1, f.params.reveal, Vec::new(), 8.0);
     assert!(!f.session.scp3114_disguised(1));
@@ -639,6 +654,11 @@ fn reveal_and_role_change_drop_the_inventory_and_clear_the_disguise() {
         .map(|inv| inv.items(1).len())
         .unwrap_or(0);
     assert_eq!(items, 0, "the reveal drops everything");
+    assert!(
+        f.session
+            .on_select_item(1, &payload, &f.players, &mut f.world, &mut f.server, 8.1)
+            .is_none()
+    );
     // Changing role clears the state entirely.
     let mut rng = rand::thread_rng();
     f.session.set_role(
