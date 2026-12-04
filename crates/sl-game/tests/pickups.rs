@@ -237,17 +237,21 @@ fn extracted_pickup_bodies_fall_and_receive_solid_support() {
         let spec = &specs.pickups[&asset];
         let id = bodies.len() as u32;
         let origin = [(id % 10) as f32 * 4.0, 2.0, (id / 10) as f32 * 4.0];
-        assert!(
-            sim.spawn_item(
-                id,
-                asset,
-                Motion::at(origin, spec.rotation),
-                None,
-                true,
-                Some((item, 0))
-            ),
-            "item {item}"
+        let spawned = sim.spawn_item(
+            id,
+            asset,
+            Motion::at(origin, spec.rotation),
+            None,
+            true,
+            Some((item, 0)),
         );
+        if item == sl_game::inventory::item::SNOWBALL {
+            // The authored pickup is kinematic and has no solid shape to register.
+            assert!(spec.kinematic && colliders.prefabs[&format!("pickup:{asset}")].is_empty());
+            assert!(!spawned);
+            continue;
+        }
+        assert!(spawned, "item {item}");
         bodies.push((item, spec.gravity && !spec.kinematic));
     }
     let mut updated = Vec::new();
