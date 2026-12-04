@@ -1046,20 +1046,30 @@ impl Projectile {
                         // The activation preserves the resolved tangent and seeds prediction
                         // from the speculative position solve of the first physical step.
                         let activation_velocity = sub(tangent, scale(normal_velocity, restitution));
+                        let spec_pos = scp018::speculative_position(
+                            from,
+                            activation_velocity,
+                            hit.point,
+                            hit.normal,
+                            p.radius,
+                            dt,
+                            restitution > 0.0,
+                        );
+                        #[cfg(test)]
+                        if std::env::var_os("SLRUSTED_TRACE_NATIVE_018").is_some()
+                            && st.activated_at.is_none()
+                        {
+                            eprintln!(
+                                "handoff rust t={step_start:.6} from={from:?} hit_point={:?} hit_normal={:?} hit_dist={} p_radius={} restitution={} spec_pos={spec_pos:?} act_vel={activation_velocity:?}",
+                                hit.point, hit.normal, hit.distance, p.radius, restitution
+                            );
+                        }
                         scp018::on_bounce(
                             cfg,
                             st,
                             incoming,
                             scp018::Activation {
-                                position: scp018::speculative_position(
-                                    from,
-                                    activation_velocity,
-                                    hit.point,
-                                    hit.normal,
-                                    p.radius,
-                                    dt,
-                                    restitution > 0.0,
-                                ),
+                                position: spec_pos,
                                 velocity: activation_velocity,
                             },
                             &mut self.end,
