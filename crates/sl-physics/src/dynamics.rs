@@ -478,9 +478,12 @@ impl Dynamics {
                 sim.skipped_shapes += 1;
                 continue;
             };
-            let handle = sim
-                .world
-                .insert_collider(builder.enabled(!map.disabled.contains(&inst.group)), None);
+            let handle = sim.world.insert_collider(
+                builder
+                    .enabled(!map.disabled.contains(&inst.group))
+                    .sensor(map.triggers.contains(&inst.group)),
+                None,
+            );
             if inst.group != 0 {
                 sim.groups.entry(inst.group).or_default().push(handle);
                 if !inst.panel_motions.is_empty() || inst.panel_center != [0.0; 3] {
@@ -490,7 +493,13 @@ impl Dynamics {
             sim.collider_instance.insert(handle, index);
         }
         for body in &map.bodies {
-            sim.insert_chamber(body, map.layers(), &map.meshes);
+            sim.insert_chamber(
+                body,
+                map.layers(),
+                &map.meshes,
+                &map.disabled,
+                &map.triggers,
+            );
         }
         // Populate the BVH off the gameplay thread, so the first pickup does not trigger a map rebuild.
         {
@@ -508,14 +517,16 @@ impl Dynamics {
         !inst.trigger && self.map_layers & bit != 0
     }
 
-    pub(super) fn insert_chamber(&mut self, body: &Body, layers: &Layers, meshes: &[TriangleMesh]) {
-        let waypoint = self.chambers.remove(&body.id).map(|old| {
-            for handle in self.world.bodies[old.body].colliders().to_vec() {
-                self.body_collider_instance.remove(&handle);
-            }
-            self.world.remove_body(old.body);
-            old.waypoint
-        });
+    pub(super) fn insert_chamber(
+        &mut self,
+        body: &Body,
+        layers: &Layers,
+        meshes: &[TriangleMesh],
+        disabled: &HashSet<u32>,
+        triggers: &HashSet<u32>,
+    ) {
+        let waypoint = self.chambers.get(&body.id).and_then(|old| old.waypoint);
+        self.remove_chamber(body);
         let at = pose(body.pose.0, body.pose.1);
         let body_handle = self
             .world
@@ -526,7 +537,7 @@ impl Dynamics {
                 body: body_handle,
                 previous: at,
                 target: at,
-                waypoint: waypoint.flatten(),
+                waypoint,
             },
         );
         for (k, p) in body.local.iter().enumerate() {
@@ -537,7 +548,12 @@ impl Dynamics {
                 continue;
             }
             if let Some(builder) = self.shapes.collider(&inst, layers, meshes, false, false) {
-                let collider = self.world.insert_collider(builder, Some(body_handle));
+                let collider = self.world.insert_collider(
+                    builder
+                        .enabled(!disabled.contains(&inst.group))
+                        .sensor(triggers.contains(&inst.group)),
+                    Some(body_handle),
+                );
                 self.body_collider_instance.insert(collider, body.first + k);
                 if inst.group != 0 {
                     self.groups.entry(inst.group).or_default().push(collider);
@@ -554,8 +570,8 @@ impl Dynamics {
 
     /// Removes a chamber body (a destroyed admin toy): its colliders leave the solver and any
     /// sleeping pickup they supported wakes up, as `set_group_enabled(false)` does.
-    pub(super) fn remove_chamber(&mut self, id: u32) {
-        let Some(old) = self.chambers.remove(&id) else {
+    pub(super) fn remove_chamber(&mut self, body: &Body) {
+        let Some(old) = self.chambers.remove(&body.id) else {
             return;
         };
         let mut wake = Vec::new();
@@ -580,16 +596,17 @@ impl Dynamics {
         for parent in wake {
             self.world.bodies[parent].wake_up(true);
         }
-        for handles in self.groups.values_mut() {
-            handles.retain(|h| {
-                self.world
-                    .colliders
-                    .get(*h)
-                    .is_some_and(|c| c.parent() != Some(old.body))
-            });
+        for &(_, _, _, _, group, _) in body.local.iter().map(|p| &p.geometry) {
+            if let Some(handles) = self.groups.get_mut(&group) {
+                handles.retain(|h| self.world.colliders[*h].parent() != Some(old.body));
+                if handles.is_empty() {
+                    self.groups.remove(&group);
+                }
+            }
         }
         for handle in self.world.bodies[old.body].colliders().to_vec() {
             self.body_collider_instance.remove(&handle);
+            self.panel_colliders.remove(&handle);
         }
         self.world.remove_body(old.body);
         self.dirty = true;
@@ -1412,6 +1429,10 @@ impl Dynamics {
     /// the sleeping population.
     pub fn advance(&mut self, game_dt: f64, updated: &mut Vec<(u32, Motion)>) {
         updated.clear();
+        #[cfg(feature = "physics-profiler")]
+        {
+            self.advance_phases = AdvancePhases::default();
+        }
         if self.items.is_empty() {
             // The last body is gone: drop the contact graph now. Without this the narrow phase
             // keeps every stale pair (and its allocations) until an unrelated future body forces
@@ -2066,6 +2087,10 @@ mod tests {
         // The bridge passes are cheap but must have been measured in the same update.
         assert!(phases.prescan <= phases.step);
         assert!(phases.postscan <= phases.step);
+
+        let sim = map.dynamics_mut().unwrap();
+        sim.advance(0.0, &mut Vec::new());
+        assert_eq!(sim.advance_phases(), AdvancePhases::default());
     }
 
     #[cfg(feature = "rapier-parallel")]
@@ -2766,6 +2791,53 @@ mod tests {
                 "frame {elapsed}: {y}"
             );
         }
+    }
+
+    #[test]
+    fn rescaling_a_body_preserves_collision_group_state() {
+        let mut map = world();
+        let group = CHAMBER;
+        map.add_body(CHAMBER, vec![cuboid([0.0; 3], [2.0; 3], group, false)]);
+        map.set_group_enabled(group, false);
+        map.set_group_trigger(group, true);
+
+        assert!(map.set_body_transform(CHAMBER, [0.0; 3], ROTATION, Some([2.0; 3])));
+        let sim = map.dynamics().unwrap();
+        let handles = &sim.groups[&group];
+        assert_eq!(handles.len(), 1);
+        assert!(!sim.world.colliders[handles[0]].is_enabled());
+        assert!(sim.world.colliders[handles[0]].is_sensor());
+
+        map.set_group_enabled(group, true);
+        map.set_group_trigger(group, false);
+        let sim = map.dynamics().unwrap();
+        let collider = &sim.world.colliders[sim.groups[&group][0]];
+        assert!(collider.is_enabled());
+        assert!(!collider.is_sensor());
+    }
+
+    #[test]
+    fn pickup_collision_replay_matches_at_60_120_and_255_tps() {
+        let replay = |tps| {
+            let mut map = world();
+            let sim = map.dynamics_mut().unwrap();
+            let mut start = Motion::at([0.0, 2.0, 0.0], ROTATION);
+            start.velocity = [3.0, 0.0, 0.0];
+            assert!(sim.spawn(ID, ASSET, start, None, false));
+            let mut updated = Vec::new();
+            for _ in 0..tps {
+                sim.advance(1.0 / f64::from(tps), &mut updated);
+            }
+            let motion = sim.motion(ID).unwrap();
+            assert!(motion.position[0] < 2.0, "{motion:?}");
+            assert!((motion.position[1] - 0.2).abs() < 0.02, "{motion:?}");
+            (sim.step_counts().sequential, motion)
+        };
+
+        let baseline = replay(60);
+        assert_eq!(baseline.0, 50);
+        assert_eq!(replay(120), baseline);
+        assert_eq!(replay(255), baseline);
     }
 
     #[test]

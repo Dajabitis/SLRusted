@@ -1242,5 +1242,10 @@ client acceptance and network performance acceptance remain open.
 
 See [the candidate report](docs/round5-6-candidate.md) for the proposed server-side changes, required `roles.json` regeneration and unresolved client parity. The archive's SCP-018 changes were rejected after a regression; the baseline implementation remains in use.
 
+Server-side movement history keeps the final accepted pose at each update timestamp, including its
+waypoint. Rescaling a moving collider now preserves its collision group state in the pickup solver.
+The fixed-step pickup replay covers 60, 120 and 255 gameplay TPS. See the
+[stabilization report](docs/full-gameplay-physics-parity.md) for test results and client QA.
+
 `slforge/tests/run-inprocess.ps1 -Nethost <path>` builds and runs the legacy managed
 ABI rejection fixture. The default Rust test run reports this fixture test as ignored.

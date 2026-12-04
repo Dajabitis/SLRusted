@@ -4067,11 +4067,17 @@ impl Session {
         let waypoint = self.waypoints.relative(position).waypoint;
         let movable = self.waypoints.is_movable(waypoint).then_some(waypoint);
         let h = self.history.entry(conn).or_default();
-        h.push_back(PositionSample {
+        let sample = PositionSample {
             time: now,
             position,
             waypoint: movable,
-        });
+        };
+        // Several accepted poses may share the same server update time.
+        if let Some(last) = h.back_mut().filter(|last| last.time == now) {
+            *last = sample;
+            return;
+        }
+        h.push_back(sample);
         while h
             .front()
             .is_some_and(|sample| sample.time < now - HISTORY_SECONDS)
@@ -8040,6 +8046,18 @@ mod view_yaw_tests {
             &mut rand::thread_rng(),
         );
         Session::new(Default::default(), schema, roles, waypoints, None, 20)
+    }
+
+    #[test]
+    fn movement_history_keeps_the_final_position_at_each_time() {
+        let mut session = test_session();
+        let conn = 1;
+        session.record_position(conn, [0.0, 0.0, 0.0], 10.0);
+        session.record_position(conn, [0.5, 0.0, 0.0], 10.25);
+        session.record_position(conn, [1.0, 0.0, 0.0], 10.25);
+
+        assert_eq!(session.velocity(conn), [4.0, 0.0, 0.0]);
+        assert_eq!(session.history[&conn].len(), 2);
     }
 
     #[test]

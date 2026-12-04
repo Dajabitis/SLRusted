@@ -980,7 +980,13 @@ impl PhysicsWorld {
         self.rebuild_dynamic();
         if let Some(dynamics) = self.dynamics.as_deref_mut() {
             let body = &self.bodies[self.bodies.len() - 1];
-            dynamics.insert_chamber(body, &self.layers, &self.meshes);
+            dynamics.insert_chamber(
+                body,
+                &self.layers,
+                &self.meshes,
+                &self.disabled,
+                &self.triggers,
+            );
         }
         Self::bump_revision(&mut self.world_id, &mut self.revision);
     }
@@ -1045,9 +1051,9 @@ impl PhysicsWorld {
         let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
             return false;
         };
-        self.bodies.remove(index);
+        let body = self.bodies.remove(index);
         if let Some(dynamics) = self.dynamics.as_deref_mut() {
-            dynamics.remove_chamber(id);
+            dynamics.remove_chamber(&body);
         }
         self.rebuild_dynamic();
         Self::bump_revision(&mut self.world_id, &mut self.revision);
@@ -1118,7 +1124,13 @@ impl PhysicsWorld {
                 // Rapier colliders cannot rescale in place: reinsert the body's shapes.
                 && let Some(body) = self.bodies.get(index)
             {
-                dynamics.insert_chamber(body, &self.layers, &self.meshes);
+                dynamics.insert_chamber(
+                    body,
+                    &self.layers,
+                    &self.meshes,
+                    &self.disabled,
+                    &self.triggers,
+                );
             }
         }
         let pose = body_pose(&self.bodies[index]);
