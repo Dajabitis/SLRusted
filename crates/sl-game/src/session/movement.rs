@@ -371,16 +371,33 @@ fn solve_motor(
     let followed = target.map_or(Follow::Moved(start), |target| {
         let limit = jump_speed.max(vertical.speed_for(rise));
         follow(start, target, max_speed, limit, dt, |from, to| {
-            sweep(from, to, &capsule, step, slope_limit, |origin, dir, max| {
-                physics
-                    .sphere_cast_with_normal(origin, capsule.radius, dir, max, solid, |normal| {
-                        normal[1] < walkable
-                    })
-                    .map(|hit| {
-                        contact(&hit);
-                        (hit.distance, hit.normal)
-                    })
-            })
+            // FpcStateProcessor lowers the CharacterController's center as well as its height.
+            let body_y = from[1] - center;
+            let body_from = [from[0], body_y, from[2]];
+            let body_to = [to[0], body_y, to[2]];
+            let moved = sweep(
+                body_from,
+                body_to,
+                &capsule,
+                step,
+                slope_limit,
+                |origin, dir, max| {
+                    physics
+                        .sphere_cast_with_normal(
+                            origin,
+                            capsule.radius,
+                            dir,
+                            max,
+                            solid,
+                            |normal| normal[1] < walkable,
+                        )
+                        .map(|hit| {
+                            contact(&hit);
+                            (hit.distance, hit.normal)
+                        })
+                },
+            );
+            [moved[0], from[1], moved[2]]
         })
     });
     let mut position = match followed {
@@ -1571,6 +1588,50 @@ mod tests {
             panic!("the motor rejected a reachable target");
         };
         assert!((position[0] - 0.42).abs() < 1e-4, "{position:?}");
+    }
+
+    #[test]
+    fn a_crouched_horizontal_sweep_clears_an_overhang_at_capsule_height() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+        let roof = Affine([
+            [0.5, 0.0, 0.0, 0.85],
+            [0.0, 0.4, 0.0, 1.35],
+            [0.0, 0.0, 2.0, 0.0],
+        ]);
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Player".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![(Shape::Box, roof, 0, false, 0, 0)],
+        );
+        let input = MotorSolveInput {
+            position_epoch: 0,
+            player_incarnation: None,
+            start: [0.0, 0.9, 0.0],
+            target: Some([1.0, 0.9, 0.0]),
+            capsule: Capsule {
+                radius: 0.3,
+                height: 1.0,
+                step_offset: 0.3,
+                skin_width: 0.03,
+            },
+            center: 0.4,
+            max_speed: 4.0,
+            jump_speed: 5.0,
+            slope_limit: 45.0,
+            gravity: [0.0; 3],
+            dt: 0.25,
+            vertical: Vertical::default(),
+            recently_noclipped: false,
+            mask: 1,
+        };
+        assert_eq!(
+            solve_motor(&physics, input, |_| {}).position,
+            [1.0, 0.9, 0.0]
+        );
     }
 
     #[test]

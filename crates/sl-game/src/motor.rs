@@ -399,12 +399,13 @@ pub fn follow(
         target[2] - current[2],
     );
     let horizontal = (dx * dx + dz * dz).sqrt();
-    if horizontal - MOVE_TOLERANCE >= max_speed || dy.abs() >= vertical_limit {
-        return Follow::Rejected;
-    }
-    // The server's DesiredMove has no height: gravity, jumps and the ground decide it.
+    // `FpcMotor.DesiredMove` checks its horizontal dead zone before override tolerances.
+    // With no horizontal input the server keeps its own height and integrates gravity normally.
     if horizontal < MIN_MOVE_DIFF {
         return Follow::Moved(current);
+    }
+    if horizontal - MOVE_TOLERANCE >= max_speed || dy.abs() >= vertical_limit {
+        return Follow::Rejected;
     }
     let step = (max_speed * dt).min(horizontal) / horizontal;
     let next = [current[0] + dx * step, current[1], current[2] + dz * step];
@@ -932,6 +933,17 @@ mod tests {
     }
 
     #[test]
+    fn a_height_only_claim_cannot_move_or_trigger_an_override() {
+        let current = [0.0, 1.0, 0.0];
+        assert_eq!(
+            follow(current, [0.02, 12.0, 0.0], 3.9, 4.9, 0.02, |_, _| {
+                panic!("a height-only claim must never reach the sweep")
+            }),
+            Follow::Moved(current)
+        );
+    }
+
+    #[test]
     fn reducing_speed_can_turn_an_existing_offset_into_a_rejection() {
         let current = [0.0, 0.0, 0.0];
         let target = [4.695, 0.0, 0.0];
@@ -982,7 +994,7 @@ mod tests {
             Follow::Rejected
         );
         assert_eq!(
-            follow([0.0; 3], [0.0, 5.0, 0.0], 3.9, 4.9, 0.1, open),
+            follow([0.0; 3], [0.2, 5.0, 0.0], 3.9, 4.9, 0.1, open),
             Follow::Rejected
         );
         assert_eq!(
