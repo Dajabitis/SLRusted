@@ -208,6 +208,25 @@ mod tests {
     }
 
     #[test]
+    fn invalid_ciphertext_does_not_advance_the_receive_counter() {
+        let (mut sender, mut receiver) = (EncryptedChannel::default(), EncryptedChannel::default());
+        sender.set_key([7; 32]);
+        receiver.set_key([7; 32]);
+        let (level, packet) = sender.pack(Channel::RemoteAdmin, b"command").unwrap();
+        let mut tampered = packet.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            receiver.unpack(level, &tampered),
+            Err(ChannelError::Decrypt)
+        );
+        assert_eq!(receiver.unpack(level, &packet).unwrap().1, b"command");
+        assert!(matches!(
+            receiver.unpack(level, &packet),
+            Err(ChannelError::Replay { .. })
+        ));
+    }
+
+    #[test]
     fn unencrypted_only_for_the_console() {
         let mut c = EncryptedChannel::default();
         let (level, data) = c.pack(Channel::GameConsole, b"hi").unwrap();
