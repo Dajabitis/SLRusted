@@ -22,6 +22,10 @@ use crate::roles::{is_enemy, is_scp, role};
 use crate::scp173::TARGET_BACKTRACKING;
 use std::collections::HashMap;
 
+// FpcBacktracker's attacker overload uses a shorter window and a visible forecast.
+const ATTACKER_BACKTRACK_SECONDS: f64 = 0.1;
+const ATTACKER_FORECAST_SECONDS: f32 = 0.15;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct HitboxMotion {
     mode: Mode,
@@ -381,6 +385,29 @@ impl Session {
         }
     }
 
+    fn backtrack_shooter(
+        &self,
+        owner: ConnectionId,
+        position: Vec3,
+        camera_height: f32,
+        claimed: Vec3,
+        now: f64,
+    ) -> Vec3 {
+        let mut bounds = self.recent_bounds(owner, position, ATTACKER_BACKTRACK_SECONDS, now);
+        if bounds.contains(claimed) {
+            return claimed;
+        }
+        let camera = add(position, [0.0, camera_height, 0.0]);
+        if self.physics.as_ref().is_some_and(|physics| {
+            let vision = physics.layers().mask(&["Door", "Default"]);
+            !physics.linecast(camera, claimed, vision)
+        }) {
+            let forecast = scale(self.sampled_velocity(owner, now), ATTACKER_FORECAST_SECONDS);
+            bounds.encapsulate(add(position, forecast));
+        }
+        bounds.closest_point(claimed)
+    }
+
     /// `HitscanHitregModuleBase.Fire` for each bullet/pellet/beam of `shot`.
     pub(crate) fn fire(
         &mut self,
@@ -398,10 +425,8 @@ impl Session {
             return Vec::new();
         };
         let claimed = self.waypoints.world(&shot.backtrack.owner_position);
-        let position = self
-            .recent_bounds(owner, state.position, TARGET_BACKTRACKING, now)
-            .closest_point(claimed);
         let camera_height = self.camera_height(owner, state.role);
+        let position = self.backtrack_shooter(owner, state.position, camera_height, claimed, now);
         let rotation = normalize_quaternion(shot.backtrack.owner_rotation);
         let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
         let right = normalized(rotate(rotation, [1.0, 0.0, 0.0]));

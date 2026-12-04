@@ -145,3 +145,48 @@ fn hitscan_uses_locomotion_poses_and_resets_on_teleport() {
     update_pose(&mut session, 7.7, true);
     assert_eq!(session.hitbox_motion[&2].mode, Mode::StandingLanding(120));
 }
+
+#[test]
+fn shooter_backtrack_uses_recent_motion_and_requires_visibility_for_forecast() {
+    use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+    let mut session = super::super::view_yaw_tests::test_session();
+    let owner = 1;
+    let now = 1.0;
+    let current = [0.0, 1.0, 0.0];
+    session.record_position(owner, [-1.0, 1.0, 0.0], 0.8);
+    session.record_position(owner, [-0.1, 1.0, 0.0], 0.95);
+    session.record_position(owner, current, now);
+
+    let wall_group = 1;
+    let wall = Affine([
+        [0.1, 0.0, 0.0, 0.25],
+        [0.0, 3.0, 0.0, 1.5],
+        [0.0, 0.0, 1.0, 0.0],
+    ]);
+    session.physics = Some(PhysicsWorld::new(
+        Layers {
+            names: vec!["Default".to_owned()],
+            collision_matrix: vec![1],
+        },
+        Vec::new(),
+        vec![(Shape::Box, wall, 0, false, wall_group, 0)],
+    ));
+
+    let camera_height = 0.8;
+    let old = session.backtrack_shooter(owner, current, camera_height, [-1.0, 1.0, 0.0], now);
+    assert_eq!(old, [-0.1, 1.0, 0.0]);
+
+    let forward = [0.5, 1.0, 0.0];
+    let blocked = session.backtrack_shooter(owner, current, camera_height, forward, now);
+    assert_eq!(blocked, current);
+
+    session
+        .physics
+        .as_mut()
+        .unwrap()
+        .set_group_enabled(wall_group, false);
+    let visible = session.backtrack_shooter(owner, current, camera_height, forward, now);
+    assert!((visible[0] - 0.3).abs() < 1e-5, "forecast {visible:?}");
+    assert_eq!(visible[1..], current[1..]);
+}

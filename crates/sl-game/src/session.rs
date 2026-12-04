@@ -8032,7 +8032,7 @@ mod view_yaw_tests {
         assert!((yaw_of(yaw_rotation(yaw)) - 90.0).abs() < 0.01);
     }
 
-    fn test_session() -> Session {
+    pub(super) fn test_session() -> Session {
         let waypoints = Waypoints::from_net_ids(Vec::new());
         let schema = Arc::new(
             serde_json::from_value(serde_json::json!({
