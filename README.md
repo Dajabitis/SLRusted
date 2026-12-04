@@ -1,5 +1,13 @@
 # SLRusted
 
+SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
+The `0.1.0-alpha.1` release candidate targets Windows and Linux x86_64.
+See the [installation guide](docs/alpha-install.md) for private data extraction,
+native binaries and offline Direct Connect. Use the [known issues](docs/alpha-known-issues.md)
+and [client checklist](docs/alpha-qa.md) when reporting a bug. Include the output of
+`slrusted --version`, your OS, the map seed, the steps to reproduce and sanitized logs.
+Keep extracted game files and credentials out of bug reports.
+
 The final physics branch improves SCP-018's initial speculative contact and bounds the handoff
 against three 14.2.9 captures. Some later contacts still diverge. The player motor uses the
 crouched capsule center, applies the native horizontal dead zone and projects movement onto

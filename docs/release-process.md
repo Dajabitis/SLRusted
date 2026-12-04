@@ -1,88 +1,69 @@
-# Release process
+# Alpha release process
 
-SLRusted releases are built and packaged **locally** by the owner. Nothing is published
-automatically, and no binary or closed game file is uploaded anywhere by the tooling.
+Build from a clean Git checkout using the pinned Rust toolchain. Use a single
+Cargo target per platform. Windows builds target `x86_64-pc-windows-msvc`.
+Linux builds target `x86_64-unknown-linux-gnu` on Ubuntu 24.04.
 
-## What a release contains
-
-- The `slrusted` release binary for one OS/architecture.
-- `README.md`, `AGENTS.md`, license, and the operational docs (`release-process.md`,
-  `resource-limits.md`, `observability.md`).
-- `BUILD-INFO.txt`: package version, source Git commit and source timestamp, build method,
-  OS/arch, Rust version, and the binary's SHA-256.
-- `REQUIRED-LOCAL-FILES.txt`: the list of files the user must generate locally from their own
-  game copy (schema, identities, mapgen, colliders, items, roles, elevators). These are **not**
-  shipped.
-- `CHANGELOG.md` when present.
-- A `.sha256` checksum file next to the archive.
-
-## What a release never contains
-
-- Anything under `data/` (the network schema, extracted assets, item templates, oracle dumps).
-- The Central Server master key or any cached token key (`schema.json` carries the master key;
-  `data/cache/central_token_key.json` is the cached key).
-- Local configuration (`slrusted.toml`) or the Remote Admin app folder (`AppData/`).
-
-The packaging script stages only an explicit file list, rejects forbidden paths and names,
-rejects symbolic links, and scans staged text files for PEM private keys. It does not prove
-the contents or provenance of an arbitrary binary supplied with `--skip-build`.
-
-## Build and package
+## Validation
 
 ```sh
-# From the repository root, on a clean checkout of the commit you want to release:
-python -I tools/release/package.py            # builds release, then packages into dist/
-python -I tools/release/package.py --skip-build   # reuse an explicitly unverified binary
-python -I tools/release/tests/test_package.py     # synthetic packaging regression tests
+cargo fmt --all -- --check
+git diff --check
+cargo clippy --locked --workspace --all-targets --jobs 2 -- -D warnings
+cargo test --locked --workspace --jobs 1
+python -I tools/release/tests/test_package.py
+cargo build --locked --release -p slrusted --jobs 2
 ```
 
-The script refuses a dirty working tree, a changed HEAD, output under a `data` directory, and
-overwriting an existing archive or checksum. The default path builds with `cargo --locked`.
-`--skip-build` records `existing_binary_unverified`: the recorded commit describes the clean
-source tree, and does **not** prove which source produced the reused binary. A clean Cargo
-build is stronger evidence, but the binary does not carry a verifiable source attestation.
+Set `SLRUSTED_TEST_DATA` to the private game extraction. Run the six private
+scenarios documented in the final parity report. Exercise console quit and,
+on Linux, SIGTERM and SIGINT. Inspect the ELF with `file`, `ldd` and
+`readelf --version-info`. The original-client checklist is a separate step.
 
-Archive entries use a fixed order, permissions and timestamp from `SOURCE_DATE_EPOCH`, or
-the Git commit timestamp when that variable is absent. Given identical staged file bytes,
-binary, source metadata, Python and compression library, repeated runs produce the same ZIP
-and checksum in separate output directories. This is archive reproducibility; it does not
-establish that independently compiled Rust binaries or different OS checkouts are identical.
-On 2026-11-27, two local runs using the same reused binary produced byte-identical archives;
-that binary's source provenance and independent compilation reproducibility were not verified.
+Windows and Linux CI validate the workspace and a native executable with
+synthetic or public fixtures. The private bot scenarios and data-dependent tests
+require local execution. Record skips and exact platform and command results.
 
-## Cross-platform builds
+## Package and verify
 
-The CI matrix (`.github/workflows/ci.yml`) is configured to build and test on `ubuntu-latest` and
-`windows-latest` with the pinned toolchain (`rust-toolchain.toml`). It runs `cargo fmt --check`,
-`cargo clippy -D warnings`, `cargo build --release -p slrusted` and `cargo test --workspace`.
-Asset-dependent tests **skip** in CI because the closed assets are never present; they are run
-locally by the owner (see below). CI tests the packaging logic with invented files and uploads
-the toolchain version and synthetic reports; it does not upload the packaged server binary.
+On each native host:
 
-To produce both platform archives, run the packaging script on each OS (or in each CI runner
-as a manual, owner-triggered step). The script names archives
-`slrusted-<version>-<os>-<arch>-<commit12>.zip`.
+```sh
+python -I tools/release/package.py
+python -I tools/release/verify.py smoke dist/ARCHIVE dist/PLATFORM.json --data /path/to/private/data
+```
 
-## Asset-dependent tests (local only)
+Packaging uses the configured Cargo target and checks the binary's embedded
+version and commit. It writes one native ZIP or tar.gz and a platform manifest.
+The explicit allowlist includes the binary, installation instructions, loopback
+configuration, launchers, licensing notices and a binary checksum. Keep game
+data, cached keys, actual configuration, plugin builds and QA logs outside the
+archive. The `--skip-build` option produces an unverified archive for local use.
 
-These need `data/` generated from your own game copy and are **not** run in CI:
+`verify.py smoke` validates the archive composition and runs the extracted
+binary. With local data it also waits for an offline facility, a loopback UDP
+bind and a clean shutdown. Use `--shutdown SIGTERM` or `--shutdown SIGINT`
+for the Linux signal paths.
 
-- `mirror-proto` schema hash cross-checks (`data/schema/schema.json`).
-- `sl-mapgen` oracle map / structure / pickup / hazard comparisons (`data/oracle*/`).
-- `sl-world` item template comparison, `sl-proto` template serialization (`data/oracle-spawns/`).
-- `sl-game` facility, spawn, hitbox and physics comparisons.
+Collect both archives and sidecar JSON files in one directory and run:
 
-Generate the data per the README ("Generating local data"), then `cargo test --workspace`.
-If a test reports stale data, regenerate the named file with the extractor and re-run.
+```sh
+python -I tools/release/verify.py combine dist --version 0.1.0-alpha.1 --commit "$(git rev-parse HEAD)"
+```
 
-## Linux note
+This creates `SHA256SUMS.txt` and the aggregate `release-manifest.json`.
+Archive order, mode and timestamps are normalized. Byte-for-byte reproduction
+also requires matching binary, staging bytes, Python and compression library.
 
-The Linux CI job has not been executed in the verification worktree. Any test that requires a
-local Northwood component (e.g. the real-game LiteNetLib interop harness, which needs the
-game's DLLs via dotnet) is optional and skips when that component is absent; CI does not
-fake its success. The interop harness can be exercised locally when the owner's harness is built.
+## Publish
 
-## Publishing
+Keep the integration branch and previous baselines. Review the history and each
+archive for accidental secrets or protected game files. After both private
+platform gates pass, merge the checked revision into main and create an annotated
+version tag. Push main and the specific tag normally.
 
-The owner reviews `dist/`, verifies the checksum and `BUILD-INFO.txt`, and publishes manually.
-The tooling never pushes, uploads, or creates a release on its own.
+The tag workflow rebuilds both native packages, verifies them and prepares an
+unpublished prerelease draft. Confirm the draft artifacts match the tested source
+and validate their hashes before publication. Use the exact validated local
+artifacts if they differ from the runner builds. Keep the release marked as a
+prerelease and retain the repository's existing visibility.

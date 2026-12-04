@@ -1,0 +1,16 @@
+[network]
+bind = "127.0.0.1"
+port = 7777
+online = false
+slots = 20
+tickrate = 60
+
+[world]
+data = "data"
+
+[central_server]
+listing = false
+refresh_keys = false
+
+[slforge]
+enabled = false

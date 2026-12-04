@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -43,6 +44,25 @@ class PackageTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 package.write_archive(stage, archive, 1_700_000_000)
             self.assertEqual(archive.read_bytes(), b"existing artifact")
+
+    def test_linux_archive_has_stable_bytes_and_executable_launch_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / "release"
+            stage.mkdir()
+            binary = stage / "slrusted"
+            binary.write_bytes(b"synthetic ELF")
+            (stage / "start-server.sh").write_bytes(b"#!/bin/sh\n")
+            (stage / "slrusted.service").write_bytes(b"[Service]\n")
+            first, second = root / "first.tar.gz", root / "second.tar.gz"
+            package.write_archive(stage, first, 1_700_000_000)
+            os.utime(binary, (1_600_000_000, 1_600_000_000))
+            package.write_archive(stage, second, 1_700_000_000)
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            with tarfile.open(first) as archive:
+                self.assertEqual(archive.getmember("release/slrusted").mode, 0o755)
+                self.assertEqual(archive.getmember("release/start-server.sh").mode, 0o755)
+                self.assertEqual(archive.getmember("release/slrusted.service").mode, 0o644)
 
     def test_archive_inside_stage_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
