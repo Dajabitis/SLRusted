@@ -1,5 +1,10 @@
 # SLRusted
 
+The security review is in progress. Local response handling rejects effects from failed
+Central Server updates, cached token-key reads are bounded and reverified, and encrypted
+channel debug output redacts its key. See [the security report](docs/final-security-report.md)
+for the verification scope and unresolved Northwood requirements.
+
 The parity branch preserves moving panel targets when another body is removed and fixes the
 SCP-018 transition into predicted motion. The first predicted contact now matches all three
 local Oracle throws. Later contacts still diverge. Hitscan uses separate shooter and target
