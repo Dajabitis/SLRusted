@@ -30,6 +30,8 @@ rewind windows and checks visibility before forecasting shooter motion. Authenti
 validates signed global badges and applies the configured visibility and permission rules.
 Public verification and listing are disabled by default. See the [parity report](docs/full-gameplay-physics-parity.md)
 and [Central Server status](docs/central-server-gaps.md).
+The [final parity report](docs/final-parity-report.md) records the current Release, the local
+listing checks, and the remaining SCP-018 trajectory errors.
 
 The [consolidation ledger](docs/project-consolidation.md),
 [coverage worklist](docs/gameplay-coverage-matrix.md), and
