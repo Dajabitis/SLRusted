@@ -671,6 +671,10 @@ fn door_toggle_lock_and_blackout_act_on_the_facility() {
     f.command(1, p.camera, payload.into_bytes(), 1.5);
     f.step(1.6);
     f.rpcs(1.6);
+    // An inactive gate must not consume energy or start the ability cooldown.
+    let aux_before = f.session.scp079_aux(1).unwrap();
+    f.command(1, p.tesla, Vec::new(), 1.61);
+    assert_eq!(f.session.scp079_aux(1).unwrap(), aux_before);
 
     // Open the door (it starts closed): the interaction runs through Doors.
     let was_open = f.door_open(door);
@@ -848,13 +852,33 @@ fn tesla_burst_fires_from_the_gates_camera() {
     assert!(burst, "RpcInstantBurst");
     // The tesla cooldown RPC reached the owner.
     assert!(cooldown_rpc);
-    // A second burst inside the cooldown is refused.
+    // Let the gate itself finish before testing the separate ability cooldown.
+    for t in 1..=10 {
+        f.step(12.0 + f64::from(t) * 0.1);
+    }
+    f.rpcs(13.0);
+    // A second burst inside the cooldown is refused, including the gate RPC.
     f.command(1, p.tesla, Vec::new(), 13.0);
-    assert!(
-        !f.rpcs(13.0)
-            .iter()
-            .any(|(conn, index, _)| *conn == 1 && *index == p.tesla)
-    );
+    f.server.broadcast(13.0, |_| Vec::new());
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id == message_id("Mirror.RpcMessage") {
+                let mut reader = NetworkReader::new(payload);
+                let _ = reader.read_u32().unwrap();
+                let _ = reader.read_u8().unwrap();
+                assert_ne!(
+                    reader.read_u16().unwrap(),
+                    mirror_proto::function_hash("System.Void TeslaGate::RpcInstantBurst()")
+                );
+            }
+            if id == message_id(SUBROUTINE_MESSAGE)
+                && let Ok(msg) = SubroutineMessage::read(&mut NetworkReader::new(payload))
+            {
+                assert_ne!(msg.index, p.tesla);
+            }
+        }
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::Ragdolls;
-use sl_game::fpc::{SyncData, write_player_id};
+use sl_game::fpc::{SyncData, read_player_id, write_player_id};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -264,6 +264,274 @@ fn environmental_mimicry_rejects_trailing_command_bytes() {
             )
             .is_err()
     );
+}
+
+fn ripple_index(name: &str) -> u8 {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/roles.json");
+    let roles: Vec<HumanRoleData> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let role = roles
+        .iter()
+        .find(|r| r.role == i32::from(role::SCP_939))
+        .unwrap();
+    (role
+        .subroutines
+        .iter()
+        .position(|s| s.script.ends_with(name))
+        .expect("regenerate roles.json with SCP-939 ripple subroutines")
+        + 1) as u8
+}
+
+#[test]
+fn footstep_ripple_carries_source_position_and_distance_only_to_939() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 0);
+    f.update(1.0);
+    let _ = f.messages(1.0);
+    let index = ripple_index(".FootstepRippleTrigger");
+    f.session
+        .on_player_footstep_sound(2, 0.99, &f.players, &mut f.server, 1.1);
+    assert!(f.rpcs(1, index, 1.1).is_empty());
+    f.session
+        .on_player_footstep_sound(2, 1.0, &f.players, &mut f.server, 1.2);
+    let messages = f.messages(1.2);
+    let matching: Vec<_> = messages
+        .iter()
+        .filter_map(|(conn, bytes)| {
+            let (id, payload) = unpack(bytes).ok()?;
+            if id != message_id(SUBROUTINE_MESSAGE) {
+                return None;
+            }
+            let msg = SubroutineMessage::read(&mut NetworkReader::new(payload)).ok()?;
+            (msg.index == index).then_some((*conn, msg.payload))
+        })
+        .collect();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].0, 1);
+    let mut reader = NetworkReader::new(&matching[0].1);
+    assert_eq!(
+        read_player_id(&mut reader).unwrap(),
+        f.players.get(2).unwrap().player_id
+    );
+    let position = RelativePosition::read(&mut reader).unwrap();
+    assert_eq!(position.z, 256);
+    assert_eq!(reader.read_u8().unwrap(), 1);
+    assert_eq!(reader.remaining(), 0);
+}
+
+#[test]
+fn pickup_ripple_checks_velocity_range_and_payload() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    let _ = f.messages(1.0);
+    let index = ripple_index(".PickupRippleTrigger");
+    f.session.on_pickup_collision_sound(
+        [0.0, 0.0, 1.0],
+        8.49,
+        1.0,
+        0.0,
+        &f.players,
+        &mut f.server,
+        1.1,
+    );
+    f.session.on_pickup_collision_sound(
+        [0.0, 0.0, 4.0],
+        8.5,
+        1.0,
+        0.0,
+        &f.players,
+        &mut f.server,
+        1.1,
+    );
+    assert!(f.rpcs(1, index, 1.1).is_empty());
+    f.session.on_pickup_collision_sound(
+        [0.0, 0.0, 3.0],
+        8.5,
+        1.0,
+        0.0,
+        &f.players,
+        &mut f.server,
+        1.2,
+    );
+    let rpcs = f.rpcs(1, index, 1.2);
+    assert_eq!(rpcs.len(), 1);
+    let mut reader = NetworkReader::new(&rpcs[0]);
+    assert_eq!(RelativePosition::read(&mut reader).unwrap().z, 768);
+    assert_eq!(reader.remaining(), 0);
+}
+
+#[test]
+fn late_spectator_receives_ripples_only_while_watching_scp939() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 0);
+    f.update(1.0);
+    f.server.on_connected(3, 1.1);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, 1.1)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(3);
+    f.ready.push((3, "ID_Offline_3".into()));
+    f.session.set_role(
+        3,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.2,
+        &mut f.rng,
+    );
+    f.update(1.3);
+    let mut target = NetworkWriter::new();
+    target.write_u32(f.players.get(1).unwrap().net_id);
+    assert!(
+        f.session
+            .on_spectated_net_id(3, target.as_bytes(), &f.players, &mut f.server, 1.4)
+    );
+    let _ = f.messages(1.4);
+    let index = ripple_index(".FootstepRippleTrigger");
+    f.session
+        .on_player_footstep_sound(2, 8.0, &f.players, &mut f.server, 1.5);
+    let messages = f.messages(1.5);
+    let mut recipients: Vec<_> = messages
+        .iter()
+        .filter_map(|(conn, bytes)| {
+            let (id, payload) = unpack(bytes).ok()?;
+            if id != message_id(SUBROUTINE_MESSAGE) {
+                return None;
+            }
+            let msg = SubroutineMessage::read(&mut NetworkReader::new(payload)).ok()?;
+            (msg.index == index).then_some(*conn)
+        })
+        .collect();
+    recipients.sort_unstable();
+    assert_eq!(recipients, vec![1, 3]);
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+        &mut f.rng,
+    );
+    let _ = f.messages(2.0);
+    f.session
+        .on_player_footstep_sound(2, 8.0, &f.players, &mut f.server, 2.1);
+    assert!(f.rpcs(3, index, 2.1).is_empty());
+}
+
+#[test]
+fn recording_requires_consent_and_revocation_reaches_only_the_recorder() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.0);
+    let _ = f.messages(1.0);
+    let recorder = ripple_index(".MimicryRecorder");
+    let victim_id = f.players.get(2).unwrap().player_id;
+    for now in [1.1, 1.9, 2.7] {
+        f.command(
+            1,
+            f.params.claw,
+            &claw_payload(0.0, &[(victim_id, 1.0)]),
+            now,
+        );
+    }
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert!(f.rpcs(1, recorder, 2.7).is_empty());
+
+    f.session.set_role(
+        2,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        3.0,
+        &mut f.rng,
+    );
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(3.1);
+    assert!(f.session.on_vc_privacy(2, &[7], &f.players));
+    let _ = f.messages(3.1);
+    for now in [3.6, 4.4, 5.2] {
+        f.command(
+            1,
+            f.params.claw,
+            &claw_payload(0.0, &[(victim_id, 1.0)]),
+            now,
+        );
+    }
+    let grant = f.rpcs(1, recorder, 5.2);
+    assert_eq!(grant.len(), 1);
+    let mut reader = NetworkReader::new(&grant[0]);
+    assert!(!reader.read_bool().unwrap());
+    assert_eq!(read_player_id(&mut reader).unwrap(), victim_id);
+    assert_eq!(reader.remaining(), 0);
+    let mut payload = NetworkWriter::new();
+    write_player_id(&mut payload, victim_id);
+    f.command(1, recorder, payload.as_bytes(), 5.3);
+    let confirmation = f.rpcs(2, recorder, 5.3);
+    assert_eq!(confirmation.len(), 1);
+    assert!(f.session.on_vc_privacy(2, &[0], &f.players));
+    f.update(5.4);
+    let revoked = f.rpcs(1, recorder, 5.4);
+    assert_eq!(revoked.len(), 1);
+    let mut reader = NetworkReader::new(&revoked[0]);
+    assert!(reader.read_bool().unwrap());
+    assert_eq!(read_player_id(&mut reader).unwrap(), victim_id);
+    assert_eq!(reader.remaining(), 0);
+}
+
+#[test]
+fn mimic_point_is_replayed_to_late_join_and_removed_at_max_distance() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    let _ = f.messages(1.0);
+    let index = ripple_index(".MimicPointController");
+    f.command(1, index, &[], 1.1);
+    let placed = f.rpcs(1, index, 1.1);
+    assert_eq!(placed.len(), 1);
+    let mut reader = NetworkReader::new(&placed[0]);
+    assert_eq!(reader.read_u8().unwrap(), 25);
+    let point = RelativePosition::read(&mut reader).unwrap();
+    assert_eq!(reader.remaining(), 0);
+
+    f.server.on_connected(3, 1.2);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, 1.2)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(3);
+    f.ready.push((3, "ID_Offline_3".into()));
+    f.update(1.3);
+    let replay = f.rpcs(3, index, 1.3);
+    assert_eq!(replay.len(), 1);
+    let mut reader = NetworkReader::new(&replay[0]);
+    assert_eq!(reader.read_u8().unwrap(), 25);
+    assert_eq!(RelativePosition::read(&mut reader).unwrap(), point);
+    assert_eq!(reader.remaining(), 0);
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/roles.json");
+    let roles: Vec<HumanRoleData> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let max = roles
+        .iter()
+        .find(|r| r.role == i32::from(role::SCP_939))
+        .unwrap()
+        .subroutines
+        .iter()
+        .find(|s| s.script.ends_with(".MimicPointController"))
+        .unwrap()
+        .fields["<MaxDistance>k__BackingField"]
+        .as_f64()
+        .expect("regenerate roles.json with Mimic Point distance") as f32;
+    place(&mut f.session, 1, max, 0);
+    f.update(2.0);
+    let removed = f.rpcs(1, index, 2.0);
+    assert_eq!(removed, vec![vec![27]]);
 }
 
 fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {

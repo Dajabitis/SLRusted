@@ -387,13 +387,18 @@ impl Session {
                 return Ok(Vec::new());
             }
             let room = self.scp079_camera_room(s.camera);
+            let previous = s.clone();
             let mut actions = s.cmd_tesla(p, room, conn, now);
+            if !actions.iter().any(|a| matches!(a, Action::TeslaBurst)) {
+                return Ok(actions);
+            }
             // The burst goes through the gate state machine; only pay when it accepted.
             if self.scp079_burst_tesla(conn, gate, world, server, now) {
                 actions.retain(|a| !matches!(a, Action::TeslaBurst));
                 return Ok(actions);
             }
             // Refused: refund (the native handler checks IsReady before paying).
+            *s = previous;
             return Ok(Vec::new());
         }
         if index == p.ping {
