@@ -47,8 +47,11 @@ Server key test was ignored. The test target and build directory were local to t
 The first workspace build failed because a badge field type changed while Cargo was compiling
 against an older dependency; the workspace test was restarted on the final source state. The
 strict `cargo clippy --locked --workspace --all-targets --jobs 2 -- -D warnings` passed again
-after the last test addition. The restarted workspace test and Release build are still in
-progress. Do not treat this
-file as a completed compliance matrix or an attestation. The release executable and its
-SHA-256 have not yet been produced for this review. See `docs/central-server-gaps.md` for
-earlier work and historical limitations.
+after the last test addition. The restarted workspace test is still in progress.
+
+`cargo build --locked --release -p slrusted --jobs 2` passed and was repeated against the
+current source. The executable is `target/security-release/release/slrusted.exe`; its SHA-256
+is `EC3B9DDAC55C980DB351DD8250DA8DC76E7070D029AA7B818B27A6B7D69981A7`.
+
+Do not treat this file as a completed compliance matrix or an attestation. See
+`docs/central-server-gaps.md` for earlier work and historical limitations.
