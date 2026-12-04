@@ -1244,8 +1244,10 @@ See [the candidate report](docs/round5-6-candidate.md) for the proposed server-s
 
 Server-side movement history keeps the final accepted pose at each update timestamp, including its
 waypoint. Rescaling a moving collider now preserves its collision group state in the pickup solver.
-Animated panels on moving bodies keep their parent-relative collision pose through a physics step.
-The fixed-step pickup replay covers 60, 120 and 255 gameplay TPS. See the
+Animated panels on moving bodies update immediately and keep their parent-relative collision pose
+through a physics step.
+The fixed-step pickup replay covers 60, 120 and 255 gameplay TPS. Authentication rejects a failed
+key exchange when the server has prepared an ECDH key. See the
 [stabilization report](docs/full-gameplay-physics-parity.md) for test results and client QA.
 
 `slforge/tests/run-inprocess.ps1 -Nethost <path>` builds and runs the legacy managed
