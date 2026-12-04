@@ -410,14 +410,25 @@ fn server_motor_on_the_facility() {
         peak - ground
     );
     assert!((session.role(1).unwrap().position[1] - ground).abs() < 0.05);
-    // Flying: a client 6 m up is overridden and the server's copy stays on the floor.
+    // Inside the horizontal dead zone the server owns height without issuing an override.
+    let up = session.role(1).unwrap().position;
+    send(
+        &mut session,
+        state::WALKING,
+        Some([up[0], ground + 6.0, up[2]]),
+    );
+    let out = step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+    assert!(ids(&out, OVERRIDE).is_empty());
+    assert!((session.role(1).unwrap().position[1] - ground).abs() < 0.05);
+
+    // A flying client with horizontal input is overridden, and the server stays on the floor.
     let mut overrides = 0;
     for _ in 0..30 {
         let up = session.role(1).unwrap().position;
         send(
             &mut session,
             state::WALKING,
-            Some([up[0], ground + 6.0, up[2]]),
+            Some([up[0] + 0.2, ground + 6.0, up[2]]),
         );
         let out = step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
         overrides += ids(&out, OVERRIDE).len();

@@ -270,17 +270,28 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
     let victim_id = players.get(2).unwrap().player_id;
     sl_game::fpc::write_player_id(&mut backtrack, victim_id);
     claimed_victim.write(&mut backtrack);
-    assert!(session.teleport(2, [3.0, height, 0.0], &mut server, now + 0.05));
+    let mut movement = NetworkWriter::new();
+    SyncData {
+        movement_state: sl_game::motor::state::WALKING,
+        position: Some(session.waypoints.relative([1.5, height, 3.0])),
+        rotation: None,
+        custom: false,
+    }
+    .write(&mut movement);
+    assert!(session.on_fpc_from_client(2, movement.as_bytes()));
+    // Commit a regular movement sample. A server teleport would clear the old history.
+    // The winding-up phase ends on this frame, before the next two damage frames.
+    step(&mut session, &players, &mut world, &mut server, now + 0.05);
+    assert!(session.role(2).unwrap().position[0] > 1.0);
     assert!(session.on_autosync(
         1,
         &autosync(serial, item::MICRO_HID, backtrack.as_bytes()),
         now + 0.05
     ));
     let before = session.health(2).unwrap().health;
-    // The winding-up phase ends on the first frame here; the next two 0.05 s frames deal 40
-    // damage, enough to break this prefab window and wound the victim without killing them.
+    // Two 0.05 s frames deal 40 damage, enough to break this prefab window and wound the victim.
     let mut after = before;
-    for frame in 1..=3 {
+    for frame in 2..=3 {
         step(
             &mut session,
             &players,
