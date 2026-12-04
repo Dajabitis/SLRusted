@@ -63,6 +63,11 @@ impl ListingClient {
         Self::new(MASTER_URL.to_owned())
     }
 
+    /// Direct IPv4 loopback endpoint for the local mock. Official listing uses `official`.
+    pub fn loopback(port: u16) -> Self {
+        Self::new(format!("http://127.0.0.1:{port}/"))
+    }
+
     fn new(base: String) -> Self {
         Self {
             base,

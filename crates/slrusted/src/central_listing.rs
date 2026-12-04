@@ -43,6 +43,13 @@ pub struct Registration {
 
 impl Registration {
     pub fn start(config: &sl_config::Config) -> std::io::Result<Option<Self>> {
+        Self::start_with_client(config, ListingClient::official())
+    }
+
+    fn start_with_client(
+        config: &sl_config::Config,
+        client: ListingClient,
+    ) -> std::io::Result<Option<Self>> {
         let listing = &config.central_server;
         if !listing.listing || !config.network.online {
             return Ok(None);
@@ -68,7 +75,6 @@ impl Registration {
         std::thread::Builder::new()
             .name("Central Server listing".to_owned())
             .spawn(move || {
-                let client = ListingClient::official();
                 while let Ok(item) = work.recv() {
                     let request = match item {
                         Work::Report(request) => request,
@@ -253,4 +259,253 @@ fn cache_passcode(path: &Path, passcode: &str) -> std::io::Result<()> {
     let temporary: PathBuf = path.with_extension("tmp");
     std::fs::write(&temporary, passcode)?;
     std::fs::rename(temporary, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::{IpAddr, Ipv4Addr, TcpListener},
+        time::Duration,
+    };
+
+    use super::*;
+
+    fn test_config(app_folder: PathBuf, online: bool, listing: bool) -> sl_config::Config {
+        let mut config = sl_config::Config::default();
+        config.network.online = online;
+        config.network.port = 7777;
+        config.admin.app_folder = app_folder;
+        config.central_server.listing = listing;
+        config.central_server.address = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)));
+        config.central_server.contact_address = "ops@example.invalid".to_owned();
+        config
+    }
+
+    fn listing_info() -> (PlayersList, ListingInfo) {
+        (
+            PlayersList {
+                objects: vec!["76561198000000000@steam".to_owned()],
+            },
+            ListingInfo {
+                game_version: "14.2.9".to_owned(),
+                title: "Loopback Test".to_owned(),
+                pastebin: "7wV681fT".to_owned(),
+                private_beta: false,
+                staff_ra: false,
+                friendly_fire: false,
+                geoblocking: 0,
+                modded: true,
+                transparently_modded: false,
+                whitelist: false,
+                access_restriction: false,
+                contact_address: "ops@example.invalid".to_owned(),
+                enforce_same_ip: false,
+            },
+        )
+    }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF reading HTTP request");
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+        let content_len = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while raw.len() - header_end < content_len {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF reading HTTP body");
+            raw.extend_from_slice(&buf[..n]);
+        }
+        let body = String::from_utf8_lossy(&raw[header_end..header_end + content_len]).into_owned();
+        let request_line = headers.lines().next().unwrap_or_default().to_owned();
+        (request_line, body)
+    }
+
+    fn write_http_response(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    }
+
+    fn poll_reply(reg: &mut Registration) -> Result<ListingReply, CentralError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(reply) = reg.poll() {
+                return reply;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for listing reply"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn registration_is_opt_in_and_requires_online_mode() {
+        let dir = std::env::temp_dir().join(format!("slrusted-cs-optin-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        assert!(
+            Registration::start(&test_config(dir.clone(), true, false))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            Registration::start(&test_config(dir.clone(), false, true))
+                .unwrap()
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registration_heartbeat_challenge_actions_and_revocations_round_trip() {
+        let dir = std::env::temp_dir().join(format!("slrusted-cs-mock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (verify_sent, verify_observed) = mpsc::sync_channel(1);
+        let mock = std::thread::spawn(move || {
+            let responses = [
+                // 1. Initial registration: issues token, challenge, GetContactAddress + UpdateData
+                (
+                    "200 OK",
+                    r#"{"success":true,"verified":true,"token":"tok-1","actions":["GetContactAddress","UpdateData"],"verificationChallenge":"chal-1","verificationResponse":"resp-1"}"#,
+                ),
+                // 2. Contact address update triggered automatically by GetContactAddress
+                ("200 OK", "OK"),
+                // 3. Second heartbeat (full because UpdateData cleared last_full)
+                (
+                    "200 OK",
+                    r#"{"success":true,"verified":true,"actions":["RoundRestart","RefreshKey"],"authRejected":[{"Id":"76561198000000000@steam","Reason":"revoked"}]}"#,
+                ),
+                // 4. Third heartbeat (minimal, no update=1)
+                ("200 OK", r#"{"success":true,"verified":true}"#),
+                // 5. !verify static
+                ("200 OK", "OK"),
+                // 6. Failure response drops verified state
+                ("500 Internal Server Error", "err"),
+            ];
+            let mut captured = Vec::new();
+            for (status, body) in responses {
+                let (mut stream, peer) = listener.accept().unwrap();
+                assert!(peer.is_ipv4() && peer.ip().is_loopback());
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let req = read_http_request(&mut stream);
+                write_http_response(&mut stream, status, body);
+                if req.0.starts_with("POST /centralcommands/verify.php ") {
+                    verify_sent.send(()).unwrap();
+                }
+                captured.push(req);
+            }
+            captured
+        });
+
+        let config = test_config(dir.clone(), true, true);
+        let mut reg =
+            Registration::start_with_client(&config, ListingClient::loopback(addr.port()))
+                .unwrap()
+                .expect("listing enabled");
+
+        reg.add_player(PlayerObject {
+            id: "76561198000000000@steam".to_owned(),
+            ip: "203.0.113.5".to_owned(),
+            request_ip: "203.0.113.5".to_owned(),
+            asn: "64500".to_owned(),
+            auth_serial: "serial-1".to_owned(),
+            vac_session: None,
+        });
+
+        // 1. Registration + challenge + GetContactAddress + UpdateData
+        let mut now = Instant::now();
+        reg.tick(now, 20, listing_info);
+        let first = poll_reply(&mut reg).unwrap();
+        assert!(first.effects.verified);
+        assert_eq!(
+            first.effects.verification,
+            Some(("chal-1".to_owned(), "resp-1".to_owned()))
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("verkey.txt")).unwrap(),
+            "tok-1"
+        );
+
+        // 2. Second heartbeat (UpdateData forced update=1) + revocations + RoundRestart/RefreshKey
+        now = Instant::now() + HEARTBEAT_INTERVAL;
+        reg.tick(now, 20, listing_info);
+        let second = poll_reply(&mut reg).unwrap();
+        assert!(second.effects.verified);
+        assert_eq!(second.effects.actions, ["RoundRestart", "RefreshKey"]);
+        assert_eq!(second.effects.auth_rejected.len(), 1);
+        assert_eq!(
+            second.effects.auth_rejected[0].id,
+            "76561198000000000@steam"
+        );
+        assert_eq!(
+            second.effects.auth_rejected[0].reason.as_deref(),
+            Some("revoked")
+        );
+
+        // 3. Third heartbeat (minimal)
+        now = Instant::now() + HEARTBEAT_INTERVAL;
+        reg.tick(now, 20, listing_info);
+        let third = poll_reply(&mut reg).unwrap();
+        assert!(third.effects.verified);
+
+        // 4. !verify static
+        reg.request_verification(VerificationMode::Static).unwrap();
+        verify_observed
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        // 5. Failure response
+        now = Instant::now() + HEARTBEAT_INTERVAL;
+        reg.tick(now, 20, listing_info);
+        let failed = poll_reply(&mut reg);
+        assert!(failed.is_err());
+
+        drop(reg);
+        let captured = mock.join().unwrap();
+        assert!(captured[0].0.starts_with("POST /v5/authenticator.php "));
+        assert!(captured[0].1.contains("update=1"));
+        assert!(!captured[0].1.contains("passcode="));
+        assert!(captured[1].0.starts_with("POST /v5/contactaddress.php "));
+        assert!(captured[1].1.contains("passcode=tok-1"));
+        assert!(captured[2].0.starts_with("POST /v5/authenticator.php "));
+        assert!(captured[2].1.contains("update=1"));
+        assert!(captured[2].1.contains("passcode=tok-1"));
+        assert!(captured[3].0.starts_with("POST /v5/authenticator.php "));
+        assert!(!captured[3].1.contains("update=1"));
+        assert!(captured[3].1.contains("passcode=tok-1"));
+        assert!(
+            captured[4]
+                .0
+                .starts_with("POST /centralcommands/verify.php ")
+        );
+        assert!(captured[4].1.contains("passcode=tok-1"));
+        assert!(captured[5].0.starts_with("POST /v5/authenticator.php "));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
