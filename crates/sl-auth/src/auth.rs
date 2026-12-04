@@ -140,6 +140,8 @@ pub struct AuthContext<'a> {
     pub test_server: bool,
     pub verified: bool,
     pub use_global_bans: bool,
+    pub global_mutes_voicechat: bool,
+    pub global_mutes_intercom: bool,
     /// The connection's ip address, as Mirror reports it.
     pub client_address: &'a str,
     /// `enforce_same_ip` / `no_enforcement_for_local_ip_addresses`.
@@ -288,14 +290,15 @@ fn check_bans(
     if (!token.bypass_bans || !ctx.verified) && (ctx.is_user_banned)(unsalted) {
         return Err(AuthError::Banned);
     }
-    let mut mute = None;
-    if ctx.verified || ctx.use_global_bans {
-        match token.global_ban.as_str() {
-            "NO" => {}
-            "M1" | "M2" => mute = Some(token.global_ban.clone()),
-            other => return Err(AuthError::GloballyBanned(other.to_owned())),
+    let mute = match token.global_ban.as_str() {
+        "M1" if ctx.verified || ctx.global_mutes_voicechat => Some(token.global_ban.clone()),
+        "M2" if ctx.verified || ctx.global_mutes_intercom => Some(token.global_ban.clone()),
+        "NO" | "M1" | "M2" => None,
+        other if ctx.verified || ctx.use_global_bans => {
+            return Err(AuthError::GloballyBanned(other.to_owned()));
         }
-    }
+        _ => None,
+    };
     if !token.skip_ip_check && token.request_ip != "N/A" && ctx.enforce_same_ip {
         let address = ctx.client_address;
         let same_family = (address.contains('.') && token.request_ip.contains('.'))

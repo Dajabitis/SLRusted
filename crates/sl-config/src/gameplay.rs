@@ -260,6 +260,8 @@ pub const KNOWN_KEYS: &[&str] = &[
     "ratelimit_playerInteract_window",
     "same_account_joining",
     "use_global_bans",
+    "global_mutes_voicechat",
+    "global_mutes_intercom",
     "gban_ban_ip",
     "enable_fast_round_restart",
     "fast_round_restart_delay",
@@ -398,6 +400,8 @@ fn supported(key: &str) -> bool {
             | "ratelimit_commands_window"
             | "same_account_joining"
             | "use_global_bans"
+            | "global_mutes_voicechat"
+            | "global_mutes_intercom"
             | "enforce_same_ip"
             | "no_enforcement_for_local_ip_addresses"
             | "broadcast_kicks"
@@ -685,6 +689,8 @@ pub fn overlay(
         c.authentication.skip_enforcement_for_local =
             yaml.get_bool("no_enforcement_for_local_ip_addresses", true);
         c.authentication.use_global_bans = yaml.get_bool("use_global_bans", true);
+        c.authentication.global_mutes_voicechat = yaml.get_bool("global_mutes_voicechat", true);
+        c.authentication.global_mutes_intercom = yaml.get_bool("global_mutes_intercom", true);
         c.authentication.same_account_joining = yaml.get_bool("same_account_joining", false);
     }
     if has("idle") {
@@ -1056,6 +1062,17 @@ ff_detector_window_ban_time: 1h
         // The clamps are QueryServer's, applied at start; the raw values are kept here.
         assert_eq!(s.query.timeout_ms, 100);
         assert_eq!(s.query.maximum_time_difference, -5);
+    }
+
+    #[test]
+    fn global_mute_channels_are_read_independently() {
+        let yaml = YamlConfig::from_text("use_global_bans: false\nglobal_mutes_voicechat: false\n");
+        let settings = overlay(&Config::default(), &yaml, &HashSet::new());
+        assert!(settings.unknown.is_empty());
+        assert!(settings.unsupported_used.is_empty());
+        assert!(!settings.config.authentication.use_global_bans);
+        assert!(!settings.config.authentication.global_mutes_voicechat);
+        assert!(settings.config.authentication.global_mutes_intercom);
     }
 
     #[test]

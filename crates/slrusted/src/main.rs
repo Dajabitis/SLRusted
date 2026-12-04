@@ -791,6 +791,8 @@ fn apply_config_reload(
     // Authentication settings (not the online mode or the key: those need a restart).
     auth.settings.timeout = next.authentication.timeout;
     auth.settings.use_global_bans = next.authentication.use_global_bans;
+    auth.settings.global_mutes_voicechat = next.authentication.global_mutes_voicechat;
+    auth.settings.global_mutes_intercom = next.authentication.global_mutes_intercom;
     auth.settings.enforce_same_ip = next.authentication.enforce_same_ip;
     auth.settings.skip_enforcement_for_local = next.authentication.skip_enforcement_for_local;
     auth.settings.allow_same_account = next.authentication.same_account_joining;
@@ -2385,6 +2387,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         online_mode: config.network.online,
         timeout: config.authentication.timeout,
         use_global_bans: config.authentication.use_global_bans,
+        global_mutes_voicechat: config.authentication.global_mutes_voicechat,
+        global_mutes_intercom: config.authentication.global_mutes_intercom,
         enforce_same_ip: config.authentication.enforce_same_ip,
         skip_enforcement_for_local: config.authentication.skip_enforcement_for_local,
         allow_same_account: config.authentication.same_account_joining,

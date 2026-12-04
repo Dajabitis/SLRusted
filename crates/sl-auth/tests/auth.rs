@@ -155,6 +155,8 @@ impl Setup {
             test_server: false,
             verified: false,
             use_global_bans: true,
+            global_mutes_voicechat: true,
+            global_mutes_intercom: true,
             client_address: "203.0.113.5",
             enforce_same_ip: true,
             skip_enforcement_for_local: true,
@@ -204,6 +206,40 @@ fn configured_encryption_requires_a_usable_peer_key() {
 }
 
 #[test]
+fn global_mutes_are_independent_of_global_ban_enforcement() {
+    let setup = Setup::new();
+    for kind in ["M1", "M2"] {
+        let auth = setup
+            .run(
+                |token| token["GlobalBan"] = kind.into(),
+                |ctx| ctx.use_global_bans = false,
+            )
+            .unwrap();
+        assert_eq!(auth.global_mute.as_deref(), Some(kind));
+    }
+}
+
+#[test]
+fn global_mute_channels_follow_their_own_policy() {
+    let setup = Setup::new();
+    for (kind, voicechat, intercom) in [("M1", false, true), ("M2", true, false)] {
+        for verified in [false, true] {
+            let auth = setup
+                .run(
+                    |token| token["GlobalBan"] = kind.into(),
+                    |ctx| {
+                        ctx.global_mutes_voicechat = voicechat;
+                        ctx.global_mutes_intercom = intercom;
+                        ctx.verified = verified;
+                    },
+                )
+                .unwrap();
+            assert_eq!(auth.global_mute.as_deref(), verified.then_some(kind));
+        }
+    }
+}
+
+#[test]
 fn token_validation() {
     let s = Setup::new();
     let err = |e: Result<sl_auth::auth::Authenticated, AuthError>| e.expect_err("rejected");
@@ -226,6 +262,8 @@ fn token_validation() {
         test_server: false,
         verified: false,
         use_global_bans: true,
+        global_mutes_voicechat: true,
+        global_mutes_intercom: true,
         client_address: "203.0.113.5",
         enforce_same_ip: true,
         skip_enforcement_for_local: true,
@@ -332,6 +370,8 @@ fn response_checks() {
         test_server: false,
         verified: false,
         use_global_bans: true,
+        global_mutes_voicechat: true,
+        global_mutes_intercom: true,
         client_address: "203.0.113.5",
         enforce_same_ip: true,
         skip_enforcement_for_local: true,

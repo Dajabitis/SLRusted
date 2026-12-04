@@ -55,6 +55,8 @@ pub struct AuthSettings {
     /// `CustomNetworkManager.IsVerified`: always false for this server.
     pub verified: bool,
     pub use_global_bans: bool,
+    pub global_mutes_voicechat: bool,
+    pub global_mutes_intercom: bool,
     pub enforce_same_ip: bool,
     pub skip_enforcement_for_local: bool,
     /// `same_account_joining`.
@@ -70,6 +72,8 @@ impl Default for AuthSettings {
             test_server: false,
             verified: false,
             use_global_bans: true,
+            global_mutes_voicechat: true,
+            global_mutes_intercom: true,
             enforce_same_ip: true,
             skip_enforcement_for_local: true,
             allow_same_account: false,
@@ -410,6 +414,8 @@ impl Authentication {
             test_server: self.settings.test_server,
             verified: self.settings.verified,
             use_global_bans: self.settings.use_global_bans,
+            global_mutes_voicechat: self.settings.global_mutes_voicechat,
+            global_mutes_intercom: self.settings.global_mutes_intercom,
             client_address: &p.info.address,
             enforce_same_ip: self.settings.enforce_same_ip,
             skip_enforcement_for_local: self.settings.skip_enforcement_for_local,

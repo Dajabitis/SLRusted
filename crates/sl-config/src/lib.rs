@@ -130,6 +130,9 @@ enforce_same_ip = true
 skip_enforcement_for_local = true
 # Honour global bans (use_global_bans).
 use_global_bans = true
+# Apply global mutes independently on the voice and intercom channels.
+global_mutes_voicechat = true
+global_mutes_intercom = true
 # Let one account join more than once (same_account_joining).
 same_account_joining = false
 
@@ -400,6 +403,8 @@ pub struct Authentication {
     pub enforce_same_ip: bool,
     pub skip_enforcement_for_local: bool,
     pub use_global_bans: bool,
+    pub global_mutes_voicechat: bool,
+    pub global_mutes_intercom: bool,
     pub same_account_joining: bool,
     /// `enable_crypto_debug`: exposes players' encryption keys to the `enkey` command.
     /// A security risk; keep it off unless debugging the encrypted channel.
@@ -413,6 +418,8 @@ impl Default for Authentication {
             enforce_same_ip: true,
             skip_enforcement_for_local: true,
             use_global_bans: true,
+            global_mutes_voicechat: true,
+            global_mutes_intercom: true,
             same_account_joining: false,
             enable_crypto_debug: false,
         }
