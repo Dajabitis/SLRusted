@@ -1569,10 +1569,16 @@ fn panel_samples(f: &Fixture) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
         .into_iter()
         .map(|(_, position, _, _)| rotate(inverse, sub(position, center)))
         .collect();
-    let rapier = physics
-        .dynamics()
-        .expect("dynamic world missing")
-        .group_panel_positions(net_id);
+    let dynamics = physics.dynamics().expect("dynamic world missing");
+    let chamber = dynamics
+        .chamber_motion(net_id)
+        .expect("missing Rapier chamber");
+    let inverse = sl_game::geometry::conjugate(chamber.rotation);
+    let rapier = dynamics
+        .group_panel_positions(net_id)
+        .into_iter()
+        .map(|position| rotate(inverse, sub(position, chamber.position)))
+        .collect();
     (query, rapier)
 }
 

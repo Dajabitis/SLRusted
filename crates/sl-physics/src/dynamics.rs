@@ -617,7 +617,15 @@ impl Dynamics {
         if let Some(chamber) = self.chambers.get_mut(&id) {
             chamber.target = pose(position, rotation);
             if self.items.is_empty() {
-                self.world.bodies[chamber.body].set_position(chamber.target, false);
+                let body = &mut self.world.bodies[chamber.body];
+                body.set_position(chamber.target, false);
+                // There may be no fixed step to refresh the attached colliders.
+                for &handle in body.colliders() {
+                    let collider = &mut self.world.colliders[handle];
+                    if let Some(local) = collider.position_wrt_parent().copied() {
+                        collider.set_position(chamber.target * local);
+                    }
+                }
                 chamber.previous = chamber.target;
             }
             self.dirty = true;
@@ -846,10 +854,14 @@ impl Dynamics {
             );
             let collider = &mut self.world.colliders[handle];
             if body {
+                let Some(parent) = collider.parent() else {
+                    continue;
+                };
                 if collider.position_wrt_parent() == Some(&position) {
                     continue;
                 }
                 collider.set_position_wrt_parent(position);
+                collider.set_position(self.world.bodies[parent].position() * position);
             } else {
                 if *collider.position() == position {
                     continue;
@@ -2833,6 +2845,11 @@ mod tests {
         map.add_body_with_metadata(CHAMBER, [leaf]);
         map.register_body_panels(CHAMBER);
         assert!(map.set_body_pose(CHAMBER, [12.0, 0.0, 0.0], ROTATION));
+        map.set_group_progress(CHAMBER, 1.0);
+        assert_eq!(
+            map.dynamics().unwrap().group_panel_positions(CHAMBER),
+            vec![[12.0, 0.0, 2.0]],
+        );
         assert!(map.dynamics_mut().unwrap().spawn(
             ID,
             ASSET,
@@ -2840,7 +2857,6 @@ mod tests {
             None,
             false,
         ));
-        map.set_group_progress(CHAMBER, 1.0);
         assert!(map.set_body_pose(CHAMBER, [12.0, 1.0, 0.0], ROTATION));
         advance(&mut map, 1);
 
