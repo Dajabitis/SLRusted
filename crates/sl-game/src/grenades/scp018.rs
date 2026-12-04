@@ -139,6 +139,69 @@ pub(crate) struct Activation {
     pub(crate) velocity: Vec3,
 }
 
+/// The PhysX speculative contact keeps the positive separation bias in the position
+/// iterations. A rebounding contact within `PxSceneDesc::ccdMaxSeparation` skips that bias.
+/// The velocity iterations resolve restitution without the bias. For a sphere and a fixed face
+/// the position correction is the normal separation itself, independent of tangential flight.
+pub(crate) fn speculative_position(
+    from: Vec3,
+    outgoing: Vec3,
+    point: Vec3,
+    normal: Vec3,
+    radius: f32,
+    dt: f32,
+    rebounds: bool,
+) -> Vec3 {
+    const CCD_MAX_SEPARATION: f32 = 0.04;
+    let integrated = add(from, scale(outgoing, dt));
+    let separation = (dot(sub(from, point), normal) - radius).max(0.0);
+    let bias = if rebounds && separation <= CCD_MAX_SEPARATION {
+        0.0
+    } else {
+        separation
+    };
+    sub(integrated, scale(normal, bias))
+}
+
+#[cfg(test)]
+#[test]
+fn speculative_contact_keeps_separation_bias_only_in_position() {
+    let outgoing = [-9.0, 3.0, 0.0];
+    let normal = [-1.0, 0.0, 0.0];
+    let radius = 0.05;
+    let dt = 0.02;
+    let near = speculative_position(
+        [0.0; 3],
+        outgoing,
+        [0.07, 0.0, 0.0],
+        normal,
+        radius,
+        dt,
+        true,
+    );
+    let ahead = speculative_position(
+        [0.0; 3],
+        outgoing,
+        [0.15, 0.0, 0.0],
+        normal,
+        radius,
+        dt,
+        true,
+    );
+    let stop = speculative_position(
+        [0.0; 3],
+        [0.0, 3.0, 0.0],
+        [0.07, 0.0, 0.0],
+        normal,
+        radius,
+        dt,
+        false,
+    );
+    assert!(length(sub(near, [-0.18, 0.06, 0.0])) < 1e-6);
+    assert!(length(sub(ahead, [-0.08, 0.06, 0.0])) < 1e-6);
+    assert!(length(sub(stop, [0.02, 0.06, 0.0])) < 1e-6);
+}
+
 #[derive(Clone, Copy, Debug)]
 struct BounceData {
     time: f64,

@@ -160,6 +160,7 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
     let mut solver_end = None;
     let mut compared = 0;
     let mut before_switch_error = 0.0f32;
+    let mut handoff_error = None;
     let mut first_flight_error = 0.0f32;
     let mut max_error = 0.0f32;
     let mut interpolation_samples = 0;
@@ -199,7 +200,14 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
                 ));
                 let time_error = prediction.prev.time - native.network_time;
                 assert!(time_error.is_finite() && position_error.is_finite());
+                handoff_error.get_or_insert(position_error);
                 if has_intervals {
+                    // Bound the starting pose without requiring late contacts to stay matched
+                    // after native and Rust touch different triangle features.
+                    assert!(
+                        position_error < 0.025,
+                        "handoff position error {position_error:.6} m"
+                    );
                     // Across the reference throws, the wall contact preserves vertical
                     // velocity through the handoff. Compare it before any prediction casts.
                     assert!((prediction.prev.vertical_speed - native.vertical_speed).abs() < 0.01);
@@ -318,6 +326,9 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         "SCP-018 seed {}: {compared} active samples, activation delay {difference:.4} s, pre-switch error {before_switch_error:.4} m, first flight error {first_flight_error:.4} m, max position error {max_error:.4} m",
         trace.seed
     );
+    if let Some(error) = handoff_error {
+        eprintln!("handoff position error {error:.6} m");
+    }
     if has_intervals {
         eprintln!(
             "native endpoint interpolation: {interpolation_samples} interior samples, maximum error {interpolation_error:.6} m"

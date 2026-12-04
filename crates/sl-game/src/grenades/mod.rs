@@ -992,7 +992,10 @@ impl Projectile {
         let step = physics
             .and_then(PhysicsWorld::dynamics)
             .map_or(PHYSICS_STEP, sl_physics::dynamics::Dynamics::fixed_step);
-        while !self.resting && self.simulated + step <= end + f64::EPSILON {
+        // Use the same fixed-step clock tolerance as Rapier. At normal network timestamps,
+        // adding f64::EPSILON to `end` can round away and skip an exactly due step.
+        let clock_tolerance = step * 1e-6;
+        while !self.resting && self.simulated + step <= end + clock_tolerance {
             let step_start = self.simulated;
             self.simulated += step;
             let dt = step as f32 * simulation_scale;
@@ -1040,16 +1043,23 @@ impl Projectile {
                 }
                 match (&config.blast, &mut self.scp018, &mut self.scp2176) {
                     (Blast::Scp018(cfg), Some(st), _) => {
-                        // The native speculative contact integrates the resolved velocity from
-                        // the step's original pose. The activation samples preserve the tangent
-                        // across a planar impact before the standard module is replaced.
+                        // The activation preserves the resolved tangent and seeds prediction
+                        // from the speculative position solve of the first physical step.
                         let activation_velocity = sub(tangent, scale(normal_velocity, restitution));
                         scp018::on_bounce(
                             cfg,
                             st,
                             incoming,
                             scp018::Activation {
-                                position: add(from, scale(activation_velocity, dt)),
+                                position: scp018::speculative_position(
+                                    from,
+                                    activation_velocity,
+                                    hit.point,
+                                    hit.normal,
+                                    p.radius,
+                                    dt,
+                                    restitution > 0.0,
+                                ),
                                 velocity: activation_velocity,
                             },
                             &mut self.end,
