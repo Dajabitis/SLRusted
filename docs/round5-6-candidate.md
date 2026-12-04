@@ -2,8 +2,8 @@
 
 ## Local review status
 
-This remains an isolated, uncommitted candidate, not an accepted integration. The
-archive's SCP-018 changes were removed: the predicted out-of-bounds flag was used to
+Commit `647b7db` preserves this isolated candidate. The
+archive's SCP-018 changes were removed because the predicted out-of-bounds flag was used to
 despawn the projectile, causing the existing fuse/explosion regression to fail.
 The 14.2.9 `Scp018Physics.ServerUpdatePrediction` uses the flag to stop predicting;
 waypoint zero is not equivalent to `RelativePosition.OutOfRange`. The arbitrary
@@ -34,8 +34,10 @@ On 2026-12-04 the workspace run with the regenerated roles, native harness and l
 protocol recording exited 0. Cargo reported 2,014 passed, 0 failed and 3 ignored across
 208 suites. Five tests logged fixture-related early returns and were counted as passes.
 Four of those passed when rerun separately with the local .NET host and fixture plugin.
-The legacy managed ABI fixture was unavailable. Silent early returns are possible, so
-the Cargo tally does not establish an exact count of exercised assertions.
+The legacy managed ABI fixture was unavailable during that run. It later passed
+separately with the synthetic fixture built by `slforge/tests/run-inprocess.ps1`.
+Silent early returns are possible, so the workspace tally does not establish an exact
+count of exercised assertions.
 
 The inspection snapshot for a newly connected observer still needs direct evidence.
 The assembly confirms the bool RPC on state changes and the client-side spectator

@@ -555,15 +555,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires the managed fixture built by slforge/tests/run-inprocess.ps1"]
     fn legacy_managed_abi_is_rejected_before_dispatch_setup() {
-        let (Some(dir), Some(nethost)) = (
-            std::env::var_os("SLFORGE_LEGACY_DIR"),
-            std::env::var_os("SLFORGE_NETHOST"),
-        ) else {
-            eprintln!("skipped: configure the legacy managed fixture");
-            return;
-        };
+        let dir = std::env::var_os("SLFORGE_LEGACY_DIR").expect("set SLFORGE_LEGACY_DIR");
+        let nethost = std::env::var_os("SLFORGE_NETHOST").expect("set SLFORGE_NETHOST");
         let dir = std::path::PathBuf::from(dir);
+        // SAFETY: the test fixture exports only AbiVersion with the expected signature.
         let result = unsafe {
             Host::start(
                 Path::new(&nethost),
@@ -573,9 +570,8 @@ mod tests {
                 None,
             )
         };
-        assert!(
-            matches!(result, Err(message) if message.contains("unsupported managed ABI version"))
-        );
+        let error = result.err().expect("ABI 1 must be rejected");
+        assert_eq!(error, "unsupported managed ABI version");
     }
     #[test]
     fn callback_guard_restores_depth() {
