@@ -169,9 +169,6 @@ fn clock_gettime(clock_id: i32) -> Option<u64> {
         fn clock_gettime(clock_id: i32, time: *mut Timespec) -> i32;
     }
 
-    const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
-    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
-
     let mut time = Timespec::default();
     // SAFETY: `time` is a valid, writable Timespec for the duration of the call.
     let ok = unsafe { clock_gettime(clock_id, &mut time) };
@@ -188,13 +185,15 @@ fn clock_gettime(clock_id: i32) -> Option<u64> {
 /// CPU time consumed by the calling thread since its start, in nanoseconds.
 #[cfg(target_os = "linux")]
 pub fn thread_cpu_ns() -> Option<u64> {
-    clock_gettime(3)
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID)
 }
 
 /// CPU time consumed by the calling process, in nanoseconds.
 #[cfg(target_os = "linux")]
 pub fn process_cpu_ns() -> Option<u64> {
-    clock_gettime(2)
+    const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID)
 }
 
 /// CPU time consumed by a process, in nanoseconds, read from `/proc`.

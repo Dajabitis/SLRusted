@@ -34,6 +34,20 @@ provide additional gameplay data for private QA. Keep game assemblies,
 extracted data, cached keys and captures out of shared repositories and CI.
 See the source README for optional extraction and private asset validation.
 
+On Ubuntu 24.04 with the .NET 8 SDK and Python 3.12, you can also extract
+locally. Set `SL_DATA` to the path of your own 14.2.9 `SCPSL_Data` directory:
+
+```sh
+dotnet run -c Release --project tools/schema-extract -- "$SL_DATA/Managed" data/schema/schema.json
+python3 -I -m venv tools/asset-extract/.venv
+asset_python=tools/asset-extract/.venv/bin/python
+"$asset_python" -I -m pip install UnityPy==1.25.4 TypeTreeGeneratorAPI==0.0.10
+"$asset_python" -I tools/asset-extract/extract.py "$SL_DATA" data/world
+for target in lockers seasonal chopper colliders; do
+    "$asset_python" -I tools/asset-extract/extract.py "$SL_DATA" data/world "$target"
+done
+```
+
 ## Windows x86_64
 
 Extract the ZIP to a directory writable by your account. From that directory:
@@ -50,10 +64,11 @@ missing MSVC runtime DLL, install the x64 Microsoft Visual C++ Redistributable.
 
 ## Linux x86_64
 
-The GNU build uses glibc and the system GCC runtime (`libgcc_s.so.1`).
-Use the validated platform versions in the release report. Run `ldd slrusted`
-if the loader reports a missing dependency. The Alpha's disabled SLForge host
-requires no .NET runtime.
+The GNU build on Ubuntu 24.04.5 uses glibc symbols through `GLIBC_2.35`
+and the system GCC runtime (`libgcc_s.so.1`). The glibc symbol floor is a
+loader requirement. Use the validated platform versions in the release report.
+Run `ldd slrusted` if the loader reports a missing dependency. The Alpha's
+disabled SLForge host requires no .NET runtime.
 
 ```sh
 tar -xzf SLRusted-v0.1.0-alpha.1-linux-x86_64.tar.gz
