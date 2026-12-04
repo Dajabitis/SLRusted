@@ -845,10 +845,18 @@ impl Dynamics {
                 r::Rotation::from_array(rotation),
             );
             let collider = &mut self.world.colliders[handle];
-            if *collider.position() != position {
+            if body {
+                if collider.position_wrt_parent() == Some(&position) {
+                    continue;
+                }
+                collider.set_position_wrt_parent(position);
+            } else {
+                if *collider.position() == position {
+                    continue;
+                }
                 collider.set_position(position);
-                any = true;
             }
+            any = true;
         }
         if any {
             // A sleeper resting against a moving leaf must re-evaluate its contacts.
@@ -2814,6 +2822,32 @@ mod tests {
         let collider = &sim.world.colliders[sim.groups[&group][0]];
         assert!(collider.is_enabled());
         assert!(!collider.is_sensor());
+    }
+
+    #[test]
+    fn a_moving_body_panel_keeps_its_animated_offset_after_a_step() {
+        let mut map = world();
+        let mut leaf = crate::ColliderPlacement::from(cuboid([0.0; 3], [1.0; 3], CHAMBER, false));
+        leaf.panel_motions
+            .push(crate::PanelMotion::sliding([0.0, 0.0, 2.0], [0.0; 3]));
+        map.add_body_with_metadata(CHAMBER, [leaf]);
+        map.register_body_panels(CHAMBER);
+        assert!(map.set_body_pose(CHAMBER, [12.0, 0.0, 0.0], ROTATION));
+        assert!(map.dynamics_mut().unwrap().spawn(
+            ID,
+            ASSET,
+            Motion::at([0.0, 3.0, 0.0], ROTATION),
+            None,
+            false,
+        ));
+        map.set_group_progress(CHAMBER, 1.0);
+        assert!(map.set_body_pose(CHAMBER, [12.0, 1.0, 0.0], ROTATION));
+        advance(&mut map, 1);
+
+        assert_eq!(
+            map.dynamics().unwrap().group_panel_positions(CHAMBER),
+            vec![[12.0, 1.0, 2.0]],
+        );
     }
 
     #[test]
