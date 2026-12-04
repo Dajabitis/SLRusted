@@ -427,7 +427,12 @@ impl Session {
         let claimed = self.waypoints.world(&shot.backtrack.owner_position);
         let camera_height = self.camera_height(owner, state.role);
         let position = self.backtrack_shooter(owner, state.position, camera_height, claimed, now);
-        let rotation = normalize_quaternion(shot.backtrack.owner_rotation);
+        // `ShotBacktrackData.ProcessShot` resolves both origin and camera rotation through
+        // the shooter's waypoint. On a rotated waypoint the wire quaternion is local to it.
+        let rotation = normalize_quaternion(self.waypoints.world_rotation(
+            shot.backtrack.owner_position.waypoint,
+            shot.backtrack.owner_rotation,
+        ));
         let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
         let right = normalized(rotate(rotation, [1.0, 0.0, 0.0]));
         let up = normalized(rotate(rotation, [0.0, 1.0, 0.0]));

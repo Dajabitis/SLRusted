@@ -2016,6 +2016,9 @@ impl Session {
         }
         self.rooms.forget(conn);
         self.hitbox_motion.remove(&conn);
+        // The authoritative destination starts a new trace. A correction that only restates the
+        // current pose does not go through this path and retains its prior movement samples.
+        self.history.remove(&conn);
         if let Some(r) = self.roles.get_mut(&conn) {
             r.position = position;
         }
@@ -5354,7 +5357,6 @@ impl Session {
         );
         #[cfg(feature = "profiling")]
         drop(projectile_span);
-        logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
         }
@@ -5388,6 +5390,7 @@ impl Session {
             los.as_mut()
                 .map(|executor| &mut **executor as &mut dyn LineOfSightBatch),
         );
+        logs.extend(self.process_firearms(players, world, server, now));
         // SCP-3114's subroutines run every frame (the strangle damage is per-frame).
         logs.extend(self.update_scp3114(players, world, server, now, dt));
         logs.extend(self.update_scp1507(players, world, server, now, dt));

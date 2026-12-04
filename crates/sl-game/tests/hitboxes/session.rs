@@ -89,15 +89,29 @@ fn hitscan_uses_locomotion_poses_and_resets_on_teleport() {
     );
     let height = session.camera_height(1, role::FACILITY_GUARD);
     let shooter = [origin[0], origin[1] - height, origin[2]];
+    let toy = session
+        .waypoints
+        .add_toy_waypoint(
+            shooter,
+            crate::geometry::yaw_rotation(90.0),
+            [2.0; 3],
+            10.0,
+            false,
+        )
+        .unwrap();
     assert!(session.teleport(1, shooter, &mut server, now));
+    let owner_position = session.waypoints.relative(shooter);
+    assert_eq!(owner_position.waypoint, toy);
     let shot = Shot {
         serial: 1,
         item_type: item::GUN_FSP9,
         ammo_type: item::AMMO_9,
         bullets: 1,
         backtrack: Backtrack {
-            owner_position: session.waypoints.relative(shooter),
-            owner_rotation: [0.0, 0.0, 0.0, 1.0],
+            owner_position,
+            owner_rotation: session
+                .waypoints
+                .relative_rotation(toy, [0.0, 0.0, 0.0, 1.0]),
             target: 0,
             target_position: crate::waypoints::RelativePosition::NONE,
             created: now,
@@ -115,6 +129,12 @@ fn hitscan_uses_locomotion_poses_and_resets_on_teleport() {
     assert!(after_pose < health);
 
     assert!(session.teleport(2, center, &mut server, now));
+    assert_eq!(
+        session
+            .recent_bounds(2, center, 0.4, now)
+            .closest_point([0.0, center[1], -1.0]),
+        center
+    );
     session.fire(1, &shot, &players, &mut world, &mut server, now);
     assert_eq!(session.health(2).unwrap().health, after_pose);
 
