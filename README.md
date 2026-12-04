@@ -1250,5 +1250,12 @@ The fixed-step pickup replay covers 60, 120 and 255 gameplay TPS. Authentication
 key exchange when the server has prepared an ECDH key. See the
 [stabilization report](docs/full-gameplay-physics-parity.md) for test results and client QA.
 
+The follow-up replay uses recorded destroyed doors and checks the first projectile handoff
+against the native bounce sample. Horizontal player sweeps look past walkable faces for
+blocking walls. Scaled hitbox distances use world units, failed ammo drops preserve the reserve,
+and role resets discard pending signal loss for the previous SCP-079 instance. Global voice and
+intercom mute policies are configurable independently of global ban enforcement. See the
+[Central Server audit](docs/central-server-gaps.md).
+
 `slforge/tests/run-inprocess.ps1 -Nethost <path>` builds and runs the legacy managed
 ABI rejection fixture. The default Rust test run reports this fixture test as ignored.
