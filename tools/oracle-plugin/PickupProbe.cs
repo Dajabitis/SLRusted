@@ -143,6 +143,8 @@ internal static class PickupProbe
         var predictionRadius = typeof(Scp018Physics).GetField("_radius", BindingFlags.Instance | BindingFlags.NonPublic)!;
         ReferenceHub? dummy = null;
         ItemPickupBase? pickup = null;
+        CollisionDetectionPickup? observedBall = null;
+        Action<Collision>? recordContact = null;
         try
         {
             dummy = DummyUtils.SpawnDummy("Oracle Pickups") ?? throw new InvalidOperationException("Could not spawn pickup dummy.");
@@ -192,6 +194,15 @@ internal static class PickupProbe
                 }
                 if (pickup == null) throw new InvalidOperationException($"Native inventory did not spawn a pickup for {type}.");
                 var body = pickup.GetComponent<Rigidbody>();
+                var physicalContacts = new List<string>();
+                if (pickup is Scp018Projectile ball)
+                {
+                    // CollisionDetectionPickup.OnCollided runs before Scp018Projectile replaces
+                    // the standard module. FixedUpdate samples can miss this rigidbody state.
+                    observedBall = ball;
+                    recordContact = collision => physicalContacts.Add(WritePhysicalContact(body, collision));
+                    observedBall.OnCollided += recordContact;
+                }
                 var started = NetworkTime.time;
                 json.BeginObject();
                 json.Key("item").String(type.ToString());
@@ -266,6 +277,15 @@ internal static class PickupProbe
                     yield return Timing.WaitForOneFrame;
                 }
                 json.EndArray();
+                if (observedBall is not null)
+                {
+                    observedBall.OnCollided -= recordContact;
+                    observedBall = null;
+                    recordContact = null;
+                    json.Key("physical_contacts").BeginArray();
+                    foreach (var contact in physicalContacts) json.Raw(contact);
+                    json.EndArray();
+                }
                 json.Key("destroyed").Bool(pickup == null);
                 json.EndObject();
                 if (pickup != null) NetworkServer.Destroy(pickup.gameObject);
@@ -277,10 +297,41 @@ internal static class PickupProbe
         }
         finally
         {
+            if (observedBall is not null && recordContact is not null)
+                observedBall.OnCollided -= recordContact;
             if (pickup != null) NetworkServer.Destroy(pickup.gameObject);
             if (dummy != null) NetworkServer.Destroy(dummy.gameObject);
             shutdown?.Invoke();
         }
+    }
+
+    private static string WritePhysicalContact(Rigidbody body, Collision collision)
+    {
+        var json = new OraclePlugin.JsonWriter();
+        json.BeginObject();
+        json.Key("network_time").Raw(NetworkTime.time.ToString("R", CultureInfo.InvariantCulture));
+        json.Key("fixed_time").Raw(Time.fixedTimeAsDouble.ToString("R", CultureInfo.InvariantCulture));
+        json.Key("position"); Vector(json, body.position);
+        json.Key("rotation"); Rotation(json, body.rotation);
+        json.Key("linear_velocity"); Vector(json, body.linearVelocity);
+        json.Key("angular_velocity"); Vector(json, body.angularVelocity);
+        json.Key("relative_velocity"); Vector(json, collision.relativeVelocity);
+        json.Key("impulse"); Vector(json, collision.impulse);
+        json.Key("contacts").BeginArray();
+        for (int i = 0; i < collision.contactCount; i++)
+        {
+            ContactPoint contact = collision.GetContact(i);
+            json.BeginObject();
+            json.Key("point"); Vector(json, contact.point);
+            json.Key("normal"); Vector(json, contact.normal);
+            json.Key("separation").Float(contact.separation);
+            json.Key("this_contact_offset").Float(contact.thisCollider.contactOffset);
+            json.Key("other_contact_offset").Float(contact.otherCollider.contactOffset);
+            json.Key("other_collider").String(contact.otherCollider.name);
+            json.EndObject();
+        }
+        json.EndArray().EndObject();
+        return json.ToString();
     }
 
     private static void WriteBounce(OraclePlugin.JsonWriter json, string key, object sample)
