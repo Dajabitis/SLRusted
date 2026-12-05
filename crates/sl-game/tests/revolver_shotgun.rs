@@ -783,6 +783,11 @@ fn shotgun_two_shell_reload_follows_animator_state_speed() {
     assert_eq!(fa.get(serial).unwrap().magazine_ammo(), 13);
     run(&mut fa, serial, &mut bank, 3.42, 3.82);
     assert_eq!(fa.get(serial).unwrap().magazine_ammo(), 14);
+    run(&mut fa, serial, &mut bank, 3.82, 4.35);
+    assert!(
+        !fa.get(serial).unwrap().busy(),
+        "loadTwo must exit at the Animator's 0.8 normalized time"
+    );
 }
 
 #[test]

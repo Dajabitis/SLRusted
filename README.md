@@ -1,5 +1,11 @@
 # SLRusted
 
+Alpha 3 is experimental and is not intended for production servers. The owner accepted Logicer
+empty and partial reloads, firing while holding the trigger, and the other tested automatic
+weapons on a9f35cd at 120 TPS. The latest shotgun timing change needs client acceptance.
+Experimental Weapon Locker collider animation remains approximate; object physics and other
+untested scenarios may differ from the official server. Full vanilla parity is not claimed.
+
 On 27d49d8 the owner confirmed SCP-127 voice, draw and regeneration, shotgun reload and pump,
 normal Logicer reload with the trigger held, and the tested ragdoll cases at 120 TPS. Empty
 Logicer reload and interrupted shotgun reload have since received targeted server fixes and

@@ -1,5 +1,14 @@
 # Changelog
 
+## Alpha 3 Pre-release
+
+- Correct SCP-127 locker greeting order, first draw and regenerated ammunition handling.
+- Match shotgun reload and pump event timing, including the extracted load-two exit transition.
+- Restore firing after an empty Logicer reload and an interrupted shotgun reload.
+- Correct grounded capsule skin width and use measured LCZ door animation curves.
+- Avoid stale movement velocity on stationary ragdolls.
+- Record owner acceptance and the remaining collider, object physics and client QA limitations.
+
 ## 0.1.0-alpha.2
 
 - Bootstrap dedicated-server configuration on Windows, Linux and portable installs.
