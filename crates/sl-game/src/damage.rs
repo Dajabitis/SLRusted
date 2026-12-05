@@ -743,9 +743,10 @@ impl DamageHandler {
             Kind::Scp { translation } | Kind::Universal { translation, .. } => {
                 w.write_u8(*translation);
             }
-            // Scp049DamageHandler.WriteAdditionalData: no translation, just the attack type.
+            // Scp049DamageHandler calls ScpDamageHandler's base writer, whose default
+            // translation id precedes the attack type.
             Kind::Scp049 { attack_type } => {
-                w.write_u8(*attack_type);
+                w.write_u8(0).write_u8(*attack_type);
             }
             // Scp096DamageHandler does not override WriteAdditionalData: the base
             // ScpDamageHandler writes its translation id (0 for the attack constructors);
@@ -1669,6 +1670,38 @@ fn ragdoll_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scp049_handler_includes_base_translation_before_subtype() {
+        let handler = DamageHandler::scp049(
+            Attacker {
+                net_id: 9,
+                player_id: 2,
+                nickname: String::new(),
+                role: role::SCP_049,
+                unit_name_id: 0,
+            },
+            1.0,
+            scp049_attack::SCP049_2,
+        );
+        let mut writer = NetworkWriter::new();
+        handler.write_handler(&mut writer, [0.0; 3]);
+        assert_eq!(
+            writer.as_bytes(),
+            &[
+                SCP049_DAMAGE_HANDLER,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                2,
+                0,
+                scp049_attack::SCP049_2
+            ]
+        );
+    }
 
     #[test]
     fn cassie_human_attacker_uses_the_vanilla_team_lines() {
