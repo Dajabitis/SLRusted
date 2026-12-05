@@ -1648,6 +1648,73 @@ fn nuke_chamber_inner_door_closes_for_travel_and_opens_at_the_stop() {
     assert!((f.inner_door_progress() - 1.0).abs() < 1e-4);
 }
 
+#[test]
+fn nuke_chamber_squishes_only_while_arriving_at_level_zero() {
+    let Some(mut f) = Fixture::new_for_group(&[], group::NUKE_01) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for _ in 0..180 {
+        f.passenger_step(dt, &[]);
+    }
+    let physics = f.session.physics().unwrap();
+    let mask = physics
+        .layers()
+        .colliding_with(physics.layers().index("Player").unwrap());
+    let center = f.chamber();
+    let (index, id, point) = (physics.instances().len()
+        ..physics.instances().len() + physics.dynamic_count())
+        .filter_map(|index| {
+            Some((
+                index,
+                physics.instance(index)?.pit_killer?,
+                physics.instance_interior_point(index)?,
+            ))
+        })
+        .min_by(|a, b| {
+            sl_game::geometry::length(sub(a.2, center))
+                .total_cmp(&sl_game::geometry::length(sub(b.2, center)))
+        })
+        .expect("regenerate colliders.json with the elevator's PitKiller");
+    let starts_on = f.level();
+    let mut activated = false;
+    let mut moved = false;
+    for destination in [1 - starts_on, starts_on] {
+        f.session
+            .set_elevator_destination(group::NUKE_01, destination, false, &mut f.world);
+        let mut started = false;
+        for _ in 0..2400 {
+            f.passenger_step(dt, &[]);
+            let physics = f.session.physics().unwrap();
+            let current = physics.instance_interior_point(index).unwrap();
+            moved |= sl_game::geometry::length(sub(point, current)) > 1.0;
+            let active = f.sequence() == Sequence::Arriving && f.level() == 0;
+            assert_eq!(
+                physics
+                    .pit_killer_contacts(current, 0.25, 1.0, mask)
+                    .contains(&id),
+                active
+            );
+            if active && !activated {
+                assert!(f.session.teleport(THROWER, current, &mut f.server, f.t));
+                f.passenger_step(dt, &[]);
+                activated = true;
+                assert!(
+                    f.session.effect_intensity(THROWER, "PitDeath") > 0
+                        || f.session.role(THROWER).unwrap().role == role::SPECTATOR
+                );
+            }
+            started |= f.sequence() != Sequence::Ready;
+            if started && f.sequence() == Sequence::Ready {
+                break;
+            }
+        }
+        assert!(started && f.sequence() == Sequence::Ready);
+    }
+    assert!(moved && activated);
+    assert_eq!(f.session.role(THROWER).unwrap().role, role::SPECTATOR);
+}
+
 /// Repeated rides must not bake a leaf's open pose twice or leave a collider behind at the old
 /// stop. Covers both custom cabin prefabs, separately from the unchanged Gates cabin.
 #[test]

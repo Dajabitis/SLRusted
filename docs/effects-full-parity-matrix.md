@@ -26,7 +26,7 @@ list. Holiday effects are excluded from `AllEffects` for the active holiday, so 
 Stock 14.2.9 compiles `HolidayType.None`: 56 available effects; Christmas 62, Halloween 69,
 AprilFools 60.
 
-Counts: **45 IMPLEMENTED**, **15 PARTIAL**, **7 MISSING**, **6 CLIENT_QA_REQUIRED**.
+Counts: **45 IMPLEMENTED**, **16 PARTIAL**, **6 MISSING**, **6 CLIENT_QA_REQUIRED**.
 
 | # | Effect (Rust variant) | Script | ID (N/C/H/A) | Status | Evidence / gap |
 |---:|---|---|---|---|---|
@@ -78,7 +78,7 @@ Counts: **45 IMPLEMENTED**, **15 PARTIAL**, **7 MISSING**, **6 CLIENT_QA_REQUIRE
 | 46 | `BecomingFlamingo` | `CustomPlayerEffects.BecomingFlamingo` | - / 45 / - / 44 | IMPLEMENTED | Holiday availability and the SCP-1507 role-change keep/clear split are covered by a unit test. |
 | 47 | `Blindness` | `CustomPlayerEffects.Blindness` | 44 / 46 / 45 / 45 | IMPLEMENTED | Flashed conflict and SCP-500 intensity reduction to 15 are ported; visuals need the client. |
 | 48 | `SeveredEyes` | `CustomPlayerEffects.SeveredEyes` | 45 / 47 / 46 / 46 | PARTIAL | Tick damage and prefab damage value exist; the `Scp1344HumanXrayProvider` source and client X-ray are not wired. |
-| 49 | `PitDeath` | `CustomPlayerEffects.PitDeath` | 46 / 48 / 47 / 47 | MISSING | No `PitKiller` map volume activation; only `AllowEnabling` override and SyncList byte exist. |
+| 49 | `PitDeath` | `CustomPlayerEffects.PitDeath` | 46 / 48 / 47 / 47 | PARTIAL | Extracted room and Nuke/Cargo elevator volumes activate `PitDeath` on entry. Fall damage is suppressed until the player lands or the effect reaches its fallback delay. The animated Chaos vehicle trigger and elevator squish sound are pending. |
 | 50 | `Scp559Effect` | `Scp559Effect` | - / 49 / - / 48 | PARTIAL | Holiday availability, ID 49 at Christmas, movement/stamina modifiers and the 0.8 reload / 0.7 draw / 1.1 recoil weapon parameters are ported; prefab visual/voice fields are not extracted. |
 | 51 | `Scp956Target` | `Scp956Target` | - / 50 / - / 49 | IMPLEMENTED | Holiday availability, 2.2 s/10 s delay by intensity, movement lock and item selection are ported. |
 | 52 | `Snowed` | `Snowed` | - / 51 / - / 50 | IMPLEMENTED | Snowball flight applies the effect with the prefab duration; visuals need the client. |
@@ -121,5 +121,5 @@ Counts: **45 IMPLEMENTED**, **15 PARTIAL**, **7 MISSING**, **6 CLIENT_QA_REQUIRE
 - Client-only presentation (volumes, post-process, audio, models, HUD strings) is never counted
   as server IMPLEMENTED: it is listed as CLIENT_QA_REQUIRED or named as a gap in the row.
 - Data-blocked rows stay PARTIAL/MISSING: `AmnesiaItems`, `Hypothermia`, `PocketCorroding`,
-  `Sinkhole`, `PitDeath`, `Scp1344Detected`, `SeveredEyes`, `Scp559Effect`, `Prismatic` cloud
+  `Sinkhole`, `Scp1344Detected`, `SeveredEyes`, `Scp559Effect`, `Prismatic` cloud
   volume, `WhiteCandy` collision/item blocker and `InsufficientLighting`.

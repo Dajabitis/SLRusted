@@ -313,7 +313,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world lockers
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world seasonal
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world chopper
-# Re-run the collider extraction too: it marks the animated OH-58D capsules.
+# Re-run the collider extraction for animated OH-58D capsules and PitKiller volumes.
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world colliders
 ```
 
@@ -1183,6 +1183,12 @@ Not yet: a locker clip is interpolated linearly between its extracted start and 
 Unity's `m_StreamedClip` curves); `m_Size` animation of a `BoxCollider` is not applied (`m_Center`
 is); see [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
 Warhead detonation removes SCP-244a/b pickups inside elevator chambers and cancels their active searches.
+
+Facility pits and the Nuke/Cargo elevator crush volumes apply `PitDeath` from the server's
+player capsule. The effect suppresses fall damage and kills with `Crushed` on landing or
+after 1.2 seconds airborne. Regenerate local `data/world/colliders.json` with
+`extract.py ... colliders` to include the component metadata. The animated Chaos vehicle's
+trigger and the elevator squish sound are pending.
 
 SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
 and dropped-pickup recipes. The intake checks the pickup's Rapier colliders when available.

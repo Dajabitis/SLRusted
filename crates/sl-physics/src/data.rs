@@ -72,6 +72,9 @@ pub struct ColliderData {
     pub layer: u8,
     #[serde(default)]
     pub trigger: bool,
+    /// An enabled `PitKiller` on this trigger's GameObject.
+    #[serde(default)]
+    pub pit_killer: bool,
     /// GameObject to prefab root, 3x4 rows.
     pub matrix: [f32; 12],
     /// The closest `NetworkIdentity` above the collider (hierarchy path).
@@ -385,6 +388,7 @@ pub struct WorldBuilder<'a> {
     terrains: HashMap<usize, u32>,
     placed: Vec<ColliderPlacement>,
     bodies: Vec<BodyEntry>,
+    next_pit_killer: usize,
 }
 
 impl<'a> WorldBuilder<'a> {
@@ -396,6 +400,7 @@ impl<'a> WorldBuilder<'a> {
             terrains: HashMap::new(),
             placed: Vec::new(),
             bodies: Vec::new(),
+            next_pit_killer: 0,
         }
     }
 
@@ -570,8 +575,14 @@ impl<'a> WorldBuilder<'a> {
                     .ok_or_else(|| DataError::Invalid("unsupported collider primitive".into()))?,
             };
             let (panel_motions, panel_center) = panel(c);
+            let pit_killer = (c.trigger && c.pit_killer).then(|| {
+                let id = self.next_pit_killer;
+                self.next_pit_killer += 1;
+                id
+            });
             out.push(ColliderPlacement {
                 geometry: (shape, placed, c.layer, c.trigger, group(c), owner),
+                pit_killer,
                 material: c.material,
                 convex: matches!(c.shape, ShapeData::Mesh { convex: true, .. }),
                 attachments: c.attachments.clone(),

@@ -284,6 +284,7 @@ mod marshmallow;
 mod microhid;
 mod movement;
 mod objectives;
+mod pit_death;
 mod pocket_dimension;
 mod scp021_j;
 mod scp049;
@@ -463,6 +464,8 @@ pub struct Session {
     /// `RoleAssigner.AlreadySpawnedPlayers` contains the shared `ID_Dummy` for this round.
     dummy_spawned_this_round: bool,
     role_started_at: HashMap<ConnectionId, f64>,
+    /// Trigger overlaps at the previous authoritative motor sample, including ignored entries.
+    pit_contacts: HashMap<ConnectionId, Vec<usize>>,
     /// Local, opt-in `role_trace` diagnostics (never records tokens, IPs or Steam ids).
     role_trace: crate::role_trace::RoleTrace,
     /// Wave whose spawn loop is currently assigning roles; recorded in `role_trace`.
@@ -771,6 +774,7 @@ impl Session {
             visualized_colliders: HashMap::new(),
             dummy_spawned_this_round: false,
             role_started_at: HashMap::new(),
+            pit_contacts: HashMap::new(),
             role_trace: crate::role_trace::RoleTrace::default(),
             active_wave: None,
             trace_note: "none",
@@ -1185,6 +1189,7 @@ impl Session {
             chopper.attach(&physics);
         }
         self.physics = Some(physics);
+        self.pit_contacts.clear();
         self.pose_chambers();
         self.sync_chopper_physics(0.0);
     }
@@ -1246,8 +1251,14 @@ impl Session {
                 dynamics.relocate_chamber(change.net_id, change.offset);
             }
         }
-        for (net_id, position, rotation) in self.elevators.chamber_poses() {
-            physics.set_body_pose(net_id, position, rotation);
+        for chamber in self.elevators.chamber_frames() {
+            physics.set_body_pose(chamber.net_id, chamber.position, chamber.rotation);
+            // `ElevatorSquish.Update`: the trigger is enabled on arrival at level zero.
+            physics.set_group_enabled(
+                crate::collision::elevator_pit_group(chamber.net_id),
+                chamber.destination == 0
+                    && chamber.sequence == crate::elevators::Sequence::Arriving,
+            );
         }
         // The body is at this frame's pose first: a chamber leaf's collider is local to it, so
         // applying the animation after the move keeps the query and Rapier worlds in step.
@@ -4310,6 +4321,7 @@ impl Session {
         self.clear_sent_position(conn);
         self.roles.remove(&conn);
         self.role_started_at.remove(&conn);
+        self.pit_contacts.remove(&conn);
         self.previous_wave.remove(&conn);
         self.scp_damage_steps.remove(&conn);
         self.preferences.remove(&conn);
@@ -5803,6 +5815,7 @@ impl Session {
         // effect survives becoming a flamingo but is cleared on every other role change.
         let keep = crate::roles::is_flamingo(r).then_some(Status::BecomingFlamingo);
         self.effects.reset(conn, players, world, keep);
+        self.pit_contacts.remove(&conn);
         self.pocket_dimension.forget(conn);
         self.rooms.forget(conn);
         self.sugar_high.remove(&conn);
@@ -7194,12 +7207,34 @@ impl Session {
         let Some(mut stats) = self.health.get(&victim).cloned() else {
             return (Outcome::Nothing, 0.0);
         };
+        // `PitDeath.GetDamageModifier` cancels ordinary fall damage while pending.
+        if matches!(
+            handler.kind,
+            Kind::Universal {
+                translation: translation::FALLDOWN,
+                ..
+            }
+        ) && self
+            .effects
+            .active(victim, Status::PitDeath, self.simulation_now)
+        {
+            return (Outcome::Nothing, 0.0);
+        }
+        // `StandardDamageHandler.ApplyDamage` applies PitDeath's kill before effect modifiers.
+        let pit_kill = handler.damage == crate::damage::KILL
+            && matches!(
+                handler.kind,
+                Kind::Universal {
+                    translation: translation::CRUSHED,
+                    ..
+                }
+            );
         let role = self.roles.get(&victim).map_or(-1, |r| r.role);
         // `AttackerDamageHandler.ProcessDamage`/`DisableSpawnProtect` and
         // `SpawnProtected.GetDamageModifier`: a protected player takes nothing from anybody
         // but themselves (`prevent_all` covers non-player sources), and a protected shooter
         // deals no damage either while `spawn_protect_can_shoot` is set.
-        if self.config.spawn_protect.enabled {
+        if self.config.spawn_protect.enabled && !pit_kill {
             let protected_shooter = self.config.spawn_protect.can_shoot
                 && attacker.is_some_and(|a| a != victim && self.spawn_protected(a));
             let protected_victim = self.spawn_protected(victim)

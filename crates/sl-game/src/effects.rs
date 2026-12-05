@@ -98,7 +98,7 @@ pub(crate) enum Effect {
     Blindness,
     /// `SeveredEyes`: the vision loss marker.
     SeveredEyes,
-    /// `PitDeath`: the pit death marker (an `AllowEnabling` override).
+    /// `PitDeath`: kills on landing or after the fallback delay.
     PitDeath,
     /// `Scp559Effect`: the cake slice (Christmas / AprilFools).
     Scp559Effect,
@@ -666,6 +666,8 @@ pub(crate) struct Effects {
     bleed_damage: HashMap<ConnectionId, f32>,
     /// `Scp956Target._activeTime`: when the effect was last enabled (0 when disabled).
     scp956_enabled_at: HashMap<ConnectionId, f64>,
+    /// `PitDeath._activeElapsed` is measured on the simulation clock.
+    pit_death_enabled_at: HashMap<ConnectionId, f64>,
     /// Connections whose `MarshmallowEffect` changed from a nonzero intensity to 255, drained
     /// by `Session` to call `MarshmallowItem.ServerRequestHolster` while the item is equipped.
     marshmallow_holsters: Vec<ConnectionId>,
@@ -887,6 +889,9 @@ impl Effects {
             }
             if effect == Effect::Scp956Target {
                 self.scp956_enabled_at.insert(conn, now);
+            }
+            if effect == Effect::PitDeath {
+                self.pit_death_enabled_at.insert(conn, now);
             }
             if effect == Effect::Exhausted {
                 self.exhausted_clamps.push(conn);
@@ -1135,6 +1140,9 @@ impl Effects {
         if effect == Effect::Scp956Target {
             self.scp956_enabled_at.remove(&conn);
         }
+        if effect == Effect::PitDeath {
+            self.pit_death_enabled_at.remove(&conn);
+        }
         if effect == Effect::Exhausted {
             self.exhausted_clamps.retain(|&owner| owner != conn);
         }
@@ -1198,6 +1206,12 @@ impl Effects {
         self.scp956_enabled_at
             .get(&conn)
             .map_or(0.0, |t| (now - t).max(0.0))
+    }
+
+    pub(crate) fn pit_death_elapsed(&self, conn: ConnectionId, now: f64) -> Option<f64> {
+        self.pit_death_enabled_at
+            .get(&conn)
+            .map(|start| now - start)
     }
 
     /// `StatusEffectBase.TimeLeft`: what is left of a timed effect (none when it is off).
@@ -1314,6 +1328,7 @@ impl Effects {
             .retain(|&(owner, effect), _| owner != conn || Some(effect) == keep);
         self.bleed_damage.remove(&conn);
         self.scp956_enabled_at.remove(&conn);
+        self.pit_death_enabled_at.remove(&conn);
         self.prismatic_saves.remove(&conn);
         self.expires.retain(|&(owner, effect), _| {
             if owner != conn || Some(effect) == keep {
@@ -1333,6 +1348,7 @@ impl Effects {
         self.ticks.retain(|&(owner, _), _| owner != conn);
         self.bleed_damage.retain(|&owner, _| owner != conn);
         self.scp956_enabled_at.remove(&conn);
+        self.pit_death_enabled_at.remove(&conn);
         self.prismatic_saves.remove(&conn);
     }
 

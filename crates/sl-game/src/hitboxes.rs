@@ -87,6 +87,7 @@ impl ModelHitboxes {
                     animated: None,
                     layer: 0,
                     trigger: false,
+                    pit_killer: false,
                     matrix: c.matrix,
                     identity: None,
                     identity_source: None,

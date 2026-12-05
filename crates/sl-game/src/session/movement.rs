@@ -1458,6 +1458,27 @@ impl Session {
             };
             self.send_current_stat(conn, target.net_id, &stat, server, now);
         }
+        let mut capsule_position = position;
+        capsule_position[1] -= capsule_center;
+        let pit_contacts =
+            self.physics
+                .as_ref()
+                .zip(player_mask)
+                .map_or_else(Vec::new, |(physics, mask)| {
+                    physics.pit_killer_contacts(capsule_position, radius, capsule_height, mask)
+                });
+        if self.update_pit_death(
+            conn,
+            pit_contacts,
+            active_time,
+            grounded,
+            players,
+            world,
+            server,
+            now,
+        ) {
+            return;
+        }
         if let Some(damage) = landing {
             self.fall_damage(conn, damage, role, relative, players, world, server, now);
         }
