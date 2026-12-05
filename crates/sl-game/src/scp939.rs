@@ -472,6 +472,26 @@ impl Scp939 {
             && self.angular_deviation(yaw).abs() < p.lunge_angle_limit
     }
 
+    /// `Scp939Motor.UpdateGrounded`: a received jump starts a ready lunge before movement.
+    pub(crate) fn start_grounded_lunge(
+        &mut self,
+        p: &Scp939Params,
+        yaw: f32,
+        pitch: f32,
+        position: Vec3,
+    ) -> Option<(f32, Action)> {
+        if !self.lunge_ready(p, yaw) {
+            return None;
+        }
+        let speed = sl_mapgen::curve::AnimationCurve::new(&p.jump_speed_over_pitch)
+            .ok()?
+            .evaluate(pitch);
+        self.lunge_trigger_pos = position;
+        self.lunge_pitch = pitch;
+        self.lunge_state = lunge_state::TRIGGERED;
+        Some((speed, self.lunge_rpc(p)))
+    }
+
     /// `Scp939Motor.Speed`: the focus slows, the lunge overrides, the cloud hold slows.
     pub fn speed(&self, p: &Scp939Params, base_speed: f32, now: f64) -> f32 {
         if self.lunge_state == lunge_state::TRIGGERED {
@@ -1330,6 +1350,12 @@ mod tests {
         assert!(s.lunge_ready(&p, 0.0));
         // A large deviation refuses it.
         assert!(!s.lunge_ready(&p, 90.0));
+        assert!(s.start_grounded_lunge(&p, 90.0, 0.0, [0.0; 3]).is_none());
+        assert_eq!(s.lunge_state, lunge_state::NONE);
+        let (jump, _) = s.start_grounded_lunge(&p, 0.0, 0.0, [0.0; 3]).unwrap();
+        assert!(jump > 0.0);
+        assert_eq!(s.lunge_state, lunge_state::TRIGGERED);
+        assert!(s.speed(&p, 4.6, now) > 4.6);
     }
 
     #[test]

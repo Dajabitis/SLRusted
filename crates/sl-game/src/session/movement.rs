@@ -1004,6 +1004,41 @@ impl Session {
             .scp106
             .get(&conn)
             .is_some_and(|s| s.during_animation(now));
+        let mut scp939_jump = None;
+        if role == crate::roles::role::SCP_939 {
+            let wants_grounded_jump = self
+                .motors
+                .get(&conn)
+                .is_some_and(|motor| motor.vertical.grounded && motor.vertical.wants_jump);
+            let role_state = self.roles.get(&conn).copied();
+            let camera = role_state.map(|r| self.camera(conn, &r));
+            let yaw = role_state.map(|r| self.view_yaw(conn, r.yaw));
+            if wants_grounded_jump
+                && let (Some(p), Some(state), Some(role_state), Some(camera), Some(yaw)) = (
+                    self.scp939_params.as_ref(),
+                    self.scp939.get_mut(&conn),
+                    role_state,
+                    camera,
+                    yaw,
+                )
+                && let Some((speed, action)) =
+                    state.start_grounded_lunge(p, yaw, camera.pitch, role_state.position)
+            {
+                scp939_jump = Some(speed);
+                if let crate::scp939::Action::Rpc { index, payload, to } = action {
+                    self.send_subroutine(conn, index, payload, &to, players, server, now);
+                }
+            }
+            if wants_grounded_jump
+                && scp939_jump.is_none()
+                && self
+                    .scp939
+                    .get(&conn)
+                    .is_some_and(|state| state.focus_state > 0.0 || state.cloud_target)
+            {
+                scp939_jump = Some(0.0);
+            }
+        }
         // `Scp939Motor`: the focus/lunge/cloud speed multiplier (applied to the role speed).
         let scp939_speed = self
             .scp939_params
@@ -1189,7 +1224,7 @@ impl Session {
         } else {
             role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit))
         };
-        let jump_speed = jump_speed * effect_jump;
+        let jump_speed = scp939_jump.unwrap_or(jump_speed) * effect_jump;
         let mut contact: Option<(Vec3, u32, usize, String)> = None;
         let start = continuous_position.unwrap_or_else(|| self.waypoints.world(&fpc.position));
         let was_grounded = fpc.grounded;

@@ -830,6 +830,104 @@ fn claw_damages_and_kills() {
 }
 
 #[test]
+fn grounded_focus_jump_starts_lunge_before_following_fast_client_positions() {
+    let Some(mut f) = fixture() else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing SCP-939 fixtures"
+        );
+        return;
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/colliders.json");
+    assert!(
+        path.exists(),
+        "SCP-939 motor regression requires colliders.json"
+    );
+    let mut colliders = sl_physics::data::ColliderFile::load(&path).unwrap();
+    let layer = colliders
+        .layers
+        .iter()
+        .position(|name| name == "Default")
+        .unwrap();
+    colliders.prefabs.insert(
+        "test:lunge-floor".into(),
+        vec![
+            serde_json::from_value(serde_json::json!({
+                "layer": layer, "matrix": [1,0,0,0,0,1,0,0,0,0,1,0], "path": "floor",
+                "shape": "box", "center": [0.0, -0.5, 0.0], "size": [30.0, 1.0, 30.0]
+            }))
+            .unwrap(),
+        ],
+    );
+    let mut builder = sl_physics::data::WorldBuilder::new(&colliders);
+    assert!(
+        builder
+            .add_prefab(
+                "test:lunge-floor",
+                [0.0; 3],
+                sl_game::geometry::yaw_rotation(0.0),
+                0,
+                |_| 0
+            )
+            .unwrap()
+    );
+    f.session
+        .set_physics(builder.build_with_dynamics().unwrap(), &f.world);
+    let y = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_939))
+        .unwrap()
+        .movement
+        .as_ref()
+        .unwrap()
+        .height
+        * 0.5;
+    assert!(f.session.teleport(1, [0.0, y, 0.0], &mut f.server, 0.6));
+    f.update(1.0);
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.focus_key, hold.as_bytes(), 1.01);
+    for frame in 1..=180 {
+        f.update(1.0 + f64::from(frame) / 60.0);
+    }
+    let _ = f.messages(4.0);
+    let mut packet = NetworkWriter::new();
+    SyncData {
+        movement_state: state::WALKING,
+        position: Some(f.session.waypoints.relative([0.0, y, 0.0])),
+        rotation: None,
+        custom: true,
+    }
+    .write(&mut packet);
+    assert!(f.session.on_fpc_from_client(1, packet.as_bytes()));
+    f.update(4.0 + 1.0 / 60.0);
+    let actions = f.rpcs(1, f.params.lunge, 4.0 + 1.0 / 60.0);
+    assert!(
+        !actions.is_empty(),
+        "grounded focus jump must announce the lunge"
+    );
+    let jumped = f.session.role(1).unwrap().position;
+    let mut follow = NetworkWriter::new();
+    SyncData {
+        movement_state: state::WALKING,
+        position: Some(f.session.waypoints.relative([
+            jumped[0],
+            jumped[1] + 0.04,
+            jumped[2] + 0.20,
+        ])),
+        rotation: None,
+        custom: false,
+    }
+    .write(&mut follow);
+    assert!(f.session.on_fpc_from_client(1, follow.as_bytes()));
+    f.update(4.0 + 2.0 / 60.0);
+    let moved = f.session.role(1).unwrap().position;
+    assert!(
+        moved[2] > jumped[2] + 0.05,
+        "lunge must follow the claimed forward move: {jumped:?} -> {moved:?}"
+    );
+}
+
+#[test]
 fn focus_enables_the_lunge_and_the_lunge_kills() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);

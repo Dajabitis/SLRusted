@@ -10,6 +10,8 @@ Class-D, scientist and Chaos attacker announcements also cover the verified stan
 damage handlers, including firearms, explosives and Micro-HID.
 Foundation attacker announcements use the captured unit name; other attacker-specific cases
 remain incomplete and client playback is unverified.
+SCP-939 now starts a ready grounded lunge from the received jump input; its original-client
+movement and landing behavior still need acceptance. Animated door travel remains approximate.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.
