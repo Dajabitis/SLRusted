@@ -10,6 +10,11 @@ use mirror_proto::Message;
 
 use crate::server::{ConnectionId, MirrorServer, ServerConfig, is_reliable_delivery};
 
+fn disconnect_trace() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("SLRUSTED_DISCONNECT_TRACE").as_deref() == Ok("1"))
+}
+
 /// The answer to a LiteNetLib connection request (preauthentication).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestAnswer {
@@ -187,8 +192,13 @@ impl NetDriver {
                     }
                     self.mirror.on_connected(conn, now);
                 }
-                Event::Disconnected { peer, .. } => {
+                Event::Disconnected { peer, reason, .. } => {
                     if let Some(conn) = self.peers.close(peer) {
+                        if disconnect_trace() {
+                            eprintln!(
+                                "disconnect trace conn={conn} source=transport reason={reason:?}"
+                            );
+                        }
                         self.mirror.on_disconnected(conn);
                     }
                 }
@@ -235,6 +245,9 @@ impl NetDriver {
             }
         }
         while let Some(conn) = self.mirror.poll_disconnect() {
+            if disconnect_trace() {
+                eprintln!("disconnect trace conn={conn} source=server requested_disconnect");
+            }
             if let Some((peer, _)) = self.peers.transport(conn) {
                 self.udp.host.disconnect(peer, &[]);
             }
