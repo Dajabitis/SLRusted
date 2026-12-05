@@ -51,6 +51,9 @@ def unpack(archive: Path, destination: Path, root: str) -> Path:
             check([member.name for member in members])
             if any(not member.isfile() or member.mode not in (0o644, 0o755) for member in members):
                 raise SystemExit("tar contains a non-regular file or unsupported mode")
+            modes = {member.name: member.mode for member in members}
+            if any(modes.get(f"{root}/{name}") != 0o755 for name in ("slrusted", "start-server.sh")):
+                raise SystemExit("Linux launch files lack executable archive permissions")
             source.extractall(destination, filter="data")
     return destination / root
 
@@ -83,11 +86,8 @@ def verify(archive: Path, manifest_file: Path, destination: Path) -> tuple[dict,
         raise SystemExit("inner and outer manifests differ")
     if describe(stage / binary) != inner["binary"]:
         raise SystemExit("binary digest differs from the release manifest")
-    if os_name == "linux":
-        if (b"\r" in (stage / "start-server.sh").read_bytes()
-                or any((stage / name).stat().st_mode & 0o111 != 0o111
-                       for name in (binary, "start-server.sh"))):
-            raise SystemExit("Linux launch files lack LF or executable permissions")
+    if os_name == "linux" and b"\r" in (stage / "start-server.sh").read_bytes():
+        raise SystemExit("Linux launcher requires LF line endings")
     return manifest, stage
 
 

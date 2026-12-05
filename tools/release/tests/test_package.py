@@ -6,8 +6,10 @@ Run: python -I tools/release/tests/test_package.py
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import tarfile
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +19,9 @@ SCRIPT = Path(__file__).resolve().parents[1] / "package.py"
 SPEC = importlib.util.spec_from_file_location("release_package", SCRIPT)
 package = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(package)
+
+sys.path.insert(0, str(SCRIPT.parent))
+from verify import unpack
 
 
 class PackageTests(unittest.TestCase):
@@ -63,6 +68,19 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(archive.getmember("release/slrusted").mode, 0o755)
                 self.assertEqual(archive.getmember("release/start-server.sh").mode, 0o755)
                 self.assertEqual(archive.getmember("release/slrusted.service").mode, 0o644)
+
+    def test_linux_unpack_requires_executable_tar_members(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "release.tar.gz"
+            with tarfile.open(archive, "w:gz") as writer:
+                for name, mode in (("slrusted", 0o755), ("start-server.sh", 0o644)):
+                    member = tarfile.TarInfo(f"release/{name}")
+                    member.mode = mode
+                    member.size = 1
+                    writer.addfile(member, io.BytesIO(b"x"))
+            with self.assertRaisesRegex(SystemExit, "executable archive permissions"):
+                unpack(archive, root / "unpacked", "release")
 
     def test_archive_inside_stage_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
