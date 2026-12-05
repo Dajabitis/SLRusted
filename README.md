@@ -19,17 +19,17 @@ the reported difference between locker and Remote Admin acquisition remains unre
 SCP termination announcements now request the native CASSIE background, including its start and
 end sounds; audible playback still requires client acceptance.
 Motor sweeps preserve tangential movement along slightly tilted walls while blocking penetration.
-The owner reported no major movement problems in the latest a201005 session; other high-speed
-movement cases and door interactions still need client verification.
+The owner accepted movement on e7695f1 at 120 TPS (9/9 manual checks passed). Occasional
+inaccuracies were observed without a reproducible defect; untested cases are not claimed to match
+vanilla. The primary Alpha 3 movement blocker is closed.
 Grounded movement preserves the CharacterController's extracted skin width above its support;
-this corrects a measured 6 cm difference from Unity for the tested human capsule. Client visual
-confirmation is still required.
+this corrects a measured 6 cm difference from Unity for the tested human capsule.
 The owner confirmed CASSIE and the SCP-049 ragdoll scenarios on a201005, and SCP-939,
 inventory, SCP-330 and Logicer scenarios on 618bca7; these results cover only the tested cases.
 The LCZ door extractor now records streamed Animator curves. Their positions and rotations were
 compared with a local 14.2.9 Unity capture and now drive LCZ door collision poses when regenerated
-identities are available. Other doors retain the previous approximation. Client confirmation is
-still needed for movement through animated doors.
+identities are available. Other doors retain the previous approximation; behavior outside the
+owner's accepted scenarios remains unverified.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.
