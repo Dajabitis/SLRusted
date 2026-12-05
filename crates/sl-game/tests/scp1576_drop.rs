@@ -56,6 +56,11 @@ impl Fixture {
         let roles = root.join("world/roles.json");
         let mapgen = root.join("world/mapgen.json");
         if !schema_path.exists() || !identities.exists() || !items.exists() || !roles.exists() {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "SCP-1576 wire regression requires extracted schema, identities, items and roles"
+            );
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
@@ -636,21 +641,83 @@ fn admin_remove_of_a_transmitting_headset_cancels_before_the_refresh() {
         "CurItem must be cleared: {events:?}"
     );
     assert_eq!(f.intensity(), 0);
-    // The deferred refresh arrives on a later tick and still lists no headset.
+    // The refresh must actually arrive; treating its absence as success leaves a phantom item.
     f.session
         .update(&f.players, &mut f.world, &mut f.server, &[], 11.0);
     let later = wire_events(&mut f, 11.0);
-    if let Some(refresh) = position_of(&later, OWNER, |w| matches!(w, Wire::Refresh(_))) {
-        assert!(
-            cancel < refresh + events.len(),
-            "cancel precedes the deferred refresh"
-        );
-        let listed = later.iter().find_map(|(c, w)| match w {
-            Wire::Refresh(ids) if *c == OWNER => Some(ids.clone()),
+    let combined: Vec<_> = events.iter().chain(&later).collect();
+    let refresh = combined
+        .iter()
+        .position(|(c, w)| *c == OWNER && matches!(w, Wire::Refresh(_)))
+        .expect("owner inventory refresh");
+    assert!(cancel < refresh, "cancel precedes the refresh");
+    let Wire::Refresh(ids) = &combined[refresh].1 else {
+        unreachable!()
+    };
+    assert!(ids.iter().all(|(_, s)| *s != serial));
+}
+
+#[test]
+fn admin_remove_one_of_two_items_refreshes_the_owner_with_the_remaining_serial() {
+    let Some(mut f) = Fixture::new() else {
+        return;
+    };
+    f.session.inventories_mut().unwrap().give(
+        OWNER,
+        item::COIN,
+        1,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.0,
+    );
+    f.session.inventories_mut().unwrap().give(
+        OWNER,
+        item::COIN,
+        1,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.0,
+    );
+    let coins: Vec<_> = f
+        .session
+        .inventories()
+        .unwrap()
+        .items(OWNER)
+        .into_iter()
+        .filter(|(_, ty)| *ty == item::COIN)
+        .map(|(serial, _)| serial)
+        .collect();
+    assert_eq!(coins.len(), 2);
+    assert_ne!(coins[0], coins[1]);
+    f.select(OWNER, coins[1]);
+    let _ = f.drain(9.0);
+    assert!(f.session.remove_inventory_item(
+        OWNER,
+        item::COIN,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        10.0,
+    ));
+    let events = f.drain(10.0);
+    let ids = events
+        .iter()
+        .find_map(|(conn, wire)| match wire {
+            Wire::Refresh(ids) if *conn == OWNER => Some(ids),
             _ => None,
-        });
-        assert!(listed.unwrap().iter().all(|(_, s)| *s != serial));
-    }
+        })
+        .expect("owner inventory refresh");
+    assert!(!ids.iter().any(|(_, serial)| *serial == coins[0]));
+    assert_eq!(
+        ids.iter().filter(|(_, serial)| *serial == coins[1]).count(),
+        1
+    );
+    assert_eq!(
+        f.session.inventories().unwrap().current(OWNER),
+        Some((coins[1], item::COIN))
+    );
 }
 
 /// Admin `strip` of a transmitting headset stops the transmission before clearing the inventory.

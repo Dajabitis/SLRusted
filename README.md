@@ -1,5 +1,9 @@
 # SLRusted
 
+Remote Admin item removal now sends the owner an inventory refresh, including when the removed
+item was selected. This wire-level fix still needs acceptance with the original client; other
+inventory and SCP-330 desynchronization reports remain under investigation.
+
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.
 See [dedicated server configuration](docs/vanilla-configuration.md) for config roots, sharing and migration.

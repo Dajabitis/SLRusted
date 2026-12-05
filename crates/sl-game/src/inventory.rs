@@ -3305,7 +3305,7 @@ impl Inventories {
     }
 
     /// `TargetRefreshItems` and `TargetRefreshAmmo` to the owner.
-    fn send(
+    pub(crate) fn send(
         &self,
         conn: ConnectionId,
         players: &Players,

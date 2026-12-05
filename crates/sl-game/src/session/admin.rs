@@ -393,9 +393,14 @@ impl Session {
         {
             self.holster_scp1576(conn, serial, players, world, server, now);
         }
-        self.inventories
-            .as_mut()
-            .is_some_and(|inv| inv.remove_item(conn, item_type, players, world))
+        let Some(inv) = self.inventories.as_mut() else {
+            return false;
+        };
+        let removed = inv.remove_item(conn, item_type, players, world);
+        if removed {
+            inv.send(conn, players, world, server, now);
+        }
+        removed
     }
 
     /// `StatusEffectBase.ServerSetState` for the `effect` command.
