@@ -230,6 +230,9 @@ fn load_collisions(
             chopper: chopper.as_ref(),
         };
         let built = ColliderFile::load(&path).and_then(|data| {
+            if !data.has_pit_killer_metadata() {
+                log("WARNING: world/colliders.json lacks PitKiller metadata; lethal pit zones are unavailable. Regenerate it with tools/asset-extract/extract.py ... colliders");
+            }
             let (mut physics, missing) = build_collisions_with_executor(
                 &data, &facility, &owners, extras, physics_executor.as_ref(),
             )?;

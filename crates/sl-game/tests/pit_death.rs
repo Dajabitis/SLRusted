@@ -57,6 +57,20 @@ fn test_physics() -> PhysicsWorld {
     builder.build()
 }
 
+#[test]
+fn old_collider_exports_are_readable_and_report_missing_pit_metadata() {
+    let old = json!({
+        "layers": [], "collision_matrix": [], "meshes": [], "terrains": [],
+        "prefabs": { "room:old": [{
+            "path": "Old trigger", "layer": 0, "trigger": true,
+            "matrix": [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0],
+            "shape": "box", "center": [0.0,0.0,0.0], "size": [1.0,1.0,1.0]
+        }]}
+    });
+    let data: ColliderFile = serde_json::from_value(old).unwrap();
+    assert!(!data.has_pit_killer_metadata());
+}
+
 struct TestData {
     schema: Arc<sl_proto::Schema>,
     templates: sl_proto::Templates,

@@ -154,6 +154,14 @@ pub struct ContactSettings {
 }
 
 impl ColliderFile {
+    /// Old exports contain no PitKiller markers.
+    pub fn has_pit_killer_metadata(&self) -> bool {
+        self.prefabs
+            .values()
+            .flatten()
+            .any(|collider| collider.pit_killer)
+    }
+
     pub fn load(path: &Path) -> Result<Self, DataError> {
         let name = path.display().to_string();
         // Streamed: the file is not held in memory as a whole.

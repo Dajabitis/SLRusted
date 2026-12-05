@@ -1,3 +1,5 @@
+use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
+use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
 
@@ -26,6 +28,16 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
+        let new_contacts: Vec<_> = contacts
+            .iter()
+            .copied()
+            .filter(|id| {
+                !self
+                    .pit_contacts
+                    .get(&conn)
+                    .is_some_and(|previous| previous.contains(id))
+            })
+            .collect();
         let entered = if contacts.is_empty() {
             self.pit_contacts.remove(&conn);
             false
@@ -46,6 +58,27 @@ impl Session {
         }
         let simulation_now = self.simulation_now;
         if entered && !self.effects.active(conn, Effect::PitDeath, simulation_now) {
+            if let Some((net_id, component_index)) = self.physics.as_ref().and_then(|physics| {
+                (0..physics.instances().len() + physics.dynamic_count())
+                    .filter_map(|index| physics.instance(index))
+                    .find(|instance| {
+                        instance
+                            .pit_killer
+                            .is_some_and(|id| new_contacts.contains(&id))
+                            && self.elevators.squish_component(instance.group).is_some()
+                    })
+                    .and_then(|instance| self.elevators.squish_component(instance.group))
+            }) && let Some(role) = self.roles.get(&conn)
+            {
+                let mut payload = NetworkWriter::new();
+                payload.write_vector3(role.position);
+                world.send_rpc(server, RemoteCall {
+                    net_id,
+                    component_index,
+                    function_hash: function_hash("System.Void Interactables.Interobjects.ElevatorSquish::PlaySquishSound(UnityEngine.Vector3)"),
+                    payload: payload.into_bytes(),
+                }, true, RELIABLE, now);
+            }
             self.effects.enable_until_disabled(
                 conn,
                 Effect::PitDeath,

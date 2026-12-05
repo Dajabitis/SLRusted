@@ -1188,7 +1188,8 @@ Facility pits and the Nuke/Cargo elevator crush volumes apply `PitDeath` from th
 player capsule. The effect suppresses fall damage and kills with `Crushed` on landing or
 after 1.2 seconds airborne. Regenerate local `data/world/colliders.json` with
 `extract.py ... colliders` to include the component metadata. The animated Chaos vehicle's
-trigger and the elevator squish sound are pending.
+trigger remains pending. Elevator squish sends the chamber's sound RPC when the effect is applied.
+Older collider exports load with a warning and need regeneration to enable PitKiller volumes.
 
 SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
 and dropped-pickup recipes. The intake checks the pickup's Rapier colliders when available.

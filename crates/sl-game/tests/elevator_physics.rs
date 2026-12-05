@@ -59,6 +59,7 @@ struct Fixture {
     blasts: Vec<(u8, RelativePosition)>,
     /// Pickup physics RPCs decoded off the wire: `(net id, position)`.
     physics_rpcs: Vec<(u32, RelativePosition)>,
+    squish_rpcs: Vec<mirror_proto::RemoteCall>,
     /// Height of the player above the chamber origin: 1 m in the cabin, 25 m while a fuse runs.
     stand: f32,
     t: f64,
@@ -250,6 +251,7 @@ impl Fixture {
             weights,
             blasts: Vec::new(),
             physics_rpcs: Vec::new(),
+            squish_rpcs: Vec::new(),
             stand: 1.0,
             t: 0.0,
         })
@@ -384,6 +386,14 @@ impl Fixture {
         let mut messages = Vec::new();
         while let Some(tx) = self.server.poll_transmit() {
             for packet in unbatch(&tx.data).unwrap().1 {
+                if let Ok(Some(Message::Rpc(call))) = Message::decode(packet)
+                    && call.function_hash
+                        == function_hash(
+                            "System.Void Interactables.Interobjects.ElevatorSquish::PlaySquishSound(UnityEngine.Vector3)",
+                        )
+                {
+                    self.squish_rpcs.push(call);
+                }
                 if let Ok((id, _)) = unpack(packet) {
                     messages.push((tx.conn, id));
                 }
@@ -1713,6 +1723,9 @@ fn nuke_chamber_squishes_only_while_arriving_at_level_zero() {
     }
     assert!(moved && activated);
     assert_eq!(f.session.role(THROWER).unwrap().role, role::SPECTATOR);
+    assert_eq!(f.squish_rpcs.len(), 1);
+    assert_eq!(f.squish_rpcs[0].net_id, f.chamber_net_id());
+    assert_eq!(f.squish_rpcs[0].payload.len(), 12);
 }
 
 /// Repeated rides must not bake a leaf's open pose twice or leave a collider behind at the old
