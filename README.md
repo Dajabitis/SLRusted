@@ -6,7 +6,8 @@ inventory and SCP-330 desynchronization reports remain under investigation.
 Open-bolt firearms now broadcast magazine changes when firing; Logicer display and reload
 behavior still require acceptance with the original client.
 SCP deaths from ordinary universal damage and the warhead now queue their 14.2.9 CASSIE lines.
-Class-D, scientist and Chaos firearm/explosion attacker announcements are queued as well.
+Class-D, scientist and Chaos attacker announcements also cover the verified standard attacker
+damage handlers, including firearms, explosives and Micro-HID.
 Other attacker-specific termination announcements remain incomplete; client playback is unverified.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.

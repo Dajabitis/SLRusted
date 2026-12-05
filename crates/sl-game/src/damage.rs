@@ -315,7 +315,19 @@ impl DamageHandler {
     pub fn cassie_human_attacker(&self) -> Option<(&'static str, u8)> {
         if !matches!(
             self.kind,
-            Kind::Firearm { .. } | Kind::CustomReasonFirearm { .. } | Kind::Explosion { .. }
+            Kind::Firearm { .. }
+                | Kind::CustomReasonFirearm { .. }
+                | Kind::Explosion { .. }
+                | Kind::Recontained
+                | Kind::GrayCandy
+                | Kind::MicroHid { .. }
+                | Kind::Scp018 { .. }
+                | Kind::Disruptor { .. }
+                | Kind::Jailbird { .. }
+                | Kind::Snowball { .. }
+                | Kind::Scp1509 { .. }
+                | Kind::Scp939 { .. }
+                | Kind::Scp1507
         ) {
             return None;
         }
@@ -1687,6 +1699,22 @@ mod tests {
             handler.attacker.as_mut().unwrap().role = role;
             assert_eq!(handler.cassie_human_attacker(), Some((expected, subtitle)));
         }
+        handler.attacker.as_mut().unwrap().role = crate::roles::role::CLASS_D;
+        handler.kind = Kind::MicroHid {
+            firing_mode: micro_hid_firing_mode::PRIMARY_FIRE,
+            disintegrate: false,
+        };
+        assert_eq!(
+            handler.cassie_human_attacker(),
+            Some((
+                "CONTAINEDSUCCESSFULLY BY CLASSD PERSONNEL",
+                crate::subtitles::ty::CONTAINED_BY_CLASS_D
+            ))
+        );
+        handler.kind = Kind::Scp049 {
+            attack_type: scp049_attack::INSTAKILL,
+        };
+        assert_eq!(handler.cassie_human_attacker(), None);
         handler.attacker.as_mut().unwrap().role = crate::roles::role::NTF_PRIVATE;
         assert_eq!(handler.cassie_human_attacker(), None);
     }

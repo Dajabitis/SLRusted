@@ -6689,18 +6689,29 @@ impl Session {
                     data: Vec::new(),
                 }],
             )),
-            Kind::Firearm { .. } | Kind::CustomReasonFirearm { .. } | Kind::Explosion { .. } => {
-                kill.cassie_human_attacker()
-                    .map(|(announcement, subtitle)| {
-                        (
-                            announcement,
-                            vec![Part {
-                                kind: subtitle,
-                                data: Vec::new(),
-                            }],
-                        )
-                    })
-            }
+            Kind::Firearm { .. }
+            | Kind::CustomReasonFirearm { .. }
+            | Kind::Explosion { .. }
+            | Kind::Recontained
+            | Kind::GrayCandy
+            | Kind::MicroHid { .. }
+            | Kind::Scp018 { .. }
+            | Kind::Disruptor { .. }
+            | Kind::Jailbird { .. }
+            | Kind::Snowball { .. }
+            | Kind::Scp1509 { .. }
+            | Kind::Scp939 { .. }
+            | Kind::Scp1507 => kill
+                .cassie_human_attacker()
+                .map(|(announcement, subtitle)| {
+                    (
+                        announcement,
+                        vec![Part {
+                            kind: subtitle,
+                            data: Vec::new(),
+                        }],
+                    )
+                }),
             _ => None,
         }) else {
             return;
