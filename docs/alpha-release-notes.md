@@ -25,10 +25,12 @@ and per-port plugins, and plugin settings persist across starts.
 
 ## Known issues
 
-Late SCP-018 bounces diverge on two of the three most recent reference throws.
-Special SCP-1507 relocation footsteps are pending. Full original-client QA
-remains open, including hitbox timing and SCP-939 ripples and Mimicry.
-See [Alpha known issues](alpha-known-issues.md).
+Late SCP-018 bounces and some contact normals diverge. The Chaos vehicle's moving
+lethal trigger is not yet animated. SCP-939 sound behavior and other SCP, item,
+Remote Admin dummy and seasonal edge cases remain incomplete. Animation hitbox
+timing and native Rust SLForge modules remain open. Original-client acceptance,
+including SCP-1344, PitDeath and SCP-1507, has not been completed. The server
+does not claim full vanilla parity. See [Alpha known issues](alpha-known-issues.md).
 
 ## Experimental features
 

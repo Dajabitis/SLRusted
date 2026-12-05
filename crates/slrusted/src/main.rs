@@ -1565,6 +1565,11 @@ fn build_round(
     let roles: Vec<HumanRoleData> = serde_json::from_str(&std::fs::read_to_string(
         config.world.data.join("world/roles.json"),
     )?)?;
+    if !sl_game::spawnpoints::has_flamingo_relocation_metadata(&roles) {
+        log(
+            "WARNING: world/roles.json lacks SCP-1507 relocation metadata; special footsteps and SCP-939 ripples are unavailable for affected roles. Regenerate it with tools/asset-extract/extract.py ... roles",
+        );
+    }
     let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
     let round_start = templates
         .scene
