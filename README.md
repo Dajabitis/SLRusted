@@ -16,6 +16,8 @@ SCP-049 ragdoll damage data now includes its base translation byte; client confi
 SCP-127 can chamber regenerated rounds without being holstered, and reload requests no longer
 interrupt its first draw. Animation and voice playback still require original-client acceptance;
 the reported difference between locker and Remote Admin acquisition remains unresolved.
+The 14.2.9 server trace shows a locker greeting before owner registration; SLRusted currently
+queues owner registration first. The effect of this ordering on client playback is unconfirmed.
 SCP termination announcements now request the native CASSIE background, including its start and
 end sounds; audible playback still requires client acceptance.
 Motor sweeps preserve tangential movement along slightly tilted walls while blocking penetration.

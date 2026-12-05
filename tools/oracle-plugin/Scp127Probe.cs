@@ -67,6 +67,9 @@ internal static class Scp127Probe
             var lockerPickup = NetworkServer.spawned.Values
                 .Select(identity => identity.GetComponent<ItemPickupBase>())
                 .FirstOrDefault(p => p != null && p.Info.ItemId == ItemType.GunSCP127 && p.GetComponentInParent<Locker>() != null);
+            // Unity objects compare equal to null after DestroySelf; preserve the result before
+            // consuming the pickup so the report describes the scenario that actually ran.
+            bool lockerFound = lockerPickup != null;
             ushort lockerSerial = 0;
             if (lockerPickup != null)
             {
@@ -87,7 +90,7 @@ internal static class Scp127Probe
             json.Key("seed").Number((long)seed);
             json.Key("observer").String("in-process transport sink, not a client");
             json.Key("admin_serial").Number((long)adminSerial);
-            json.Key("locker_found").Bool(lockerPickup != null);
+            json.Key("locker_found").Bool(lockerFound);
             json.Key("locker_serial").Number((long)lockerSerial);
             json.Key("messages").BeginArray();
             foreach (var record in records)
@@ -98,7 +101,7 @@ internal static class Scp127Probe
             }
             json.EndArray().EndObject();
             File.WriteAllText(Path.Combine(output, "scp127-messages-v1.json"), json.ToString());
-            Logger.Info("SLOracle: recorded SCP-127 server messages; locker found=" + (lockerPickup != null));
+            Logger.Info("SLOracle: recorded SCP-127 server messages; locker found=" + lockerFound);
         }
         finally
         {
