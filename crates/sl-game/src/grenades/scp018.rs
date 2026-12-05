@@ -153,12 +153,14 @@ pub(crate) fn speculative_position(
     rebounds: bool,
 ) -> Vec3 {
     const CCD_MAX_SEPARATION: f32 = 0.04;
+    // PhysX 4.1 DyContactPrep: positional bias uses 0.8 / dt.
+    const POSITION_BIAS_FACTOR: f32 = 0.8;
     let integrated = add(from, scale(outgoing, dt));
     let separation = (dot(sub(from, point), normal) - radius).max(0.0);
     let bias = if rebounds && separation <= CCD_MAX_SEPARATION {
         0.0
     } else {
-        separation
+        separation * POSITION_BIAS_FACTOR
     };
     sub(integrated, scale(normal, bias))
 }
@@ -198,8 +200,8 @@ fn speculative_contact_keeps_separation_bias_only_in_position() {
         false,
     );
     assert!(length(sub(near, [-0.18, 0.06, 0.0])) < 1e-6);
-    assert!(length(sub(ahead, [-0.08, 0.06, 0.0])) < 1e-6);
-    assert!(length(sub(stop, [0.02, 0.06, 0.0])) < 1e-6);
+    assert!(length(sub(ahead, [-0.10, 0.06, 0.0])) < 1e-6);
+    assert!(length(sub(stop, [0.016, 0.06, 0.0])) < 1e-6);
 }
 
 #[derive(Clone, Copy, Debug)]
