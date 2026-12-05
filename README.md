@@ -1344,3 +1344,5 @@ The full release workspace fixture preflight is enabled with `SLRUSTED_STRICT_FI
 `protocol-replay scenario` runs offline sl-bot acceptance steps; its [scope and source comparison](docs/alpha2-protocol-acceptance.md) and [owner client checklist](docs/alpha2-owner-acceptance.md) describe what still requires client verification.
 
 Release packaging always runs the strict fixture preflight, even with `--skip-build`. The current preflight does not certify every conditional test guard; consult the fixture inventory before release.
+
+The two-bot restart scenario accepts either assigned playable role; round-start role selection is not determined by the map seed.

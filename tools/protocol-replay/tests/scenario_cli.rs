@@ -34,6 +34,14 @@ fn two_bot_scenario_checks_reconnect_and_restarts() {
             .iter()
             .any(|step| step.action == "join" && step.bot == 1)
     );
+    for bot in [0, 1] {
+        assert!(
+            scenario
+                .steps
+                .iter()
+                .any(|step| step.action == "wait_assigned_role" && step.bot == bot)
+        );
+    }
     assert!(
         scenario
             .steps

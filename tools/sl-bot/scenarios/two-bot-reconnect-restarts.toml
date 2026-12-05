@@ -19,12 +19,11 @@ value = 2
 do = "console"
 line = "forcestart"
 [[steps]]
-do = "wait_role"
+do = "wait_assigned_role"
 bot = 0
-role = "ClassD"
 [[steps]]
-do = "fpc"
-bot = 0
+do = "wait_assigned_role"
+bot = 1
 [[steps]]
 do = "reconnect"
 bot = 1
