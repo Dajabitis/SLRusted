@@ -26,8 +26,9 @@ measurements, remaining parity gaps and release checksum.
 
 SCP-939 receives footstep and pickup ripples from accepted motor movement and Rapier contacts.
 Footstep phase markers, range, forward gait timing and pickup impact sound thresholds come from
-the 14.2.9 prefabs. The phase estimate uses the forward locomotion blend. SCP-1507's relocation
-footsteps remain to be implemented, and live client playback still needs verification.
+the 14.2.9 prefabs. The phase estimate uses the forward locomotion blend. SCP-1507 relocation
+steps use the extracted model thresholds and generate ripples. Regenerate `data/world/roles.json`
+with the roles extractor. Model motion is estimated server-side and client playback needs verification.
 The [gameplay report](docs/final-gameplay-report.md) covers the SCP-079 Tesla and SCP-914 fixes
 and the remaining client checks.
 

@@ -326,6 +326,96 @@ fn footstep_ripple_carries_source_position_and_distance_only_to_939() {
 }
 
 #[test]
+fn flamingo_relocation_emits_a_footstep_ripple() {
+    let Some(mut f) = fixture() else { return };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/colliders.json");
+    if !path.exists() {
+        return;
+    }
+    let mut colliders = sl_physics::data::ColliderFile::load(&path).unwrap();
+    let layer = colliders
+        .layers
+        .iter()
+        .position(|name| name == "Default")
+        .unwrap();
+    colliders.prefabs.insert(
+        "test:flamingo-floor".into(),
+        vec![
+            serde_json::from_value(serde_json::json!({
+                "layer": layer, "matrix": [1,0,0,0,0,1,0,0,0,0,1,0], "path": "floor",
+                "shape": "box", "center": [0.0, -0.5, 0.0], "size": [30.0, 1.0, 30.0],
+            }))
+            .unwrap(),
+        ],
+    );
+    let mut builder = sl_physics::data::WorldBuilder::new(&colliders);
+    assert!(
+        builder
+            .add_prefab(
+                "test:flamingo-floor",
+                [0.0; 3],
+                sl_game::geometry::yaw_rotation(0.0),
+                0,
+                |_| 0
+            )
+            .unwrap()
+    );
+    f.session
+        .set_physics(builder.build_with_dynamics().unwrap(), &f.world);
+    f.session.set_role(
+        2,
+        role::FLAMINGO,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.5,
+        &mut f.rng,
+    );
+    let y = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::FLAMINGO))
+        .and_then(|r| r.movement.as_ref())
+        .unwrap()
+        .height
+        * 0.5;
+    assert!(f.session.teleport(1, [0.0, 1.0, 0.0], &mut f.server, 0.6));
+    assert!(f.session.teleport(2, [0.0, y, 1.0], &mut f.server, 0.6));
+    f.update(1.0);
+    let index = ripple_index(".FootstepRippleTrigger");
+    let _ = f.messages(1.0);
+    let mut ripples = Vec::new();
+    for frame in 1..=90 {
+        let now = 1.0 + f64::from(frame) / 60.0;
+        let mut writer = NetworkWriter::new();
+        SyncData {
+            movement_state: state::WALKING,
+            position: Some(f.session.waypoints.relative([
+                0.0,
+                y,
+                1.0 + (frame.min(30) as f32) * 0.06,
+            ])),
+            rotation: None,
+            custom: false,
+        }
+        .write(&mut writer);
+        assert!(f.session.on_fpc_from_client(2, writer.as_bytes()));
+        f.update(now);
+        ripples.extend(f.rpcs(1, index, now));
+    }
+    assert!(
+        !ripples.is_empty(),
+        "regenerate roles.json with the SCP-1507 model settings"
+    );
+    for payload in ripples {
+        let mut reader = NetworkReader::new(&payload);
+        assert_eq!(
+            read_player_id(&mut reader).unwrap(),
+            f.players.get(2).unwrap().player_id
+        );
+        RelativePosition::read(&mut reader).unwrap();
+        assert_eq!(reader.read_u8().unwrap(), 30);
+    }
+}
+
+#[test]
 fn pickup_ripple_checks_velocity_range_and_payload() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);

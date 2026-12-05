@@ -133,6 +133,7 @@ pub(crate) struct Motor {
     /// Local receive ordinal for opt-in diagnostics; this is not a wire sequence number.
     trace_packet_ordinal: u64,
     pub(super) footstep_phase: f64,
+    pub(super) flamingo_relocation: Option<super::scp939::FlamingoRelocation>,
 }
 
 impl Motor {
@@ -157,6 +158,7 @@ impl Motor {
             last_noclip_at: None,
             trace_packet_ordinal: 0,
             footstep_phase: 0.0,
+            flamingo_relocation: None,
         }
     }
 
@@ -166,6 +168,7 @@ impl Motor {
         self.position_epoch = self.position_epoch.wrapping_add(1);
         self.vertical.reset();
         self.footstep_phase = 0.0;
+        self.flamingo_relocation = None;
     }
 
     /// `ServerOverridePosition`: restart the motor at the authoritative destination.
@@ -1380,7 +1383,7 @@ impl Session {
             self.record_position(conn, position, now);
         }
         if dt > 0.0
-            && (moved || was_grounded != grounded)
+            && (moved || was_grounded != grounded || crate::roles::is_flamingo(role))
             && let Some(player) = players.get(conn)
         {
             self.runtime

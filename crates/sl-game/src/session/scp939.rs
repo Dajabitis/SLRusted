@@ -18,6 +18,42 @@ use crate::scp939::{self, Action, Collisions, Context, Destructible, Me, Target}
 use crate::subroutines::SubroutineMessage;
 use crate::waypoints::RelativePosition;
 
+/// Server estimate of `Scp1507Model.LateUpdate` relocation.
+#[derive(Clone, Debug)]
+pub(super) struct FlamingoRelocation {
+    position: Vec3,
+    yaw: f32,
+    progress: f32,
+}
+
+impl FlamingoRelocation {
+    fn step(
+        &mut self,
+        position: Vec3,
+        yaw: f32,
+        grounded: bool,
+        dt: f32,
+        data: &crate::spawnpoints::FlamingoRelocationData,
+    ) -> bool {
+        let angle = ((yaw - self.yaw + 180.0).rem_euclid(360.0) - 180.0).abs();
+        if grounded
+            && self.progress <= 0.0
+            && angle <= data.min_angle
+            && sqr_distance(self.position, position) <= data.min_position * data.min_position
+        {
+            return false;
+        }
+        self.progress = (self.progress + dt * data.speed).clamp(0.0, 1.0);
+        if self.progress < 1.0 || !grounded {
+            return false;
+        }
+        self.position = position;
+        self.yaw = yaw;
+        self.progress = 0.0;
+        true
+    }
+}
+
 /// `AnimatedCharacterModel.UpdateFootsteps` and `OnGrounded`, driven by accepted motor motion.
 fn footstep_played(
     event: &MovementEvent,
@@ -63,11 +99,36 @@ impl Session {
         players: &Players,
         server: &mut MirrorServer,
     ) {
-        if self.scp939.is_empty() {
-            return;
-        }
         for event in &self.runtime.physics_events.movement {
             let source = event.connection;
+            if crate::roles::is_flamingo(event.role) {
+                let Some(profile) = self.spawnpoints.flamingo_relocation(event.role) else {
+                    continue;
+                };
+                let yaw = self.view_yaw(source, 0.0);
+                let Some(motor) = self.motors.get_mut(&source) else {
+                    continue;
+                };
+                let relocation = motor.flamingo_relocation.get_or_insert(FlamingoRelocation {
+                    position: event.from,
+                    yaw,
+                    progress: 0.0,
+                });
+                if relocation.step(event.to, yaw, event.grounded, event.simulation_dt, profile) {
+                    // Scp1507Model.FootstepRange = 30.
+                    self.on_player_footstep_sound(
+                        source,
+                        30.0,
+                        players,
+                        server,
+                        event.network_time,
+                    );
+                }
+                continue;
+            }
+            if self.scp939.is_empty() {
+                continue;
+            }
             let (Some(profile), Some(stats), Some(motor)) = (
                 self.spawnpoints.footsteps(event.role),
                 self.spawnpoints.stats(i32::from(event.role)),
@@ -1162,5 +1223,31 @@ impl Session {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod flamingo_step_tests {
+    use super::*;
+
+    #[test]
+    fn relocation_finishes_after_stopping_or_landing_and_restarts_on_rotation() {
+        let data = crate::spawnpoints::FlamingoRelocationData {
+            min_position: 0.5,
+            min_angle: 15.0,
+            speed: 5.0,
+        };
+        let mut model = FlamingoRelocation {
+            position: [0.0; 3],
+            yaw: 0.0,
+            progress: 0.0,
+        };
+        assert!(!model.step([0.5, 0.0, 0.0], 15.0, true, 0.1, &data));
+        assert!(!model.step([0.6, 0.0, 0.0], 0.0, true, 0.1, &data));
+        assert!(model.step([0.6, 0.0, 0.0], 0.0, true, 0.1, &data));
+        assert!(!model.step([0.6, 0.0, 0.0], 16.0, true, 0.1, &data));
+        assert!(!model.step([0.6, 0.0, 0.0], 16.0, false, 0.2, &data));
+        assert!(model.step([0.6, 0.0, 0.0], 16.0, true, 0.01, &data));
+        assert!(!model.step([0.6, 0.0, 0.0], 16.0, true, 0.2, &data));
     }
 }

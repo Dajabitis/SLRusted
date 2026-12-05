@@ -109,9 +109,19 @@ pub struct MovementData {
     pub model: Option<crate::hitboxes::ModelData>,
     #[serde(default)]
     pub footsteps: Option<FootstepData>,
+    #[serde(default)]
+    pub flamingo_relocation: Option<FlamingoRelocationData>,
     /// `Scp106MovementModule._stalkSpeed`: the speed while submerged.
     #[serde(default)]
     pub stalk_speed: Option<f32>,
+}
+
+/// Serialized `Scp1507Model` relocation thresholds.
+#[derive(Clone, Debug, Deserialize)]
+pub struct FlamingoRelocationData {
+    pub(crate) min_position: f32,
+    pub(crate) min_angle: f32,
+    pub(crate) speed: f32,
 }
 
 /// `AnimatedCharacterModel` phase markers and the walk layer's forward blend samples.
@@ -541,6 +551,7 @@ pub struct RoleSpawnpoints {
     shields: HashMap<i32, HumeShieldData>,
     models: HashMap<i32, std::sync::Arc<crate::hitboxes::ModelHitboxes>>,
     footsteps: HashMap<i32, FootstepData>,
+    flamingo_relocations: HashMap<i32, FlamingoRelocationData>,
     heads: HashMap<i32, [f32; 3]>,
 }
 
@@ -551,6 +562,7 @@ impl RoleSpawnpoints {
         let mut stats = HashMap::new();
         let mut models = HashMap::new();
         let mut footsteps = HashMap::new();
+        let mut flamingo_relocations = HashMap::new();
         let mut shields = HashMap::new();
         let mut heads = HashMap::new();
         for r in roles.iter().filter(|r| {
@@ -571,6 +583,13 @@ impl RoleSpawnpoints {
             }
             if let Some(data) = r.movement.as_ref().and_then(|m| m.footsteps.as_ref()) {
                 footsteps.insert(r.role, data.clone());
+            }
+            if let Some(data) = r
+                .movement
+                .as_ref()
+                .and_then(|m| m.flamingo_relocation.as_ref())
+            {
+                flamingo_relocations.insert(r.role, data.clone());
             }
             let hume_shield = r.hume_shield.as_ref().and_then(|shield| {
                 shields.insert(r.role, shield.clone());
@@ -629,6 +648,7 @@ impl RoleSpawnpoints {
             shields,
             models,
             footsteps,
+            flamingo_relocations,
             heads,
         }
     }
@@ -640,6 +660,10 @@ impl RoleSpawnpoints {
 
     pub(crate) fn footsteps(&self, role: i8) -> Option<&FootstepData> {
         self.footsteps.get(&i32::from(role))
+    }
+
+    pub(crate) fn flamingo_relocation(&self, role: i8) -> Option<&FlamingoRelocationData> {
+        self.flamingo_relocations.get(&i32::from(role))
     }
 
     /// `Scp096CharacterModel.Head` in the model root's space, when extracted.
