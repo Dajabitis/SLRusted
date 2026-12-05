@@ -1340,3 +1340,5 @@ intercom mute policies are configurable independently of global ban enforcement.
 ABI rejection fixture. The default Rust test run reports this fixture test as ignored.
 
 The full release workspace fixture preflight is enabled with `SLRUSTED_STRICT_FIXTURES=1`; see [fixture inventory](docs/alpha2-fixture-inventory.md) for its scope and prerequisites.
+
+`protocol-replay scenario` runs offline sl-bot acceptance steps; its [scope and source comparison](docs/alpha2-protocol-acceptance.md) and [owner client checklist](docs/alpha2-owner-acceptance.md) describe what still requires client verification.

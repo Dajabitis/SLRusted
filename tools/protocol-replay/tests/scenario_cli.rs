@@ -1,0 +1,24 @@
+use std::process::Command;
+
+#[test]
+fn missing_scenario_fails_without_starting_a_server() {
+    let output = Command::new(env!("CARGO_BIN_EXE_protocol-replay"))
+        .args(["scenario", "--data", ".", "missing-offline-scenario.toml"])
+        .output()
+        .expect("run protocol-replay");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("scenario:"));
+}
+
+#[test]
+fn offline_scenario_loads_the_expected_actions() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sl-bot/scenarios/offline-control-regression.toml");
+    let scenario = sl_bot::Scenario::load(&path).expect("scenario parses");
+    for action in ["join", "fpc", "forceclass", "give", "drop", "reconnect"] {
+        assert!(
+            scenario.steps.iter().any(|step| step.action == action),
+            "{action}"
+        );
+    }
+}

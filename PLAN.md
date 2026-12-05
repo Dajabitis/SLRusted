@@ -908,3 +908,5 @@ compound pickup collider — только opt-in эксперимент. Про�
 `slforge/tests/run-inprocess.ps1`. Без явного запуска Cargo помечает тест как ignored.
 
 Проверка release fixtures включается через `SLRUSTED_STRICT_FIXTURES=1` при полном запуске workspace; инвентаризация условных пропусков требует дальнейшей ручной проверки.
+
+`protocol-replay scenario` запускает локальные сценарии sl-bot; сравнение с исходниками ограничено отмеченными полями, приёмка оригинальным клиентом остаётся открытой.
