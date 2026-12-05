@@ -1342,3 +1342,5 @@ ABI rejection fixture. The default Rust test run reports this fixture test as ig
 The full release workspace fixture preflight is enabled with `SLRUSTED_STRICT_FIXTURES=1`; see [fixture inventory](docs/alpha2-fixture-inventory.md) for its scope and prerequisites.
 
 `protocol-replay scenario` runs offline sl-bot acceptance steps; its [scope and source comparison](docs/alpha2-protocol-acceptance.md) and [owner client checklist](docs/alpha2-owner-acceptance.md) describe what still requires client verification.
+
+Release packaging always runs the strict fixture preflight, even with `--skip-build`. The current preflight does not certify every conditional test guard; consult the fixture inventory before release.

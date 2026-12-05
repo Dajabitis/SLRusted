@@ -22,3 +22,30 @@ fn offline_scenario_loads_the_expected_actions() {
         );
     }
 }
+
+#[test]
+fn two_bot_scenario_checks_reconnect_and_restarts() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sl-bot/scenarios/two-bot-reconnect-restarts.toml");
+    let scenario = sl_bot::Scenario::load(&path).expect("scenario parses");
+    assert!(
+        scenario
+            .steps
+            .iter()
+            .any(|step| step.action == "join" && step.bot == 1)
+    );
+    assert!(
+        scenario
+            .steps
+            .iter()
+            .any(|step| step.action == "reconnect" && step.bot == 1)
+    );
+    assert_eq!(
+        scenario
+            .steps
+            .iter()
+            .filter(|step| step.action == "restart")
+            .count(),
+        2
+    );
+}

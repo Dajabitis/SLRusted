@@ -38,7 +38,25 @@ fn enabled(value: Option<&str>) -> Result<bool, String> {
 
 fn json_file(path: &Path) -> Result<serde_json::Value, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("{}: invalid JSON: {e}", path.display()))
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{}: invalid JSON: {e}", path.display()))?;
+    if value.as_array().is_some_and(Vec::is_empty)
+        || value.as_object().is_some_and(serde_json::Map::is_empty)
+        || !value.is_array() && !value.is_object()
+    {
+        return Err(format!(
+            "{}: expected nonempty JSON object or array",
+            path.display()
+        ));
+    }
+    Ok(value)
+}
+
+fn check_game_version(value: &serde_json::Value) -> Result<(), &'static str> {
+    if value.get("game_version").and_then(|v| v.as_str()) != Some("14.2.9") {
+        return Err("schema is not for game version 14.2.9");
+    }
+    Ok(())
 }
 
 fn required_file(path: &Path) -> Result<(), String> {
@@ -53,6 +71,7 @@ fn check(root: &Path, data: &Path, managed: &Path, replay: &Path) -> Result<(), 
     for relative in WORLD_JSON {
         json_file(&data.join(relative))?;
     }
+    check_game_version(&json_file(&data.join("schema/schema.json"))?).map_err(str::to_owned)?;
     for relative in [
         "crates/mirror-proto/tests/fixtures/mirror_vectors.json",
         "crates/sl-auth/tests/fixtures/game_auth_vectors.json",
@@ -147,4 +166,26 @@ fn missing_fixture_fails_validation() {
     assert!(json_file(&path).is_err());
     assert!(required_file(&path).is_err());
     assert!(check(&path, &path, &path, &path).is_err());
+}
+
+#[test]
+fn incompatible_game_version_fails_validation() {
+    assert!(check_game_version(&serde_json::json!({"game_version":"14.2.8"})).is_err());
+    assert!(check_game_version(&serde_json::json!({})).is_err());
+    assert!(check_game_version(&serde_json::json!({"game_version":"14.2.9"})).is_ok());
+}
+
+#[test]
+fn empty_and_corrupt_json_fail_validation() {
+    let dir = std::env::temp_dir().join(format!("slrusted-strict-fixture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let empty = dir.join("empty.json");
+    let corrupt = dir.join("corrupt.json");
+    std::fs::write(&empty, "{}").unwrap();
+    std::fs::write(&corrupt, "{").unwrap();
+    assert!(json_file(&empty).is_err());
+    assert!(json_file(&corrupt).is_err());
+    std::fs::remove_file(empty).unwrap();
+    std::fs::remove_file(corrupt).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

@@ -85,6 +85,18 @@ def require_clean_source(head: str) -> None:
         raise SystemExit("refusing to package: Git HEAD changed during the build")
 
 
+def require_release_fixtures() -> None:
+    """The standard packager always executes the release fixture preflight."""
+    env = os.environ.copy()
+    env["SLRUSTED_STRICT_FIXTURES"] = "1"
+    subprocess.check_call(
+        ["cargo", "test", "--locked", "-p", "sl-proto", "--test",
+         "release_fixture_preflight", "--jobs", "2", "--",
+         "strict_release_workspace_fixtures", "--exact"],
+        cwd=ROOT, env=env,
+    )
+
+
 def validate_output(path: Path) -> Path:
     output = path.resolve()
     if any(part.casefold() == "data" for part in output.parts):
@@ -232,6 +244,7 @@ def main() -> None:
     build = ["cargo", "build", "--locked", "--release", "-p", "slrusted", "--jobs", "2"]
     if not args.skip_build:
         subprocess.check_call(build, cwd=ROOT)
+    require_release_fixtures()
     require_clean_source(head)
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--filter-platform", target))

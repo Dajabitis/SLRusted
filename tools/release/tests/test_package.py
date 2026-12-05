@@ -25,6 +25,27 @@ from verify import unpack
 
 
 class PackageTests(unittest.TestCase):
+    def test_release_preflight_forces_strict_mode_and_propagates_failure(self):
+        with mock.patch.object(package.subprocess, "check_call", side_effect=RuntimeError("failure")) as call:
+            with self.assertRaises(RuntimeError):
+                package.require_release_fixtures()
+        self.assertEqual(call.call_args.kwargs["env"]["SLRUSTED_STRICT_FIXTURES"], "1")
+        self.assertIn("release_fixture_preflight", call.call_args.args[0])
+
+    def test_skip_build_does_not_skip_release_preflight(self):
+        with (mock.patch.object(sys, "argv", ["package.py", "--skip-build"]),
+              mock.patch.object(package, "git_head", return_value="head"),
+              mock.patch.object(package, "require_clean_source"),
+              mock.patch.object(package, "source_epoch", return_value=0),
+              mock.patch.object(package, "validate_output", return_value=Path("dist")),
+              mock.patch.object(package.platform, "system", return_value="Linux"),
+              mock.patch.object(package.platform, "machine", return_value="x86_64"),
+              mock.patch.object(package, "run", return_value="host: x86_64-unknown-linux-gnu"),
+              mock.patch.object(package, "require_release_fixtures", side_effect=RuntimeError("blocked")) as preflight):
+            with self.assertRaisesRegex(RuntimeError, "blocked"):
+                package.main()
+        preflight.assert_called_once_with()
+
     def test_archive_is_independent_of_source_file_mtimes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
