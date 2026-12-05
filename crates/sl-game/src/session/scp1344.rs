@@ -395,6 +395,51 @@ impl Session {
             self.scp1344.active.insert(conn, visor);
             self.send_to_authenticated(server, &packet(visor.serial, next.status()), now);
         }
+        self.update_visor_detection(players, world);
+    }
+
+    /// `Scp1344HumanXrayProvider` tracks enemies within range even behind walls.
+    fn update_visor_detection(&mut self, players: &Players, world: &mut World) {
+        let now = self.simulation_now;
+        let observers = self.effects.owners(Effect::Scp1344, now);
+        let targets = self.order.clone();
+        for target in targets {
+            let detected = self.roles.get(&target).is_some_and(|role| {
+                if !crate::roles::is_fpc(role.role)
+                    || self.scp106.get(&target).is_some_and(|scp| scp.stalk_active)
+                {
+                    return false;
+                }
+                let range = if self.rooms.last_known_zone(target) == crate::zones::zone::SURFACE {
+                    48.0
+                } else {
+                    26.0
+                };
+                observers.iter().any(|&owner| {
+                    owner != target
+                        && crate::roles::is_enemy(self.team_of(owner), self.team_of(target))
+                        && self.roles.get(&owner).is_some_and(|observer| {
+                            crate::geometry::sqr_distance(
+                                self.camera(owner, observer).position,
+                                role.position,
+                            ) < range * range
+                        })
+                })
+            });
+            let active = self.effects.active(target, Effect::Scp1344Detected, now);
+            if detected && !active {
+                self.effects.enable_until_disabled(
+                    target,
+                    Effect::Scp1344Detected,
+                    now,
+                    players,
+                    world,
+                );
+            } else if !detected && active {
+                self.effects
+                    .disable(target, Effect::Scp1344Detected, players, world);
+            }
+        }
     }
 
     fn activate_visor(

@@ -26,7 +26,7 @@ list. Holiday effects are excluded from `AllEffects` for the active holiday, so 
 Stock 14.2.9 compiles `HolidayType.None`: 56 available effects; Christmas 62, Halloween 69,
 AprilFools 60.
 
-Counts: **45 IMPLEMENTED**, **16 PARTIAL**, **6 MISSING**, **6 CLIENT_QA_REQUIRED**.
+Counts: **45 IMPLEMENTED**, **17 PARTIAL**, **5 MISSING**, **6 CLIENT_QA_REQUIRED**.
 
 | # | Effect (Rust variant) | Script | ID (N/C/H/A) | Status | Evidence / gap |
 |---:|---|---|---|---|---|
@@ -35,7 +35,7 @@ Counts: **45 IMPLEMENTED**, **16 PARTIAL**, **6 MISSING**, **6 CLIENT_QA_REQUIRE
 | 3 | `AmnesiaItems` | `CustomPlayerEffects.AmnesiaItems` | 2 / 2 / 2 / 2 | PARTIAL | Lifecycle and sync are ported; `_blockedUsableItems`/`_blockDelay` are not in `identities.json`, so blocked-usable/reload pulses cannot be reproduced. |
 | 4 | `Asphyxiated` | `CustomPlayerEffects.Asphyxiated` | 3 / 3 / 3 / 3 | PARTIAL | 5% stamina per tick, the zero-stamina 2 damage hit, `RainbowTaste` scaling and stamina-regen gate are ported; no in-game drowning activation source is wired. |
 | 5 | `Scp1344` | `CustomPlayerEffects.Scp1344` | 4 / 4 / 4 / 4 | PARTIAL | Lifecycle and sync are ported; wearables, the X-ray provider and the invisibility bypass flag are client-side and not verified. |
-| 6 | `Scp1344Detected` | `CustomPlayerEffects.Scp1344Detected` | 5 / 5 / 5 / 5 | MISSING | No `Scp1344HumanXrayProvider` observer or `ServerRegisterObserver` path in Rust; the enum and SyncList byte exist. |
+| 6 | `Scp1344Detected` | `CustomPlayerEffects.Scp1344Detected` | 5 / 5 / 5 / 5 | PARTIAL | Active visors mark nearby enemy first-person players, including behind walls, and exclude stalking SCP-106. Client rendering and sound require verification. |
 | 7 | `Bleeding` | `CustomPlayerEffects.Bleeding` | 6 / 6 / 6 / 6 | IMPLEMENTED | Tick interval from prefab, damage halving/clamp, medkit heal, SCP-500 damage reset and pulses to the owner plus spectators. |
 | 8 | `Blurred` | `CustomPlayerEffects.Blurred` | 7 / 7 / 7 / 7 | CLIENT_QA_REQUIRED | Client post-process effect: availability, prefab order and SyncList byte are correct. |
 | 9 | `Burned` | `CustomPlayerEffects.Burned` | 8 / 8 / 8 / 8 | IMPLEMENTED | A7 cone and candy activation, additive duration, medkit/SCP-500 healing, the `1 + 0.25 * RainbowTaste.CurrentMultiplier` damage modifier and `Spicy` application are ported. |
@@ -121,5 +121,5 @@ Counts: **45 IMPLEMENTED**, **16 PARTIAL**, **6 MISSING**, **6 CLIENT_QA_REQUIRE
 - Client-only presentation (volumes, post-process, audio, models, HUD strings) is never counted
   as server IMPLEMENTED: it is listed as CLIENT_QA_REQUIRED or named as a gap in the row.
 - Data-blocked rows stay PARTIAL/MISSING: `AmnesiaItems`, `Hypothermia`, `PocketCorroding`,
-  `Sinkhole`, `Scp1344Detected`, `SeveredEyes`, `Scp559Effect`, `Prismatic` cloud
+  `Sinkhole`, `SeveredEyes`, `Scp559Effect`, `Prismatic` cloud
   volume, `WhiteCandy` collision/item blocker and `InsufficientLighting`.

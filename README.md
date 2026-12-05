@@ -1191,6 +1191,9 @@ after 1.2 seconds airborne. Regenerate local `data/world/colliders.json` with
 trigger remains pending. Elevator squish sends the chamber's sound RPC when the effect is applied.
 Older collider exports load with a warning and need regeneration to enable PitKiller volumes.
 
+SCP-1344 marks enemy first-person players in its detection range, including through walls.
+Stalking SCP-106 is excluded, and the marker clears when no active visor tracks the target.
+
 SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
 and dropped-pickup recipes. The intake checks the pickup's Rapier colliders when available.
 Changing a firearm's type returns its stored rounds separately, while a same-type result keeps
