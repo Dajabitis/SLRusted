@@ -10,17 +10,14 @@ and [client checklist](docs/alpha-qa.md) when reporting a bug. Include the outpu
 `slrusted --version`, your OS, the map seed, the steps to reproduce and sanitized logs.
 Keep extracted game files and credentials out of bug reports.
 
-<<<<<<< HEAD
 Joining or reconnecting while a player wears an active SCP-1344 visor now sends its state
 even after the item leaves the active slot. See the [Alpha 2 gameplay report](docs/alpha2-gameplay-report.md).
-=======
 The Alpha 2 physics work corrects the PhysX 4.1 positional bias at SCP-018 activation.
 A new native contact recording and three earlier recordings match the quantized handoff
 position after this correction. Later trajectory contacts still diverge; see the
 [physics investigation](docs/alpha2-physics.md).
 The player motor also performs its grounded stick-to-ground step before beginning
 gravity when it leaves support.
->>>>>>> feature/alpha2-physics
 
 The final physics branch improves SCP-018's initial speculative contact and bounds the handoff
 against three 14.2.9 captures. Some later contacts still diverge. The player motor uses the
