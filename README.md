@@ -10,6 +10,9 @@ and [client checklist](docs/alpha-qa.md) when reporting a bug. Include the outpu
 `slrusted --version`, your OS, the map seed, the steps to reproduce and sanitized logs.
 Keep extracted game files and credentials out of bug reports.
 
+Joining or reconnecting while a player wears an active SCP-1344 visor now sends its state
+even after the item leaves the active slot. See the [Alpha 2 gameplay report](docs/alpha2-gameplay-report.md).
+
 The final physics branch improves SCP-018's initial speculative contact and bounds the handoff
 against three 14.2.9 captures. Some later contacts still diverge. The player motor uses the
 crouched capsule center, applies the native horizontal dead zone and projects movement onto
