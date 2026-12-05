@@ -48,7 +48,7 @@ for the Linux signal paths.
 Collect both archives and sidecar JSON files in one directory and run:
 
 ```sh
-python -I tools/release/verify.py combine dist --version 0.1.0-alpha.1 --commit "$(git rev-parse HEAD)"
+python -I tools/release/verify.py combine dist --version 0.1.0-alpha.2 --commit "$(git rev-parse HEAD)"
 ```
 
 This creates `SHA256SUMS.txt` and the aggregate `release-manifest.json`.

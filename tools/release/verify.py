@@ -74,6 +74,7 @@ def verify(archive: Path, manifest_file: Path, destination: Path) -> tuple[dict,
         binary, "CHANGELOG.md", "LICENSE-NOTICE.txt", "REQUIRED-LOCAL-FILES.txt",
         "THIRD-PARTY-NOTICES", "release-manifest.json", "slrusted.example.toml",
         "alpha-install.md", "alpha-known-issues.md", "alpha-qa.md", "alpha-release-notes.md",
+        "vanilla-configuration.md", "slforge-installation.md",
     }
     if {path.name for path in stage.iterdir()} != expected:
         raise SystemExit("unexpected release file list")

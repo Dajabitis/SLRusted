@@ -18,3 +18,14 @@ commands, expected and observed behavior, and relevant sanitized logs.
 - [ ] Remote Admin permission failures and authorized commands.
 - [ ] Multiple clients, proximity and intercom voice, late join and reconnect.
 - [ ] Round restart and clean console `quit`.
+
+## Server administration and extensions
+
+- Start from a clean writable directory and confirm both port-specific configs
+  and the shared SLForge root are created. Repeat on Windows and Linux.
+- Copy a port configuration and its share directories across platforms. Check
+  first-line keys with BOM and CRLF, permissions, lists, then live gameplay reload.
+- Enable the .NET 8 host with trusted fixtures in both scopes. Check declared
+  dependency order, preservation of an edited settings file and clean shutdown.
+- Test the disabled host with no .NET available. Leave dynamic native module
+  tests pending until a module loader exists.

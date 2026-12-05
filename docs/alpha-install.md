@@ -5,6 +5,11 @@ Use the archive for your x86_64 operating system. Verify its SHA-256 against
 `release-manifest.json`. The server binary does not require Cargo or Rust.
 Run as a regular user. Keep the installation, configuration and game data private.
 
+On first launch the server prepares the [dedicated server configuration](vanilla-configuration.md)
+and [SLForge layout](slforge-installation.md) under its application data root.
+The launch scripts select portable `AppData`. The supplied TOML keeps the
+server offline and bound to IPv4 loopback.
+
 ## Generate private 14.2.9 data
 
 Use the source checkout corresponding to the manifest and locate

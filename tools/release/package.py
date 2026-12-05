@@ -260,7 +260,10 @@ def main() -> None:
         for filename in (*launchers, "slrusted.example.toml", "LICENSE-NOTICE.txt"):
             copy_file(DIST_FILES / filename, stage / filename)
         copy_file(ROOT / "CHANGELOG.md", stage / "CHANGELOG.md")
-        for doc in ("alpha-install.md", "alpha-known-issues.md", "alpha-qa.md", "alpha-release-notes.md"):
+        for doc in (
+            "alpha-install.md", "alpha-known-issues.md", "alpha-qa.md", "alpha-release-notes.md",
+            "vanilla-configuration.md", "slforge-installation.md",
+        ):
             copy_file(ROOT / "docs" / doc, stage / doc)
         stage_dependency_notices(stage, metadata, server["id"])
         manifest = {

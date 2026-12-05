@@ -9,8 +9,11 @@
   the original client. PhysX and Rapier can disagree at compound contacts.
 - **NOT_IMPLEMENTED**. Special SCP-1507 relocation footsteps remain open.
 - **EXPERIMENTAL**. Elevated tick rates and SLForge Stage 1. The Alpha archive
-  runs with SLForge disabled. EXILED, LabAPI and Harmony compatibility are
-  outside the supported Alpha scope.
+  runs with SLForge disabled. Dynamic native modules, EXILED, LabAPI and
+  Harmony compatibility are pending. See [SLForge installation](slforge-installation.md).
+- **PARITY_MISMATCH**. The standalone gameplay template lists recognized
+  keys with comments and uses built-in getter defaults. Some values differ
+  from the official distribution's active template. See [configuration](vanilla-configuration.md).
 - **BLOCKED_EXTERNAL**. Central Server listing, authentication and staff
   workflows have local test coverage. Official interoperability and Northwood
   verification remain pending. The Alpha configuration disables network

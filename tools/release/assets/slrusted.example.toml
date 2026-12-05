@@ -2,8 +2,6 @@
 bind = "127.0.0.1"
 port = 7777
 online = false
-slots = 20
-tickrate = 60
 
 [world]
 data = "data"
@@ -12,5 +10,4 @@ data = "data"
 listing = false
 refresh_keys = false
 
-[slforge]
-enabled = false
+# Enable the optional host in the generated SLForge/slforge.toml.
