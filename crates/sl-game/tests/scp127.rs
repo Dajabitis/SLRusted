@@ -107,6 +107,55 @@ fn run(fa: &mut Firearms, serial: u16, bank: &mut Bank, from: f64, end: f64) -> 
 }
 
 #[test]
+fn scp127_voice_owner_registration_follows_pickup_and_transfer() {
+    let Some(templates) = templates() else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing extracted items.json"
+        );
+        return;
+    };
+    let manager = voice_manager_sync_id().expect("missing SCP-127 voice manager");
+    for (serial, reason, locker) in [
+        (31, AddReason::AdminCommand, false),
+        (32, AddReason::MapPickup, true),
+    ] {
+        let mut firearms = Firearms::new(templates.clone());
+        let mut bank = Bank(HashMap::new());
+        let first = owner(42, 7);
+        let second = owner(43, 8);
+        firearms.on_added(serial, item::GUN_SCP127, reason, 0, &mut bank);
+        if locker {
+            firearms.on_picked_up(serial, true, 0.0);
+        }
+        let registration = firearms.set_scp127_owner(serial, &first);
+        assert_eq!(voice_rpcs(&registration, manager, 0).len(), 1);
+        assert_eq!(
+            firearms.scp127_registered_player_id(serial),
+            Some(first.player_id)
+        );
+        firearms.on_equipped_with_context(serial, &first, 0.1);
+        firearms.on_holstered(serial);
+        let repeated = firearms.on_equipped_with_context(serial, &first, 2.0);
+        assert!(voice_rpcs(&repeated, manager, 0).is_empty());
+        firearms.on_dropped(serial, &first, 3.0);
+        assert_eq!(firearms.scp127_registered_player_id(serial), Some(0));
+        firearms.on_picked_up(serial, false, 4.0);
+        let reacquired = firearms.set_scp127_owner(serial, &first);
+        assert_eq!(voice_rpcs(&reacquired, manager, 0).len(), 1);
+        firearms.on_dropped(serial, &first, 5.0);
+        firearms.on_picked_up(serial, false, 6.0);
+        let transferred = firearms.set_scp127_owner(serial, &second);
+        assert_eq!(voice_rpcs(&transferred, manager, 0).len(), 1);
+        assert_eq!(
+            firearms.scp127_registered_player_id(serial),
+            Some(second.player_id)
+        );
+    }
+}
+
+#[test]
 fn scp127_reload_does_not_interrupt_first_draw() {
     let Some(templates) = templates() else {
         assert_ne!(
