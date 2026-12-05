@@ -3099,6 +3099,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                         &mut driver.mirror,
                         now,
                     ) {
+                        log(format!(
+                            "connection {conn}: invalid SelectScp330Message (id {id}, {} bytes), disconnecting during selection decoding",
+                            payload.len()
+                        ));
                         driver.mirror.disconnect(conn);
                     }
                 }
