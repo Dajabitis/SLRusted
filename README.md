@@ -5,6 +5,8 @@ item was selected. This wire-level fix still needs acceptance with the original 
 inventory and SCP-330 desynchronization reports remain under investigation.
 Open-bolt firearms now broadcast magazine changes when firing; Logicer display and reload
 behavior still require acceptance with the original client.
+Shotgun reload and pump event timing now includes the extracted Animator state speed; the
+reported reload and firing symptoms still require original-client acceptance.
 SCP deaths from ordinary universal damage and the warhead now queue their 14.2.9 CASSIE lines.
 Class-D, scientist and Chaos attacker announcements also cover the verified standard attacker
 damage handlers, including firearms, explosives and Micro-HID.

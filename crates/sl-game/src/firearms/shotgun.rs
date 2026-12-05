@@ -132,7 +132,28 @@ impl Template {
             .map(|clips| clips.iter().filter_map(clip_index).collect())
             .unwrap_or_default();
         let dry_fire_clip = clip_index(&a["_dryFireClip"]);
-        let by_name = |name: &str| super::animator::named_sequence(raw, name);
+        let by_name = |name: &str| {
+            let mut sequence = super::animator::named_sequence(raw, name)?;
+            // The first-draw pickup runs in the Handling layer, whose state speed is 1;
+            // its same-named Reload-layer state is used by a different transition.
+            if name != "DBB_pickup" {
+                let state = raw
+                    .animator
+                    .as_ref()?
+                    .layers
+                    .iter()
+                    .flat_map(|l| &l.states)
+                    .find(|s| s.name.starts_with(name))?;
+                if !state.speed.is_finite() || state.speed <= 0.0 {
+                    return None;
+                }
+                sequence.length /= state.speed;
+                for (time, _) in &mut sequence.events {
+                    *time /= state.speed;
+                }
+            }
+            Some(sequence)
+        };
         Some(Self {
             action: action as u8,
             reloader: reloader as u8,
