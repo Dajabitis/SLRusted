@@ -6,10 +6,11 @@ establish client delivery or audio playback.
 
 For the recorded admin grant, owner registration preceded the first equip greeting. For the
 locker pickup, the greeting was emitted during pickup, before the owner registration message.
-The pickup was automatically selected. The SLRusted locker path currently queues registration
-while collecting and selects the item afterward. This is a confirmed ordering difference, not
-yet a demonstrated cause of the owner's missing audio. The pickup's network lifetime and client
-handling must also be compared before changing the sequence.
+The pickup was automatically selected. SLRusted now selects the item during locker collection
+and queues the greeting before owner registration, with a regression test for both observers.
+This corrects a confirmed ordering difference; it does not demonstrate the cause of the owner's
+missing audio. The pickup's network lifetime and client handling still need comparison and
+original-client acceptance.
 
 The original recording's `locker_found` field is false despite a nonzero locker serial and
 recorded locker pickup and equip messages. The probe checked Unity object nullness after destroying

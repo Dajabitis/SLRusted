@@ -221,27 +221,42 @@ fn locker_pickup_registers_the_same_owner_for_each_observer() {
         serial,
         item::GUN_SCP127,
         &f.players,
-        &f.world,
+        &mut f.world,
         &mut f.server,
         0.3
     ));
+    assert_eq!(
+        f.session.inventories().unwrap().current(1),
+        Some((serial, item::GUN_SCP127))
+    );
     f.session
         .update(&f.players, &mut f.world, &mut f.server, &f.ready, 0.3);
     let messages = received(&mut f.server, 0.3);
     for conn in [1, 2] {
+        let order: Vec<_> = messages
+            .iter()
+            .filter(|(receiver, _)| *receiver == conn)
+            .filter_map(|(_, message)| {
+                let (id, body) = unpack(message).ok()?;
+                if id != message_id(AUTOSYNC_MESSAGE) {
+                    return None;
+                }
+                let (s, kind, payload) = read_autosync(body).ok()?;
+                (s == serial && kind == item::GUN_SCP127 && payload.first() == Some(&manager))
+                    .then(|| payload.get(1).copied())
+                    .flatten()
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [1, 0],
+            "locker greeting must precede owner registration"
+        );
         assert_eq!(
             voice_rpcs(&messages, conn, Some(serial), item::GUN_SCP127, manager, 0),
             vec![expected_owner.clone()]
         );
     }
-    f.session
-        .inventories_mut()
-        .unwrap()
-        .select(1, &serial.to_le_bytes(), &f.players, &mut f.world)
-        .unwrap();
-    f.session
-        .update(&f.players, &mut f.world, &mut f.server, &f.ready, 0.31);
-    let messages = received(&mut f.server, 0.31);
     for conn in [1, 2] {
         assert!(
             voice_lines(&messages, conn, serial, manager)

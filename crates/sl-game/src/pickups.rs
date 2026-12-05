@@ -1402,7 +1402,6 @@ impl Searches {
                     && matches!(
                         item,
                         crate::inventory::item::PARTICLE_DISRUPTOR
-                            | crate::inventory::item::GUN_SCP127
                             | crate::inventory::item::JAILBIRD
                     )
                 {

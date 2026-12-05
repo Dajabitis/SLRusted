@@ -1752,13 +1752,21 @@ impl Inventories {
         serial: u16,
         item_type: i32,
         players: &Players,
-        world: &World,
+        world: &mut World,
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
-        self.collect_pickup(
+        let collected = self.collect_pickup(
             conn, serial, item_type, false, true, players, world, server, now,
-        )
+        );
+        if collected && item_type == item::GUN_SCP127 {
+            // ServerOnPickedUp selects the locker gun before the manager's OnAdded RPC.
+            self.select_serial(conn, serial, players, world);
+            let ctx = self.scp127_owner_context(conn, players);
+            let effects = self.firearms.set_scp127_owner(serial, &ctx);
+            self.push_effects(conn, serial, item_type, effects);
+        }
+        collected
     }
 
     /// `Scp914ItemProcessor.UpgradeInventoryItem` validates the pickup, then adds the item
@@ -1832,9 +1840,11 @@ impl Inventories {
         if item_type == item::GUN_SCP127 {
             let effects = self.firearms.on_picked_up(serial, from_locker, now);
             self.push_effects(conn, serial, item_type, effects);
-            let ctx = self.scp127_owner_context(conn, players);
-            let effects = self.firearms.set_scp127_owner(serial, &ctx);
-            self.push_effects(conn, serial, item_type, effects);
+            if !from_locker {
+                let ctx = self.scp127_owner_context(conn, players);
+                let effects = self.firearms.set_scp127_owner(serial, &ctx);
+                self.push_effects(conn, serial, item_type, effects);
+            }
         }
         let effects = self.firearms.resync(serial);
         self.push_effects(conn, serial, item_type, effects);
