@@ -231,6 +231,7 @@ impl Me {
             player_id: self.player_id,
             nickname: self.nickname.clone(),
             role: ROLE,
+            unit_name_id: 0,
         }
     }
 }

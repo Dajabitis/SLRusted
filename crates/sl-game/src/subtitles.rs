@@ -15,6 +15,7 @@ pub mod ty {
     pub const CONTAINED_BY_SCIENTIST: u8 = 8;
     pub const CONTAINED_BY_CLASS_D: u8 = 9;
     pub const CONTAINED_BY_CHAOS: u8 = 10;
+    pub const CONTAIN_UNIT: u8 = 13;
     pub const LOST_IN_DECONTAMINATION: u8 = 14;
     pub const GENERATORS_ACTIVATED: u8 = 15;
     pub const ALL_GENERATORS_ENGAGED: u8 = 16;

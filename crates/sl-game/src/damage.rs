@@ -175,6 +175,8 @@ pub struct Attacker {
     pub player_id: i32,
     pub nickname: String,
     pub role: i8,
+    /// `Footprint.Unit`, captured when the attacker footprint is created.
+    pub unit_name_id: u8,
 }
 
 /// The kind of `AttackerDamageHandler` / `StandardDamageHandler`.
@@ -313,22 +315,7 @@ impl DamageHandler {
     /// `AttackerDamageHandler.CassieDeathAnnouncement` for the teams whose lines do not
     /// depend on a unit name. Other teams require their own footprint data or rules.
     pub fn cassie_human_attacker(&self) -> Option<(&'static str, u8)> {
-        if !matches!(
-            self.kind,
-            Kind::Firearm { .. }
-                | Kind::CustomReasonFirearm { .. }
-                | Kind::Explosion { .. }
-                | Kind::Recontained
-                | Kind::GrayCandy
-                | Kind::MicroHid { .. }
-                | Kind::Scp018 { .. }
-                | Kind::Disruptor { .. }
-                | Kind::Jailbird { .. }
-                | Kind::Snowball { .. }
-                | Kind::Scp1509 { .. }
-                | Kind::Scp939 { .. }
-                | Kind::Scp1507
-        ) {
+        if !self.has_cassie_attacker_handler() {
             return None;
         }
         let attacker = self.attacker.as_ref()?;
@@ -351,6 +338,25 @@ impl DamageHandler {
             )),
             _ => None,
         }
+    }
+
+    pub(crate) fn has_cassie_attacker_handler(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Firearm { .. }
+                | Kind::CustomReasonFirearm { .. }
+                | Kind::Explosion { .. }
+                | Kind::Recontained
+                | Kind::GrayCandy
+                | Kind::MicroHid { .. }
+                | Kind::Scp018 { .. }
+                | Kind::Disruptor { .. }
+                | Kind::Jailbird { .. }
+                | Kind::Snowball { .. }
+                | Kind::Scp1509 { .. }
+                | Kind::Scp939 { .. }
+                | Kind::Scp1507
+        )
     }
 
     /// `AttackerDamageHandler.IgnoreFriendlyFireDetector`: the SCP-1509, Marshmallow and
@@ -1672,6 +1678,7 @@ mod tests {
                 player_id: 1,
                 nickname: String::new(),
                 role: crate::roles::role::CLASS_D,
+                unit_name_id: 0,
             }),
             damage: 1.0,
             kind: Kind::Explosion {
@@ -1754,6 +1761,7 @@ mod tests {
             player_id: 2,
             nickname: "bones".into(),
             role: role::SCP_3114,
+            unit_name_id: 0,
         };
         // Slap: id 14, velocity, attacker, subtype 0, starting false.
         let slap = DamageHandler::scp3114(attacker.clone(), 20.0, scp3114_handler::SLAP);
@@ -1808,6 +1816,7 @@ mod tests {
                 player_id: 2,
                 nickname: "a".into(),
                 role: 0,
+                unit_name_id: 0,
             },
             translation::SCP173,
         );
@@ -1830,6 +1839,7 @@ mod tests {
                 player_id: 2,
                 nickname: "m".into(),
                 role: role::CLASS_D,
+                unit_name_id: 0,
             }),
             damage: 90.0,
             kind: Kind::Marshmallow,
@@ -1851,6 +1861,7 @@ mod tests {
             player_id: 2,
             nickname: "glass breaker".into(),
             role: role::CLASS_D,
+            unit_name_id: 0,
         }));
         assert_eq!(handler.damage, -1.0);
         let mut w = NetworkWriter::new();
@@ -1889,6 +1900,7 @@ mod tests {
                 player_id: 2,
                 nickname: "dog".into(),
                 role: role::SCP_939,
+                unit_name_id: 0,
             },
             30.0,
             scp939_damage::LUNGE_SECONDARY,
@@ -1931,6 +1943,7 @@ mod tests {
                     player_id: 2,
                     nickname: "dog".into(),
                     role: role::SCP_939,
+                    unit_name_id: 0,
                 },
                 40.0,
                 damage_type,
@@ -1951,6 +1964,7 @@ mod tests {
                 player_id: 2,
                 nickname: "dog".into(),
                 role: role::SCP_939,
+                unit_name_id: 0,
             },
             30.0,
             scp939_damage::LUNGE_SECONDARY,
@@ -2074,6 +2088,7 @@ mod tests {
                 player_id: 2,
                 nickname: "a".into(),
                 role: 15,
+                unit_name_id: 0,
             }),
             damage,
             kind: Kind::Firearm {
@@ -2188,6 +2203,7 @@ mod tests {
             player_id: 2,
             nickname: "a".into(),
             role: role::FACILITY_GUARD,
+            unit_name_id: 0,
         };
         let scp127 = DamageHandler {
             attacker: Some(attacker.clone()),

@@ -2519,6 +2519,7 @@ impl Fixture {
             player_id: handle.player_id,
             nickname: format!("Player{conn}"),
             role,
+            unit_name_id: 0,
         }
     }
 
@@ -2711,6 +2712,7 @@ fn explosion_after_disconnecting_reports_a_disconnected_attacker() {
         player_id: 7,
         nickname: "Gone".into(),
         role: role::CHAOS_CONSCRIPT,
+        unit_name_id: 0,
     };
     let handler = sl_game::damage::DamageHandler {
         attacker: Some(ghost),

@@ -41,6 +41,13 @@ pub struct UnitNames {
     names: Vec<[u8; 2]>,
 }
 
+/// `NineTailedFoxNamingRule.TranslateToCassie`.
+pub fn unit_name_for_cassie(unit: &str) -> String {
+    unit.split_once('-')
+        .and_then(|(name, number)| Some(format!("NATO_{} {number}", name.chars().next()?)))
+        .unwrap_or_else(|| "ERROR".to_owned())
+}
+
 impl UnitNames {
     pub fn add(&mut self, rng: &mut impl Rng) -> Option<Vec<u8>> {
         if self.names.len() > usize::from(u8::MAX) {
@@ -69,12 +76,17 @@ impl UnitNames {
 
     /// NineTailedFoxNamingRule.ReadName, using its asset-independent NATO code table.
     pub fn current_name(&self) -> Option<String> {
+        self.name_at(self.current_id())
+    }
+
+    /// Resolve a captured `Footprint.Unit` even after later waves have been named.
+    pub fn name_at(&self, id: u8) -> Option<String> {
         const CODES: [&str; 26] = [
             "ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA",
             "JULIETT", "KILO", "LIMA", "MIKE", "NOVEMBER", "OSCAR", "PAPA", "QUEBEC", "ROMEO",
             "SIERRA", "TANGO", "UNIFORM", "VICTOR", "WHISKEY", "XRAY", "YANKEE", "ZULU",
         ];
-        let [letter, number] = *self.names.last()?;
+        let [letter, number] = *self.names.get(usize::from(id))?;
         Some(format!("{}-{number:02}", CODES.get(letter as usize)?))
     }
 
@@ -753,6 +765,17 @@ impl Waves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_unit_name_survives_later_wave_names() {
+        let names = UnitNames {
+            names: vec![[0, 7], [1, 12]],
+        };
+        assert_eq!(names.name_at(0).as_deref(), Some("ALPHA-07"));
+        assert_eq!(names.current_name().as_deref(), Some("BRAVO-12"));
+        assert_eq!(unit_name_for_cassie("ALPHA-07"), "NATO_A 07");
+        assert_eq!(unit_name_for_cassie(""), "ERROR");
+    }
 
     #[test]
     fn forced_pause_stops_the_selected_timer_and_syncs_its_state() {

@@ -8,7 +8,8 @@ behavior still require acceptance with the original client.
 SCP deaths from ordinary universal damage and the warhead now queue their 14.2.9 CASSIE lines.
 Class-D, scientist and Chaos attacker announcements also cover the verified standard attacker
 damage handlers, including firearms, explosives and Micro-HID.
-Other attacker-specific termination announcements remain incomplete; client playback is unverified.
+Foundation attacker announcements use the captured unit name; other attacker-specific cases
+remain incomplete and client playback is unverified.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.

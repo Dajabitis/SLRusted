@@ -1010,6 +1010,7 @@ fn damaging_the_cloud_owner_clears_the_attackers_amnesia() {
         player_id: f.players.get(2).unwrap().player_id,
         nickname: "Victim".into(),
         role: role::CLASS_D,
+        unit_name_id: 0,
     };
     let handler = sl_game::damage::DamageHandler::scp049(
         attacker,
@@ -1129,6 +1130,7 @@ fn damaged_effect_fires_on_a_shield_only_hit() {
         player_id: f.players.get(2).unwrap().player_id,
         nickname: "Victim".into(),
         role: role::CLASS_D,
+        unit_name_id: 0,
     };
     let handler = sl_game::damage::DamageHandler::scp939(
         attacker,

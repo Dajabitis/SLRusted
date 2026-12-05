@@ -137,7 +137,8 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
             net_id: 0,
             player_id: 0,
             nickname: String::new(),
-            role: role::CLASS_D
+            role: role::CLASS_D,
+            unit_name_id: 0,
         },
         item::SCP018,
         1,

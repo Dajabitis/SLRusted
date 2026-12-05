@@ -6628,6 +6628,7 @@ impl Session {
             player_id: handle.player_id,
             nickname: self.nicknames.get(&conn).cloned().unwrap_or_default(),
             role: self.roles.get(&conn)?.role,
+            unit_name_id: self.roles.get(&conn)?.unit_name_id,
         })
     }
 
@@ -6653,6 +6654,29 @@ impl Session {
         let flamingo =
             is_flamingo(role) && self.roles.values().filter(|r| is_flamingo(r.role)).count() == 1;
         if !scp && !flamingo {
+            return;
+        }
+        // The native footprint snapshots the unit ID at attack time. Looking at the
+        // attacker's current role here would select the wrong wave after a role change.
+        if kill.has_cassie_attacker_handler()
+            && let Some(attacker) = &kill.attacker
+            && crate::roles::team_of(attacker.role) == team::FOUNDATION_FORCES
+        {
+            let unit = self
+                .unit_names
+                .name_at(attacker.unit_name_id)
+                .unwrap_or_default();
+            let translated = respawn::unit_name_for_cassie(&unit);
+            let announcement = format!("CONTAINEDSUCCESSFULLY CONTAINMENTUNIT {translated}");
+            self.cassie
+                .enqueue(crate::cassie::Announcement::scp_termination(
+                    role,
+                    &announcement,
+                    vec![Part {
+                        kind: ty::CONTAIN_UNIT,
+                        data: vec![unit],
+                    }],
+                ));
             return;
         }
         let Some((announcement, subtitles)) = (match &kill.kind {
