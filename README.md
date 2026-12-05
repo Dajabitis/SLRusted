@@ -15,6 +15,10 @@ remain incomplete and client playback is unverified.
 SCP-939 now starts a ready grounded lunge from the received jump input; its original-client
 movement and landing behavior still need acceptance. Most animated door travel remains approximate.
 SCP-049 ragdoll damage data now includes its base translation byte; client confirmation is pending.
+Stationary ragdolls no longer inherit an old movement sample as their initial velocity. The
+reported intermittent launch after a Logicer kill still needs client confirmation.
+Experimental Weapon Locker panel animation is still approximate; a local Unity capture confirms
+that the actual trajectory is nonlinear, so its collision poses remain an open issue.
 SCP-127 can chamber regenerated rounds without being holstered, and reload requests no longer
 interrupt its first draw. Animation and voice playback still require original-client acceptance;
 the reported difference between locker and Remote Admin acquisition remains unresolved.

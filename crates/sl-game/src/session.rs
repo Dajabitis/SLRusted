@@ -4161,6 +4161,17 @@ impl Session {
         scale(sub(last.position, first.position), 1.0 / dt)
     }
 
+    /// `FpcMotor.Velocity` is updated on every server frame, including stationary frames.
+    /// Position history stores only movement, so an older sample must not give a stationary
+    /// corpse the velocity from an earlier frame.
+    fn ragdoll_velocity(&self, conn: ConnectionId) -> Vec3 {
+        let last_sample = self.history.get(&conn).and_then(|history| history.back());
+        match (last_sample, self.last_update) {
+            (Some(sample), Some(last_frame)) if sample.time >= last_frame => self.velocity(conn),
+            _ => [0.0; 3],
+        }
+    }
+
     fn sampled_velocity(&self, conn: ConnectionId, now: f64) -> Vec3 {
         // Average several FPC position deltas. A stopped player stops sending position changes.
         const SAMPLE_WINDOW: f64 = 0.1;
@@ -6884,7 +6895,7 @@ impl Session {
             yaw: self.view_yaw(victim, state.yaw),
             velocity: kill
                 .scp939_velocity(state.position, &self.waypoints)
-                .unwrap_or_else(|| self.velocity(victim)),
+                .unwrap_or_else(|| self.ragdoll_velocity(victim)),
         };
         if leave_drops {
             // Scp3114Disguise._prevUnitIds and Scp3114Ragdoll.Network_disguiseRole.
@@ -8227,6 +8238,18 @@ mod view_yaw_tests {
 
         assert_eq!(session.velocity(conn), [4.0, 0.0, 0.0]);
         assert_eq!(session.history[&conn].len(), 2);
+    }
+
+    #[test]
+    fn stationary_ragdoll_does_not_inherit_stale_movement_velocity() {
+        let mut session = test_session();
+        let conn = 1;
+        session.record_position(conn, [0.0, 0.0, 0.0], 10.0);
+        session.record_position(conn, [1.0, 0.0, 0.0], 10.25);
+        session.last_update = Some(10.25);
+        assert_eq!(session.ragdoll_velocity(conn), [4.0, 0.0, 0.0]);
+        session.last_update = Some(10.26);
+        assert_eq!(session.ragdoll_velocity(conn), [0.0; 3]);
     }
 
     #[test]
