@@ -21,8 +21,10 @@ approximation of the original curve shape, not a copy of it; the endpoints and t
 from __future__ import annotations
 
 import zlib
+import math
 
 from identities import _transform, _trs, _mul, _qmul
+from chopper import _streamed_frames
 
 
 def _crc(path: str) -> int:
@@ -62,6 +64,47 @@ def _curve_start(tree: dict) -> dict[int, int]:
         starts[i] = curve
         curve += _binding_curves(binding)
     return starts
+
+
+def _compiled_transform_curves(clip_reader, anim_go, root_go) -> list[dict]:
+    """Preserve streamed Transform polynomial keys and their hierarchy frames verbatim.
+
+    This is source data for an Animator evaluator, not a sampled approximation. Bindings with
+    no streamed keys are omitted; callers must not treat an omitted curve as an evaluated pose.
+    """
+    tree = clip_reader.read_typetree()
+    bindings = tree.get("m_ClipBindingConstant", {}).get("genericBindings", [])
+    starts = _curve_start(tree)
+    by_curve: dict[int, list[list[float]]] = {}
+    for time, keys in _streamed_frames(clip_reader.read()):
+        if not math.isfinite(time):
+            continue
+        for index, coeff in keys:
+            if all(math.isfinite(value) for value in coeff):
+                by_curve.setdefault(index, []).append([float(time), *map(float, coeff)])
+    result = []
+    for index, binding in enumerate(bindings):
+        if binding.get("typeID") != 4 or binding.get("attribute") not in (1, 2, 4):
+            continue
+        hashed = binding.get("path", 0)
+        relative = _crc_path(hashed, anim_go) if hashed else ""
+        go = _find_go(anim_go, relative) if relative else anim_go
+        if go is None:
+            continue
+        path = _path_to(go, root_go)
+        parent = _transform(go).m_Father
+        parent_go = parent.read().m_GameObject.read() if parent.m_PathID else root_go
+        parent_pose = _pose_relative(parent_go, root_go)
+        if path is None or parent_pose is None:
+            continue
+        first = starts[index]
+        curves = [by_curve.get(first + axis, []) for axis in range(_binding_curves(binding))]
+        if not any(curves):
+            continue
+        result.append({"path": path, "attribute": binding["attribute"],
+                       "custom_type": binding.get("customType", 0),
+                       "parent_matrix": parent_pose, "curves": curves})
+    return result
 
 
 def _qnorm(q: list[float]) -> list[float]:
@@ -567,6 +610,8 @@ def door_animation(
             "reader": reader,
             "duration": length / abs(speed),
             "reverse": speed < 0,
+            "speed": speed,
+            "clip_duration": length,
         }
 
     def transition_duration(state, want_open):
@@ -625,6 +670,14 @@ def door_animation(
         "close_time": close_time,
         "open_reverse": opened["reverse"],
         "close_reverse": closed["reverse"],
+        "compiled_curves": {
+            "open": {"clip_duration": opened["clip_duration"], "speed": opened["speed"],
+                     "transition_duration": transition_duration(closed_state, True),
+                     "bindings": _compiled_transform_curves(opened["reader"], anim_go, root_go)},
+            "close": {"clip_duration": closed["clip_duration"], "speed": closed["speed"],
+                      "transition_duration": transition_duration(open_state, False),
+                      "bindings": _compiled_transform_curves(closed["reader"], anim_go, root_go)},
+        },
         "panels": panels,
         "state": state,
     }

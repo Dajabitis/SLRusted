@@ -115,8 +115,36 @@ pub struct DoorAnimation {
     #[serde(default)]
     pub close_reverse: bool,
     pub panels: Vec<DoorPanel>,
+    /// Optional exact streamed transform keys. Older extracted data has no curves.
+    #[serde(default)]
+    pub compiled_curves: Option<DoorCompiledCurves>,
     #[serde(default)]
     pub state: Option<DoorStateTransforms>,
+}
+
+/// Native Animator clip data; private game-derived values are extracted locally.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorCompiledCurves {
+    pub open: DoorCompiledClip,
+    pub close: DoorCompiledClip,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorCompiledClip {
+    pub clip_duration: f32,
+    pub speed: f32,
+    pub transition_duration: f32,
+    pub bindings: Vec<DoorCurveBinding>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorCurveBinding {
+    pub path: String,
+    pub attribute: u32,
+    pub custom_type: u32,
+    pub parent_matrix: [[f32; 4]; 4],
+    /// Each streamed key is `[time, cubic, quadratic, linear, value]`.
+    pub curves: Vec<Vec<[f32; 5]>>,
 }
 
 /// `BlastDoor`'s Animator: the networked `IsOpen` bool picks between the clip that holds the

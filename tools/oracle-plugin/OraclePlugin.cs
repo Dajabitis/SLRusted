@@ -65,6 +65,9 @@ public sealed class OraclePlugin : Plugin
     private bool _extendedProbe;
     private bool _controllerProbe;
     private bool _fpcProbe;
+    private bool _fpcContactsProbe;
+    private bool _scp127Probe;
+    private bool _doorAnimationProbe;
     private bool _noclipProbe;
     private bool _elevatorProbe;
     private bool _elevatorTransitionsProbe;
@@ -86,6 +89,9 @@ public sealed class OraclePlugin : Plugin
         _extendedProbe = Environment.GetEnvironmentVariable("SLORACLE_EXTENDED") == "1";
         _controllerProbe = Environment.GetEnvironmentVariable("SLORACLE_CONTROLLER") == "1";
         _fpcProbe = Environment.GetEnvironmentVariable("SLORACLE_FPC") == "1";
+        _fpcContactsProbe = Environment.GetEnvironmentVariable("SLORACLE_FPC") == "contacts";
+        _scp127Probe = Environment.GetEnvironmentVariable("SLORACLE_SCP127") == "1";
+        _doorAnimationProbe = Environment.GetEnvironmentVariable("SLORACLE_DOOR_ANIMATION") == "1";
         _noclipProbe = Environment.GetEnvironmentVariable("SLORACLE_FPC") == "noclip";
         _elevatorProbe = Environment.GetEnvironmentVariable("SLORACLE_ELEVATORS") == "1";
         _elevatorTransitionsProbe = Environment.GetEnvironmentVariable("SLORACLE_ELEVATORS") == "transitions";
@@ -117,6 +123,27 @@ public sealed class OraclePlugin : Plugin
 
     private void OnMapGenerated(MapGeneratedEventArgs ev)
     {
+        if (_scp127Probe)
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                Scp127Probe.Record(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.Update));
+            return;
+        }
+        if (_doorAnimationProbe)
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                DoorAnimationProbe.Record(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.LateUpdate));
+            return;
+        }
+        if (_fpcContactsProbe)
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                FpcContactProbe.Record(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.Update));
+            return;
+        }
         if (_fpcProbe)
         {
             Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(

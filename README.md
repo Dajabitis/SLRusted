@@ -23,6 +23,9 @@ The owner reported high-speed desynchronization on a201005; animated door poses 
 and the movement defect remains open.
 The owner confirmed CASSIE and the SCP-049 ragdoll scenarios on a201005, and SCP-939,
 inventory, SCP-330 and Logicer scenarios on 618bca7; these results cover only the tested cases.
+The LCZ door extractor now records streamed Animator curves. Their positions and rotations were
+compared with a local 14.2.9 Unity capture, but the live collision world still uses the previous
+linear approximation. High-speed movement through opening doors remains a known defect.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.

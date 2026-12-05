@@ -13,6 +13,7 @@ pub mod decals;
 pub mod decontamination;
 pub mod disarming;
 pub mod distribution;
+pub mod door_curves;
 pub mod doors;
 pub mod drawable_lines;
 pub mod dummy_keys;

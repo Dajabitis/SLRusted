@@ -202,6 +202,57 @@ fn encoded_player_id(id: i32) -> Vec<u8> {
 }
 
 #[test]
+fn locker_pickup_registers_the_same_owner_for_each_observer() {
+    let Some(mut f) = fixture() else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing or invalid SCP-127 voice fixtures"
+        );
+        return;
+    };
+    let manager = voice_manager_sync_id(&f.root).expect("missing voice manager");
+    let serial = 50000;
+    let expected_owner = encoded_player_id(f.players.get(1).unwrap().player_id);
+    let inv = f.session.inventories_mut().unwrap();
+    inv.distribute_pickup(serial, item::GUN_SCP127);
+    assert!(inv.collect_from_locker(
+        1,
+        serial,
+        item::GUN_SCP127,
+        &f.players,
+        &f.world,
+        &mut f.server,
+        0.3
+    ));
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &f.ready, 0.3);
+    let messages = received(&mut f.server, 0.3);
+    for conn in [1, 2] {
+        assert_eq!(
+            voice_rpcs(&messages, conn, Some(serial), item::GUN_SCP127, manager, 0),
+            vec![expected_owner.clone()]
+        );
+    }
+    f.session
+        .inventories_mut()
+        .unwrap()
+        .select(1, &serial.to_le_bytes(), &f.players, &mut f.world)
+        .unwrap();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &f.ready, 0.31);
+    let messages = received(&mut f.server, 0.31);
+    for conn in [1, 2] {
+        assert!(
+            voice_lines(&messages, conn, serial, manager)
+                .iter()
+                .any(|line| line.0 == 2),
+            "no greeting RPC for observer {conn}"
+        );
+    }
+}
+
+#[test]
 fn owner_and_second_observer_receive_owner_registration_and_greeting() {
     let Some(mut f) = fixture() else {
         return;
