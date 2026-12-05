@@ -15,6 +15,8 @@ movement and landing behavior still need acceptance. Animated door travel remain
 SCP-049 ragdoll damage data now includes its base translation byte; client confirmation is pending.
 SCP-127 can chamber regenerated rounds without being holstered; its animation and voice playback
 still require original-client acceptance.
+SCP termination announcements now request the native CASSIE background, including its start and
+end sounds; audible playback still requires client acceptance.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.
