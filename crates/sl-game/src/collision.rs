@@ -43,6 +43,11 @@ pub fn wall_panel_group(net_id: u32, forward: bool) -> u32 {
     net_id * 4 + if forward { 1 } else { 2 }
 }
 
+/// `ElevatorSquish` triggers toggle independently of the chamber shell and doors.
+pub(crate) fn elevator_pit_group(net_id: u32) -> u32 {
+    0x4000_0000 | net_id
+}
+
 /// The animated motion of the collider at `path`, when a panel's hierarchy path is its ancestor.
 /// The longest matching path wins for nested transforms (a leaf inside an animated frame).
 fn panel_motion_for(panels: Option<&Vec<DoorPanelMotion>>, path: &str) -> (Vec<PanelMotion>, Vec3) {
@@ -326,7 +331,8 @@ pub fn build_collisions_with_executor(
             missing.push(key);
         }
     }
-    // A chamber's triggers stay out of the collision body. Its own inner door leaves do move:
+    // A chamber's gameplay triggers stay out of the solid collision body. PitKiller triggers
+    // ride with the chamber as query-only volumes. Its own inner door leaves also move:
     // the custom Nuke/Cargo chambers animate them on layer Default inside the prefab, so they
     // would otherwise block passage at every state of the ride. The gate chambers' leaves are
     // on the Door layer and are handled with the floor doors instead.
@@ -338,9 +344,17 @@ pub fn build_collisions_with_executor(
             *net_id,
             &key,
             ELEVATOR_OWNER,
-            |c| !c.trigger && Some(c.layer) != door_layer,
             |c| {
-                if panel_motion_for(panels, &c.path).0.is_empty() {
+                if c.trigger {
+                    c.pit_killer
+                } else {
+                    Some(c.layer) != door_layer
+                }
+            },
+            |c| {
+                if c.trigger {
+                    elevator_pit_group(*net_id)
+                } else if panel_motion_for(panels, &c.path).0.is_empty() {
                     0
                 } else {
                     *net_id
@@ -360,6 +374,9 @@ pub fn build_collisions_with_executor(
     }
     for id in chamber_panel_ids {
         physics.register_body_panels(id);
+    }
+    for (id, _) in extras.chambers {
+        physics.set_group_enabled(elevator_pit_group(*id), false);
     }
     // Wallable connector wall panels are inactive in the prefab; start their groups disabled.
     // `detect_connector_walls` enables the ones `ServerDetectWalls` activates.

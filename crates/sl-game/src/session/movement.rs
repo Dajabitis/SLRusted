@@ -133,6 +133,7 @@ pub(crate) struct Motor {
     /// Local receive ordinal for opt-in diagnostics; this is not a wire sequence number.
     trace_packet_ordinal: u64,
     pub(super) footstep_phase: f64,
+    pub(super) flamingo_relocation: Option<super::scp939::FlamingoRelocation>,
 }
 
 impl Motor {
@@ -157,6 +158,7 @@ impl Motor {
             last_noclip_at: None,
             trace_packet_ordinal: 0,
             footstep_phase: 0.0,
+            flamingo_relocation: None,
         }
     }
 
@@ -166,6 +168,7 @@ impl Motor {
         self.position_epoch = self.position_epoch.wrapping_add(1);
         self.vertical.reset();
         self.footstep_phase = 0.0;
+        self.flamingo_relocation = None;
     }
 
     /// `ServerOverridePosition`: restart the motor at the authoritative destination.
@@ -1380,7 +1383,7 @@ impl Session {
             self.record_position(conn, position, now);
         }
         if dt > 0.0
-            && (moved || was_grounded != grounded)
+            && (moved || was_grounded != grounded || crate::roles::is_flamingo(role))
             && let Some(player) = players.get(conn)
         {
             self.runtime
@@ -1457,6 +1460,27 @@ impl Session {
                 max: Vec::new(),
             };
             self.send_current_stat(conn, target.net_id, &stat, server, now);
+        }
+        let mut capsule_position = position;
+        capsule_position[1] -= capsule_center;
+        let pit_contacts =
+            self.physics
+                .as_ref()
+                .zip(player_mask)
+                .map_or_else(Vec::new, |(physics, mask)| {
+                    physics.pit_killer_contacts(capsule_position, radius, capsule_height, mask)
+                });
+        if self.update_pit_death(
+            conn,
+            pit_contacts,
+            active_time,
+            grounded,
+            players,
+            world,
+            server,
+            now,
+        ) {
+            return;
         }
         if let Some(damage) = landing {
             self.fall_damage(conn, damage, role, relative, players, world, server, now);

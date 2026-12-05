@@ -248,6 +248,7 @@ class _Collector:
             active = active and (mask is not None or force_tag is not None or bool(go.m_IsActive))
             transform = None
             probuilder = None
+            pit_killer = False
             for comp in go.m_Component:
                 reader = comp.component.deref()
                 kind = reader.type.name
@@ -259,6 +260,8 @@ class _Collector:
                         identity = (path, _key(reader))
                     elif script == "UnityEngine.ProBuilder.ProBuilderMesh":
                         probuilder = reader
+                    elif script == "PitKiller" and reader.get_raw_data()[12]:
+                        pit_killer = True
             for comp in go.m_Component:
                 reader = comp.component.deref()
                 kind = reader.type.name
@@ -276,6 +279,10 @@ class _Collector:
                 }
                 if identity is not None:
                     entry["identity_source"] = identity[1]
+                # The Chaos vehicle's trigger moves with CIVanArrive. The server does not
+                # simulate that animator, so its authored pose must never become a static kill zone.
+                if pit_killer and entry["trigger"] and "/CIVanArrive/" not in path:
+                    entry["pit_killer"] = True
                 # The OH-58D Animator drives this node's parent and switches the node off in
                 # `Startup.anim`; see chopper.py. They are registered as a moving body instead of
                 # being baked into the room's static geometry.

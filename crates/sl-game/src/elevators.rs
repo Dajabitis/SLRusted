@@ -921,6 +921,20 @@ impl Elevators {
         self.chambers.get(index).map(|c| c.net_id)
     }
 
+    pub(crate) fn squish_component(&self, group: u32) -> Option<(u32, u8)> {
+        self.chambers.iter().find_map(|chamber| {
+            (crate::collision::elevator_pit_group(chamber.net_id) == group)
+                .then(|| {
+                    chamber
+                        .template
+                        .behaviour_index("Interactables.Interobjects.ElevatorSquish")
+                        .and_then(|index| u8::try_from(index).ok())
+                        .map(|index| (chamber.net_id, index))
+                })
+                .flatten()
+        })
+    }
+
     /// (group, sequence, destination) of every chamber, for logs and tests.
     pub fn states(&self) -> Vec<(i32, Sequence, usize)> {
         self.chambers

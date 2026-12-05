@@ -10,6 +10,9 @@ and [client checklist](docs/alpha-qa.md) when reporting a bug. Include the outpu
 `slrusted --version`, your OS, the map seed, the steps to reproduce and sanitized logs.
 Keep extracted game files and credentials out of bug reports.
 
+Joining or reconnecting while a player wears an active SCP-1344 visor now sends its state
+even after the item leaves the active slot. See the [Alpha 2 gameplay report](docs/alpha2-gameplay-report.md).
+
 The final physics branch improves SCP-018's initial speculative contact and bounds the handoff
 against three 14.2.9 captures. Some later contacts still diverge. The player motor uses the
 crouched capsule center, applies the native horizontal dead zone and projects movement onto
@@ -23,10 +26,14 @@ measurements, remaining parity gaps and release checksum.
 
 SCP-939 receives footstep and pickup ripples from accepted motor movement and Rapier contacts.
 Footstep phase markers, range, forward gait timing and pickup impact sound thresholds come from
-the 14.2.9 prefabs. The phase estimate uses the forward locomotion blend. SCP-1507's relocation
-footsteps remain to be implemented, and live client playback still needs verification.
+the 14.2.9 prefabs. The phase estimate uses the forward locomotion blend. SCP-1507 relocation
+steps use the extracted model thresholds and generate ripples. Regenerate `data/world/roles.json`
+with the roles extractor. Model motion is estimated server-side and client playback needs verification.
 The [gameplay report](docs/final-gameplay-report.md) covers the SCP-079 Tesla and SCP-914 fixes
 and the remaining client checks.
+
+SCP-914 consumes inventory SCP-244 jars on Rough and SCP-2176 on the Very Fine outcome that
+returns no item, matching the processors' temporary pickup handling.
 
 The security review is in progress. Local response handling rejects effects from failed
 Central Server updates, cached token-key reads are bounded and reverified, and encrypted
@@ -310,7 +317,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world lockers
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world seasonal
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world chopper
-# Re-run the collider extraction too: it marks the animated OH-58D capsules.
+# Re-run the collider extraction for animated OH-58D capsules and PitKiller volumes.
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world colliders
 ```
 
@@ -1180,6 +1187,16 @@ Not yet: a locker clip is interpolated linearly between its extracted start and 
 Unity's `m_StreamedClip` curves); `m_Size` animation of a `BoxCollider` is not applied (`m_Center`
 is); see [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
 Warhead detonation removes SCP-244a/b pickups inside elevator chambers and cancels their active searches.
+
+Facility pits and the Nuke/Cargo elevator crush volumes apply `PitDeath` from the server's
+player capsule. The effect suppresses fall damage and kills with `Crushed` on landing or
+after 1.2 seconds airborne. Regenerate local `data/world/colliders.json` with
+`extract.py ... colliders` to include the component metadata. The animated Chaos vehicle's
+trigger remains pending. Elevator squish sends the chamber's sound RPC when the effect is applied.
+Older collider exports load with a warning and need regeneration to enable PitKiller volumes.
+
+SCP-1344 marks enemy first-person players in its detection range, including through walls.
+Stalking SCP-106 is excluded, and the marker clears when no active visor tracks the target.
 
 SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
 and dropped-pickup recipes. The intake checks the pickup's Rapier colliders when available.

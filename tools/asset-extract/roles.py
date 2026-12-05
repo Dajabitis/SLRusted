@@ -159,7 +159,28 @@ def _movement(ex, obj, ref) -> dict | None:
     footsteps = _footsteps(ex, reader, tree.get("CharacterModelTemplate"))
     if footsteps is not None:
         out["footsteps"] = footsteps
+    relocation = _flamingo_relocation(ex, reader, tree.get("CharacterModelTemplate"))
+    if relocation is not None:
+        out["flamingo_relocation"] = relocation
     return out
+
+
+def _flamingo_relocation(ex, owner, ref):
+    """Scp1507Model thresholds and relocation progress rate."""
+    if not ref or not ref.get("m_PathID"):
+        return None
+    go = ex.pptr(owner, ref).deref().read()
+    for comp in go.m_Component:
+        reader = comp.component.deref()
+        if reader.type.name != "MonoBehaviour":
+            continue
+        if ex.script_name(reader) != "PlayerRoles.PlayableScps.Scp1507.Scp1507Model":
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader)) or {}
+        return {"min_position": tree["_minPosDiff"],
+                "min_angle": tree["_minAngularDiff"],
+                "speed": tree["_relocationSpeed"]}
+    return None
 
 
 def _first_animator(go):

@@ -240,6 +240,30 @@ impl Session {
         setting: u8,
         held_only: bool,
     ) {
+        self.scp914_upgrade_inventory_with_random(
+            conn,
+            players,
+            world,
+            server,
+            now,
+            setting,
+            held_only,
+            rand::random,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scp914_upgrade_inventory_with_random(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        setting: u8,
+        held_only: bool,
+        mut random: impl FnMut() -> f32,
+    ) {
         let Some(inventory) = self.inventories.as_ref() else {
             return;
         };
@@ -262,13 +286,21 @@ impl Session {
             };
             let Some(action) =
                 self.scp914_recipes
-                    .action_with_state(item_type, setting, rand::random(), state)
+                    .action_with_state(item_type, setting, random(), state)
             else {
                 continue;
             };
             let outputs = match action {
+                // SCP-2176 Very Fine can leave the temporary pickup intact but returns no
+                // result from the processor. The unspawned pickup is not restored to inventory.
+                SpecialAction::Preserve if item_type == crate::inventory::item::SCP2176 => {
+                    Vec::new()
+                }
                 SpecialAction::Preserve => continue,
                 SpecialAction::Items(outputs) => outputs,
+                // The inventory path first drops an unspawned temporary jar. Rough destroys
+                // its model and produces no pickup to return to the inventory.
+                SpecialAction::SetScp244Destroyed => Vec::new(),
                 SpecialAction::PreserveAndCharge => {
                     if let Some(inv) = self.inventories.as_mut() {
                         let effects = inv.firearms.on_scp914_recharge(serial);

@@ -124,6 +124,8 @@ pub mod translation {
     pub const SCP173: u8 = 16;
     pub const SCP096: u8 = 15;
     pub const BULLET_WOUNDS: u8 = 19;
+    /// `DeathTranslations.Crushed` (the `PitDeath` kill handler).
+    pub const CRUSHED: u8 = 20;
     pub const HYPOTHERMIA: u8 = 23;
     pub const SCP3114_SLAP: u8 = 26;
     pub const SCP1507_PECK: u8 = 29;

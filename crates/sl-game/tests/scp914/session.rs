@@ -837,6 +837,48 @@ fn scp914_recharges_the_same_disruptor_serial_on_the_ground_and_in_inventory() {
 }
 
 #[test]
+fn scp914_rough_consumes_inventory_scp244_jars() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    let first = f.give(item::SCP244A);
+    let second = f.give(item::SCP244B);
+    f.session.scp914_upgrade_inventory(
+        OWNER,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        knob::ROUGH,
+        false,
+    );
+    let inventory = f.session.inventories().unwrap();
+    assert!(!inventory.contains_serial(first));
+    assert!(!inventory.contains_serial(second));
+    assert!(f.session.searches.pickup_views(&f.world).is_empty());
+}
+
+#[test]
+fn scp914_very_fine_consumes_inventory_scp2176_when_no_result_is_returned() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    let serial = f.give(item::SCP2176);
+    f.session.scp914_upgrade_inventory_with_random(
+        OWNER,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        knob::VERY_FINE,
+        false,
+        || 0.1,
+    );
+    assert!(!f.session.inventories().unwrap().contains_serial(serial));
+    assert!(f.session.searches.pickup_views(&f.world).is_empty());
+}
+
+#[test]
 fn scp914_rough_consumes_an_inventory_scp2176() {
     let Some(mut f) = Fixture::new(false) else {
         return;

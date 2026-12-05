@@ -165,6 +165,8 @@ pub struct Instance {
     mirrored: bool,
     pub layer: u8,
     pub trigger: bool,
+    /// Stable within the world, including when a moving body is re-posed.
+    pub pit_killer: Option<usize>,
     /// 0 for none; groups can be disabled (door panels by door net id).
     pub group: u32,
     /// What the collider belongs to, 0 for nothing (see `Placement`).
@@ -192,6 +194,7 @@ pub type Placement = (Shape, Affine, u8, bool, u32, u32);
 #[derive(Clone, Debug)]
 pub struct ColliderPlacement {
     pub(crate) geometry: Placement,
+    pub(crate) pit_killer: Option<usize>,
     pub(crate) material: Material,
     pub(crate) convex: bool,
     pub(crate) attachments: Vec<u32>,
@@ -207,6 +210,7 @@ impl From<Placement> for ColliderPlacement {
     fn from(geometry: Placement) -> Self {
         Self {
             geometry,
+            pit_killer: None,
             material: Material::default(),
             convex: false,
             attachments: Vec::new(),
@@ -675,6 +679,7 @@ fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Opti
         mirrored: transform.determinant() < 0.0,
         layer,
         trigger,
+        pit_killer: placement.pit_killer,
         group,
         owner,
         bounds,
@@ -1742,6 +1747,53 @@ impl PhysicsWorld {
                 }
             }
         }
+    }
+
+    /// Enabled `PitKiller` volumes touched by an upright CharacterController capsule.
+    pub fn pit_killer_contacts(
+        &self,
+        mut center: Vec3,
+        radius: f32,
+        height: f32,
+        layers: u32,
+    ) -> Vec<usize> {
+        // A capsule is a sphere swept along its axis, including initial overlap.
+        let half_axis = (height * 0.5 - radius).max(0.0);
+        let extent = [radius, half_axis + radius, radius];
+        let query = Aabb {
+            min: sub(center, extent),
+            max: add(center, extent),
+        };
+        center[1] -= half_axis;
+        let mut contacts = Vec::new();
+        let mut visit = |inst: &Instance| {
+            if let Some(id) = inst.pit_killer
+                && inst.bounds.overlaps(&query)
+                && self.active(inst, layers.into())
+                && self
+                    .sphere_instance(
+                        inst,
+                        center,
+                        radius,
+                        [0.0, 1.0, 0.0],
+                        half_axis * 2.0,
+                        true,
+                        |_| true,
+                    )
+                    .is_some()
+            {
+                contacts.push(id);
+            }
+            true
+        };
+        self.tlas
+            .overlap(&query, |index| visit(&self.instances[index as usize]));
+        self.walk_dynamic(
+            0.0,
+            |bounds, _| bounds.overlaps(&query),
+            |_, inst| visit(inst),
+        );
+        contacts
     }
 
     /// `Physics.CheckSphere`.

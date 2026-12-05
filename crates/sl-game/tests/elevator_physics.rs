@@ -59,6 +59,7 @@ struct Fixture {
     blasts: Vec<(u8, RelativePosition)>,
     /// Pickup physics RPCs decoded off the wire: `(net id, position)`.
     physics_rpcs: Vec<(u32, RelativePosition)>,
+    squish_rpcs: Vec<mirror_proto::RemoteCall>,
     /// Height of the player above the chamber origin: 1 m in the cabin, 25 m while a fuse runs.
     stand: f32,
     t: f64,
@@ -250,6 +251,7 @@ impl Fixture {
             weights,
             blasts: Vec::new(),
             physics_rpcs: Vec::new(),
+            squish_rpcs: Vec::new(),
             stand: 1.0,
             t: 0.0,
         })
@@ -384,6 +386,14 @@ impl Fixture {
         let mut messages = Vec::new();
         while let Some(tx) = self.server.poll_transmit() {
             for packet in unbatch(&tx.data).unwrap().1 {
+                if let Ok(Some(Message::Rpc(call))) = Message::decode(packet)
+                    && call.function_hash
+                        == function_hash(
+                            "System.Void Interactables.Interobjects.ElevatorSquish::PlaySquishSound(UnityEngine.Vector3)",
+                        )
+                {
+                    self.squish_rpcs.push(call);
+                }
                 if let Ok((id, _)) = unpack(packet) {
                     messages.push((tx.conn, id));
                 }
@@ -1646,6 +1656,76 @@ fn nuke_chamber_inner_door_closes_for_travel_and_opens_at_the_stop() {
         "the Nuke inner door still blocks after the cabin stopped"
     );
     assert!((f.inner_door_progress() - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn nuke_chamber_squishes_only_while_arriving_at_level_zero() {
+    let Some(mut f) = Fixture::new_for_group(&[], group::NUKE_01) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for _ in 0..180 {
+        f.passenger_step(dt, &[]);
+    }
+    let physics = f.session.physics().unwrap();
+    let mask = physics
+        .layers()
+        .colliding_with(physics.layers().index("Player").unwrap());
+    let center = f.chamber();
+    let (index, id, point) = (physics.instances().len()
+        ..physics.instances().len() + physics.dynamic_count())
+        .filter_map(|index| {
+            Some((
+                index,
+                physics.instance(index)?.pit_killer?,
+                physics.instance_interior_point(index)?,
+            ))
+        })
+        .min_by(|a, b| {
+            sl_game::geometry::length(sub(a.2, center))
+                .total_cmp(&sl_game::geometry::length(sub(b.2, center)))
+        })
+        .expect("regenerate colliders.json with the elevator's PitKiller");
+    let starts_on = f.level();
+    let mut activated = false;
+    let mut moved = false;
+    for destination in [1 - starts_on, starts_on] {
+        f.session
+            .set_elevator_destination(group::NUKE_01, destination, false, &mut f.world);
+        let mut started = false;
+        for _ in 0..2400 {
+            f.passenger_step(dt, &[]);
+            let physics = f.session.physics().unwrap();
+            let current = physics.instance_interior_point(index).unwrap();
+            moved |= sl_game::geometry::length(sub(point, current)) > 1.0;
+            let active = f.sequence() == Sequence::Arriving && f.level() == 0;
+            assert_eq!(
+                physics
+                    .pit_killer_contacts(current, 0.25, 1.0, mask)
+                    .contains(&id),
+                active
+            );
+            if active && !activated {
+                assert!(f.session.teleport(THROWER, current, &mut f.server, f.t));
+                f.passenger_step(dt, &[]);
+                activated = true;
+                assert!(
+                    f.session.effect_intensity(THROWER, "PitDeath") > 0
+                        || f.session.role(THROWER).unwrap().role == role::SPECTATOR
+                );
+            }
+            started |= f.sequence() != Sequence::Ready;
+            if started && f.sequence() == Sequence::Ready {
+                break;
+            }
+        }
+        assert!(started && f.sequence() == Sequence::Ready);
+    }
+    assert!(moved && activated);
+    assert_eq!(f.session.role(THROWER).unwrap().role, role::SPECTATOR);
+    assert_eq!(f.squish_rpcs.len(), 1);
+    assert_eq!(f.squish_rpcs[0].net_id, f.chamber_net_id());
+    assert_eq!(f.squish_rpcs[0].payload.len(), 12);
 }
 
 /// Repeated rides must not bake a leaf's open pose twice or leave a collider behind at the old
