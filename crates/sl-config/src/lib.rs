@@ -798,13 +798,37 @@ impl Default for Admin {
 }
 
 /// `FileManager.RefreshAppFolder`: the current Windows account's roaming application data.
-/// Non-Windows installations keep the historical local directory.
+/// Linux follows the account's XDG configuration directory.
 pub fn default_app_folder() -> PathBuf {
     #[cfg(windows)]
     if let Some(roaming) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
         return PathBuf::from(roaming).join("SCP Secret Laboratory");
     }
+    #[cfg(target_os = "linux")]
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })
+    {
+        return config.join("SCP Secret Laboratory");
+    }
     PathBuf::from("AppData")
+}
+
+pub fn ensure_hoster_policy(app_folder: &Path, working_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(app_folder)?;
+    if !working_dir.join("hoster_policy.txt").is_file() {
+        sl_admin::fileio::create_file(
+            &app_folder.join("hoster_policy.txt"),
+            b"# Use AppData next to the server when starting without a path override.\ngamedir_for_configs: false\n",
+        )?;
+    }
+    Ok(())
 }
 
 /// The origin of the folder selected for game and Remote Admin configuration.
@@ -999,6 +1023,21 @@ impl Config {
             .unwrap_or_default()
     }
 
+    /// Fields actually set by the user, in `section.key` form.
+    pub fn keys(text: &str) -> std::collections::HashSet<String> {
+        if Self::is_legacy_template(text) {
+            return Default::default();
+        }
+        let Ok(table) = text.parse::<toml::Table>() else {
+            return Default::default();
+        };
+        table
+            .iter()
+            .filter_map(|(section, value)| value.as_table().map(|fields| (section, fields)))
+            .flat_map(|(section, fields)| fields.keys().map(move |key| format!("{section}.{key}")))
+            .collect()
+    }
+
     /// Whether this is the untouched file written by older releases (allowing CRLF).
     pub fn is_legacy_template(text: &str) -> bool {
         text.replace("\r\n", "\n") == TEMPLATE.replace("\r\n", "\n")
@@ -1039,8 +1078,15 @@ impl Config {
             Ok(text) => Ok((Self::parse(&text, &name)?, false)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let template = Self::commented_template();
-                std::fs::write(path, &template).map_err(|e| ConfigError::Io(name.clone(), e))?;
-                Ok((Self::parse(&template, &name)?, true))
+                let created = sl_admin::fileio::create_file(path, template.as_bytes())
+                    .map_err(|error| ConfigError::Io(name.clone(), error))?;
+                if created {
+                    Ok((Self::default(), true))
+                } else {
+                    let existing = std::fs::read_to_string(path)
+                        .map_err(|error| ConfigError::Io(name.clone(), error))?;
+                    Ok((Self::parse(&existing, &name)?, false))
+                }
             }
             Err(e) => Err(ConfigError::Io(name, e)),
         }

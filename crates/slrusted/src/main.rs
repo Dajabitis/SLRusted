@@ -276,7 +276,7 @@ type LoadedConfig = (
 );
 
 /// The configuration file, then command line overrides. Returns the TOML base (with the
-/// --flag overrides applied), the path, the sections it contains (they win over
+/// --flag overrides applied), the path, the fields it contains (they win over
 /// `config_gameplay.txt`) and the overrides themselves (re-applied after the game overlay,
 /// so the command line always wins).
 fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
@@ -315,7 +315,7 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
     }
     let (mut config, created) = Config::load_or_create(&path)?;
     let sections = std::fs::read_to_string(&path)
-        .map(|text| Config::sections(&text))
+        .map(|text| Config::keys(&text))
         .unwrap_or_default();
     if created {
         log(format!(
@@ -426,43 +426,43 @@ fn effective_gameplay_values(
         (
             "player_list_title",
             c.lobby.player_list_title.clone(),
-            Some("lobby"),
+            Some("lobby.player_list_title"),
             Some("--title"),
         ),
         (
             "max_players",
             c.network.slots.to_string(),
-            Some("network"),
+            Some("network.slots"),
             Some("--slots"),
         ),
         (
             "server_tickrate",
             c.network.tickrate.to_string(),
-            Some("network"),
+            Some("network.tickrate"),
             Some("--tickrate"),
         ),
         (
             "friendly_fire",
             c.gameplay.friendly_fire.to_string(),
-            Some("gameplay"),
+            Some("gameplay.friendly_fire"),
             None,
         ),
         (
             "lobby_waiting_time",
             c.lobby.waiting_time.to_string(),
-            Some("lobby"),
+            Some("lobby.waiting_time"),
             None,
         ),
         (
             "auto_round_restart_time",
             c.gameplay.auto_round_restart_time.to_string(),
-            Some("gameplay"),
+            Some("gameplay.auto_round_restart_time"),
             None,
         ),
         (
             "map_seed",
             c.world.seed.to_string(),
-            Some("world"),
+            Some("world.seed"),
             Some("--seed"),
         ),
     ];
@@ -860,7 +860,7 @@ fn apply_config_reload(
     server_info.gameplay_config = load_gameplay_yaml(config_sources.gameplay.as_deref());
     server_info.effective_gameplay = effective_gameplay_values(
         &candidate.settings,
-        &candidate.toml_sections,
+        &candidate.toml_keys,
         config_sources,
         cli_overrides,
     );
@@ -2042,7 +2042,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }));
     }
-    let (mut toml_base, toml_path, toml_sections, cli_overrides) = load_config()?;
+    let (mut toml_base, toml_path, toml_keys, cli_overrides) = load_config()?;
     let app_folder_source = configure_app_folder(
         &mut toml_base,
         &toml_path,
@@ -2060,6 +2060,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         "app folder: {} (source: {app_folder_source:?})",
         config.admin.app_folder.display()
     ));
+
+    sl_config::ensure_hoster_policy(&config.admin.app_folder, std::path::Path::new("."))?;
 
     // GameCore.ConfigFile: config/<port>/config_gameplay.txt under the TOML settings, and
     // config_sharing.txt for the administrative files. -configpath overrides the per-port
@@ -2086,7 +2088,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     ) {
         Ok((path, created)) => {
             if created {
-                log(format!("created {} from ConfigTemplates", path.display()));
+                log(format!("created {}", path.display()));
             }
             Some(path)
         }
@@ -2111,7 +2113,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut game_settings = sl_config::reload::load_candidate_with(
         &config_sources,
         &toml_base,
-        &toml_sections,
+        &toml_keys,
         &config.admin.app_folder,
         config.network.port,
         config_folder.as_deref(),
@@ -2135,16 +2137,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     game_settings.settings.config = config.clone();
     let effective_gameplay = effective_gameplay_values(
         &game_settings.settings,
-        &game_settings.toml_sections,
+        &game_settings.toml_keys,
         &config_sources,
         &cli_overrides,
     );
     report_effective_gameplay(&effective_gameplay);
-    if !game_settings.toml_sections.is_empty() {
-        let mut sections: Vec<_> = game_settings.toml_sections.iter().collect();
-        sections.sort_unstable();
+    if !game_settings.toml_keys.is_empty() {
+        let mut keys: Vec<_> = game_settings.toml_keys.iter().collect();
+        keys.sort_unstable();
         log(format!(
-            "TOML sections {sections:?} take priority over corresponding game config settings"
+            "Explicit TOML settings {keys:?} take priority over corresponding game config settings"
         ));
     }
     let sharing = game_settings.sharing.clone();

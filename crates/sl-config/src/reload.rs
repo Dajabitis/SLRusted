@@ -87,8 +87,8 @@ pub fn stamps(files: &[PathBuf]) -> Vec<SourceStamp> {
 pub struct Candidate {
     pub settings: GameplaySettings,
     pub sharing: crate::sharing::Sharing,
-    /// The TOML sections present in the file (they win over the game file).
-    pub toml_sections: HashSet<String>,
+    /// The TOML fields present in the file (they win over the game file).
+    pub toml_keys: HashSet<String>,
 }
 
 /// The result of a stability-checked reload attempt.
@@ -126,11 +126,11 @@ pub fn load_candidate(
     config_folder: Option<&Path>,
     validate: bool,
 ) -> Result<Candidate, ConfigError> {
-    let (toml_config, toml_sections) = read_toml(&sources.toml)?;
+    let (toml_config, toml_keys) = read_toml(&sources.toml)?;
     load_candidate_with(
         sources,
         &toml_config,
-        &toml_sections,
+        &toml_keys,
         app_folder,
         port,
         config_folder,
@@ -138,11 +138,11 @@ pub fn load_candidate(
     )
 }
 
-/// The TOML file and the sections it contains; a missing file is the defaults.
+/// The TOML file and its explicitly set fields. A missing file uses the defaults.
 fn read_toml(path: &Path) -> Result<(Config, HashSet<String>), ConfigError> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
-            let sections = Config::sections(&text);
+            let sections = Config::keys(&text);
             let config = Config::parse(&text, &path.display().to_string())?;
             Ok((config, sections))
         }
@@ -159,18 +159,18 @@ fn read_toml(path: &Path) -> Result<(Config, HashSet<String>), ConfigError> {
 pub fn load_candidate_with(
     sources: &Sources,
     toml_config: &Config,
-    toml_sections: &HashSet<String>,
+    toml_keys: &HashSet<String>,
     app_folder: &Path,
     port: u16,
     config_folder: Option<&Path>,
     validate: bool,
 ) -> Result<Candidate, ConfigError> {
     let settings = match &sources.gameplay {
-        Some(path) => gameplay::load_overlay(toml_config, path, toml_sections, validate)?,
+        Some(path) => gameplay::load_overlay(toml_config, path, toml_keys, validate)?,
         None => {
             let mut settings =
-                gameplay::overlay(toml_config, &sl_admin::YamlConfig::new(), toml_sections);
-            if !toml_sections.contains("lobby") {
+                gameplay::overlay(toml_config, &sl_admin::YamlConfig::new(), toml_keys);
+            if !toml_keys.contains("lobby.player_list_title") {
                 settings.config.lobby.player_list_title = settings.server_name.clone();
             }
             settings
@@ -188,7 +188,7 @@ pub fn load_candidate_with(
     Ok(Candidate {
         settings,
         sharing,
-        toml_sections: toml_sections.clone(),
+        toml_keys: toml_keys.clone(),
     })
 }
 
@@ -210,7 +210,7 @@ enum ReadText {
 /// Reads a file twice with stamps around both reads. Editing tools rewrite files in place as
 /// well as by rename; comparing bytes as well as stamps catches both a same-size replacement
 /// and a change that happened while the reload was reading the file.
-fn read_stable_text(path: &Path) -> Result<ReadText, ConfigError> {
+fn read_stable_text(path: &Path, vanilla: bool) -> Result<ReadText, ConfigError> {
     let before = stamp(path);
     let name = path.display().to_string();
     let first = match std::fs::read(path) {
@@ -233,13 +233,17 @@ fn read_stable_text(path: &Path) -> Result<ReadText, ConfigError> {
     if before != middle || middle != stamp(path) || first != second {
         return Ok(ReadText::Changed);
     }
-    let text = String::from_utf8(first)
-        .map_err(|_| ConfigError::Invalid(name, "file is not UTF-8".into()))?;
+    let text = if vanilla {
+        sl_admin::fileio::decode(&first)
+    } else {
+        String::from_utf8(first)
+            .map_err(|_| ConfigError::Invalid(name, "file is not UTF-8".into()))?
+    };
     Ok(ReadText::Text(text))
 }
 
 fn read_snapshots(sources: &Sources) -> Result<Option<SourceTexts>, ConfigError> {
-    let toml = match read_stable_text(&sources.toml)? {
+    let toml = match read_stable_text(&sources.toml, false)? {
         ReadText::Missing => None,
         ReadText::Text(text) => Some(text),
         ReadText::Changed => return Ok(None),
@@ -271,7 +275,7 @@ fn read_snapshots(sources: &Sources) -> Result<Option<SourceTexts>, ConfigError>
 
 fn read_stable_text_opt(path: Option<&Path>) -> Result<ReadText, ConfigError> {
     match path {
-        Some(path) => read_stable_text(path),
+        Some(path) => read_stable_text(path, true),
         None => Ok(ReadText::Missing),
     }
 }
@@ -284,9 +288,9 @@ fn load_candidate_from_texts(
     config_folder: Option<&Path>,
     _validate: bool,
 ) -> Result<Candidate, ConfigError> {
-    let (toml_config, toml_sections) = match &texts.toml {
+    let (toml_config, toml_keys) = match &texts.toml {
         Some(text) => {
-            let sections = Config::sections(text);
+            let sections = Config::keys(text);
             let config = Config::parse(text, &sources.toml.display().to_string())?;
             (config, sections)
         }
@@ -296,7 +300,7 @@ fn load_candidate_from_texts(
         Some(text) => YamlConfig::from_text(text),
         None => YamlConfig::new(),
     };
-    let mut settings = gameplay::overlay(&toml_config, &yaml, &toml_sections);
+    let mut settings = gameplay::overlay(&toml_config, &yaml, &toml_keys);
     let name = sources
         .gameplay
         .as_ref()
@@ -306,7 +310,7 @@ fn load_candidate_from_texts(
         .config
         .validate()
         .map_err(|e| ConfigError::Invalid(name, e))?;
-    if sources.gameplay.is_none() && !toml_sections.contains("lobby") {
+    if sources.gameplay.is_none() && !toml_keys.contains("lobby.player_list_title") {
         settings.config.lobby.player_list_title = settings.server_name.clone();
     }
     let sharing = match &texts.sharing {
@@ -320,7 +324,7 @@ fn load_candidate_from_texts(
     Ok(Candidate {
         settings,
         sharing,
-        toml_sections,
+        toml_keys,
     })
 }
 
@@ -565,6 +569,28 @@ mod tests {
             gameplay: Some(dir.join("config_gameplay.txt")),
             sharing: None,
         }
+    }
+
+    #[test]
+    fn reload_uses_the_same_bom_decoding_as_startup() {
+        let dir = temp_dir("bom");
+        let gameplay = dir.join("config_gameplay.txt");
+        let sources = Sources {
+            toml: dir.join("missing.toml"),
+            gameplay: Some(gameplay.clone()),
+            sharing: None,
+        };
+        let mut contents = vec![0xef, 0xbb, 0xbf];
+        contents.extend_from_slice("max_players: 31\r\n".as_bytes());
+        std::fs::write(gameplay, contents).unwrap();
+        let before = stamps(&sources.paths());
+        let StableLoad::Loaded(candidate) =
+            load_candidate_if_stable(&sources, &dir, 7777, None, false, &before).unwrap()
+        else {
+            panic!("files were stable");
+        };
+        assert_eq!(candidate.settings.config.network.slots, 31);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
