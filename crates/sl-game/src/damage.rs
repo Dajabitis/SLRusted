@@ -290,6 +290,11 @@ pub struct DamageHandler {
 
 /// `CassieAnnouncement` overrides of the death handlers (`DamageHandlerBase.CassieDeathAnnouncement`).
 pub mod cassie_death {
+    /// `DamageHandlerBase.CassieAnnouncement.Default`.
+    pub const DEFAULT_ANNOUNCEMENT: &str =
+        "SUCCESSFULLY TERMINATED . TERMINATION CAUSE UNSPECIFIED";
+    /// `WarheadDamageHandler.CassieDeathAnnouncement`.
+    pub const WARHEAD_ANNOUNCEMENT: &str = "SUCCESSFULLY TERMINATED BY ALPHA WARHEAD";
     /// `MarshmallowDamageHandler.CassieDeathAnnouncement.Announcement`.
     pub const MARSHMALLOW_ANNOUNCEMENT: &str = "TERMINATED BY MARSHMALLOW MAN";
     /// `TeslaGateController.ServerReceiveMessage` passes this line to `UniversalDamageHandler`.

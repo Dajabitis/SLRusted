@@ -6646,8 +6646,8 @@ impl Session {
     }
 
     /// `CassieScpTerminationAnnouncement.AnnounceScpTermination`: only an SCP (zombies excluded)
-    /// or the last remaining flamingo makes a termination announcement, and only when the death
-    /// handler overrides `CassieDeathAnnouncement` with a non-empty line.
+    /// or the last remaining flamingo makes a termination announcement, provided the death
+    /// handler supplies a non-empty `CassieDeathAnnouncement`.
     fn announce_scp_termination(&mut self, role: i8, kill: &DamageHandler) {
         let scp = crate::roles::team_of(role) == team::SCPS && role != role::SCP_049_2;
         let flamingo =
@@ -6663,6 +6663,13 @@ impl Session {
                     data: Vec::new(),
                 }],
             )),
+            Kind::Warhead => Some((
+                cassie_death::WARHEAD_ANNOUNCEMENT,
+                vec![Part {
+                    kind: ty::TERMINATED_BY_WARHEAD,
+                    data: Vec::new(),
+                }],
+            )),
             // `UniversalDamageHandler.CassieDeathAnnouncement` is a server-side field; it is
             // deliberately absent from the handler's wire data.
             Kind::Universal {
@@ -6672,6 +6679,13 @@ impl Session {
                 override_.announcement,
                 vec![Part {
                     kind: override_.subtitle,
+                    data: Vec::new(),
+                }],
+            )),
+            Kind::Universal { cassie: None, .. } => Some((
+                cassie_death::DEFAULT_ANNOUNCEMENT,
+                vec![Part {
+                    kind: ty::TERMINATION_CAUSE_UNSPECIFIED,
                     data: Vec::new(),
                 }],
             )),

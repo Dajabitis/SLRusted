@@ -480,6 +480,32 @@ fn marshmallow_death_of_a_human_does_not_queue_a_termination_announcement() {
 }
 
 #[test]
+fn scp_death_from_universal_damage_and_warhead_queues_termination() {
+    for handler in [
+        DamageHandler::universal(1000.0, translation::FALLDOWN),
+        DamageHandler {
+            attacker: None,
+            damage: 1000.0,
+            kind: Kind::Warhead,
+        },
+    ] {
+        let Some(mut f) = fixture(role::SCP_173) else {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing extracted fixtures"
+            );
+            return;
+        };
+        assert!(
+            f.session
+                .kill(2, &handler, &f.players, &mut f.world, &mut f.server, 0.7)
+        );
+        assert_eq!(f.session.cassie_pending(), 1, "handler: {handler:?}");
+    }
+}
+
+#[test]
 fn evil_marshmallow_kill_adds_one_hundred_ahp_to_the_owner() {
     let Some(mut f) = fixture(role::SCIENTIST) else {
         return;
