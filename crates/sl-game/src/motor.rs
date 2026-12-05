@@ -453,12 +453,8 @@ pub fn sweep(
         };
         let travel = (t - capsule.skin_width).clamp(0.0, dist);
         p = [p[0] + dir[0] * travel, p[1], p[2] + dir[2] * travel];
-        // `CharacterController.slopeLimit`: a surface too steep to be walked on stops the move
-        // instead of letting it slide up the slope.
-        if normal[1] > 0.0 {
-            break;
-        }
-        // Slide: what is left, without its part into the surface (horizontally).
+        // Keep only horizontal tangential motion. This prevents climbing a steep slope but
+        // permits sliding along it, including near-vertical walls with a slightly tilted normal.
         let n_len = (normal[0] * normal[0] + normal[2] * normal[2]).sqrt();
         let left = dist - travel;
         if n_len < 1e-5 || left < 1e-5 {
@@ -1340,6 +1336,22 @@ mod tests {
             role_speed(role::CLASS_D, &speeds, state::WALKING, None, 0.0).0,
             3.9
         );
+    }
+
+    #[test]
+    fn nearly_vertical_wall_allows_tangential_motion_without_crossing() {
+        // The extracted LCZ airlock collider in the owner trace had normal
+        // (-0.99999845, 0.00175219, 0), i.e. a near-vertical wall.
+        let wall = |origin: Vec3, dir: Vec3, max: f32| {
+            if dir[0] <= 0.0 {
+                return None;
+            }
+            let distance = (0.50 - origin[0]).max(0.0) / dir[0];
+            (distance <= max).then_some((distance, [-0.99999845, 0.00175219, 0.0]))
+        };
+        let p = sweep([0.0; 3], [1.0, 0.0, 1.0], &CAPSULE, 0.22, 45.0, wall);
+        assert!(p[0] <= 0.5, "must not cross the wall: {p:?}");
+        assert!(p[2] > 0.9, "must slide along the wall: {p:?}");
     }
 
     #[test]

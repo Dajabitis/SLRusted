@@ -17,6 +17,8 @@ SCP-127 can chamber regenerated rounds without being holstered; its animation an
 still require original-client acceptance.
 SCP termination announcements now request the native CASSIE background, including its start and
 end sounds; audible playback still requires client acceptance.
+Motor sweeps preserve tangential movement along slightly tilted walls while blocking penetration;
+high-speed movement and animated door poses still require client acceptance.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.
