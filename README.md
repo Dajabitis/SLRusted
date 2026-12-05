@@ -1,5 +1,10 @@
 # SLRusted
 
+On 27d49d8 the owner confirmed SCP-127 voice, draw and regeneration, shotgun reload and pump,
+normal Logicer reload with the trigger held, and the tested ragdoll cases at 120 TPS. Empty
+Logicer reload and interrupted shotgun reload have since received targeted server fixes and
+still require client verification. Other automatic weapons have not been accepted by the owner.
+
 Remote Admin item removal now sends the owner an inventory refresh, including when the removed
 item was selected. This wire-level fix still needs acceptance with the original client; other
 inventory and SCP-330 desynchronization reports remain under investigation.

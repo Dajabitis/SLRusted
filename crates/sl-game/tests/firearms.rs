@@ -486,6 +486,61 @@ fn queued_shots_survive_holster_but_not_drop() {
 }
 
 #[test]
+fn logicer_empty_reload_returns_to_fire_ready() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    assert!(path.exists(), "missing required items.json");
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let tmpl = templates.get(item::GUN_LOGICER).unwrap().clone();
+    let (action, reloader) = (tmpl.action_sync_id(), tmpl.reloader_sync_id());
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_762,
+        rounds: 100,
+    };
+    let serial = 98;
+    firearms.on_added(
+        serial,
+        item::GUN_LOGICER,
+        AddReason::AdminCommand,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    let shoot = automatic_shot(action);
+    let mut t = 4.0;
+    for _ in 0..101 {
+        firearms
+            .on_command(serial, &shoot, &mut reserve, t)
+            .unwrap();
+        firearms.update(serial, &mut reserve, t);
+        t += 0.25;
+    }
+    assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), 0);
+    assert!(!firearms.get(serial).unwrap().cocked());
+    firearms
+        .on_command(serial, &[reloader, 0], &mut reserve, t)
+        .unwrap();
+    for _ in 0..240 {
+        t += 0.05;
+        firearms.update(serial, &mut reserve, t);
+    }
+    assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), 100);
+    assert!(
+        firearms.get(serial).unwrap().cocked(),
+        "empty reload must run the charge animation event"
+    );
+    firearms
+        .on_command(serial, &shoot, &mut reserve, t)
+        .unwrap();
+    let events = firearms.update(serial, &mut reserve, t + 0.01);
+    assert!(
+        events.iter().any(|e| matches!(e, Effect::Shot(_))),
+        "no shot after empty reload"
+    );
+}
+
+#[test]
 fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
     // AnimatorReloaderModuleBase.ReloaderMessageHeader.Unload.
     const UNLOAD: u8 = 1;

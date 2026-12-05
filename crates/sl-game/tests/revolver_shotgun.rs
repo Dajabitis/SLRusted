@@ -616,7 +616,10 @@ fn shotgun_pumps_loads_and_fires_per_barrel() {
         0,
         &mut bank,
     );
-    assert_eq!(fa.get(serial).unwrap().magazine_ammo(), 14);
+    assert_eq!(
+        fa.get(serial).unwrap().magazine_ammo() + fa.get(serial).unwrap().chambered(),
+        14
+    );
     assert_eq!(bank.ammo(item::AMMO_12GAUGE), 35);
     fa.on_equipped(serial, 0.0);
     // The first-draw pump chambers two shells (DBB_pickup, 1.92 s).
@@ -704,8 +707,52 @@ fn shotgun_shell_reload_is_staged_and_cancellable() {
         .unwrap();
     assert!(fa.get(serial).unwrap().busy());
     run(&mut fa, serial, &mut bank, t + 2.9, t + 12.0);
-    assert_eq!(fa.get(serial).unwrap().magazine_ammo(), 14);
+    assert_eq!(
+        fa.get(serial).unwrap().magazine_ammo() + fa.get(serial).unwrap().chambered(),
+        14
+    );
     assert_eq!(bank.ammo(item::AMMO_12GAUGE), 6);
+}
+
+#[test]
+fn shotgun_cancel_empty_reload_chambers_loaded_shells() {
+    let templates = templates().expect("missing shotgun fixtures");
+    let tmpl = templates.get(item::GUN_SHOTGUN).unwrap().clone();
+    let (action, reloader) = (tmpl.action_sync_id(), tmpl.reloader_sync_id());
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank([(item::AMMO_12GAUGE, 20u16)].into());
+    let serial = 91;
+    fa.on_added(
+        serial,
+        item::GUN_SHOTGUN,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    run(&mut fa, serial, &mut bank, 0.0, 2.5);
+    let mut t = 2.5;
+    for _ in 0..14 {
+        fa.on_command(serial, &backtrack_cmd(action, None), &mut bank, t)
+            .unwrap();
+        run(&mut fa, serial, &mut bank, t, t + 1.2);
+        t += 1.2;
+    }
+    assert_eq!(fa.get(serial).unwrap().chambered(), 0);
+    fa.on_command(serial, &[reloader, 0], &mut bank, t).unwrap();
+    run(&mut fa, serial, &mut bank, t, t + 1.5);
+    assert!(fa.get(serial).unwrap().magazine_ammo() > 0);
+    t += 1.5;
+    fa.on_command(serial, &[reloader, 2], &mut bank, t).unwrap();
+    run(&mut fa, serial, &mut bank, t, t + 3.0);
+    assert!(
+        fa.get(serial).unwrap().chambered() > 0,
+        "reload end should trigger the pump"
+    );
+    t += 3.0;
+    fa.on_command(serial, &backtrack_cmd(action, None), &mut bank, t)
+        .unwrap();
+    assert!(!shots(&fa.update(serial, &mut bank, t)).is_empty());
 }
 
 #[test]

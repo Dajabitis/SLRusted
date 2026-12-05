@@ -69,6 +69,8 @@ pub struct Template {
     pub(crate) load: Option<Sequence>,
     pub(crate) load_chamber: Option<Sequence>,
     pub(crate) chamber: Option<Sequence>,
+    /// Animator reload/load transition to a cycle-action state when IsCocked is false.
+    pub(crate) charge_after_uncocked_reload: bool,
     pub(crate) pickup: Option<Sequence>,
     pub(crate) draw: Option<DrawAnimation>,
     /// `AudioModule` registry: gunshot definitions and the dry-fire clip.
@@ -194,6 +196,26 @@ impl Template {
             load: find(&|s| s.has(insert) && !s.has(remove) && !s.has(cycle)),
             load_chamber: find(&|s| s.has(insert) && !s.has(remove) && s.has(cycle)),
             chamber: find(&|s| s.has(cycle) && !s.has(insert) && !s.has(remove) && !s.has(equip)),
+            charge_after_uncocked_reload: raw.animator.as_ref().is_some_and(|animator| {
+                let sequences = Sequence::by_state(&raw.events);
+                animator.layers.iter().any(|layer| {
+                    layer.states.iter().any(|state| {
+                        sequences.get(&state.hash).is_some_and(|s| s.has(insert))
+                            && state.transitions.iter().any(|transition| {
+                                transition.conditions.iter().any(|condition| {
+                                    condition.param == "IsCocked"
+                                        && condition.matches(0.0)
+                                        && !condition.matches(1.0)
+                                }) && layer
+                                    .states
+                                    .iter()
+                                    .find(|next| Some(next.index) == transition.destination_state)
+                                    .and_then(|next| sequences.get(&next.hash))
+                                    .is_some_and(|s| s.has(cycle))
+                            })
+                    })
+                })
+            }),
             pickup: find(&|s| s.has(equip) && s.has(cycle)),
             draw: DrawAnimation::parse(raw),
             audio,
@@ -817,7 +839,12 @@ impl State {
         let Some(job) = self.job.take() else {
             return;
         };
-        if job.chamber_after && self.chambered == 0 && self.magazine_ammo() > 0 && !tmpl.open_bolt {
+        let charge_uncocked = matches!(job.kind, JobKind::Reload)
+            && tmpl.charge_after_uncocked_reload
+            && !self.cocked;
+        if (charge_uncocked || (job.chamber_after && self.chambered == 0 && !tmpl.open_bolt))
+            && self.magazine_ammo() > 0
+        {
             if let Some(seq) = &tmpl.chamber {
                 self.job = Some(Job {
                     kind: JobKind::Chamber,

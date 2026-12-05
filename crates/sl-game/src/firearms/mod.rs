@@ -1953,6 +1953,7 @@ mod tests {
                     loop_clip: false,
                 }),
                 reload_selector: None,
+                charge_after_uncocked_reload: false,
                 unload: Some(Sequence {
                     events: vec![ev(0.5, Op::RemoveMagazine), ev(1.0, Op::UnloadChambered)],
                     length: 2.0,

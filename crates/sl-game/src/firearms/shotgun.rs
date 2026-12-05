@@ -547,8 +547,17 @@ impl State {
             match header {
                 reloader::STOP => {
                     // `AnimationToggleableReloaderModule`: the client cancels on Shoot/Zoom.
-                    if self.reload.is_some() {
-                        self.reload = None;
+                    if let Some(job) = &mut self.reload {
+                        if job.stage != Stage::End {
+                            job.stage = Stage::End;
+                            job.sequence = if job.unloading {
+                                tmpl.unload_end.clone()
+                            } else {
+                                tmpl.reload_end.clone()
+                            };
+                            job.started = now;
+                            job.next = 0;
+                        }
                         self.post_cancel_until = now + POST_CANCEL_LIMIT;
                         let mut w = NetworkWriter::new();
                         sub(&mut w, tmpl.reloader, reloader::CUSTOM);
@@ -963,6 +972,18 @@ impl State {
             if stopped {
                 self.reload = None;
                 out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
+                if !unloading && chambered == 0 && tube > 0 {
+                    self.pump_job = Some(Job {
+                        kind: JobKind::Pickup,
+                        started: now,
+                        speed: 1.0,
+                        rate_parameter: RateParameter::Constant,
+                        sequence: tmpl.pickup.clone(),
+                        next: 0,
+                        chamber_after: false,
+                    });
+                    self.pump_remaining = tmpl.pickup.length;
+                }
                 return;
             }
             if looped && finished {
