@@ -13,6 +13,8 @@ remain incomplete and client playback is unverified.
 SCP-939 now starts a ready grounded lunge from the received jump input; its original-client
 movement and landing behavior still need acceptance. Animated door travel remains approximate.
 SCP-049 ragdoll damage data now includes its base translation byte; client confirmation is pending.
+SCP-127 can chamber regenerated rounds without being holstered; its animation and voice playback
+still require original-client acceptance.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.

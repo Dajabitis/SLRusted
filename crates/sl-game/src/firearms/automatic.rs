@@ -603,7 +603,7 @@ impl State {
         _audio_tmpl: &audio_penalty::Template,
         _audio_state: &mut audio_penalty::State,
         serial: u16,
-        _item_type: i32,
+        item_type: i32,
         code: u32,
         sync_id: u8,
         r: &mut NetworkReader,
@@ -637,12 +637,20 @@ impl State {
             };
             let ammo_max = tmpl.ammo_max(table, code);
             let prevent = table.value(code, param::PREVENT_RELOAD, ctx.scp1853_intensity) > 0.0;
+            let scp127 = item_type == crate::inventory::item::GUN_SCP127;
             // `AutomaticActionModule.IsBusy`: queued shots and its rate limiter also block reload.
             let action_busy = !self.queue.is_empty() || self.cooldown > 0.0;
             let allowed = !self.busy()
                 && !action_busy
                 && !prevent
-                && if reload {
+                && if scp127 {
+                    // Scp127ActionModule allows reload only with an empty chamber; its
+                    // magazine vetoes it while empty and does not use reserve ammo.
+                    reload
+                        && self.chambered == 0
+                        && self.magazine_ammo() > 0
+                        && tmpl.chamber.is_some()
+                } else if reload {
                     self.magazine_ammo() < ammo_max && bank.ammo(tmpl.ammo_type) > 0
                 } else {
                     self.magazine_ammo() > 0
@@ -701,7 +709,9 @@ impl State {
             } else {
                 None
             };
-            let (sequence, chamber_after) = if !reload {
+            let (sequence, chamber_after) = if scp127 {
+                (tmpl.chamber.clone(), false)
+            } else if !reload {
                 (tmpl.unload.clone(), false)
             } else if let Some(sequence) = selected_reload {
                 (Some(sequence), false)

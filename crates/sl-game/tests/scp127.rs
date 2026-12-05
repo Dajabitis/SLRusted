@@ -107,6 +107,94 @@ fn run(fa: &mut Firearms, serial: u16, bank: &mut Bank, from: f64, end: f64) -> 
 }
 
 #[test]
+fn empty_scp127_chambers_regenerated_ammo_without_re_equipping() {
+    let Some(templates) = templates() else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing extracted items.json"
+        );
+        return;
+    };
+    let mut firearms = Firearms::new(templates);
+    let mut bank = Bank(HashMap::new());
+    let serial = 13;
+    firearms.on_added(
+        serial,
+        item::GUN_SCP127,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    firearms.set_scp127_owner(serial, &owner(42, 7));
+    firearms.on_equipped(serial, 0.0);
+    let template = firearms.templates.get(item::GUN_SCP127).unwrap().clone();
+    let mut shoot = mirror_proto::NetworkWriter::new();
+    shoot
+        .write_u8(template.action_sync_id())
+        .write_u8(0)
+        .write_u8(0)
+        .write_u8(0);
+    sl_game::waypoints::RelativePosition::NONE.write(&mut shoot);
+    for c in [0.0f32, 0.0, 0.0, 1.0] {
+        shoot.write_f32(c);
+    }
+    sl_game::fpc::write_player_id(&mut shoot, 0);
+    sl_game::waypoints::RelativePosition::NONE.write(&mut shoot);
+    firearms.update(serial, &mut bank, 1.8);
+    let reload = [template.reloader_sync_id(), 0];
+    assert!(firearms.get(serial).unwrap().chambered() > 0);
+    let chambered = firearms
+        .on_command(serial, &reload, &mut bank, 1.9)
+        .unwrap();
+    assert!(
+        !chambered
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == &reload)),
+        "reload must be vetoed with a chambered round"
+    );
+    for shot in 0..60 {
+        let now = 2.0 + f64::from(shot) * 0.2;
+        firearms
+            .on_command(serial, shoot.as_bytes(), &mut bank, now)
+            .unwrap();
+        let events = firearms.update(serial, &mut bank, now);
+        assert!(
+            events.iter().any(|e| matches!(e, Effect::Shot(_))),
+            "shot {shot} was not fired"
+        );
+    }
+    assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), 0);
+    assert_eq!(firearms.get(serial).unwrap().chambered(), 0);
+    let empty = firearms
+        .on_command(serial, &reload, &mut bank, 15.0)
+        .unwrap();
+    assert!(
+        !empty
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == &reload))
+    );
+    firearms.always_update_instance(serial, &owner(42, 7), 6.0, 20.0);
+    firearms.always_update_instance(serial, &owner(42, 7), 1.0, 21.0);
+    assert!(firearms.get(serial).unwrap().magazine_ammo() > 0);
+    firearms.update(serial, &mut bank, 21.0);
+    let started = firearms
+        .on_command(serial, &reload, &mut bank, 21.0)
+        .unwrap();
+    assert!(
+        started
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == &reload)),
+        "chamber animation must start while held: {started:?}"
+    );
+    firearms.update(serial, &mut bank, 22.0);
+    assert!(
+        firearms.get(serial).unwrap().chambered() > 0,
+        "regenerated round must be chambered"
+    );
+}
+
+#[test]
 fn scp127_regenerates_after_the_post_fire_pause() {
     let Some(templates) = templates() else {
         return;
