@@ -2060,6 +2060,33 @@ mod tests {
     }
 
     #[test]
+    fn open_bolt_shot_sends_the_updated_magazine_to_all_clients() {
+        let mut template = template();
+        let ArchetypeTemplate::Automatic(ref mut automatic) = template.archetype else {
+            panic!("expected automatic firearm");
+        };
+        automatic.open_bolt = true;
+        let mut firearms = Firearms::new(FirearmTemplates {
+            templates: [(23, template)].into(),
+        });
+        let mut bank = Bank(HashMap::new());
+        firearms.on_added(5, 23, AddReason::AdminCommand, 0b110, &mut bank);
+        firearms.on_equipped(5, 0.0);
+        firearms.update(5, &mut bank, 1.0);
+        assert!(firearms.get(5).unwrap().cocked());
+        let before = firearms.get(5).unwrap().magazine_ammo();
+        firearms
+            .on_command(5, &shoot_cmd(), &mut bank, 2.0)
+            .unwrap();
+        let effects = firearms.update(5, &mut bank, 2.0);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Shot(_))));
+        assert_eq!(firearms.get(5).unwrap().magazine_ammo(), before - 1);
+        let mut expected = NetworkWriter::new();
+        expected.write_u8(1).write_u16(5).write_i32(before);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == expected.as_bytes())), "missing magazine update: {effects:?}");
+    }
+
+    #[test]
     fn load_cock_shoot_reload() {
         let mut fa = Firearms::new(FirearmTemplates {
             templates: [(23, template())].into(),

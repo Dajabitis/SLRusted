@@ -937,6 +937,8 @@ impl State {
             let fired = if tmpl.open_bolt {
                 let n = self.magazine_ammo().min(tmpl.chamber_size);
                 self.set_magazine_ammo(self.magazine_ammo() - n);
+                // MagazineModule.ServerModifyAmmo resynchronizes the shared serial immediately.
+                out.push(tmpl.magazine_sync(serial, self));
                 n
             } else {
                 std::mem::take(&mut self.chambered)

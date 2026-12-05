@@ -3,6 +3,8 @@
 Remote Admin item removal now sends the owner an inventory refresh, including when the removed
 item was selected. This wire-level fix still needs acceptance with the original client; other
 inventory and SCP-330 desynchronization reports remain under investigation.
+Open-bolt firearms now broadcast magazine changes when firing; Logicer display and reload
+behavior still require acceptance with the original client.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.
