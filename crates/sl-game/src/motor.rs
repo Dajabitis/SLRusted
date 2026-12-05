@@ -641,30 +641,6 @@ impl Vertical {
         dt: f32,
         cast: impl Fn(Vec3, f32, f32) -> Option<f32>,
     ) -> VerticalStep {
-        self.step_with_rebase(
-            position,
-            capsule,
-            step_offset,
-            jump_speed,
-            gravity,
-            dt,
-            false,
-            cast,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn step_with_rebase(
-        &mut self,
-        position: Vec3,
-        capsule: &Capsule,
-        step_offset: f32,
-        jump_speed: f32,
-        gravity: Vec3,
-        dt: f32,
-        recently_noclipped: bool,
-        cast: impl Fn(Vec3, f32, f32) -> Option<f32>,
-    ) -> VerticalStep {
         let half = capsule.half();
         let mut out = VerticalStep {
             y: position[1],
@@ -688,16 +664,13 @@ impl Vertical {
                     self.velocity = 0.0;
                     return out;
                 }
-                // Walked off a ledge: the vertical speed starts from zero.
+                // FpcMotor.UpdateGrounded moves with StickToGroundForce, then clears
+                // vertical velocity when the controller loses its support. Gravity starts
+                // on the next floating update.
                 self.grounded = false;
                 self.velocity = 0.0;
-                if recently_noclipped {
-                    // The native UpdateGrounded moves once at StickToGroundForce after
-                    // DesiredMove rebases the pose. With no contact, it then clears the
-                    // vertical component and starts gravity on the following update.
-                    out.y -= STICK_TO_GROUND * dt;
-                    return out;
-                }
+                out.y -= STICK_TO_GROUND * dt;
+                return out;
             }
         }
         // UpdateFloating: `MoveDirection += 0.5 * dt * Gravity` before the move and again
@@ -1141,6 +1114,41 @@ mod tests {
             }
         }
         (0, y, None)
+    }
+
+    #[test]
+    fn leaving_support_uses_the_grounded_step_before_gravity() {
+        let mut vertical = Vertical {
+            grounded: true,
+            ..Default::default()
+        };
+        let dt = 0.02;
+        let start = [0.0, 5.0, 0.0];
+        let no_collision = |_, _, _| None;
+        let step = vertical.step(
+            start,
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            DEFAULT_GRAVITY,
+            dt,
+            no_collision,
+        );
+        assert!((step.y - (start[1] - STICK_TO_GROUND * dt)).abs() < 1e-6);
+        assert!(!vertical.grounded);
+        assert_eq!(vertical.velocity, 0.0);
+
+        let falling = vertical.step(
+            [start[0], step.y, start[2]],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            DEFAULT_GRAVITY,
+            dt,
+            no_collision,
+        );
+        assert!((falling.y - (step.y + 0.5 * DEFAULT_GRAVITY[1] * dt * dt)).abs() < 1e-6);
+        assert!((vertical.velocity - DEFAULT_GRAVITY[1] * dt).abs() < 1e-6);
     }
 
     #[test]

@@ -45,6 +45,14 @@ Full trajectory parity, cast normals and frame-publication timing remain open.
 
 ## Other physics checks
 
+`FpcMotor.UpdateGrounded` moves with `StickToGroundForce` before clearing the
+vertical velocity when the controller loses its support. Rust previously began
+the gravity step immediately, except after a recent noclip rebase. The same
+grounded-to-floating transition now applies regardless of the previous movement
+mode. A regression checks both the unsupported grounded frame and the following
+gravity frame. Native controller contact timing at ledge edges remains subject
+to the existing movement approximation.
+
 Existing motor tests cover steps, slopes, jumping, collision and correction.
 Existing hitbox and waypoint tests cover supported recorded poses, history and
 coordinate transforms. Pickup, HE, Flashbang, door and elevator tests exercise

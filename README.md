@@ -14,6 +14,8 @@ The Alpha 2 physics work corrects the PhysX 4.1 positional bias at SCP-018 activ
 A new native contact recording and three earlier recordings match the quantized handoff
 position after this correction. Later trajectory contacts still diverge; see the
 [physics investigation](docs/alpha2-physics.md).
+The player motor also performs its grounded stick-to-ground step before beginning
+gravity when it leaves support.
 
 The final physics branch improves SCP-018's initial speculative contact and bounds the handoff
 against three 14.2.9 captures. Some later contacts still diverge. The player motor uses the
