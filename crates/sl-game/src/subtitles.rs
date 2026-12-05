@@ -10,6 +10,7 @@ pub const SUBTITLE_MESSAGE: &str = "Subtitles.SubtitleMessage";
 /// `Subtitles.SubtitleType`.
 pub mod ty {
     pub const TERMINATION_CAUSE_UNSPECIFIED: u8 = 4;
+    pub const TERMINATED_BY_SCP: u8 = 5;
     pub const TERMINATED_BY_SECURITY_SYSTEM: u8 = 6;
     pub const TERMINATED_BY_WARHEAD: u8 = 7;
     pub const CONTAINED_BY_SCIENTIST: u8 = 8;

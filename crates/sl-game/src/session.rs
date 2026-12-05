@@ -6679,6 +6679,23 @@ impl Session {
                 ));
             return;
         }
+        if kill.has_cassie_attacker_handler()
+            && let Some(attacker) = &kill.attacker
+            && crate::roles::team_of(attacker.role) == team::SCPS
+        {
+            let (number, spaced) = crate::roles::cassie_scp_number(attacker.role);
+            let announcement = format!("TERMINATED BY SCP {spaced}");
+            self.cassie
+                .enqueue(crate::cassie::Announcement::scp_termination(
+                    role,
+                    &announcement,
+                    vec![Part {
+                        kind: ty::TERMINATED_BY_SCP,
+                        data: vec![number.to_owned()],
+                    }],
+                ));
+            return;
+        }
         let Some((announcement, subtitles)) = (match &kill.kind {
             Kind::Marshmallow => Some((
                 cassie_death::MARSHMALLOW_ANNOUNCEMENT,
@@ -6735,6 +6752,23 @@ impl Session {
                             data: Vec::new(),
                         }],
                     )
+                })
+                .or_else(|| {
+                    let needs_default = kill.attacker.as_ref().is_none_or(|attacker| {
+                        matches!(
+                            crate::roles::team_of(attacker.role),
+                            team::DEAD | team::OTHER_ALIVE
+                        )
+                    });
+                    needs_default.then(|| {
+                        (
+                            cassie_death::DEFAULT_ANNOUNCEMENT,
+                            vec![Part {
+                                kind: ty::TERMINATION_CAUSE_UNSPECIFIED,
+                                data: Vec::new(),
+                            }],
+                        )
+                    })
                 }),
             _ => None,
         }) else {

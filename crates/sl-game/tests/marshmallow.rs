@@ -552,6 +552,35 @@ fn scp_killed_by_foundation_explosion_queues_unit_termination() {
 }
 
 #[test]
+fn scp_killed_by_scp_or_unset_explosion_attacker_queues_termination() {
+    for role in [Some(role::SCP_939), None] {
+        let Some(mut f) = fixture(role::SCP_173) else {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing extracted fixtures"
+            );
+            return;
+        };
+        let mut handler = marshmallow_kill(&f);
+        handler.kind = Kind::Explosion {
+            force: [0.0; 3],
+            explosion_type: 0,
+        };
+        if let Some(role) = role {
+            handler.attacker.as_mut().unwrap().role = role;
+        } else {
+            handler.attacker = None;
+        }
+        assert!(
+            f.session
+                .kill(2, &handler, &f.players, &mut f.world, &mut f.server, 0.7)
+        );
+        assert_eq!(f.session.cassie_pending(), 1);
+    }
+}
+
+#[test]
 fn evil_marshmallow_kill_adds_one_hundred_ahp_to_the_owner() {
     let Some(mut f) = fixture(role::SCIENTIST) else {
         return;
