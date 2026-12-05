@@ -906,3 +906,5 @@ compound pickup collider — только opt-in эксперимент. Про�
 
 Тест отклонения legacy ABI теперь использует синтетическую .NET-сборку. Его запускает
 `slforge/tests/run-inprocess.ps1`. Без явного запуска Cargo помечает тест как ignored.
+
+Проверка release fixtures включается через `SLRUSTED_STRICT_FIXTURES=1` при полном запуске workspace; инвентаризация условных пропусков требует дальнейшей ручной проверки.

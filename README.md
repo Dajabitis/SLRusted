@@ -1338,3 +1338,5 @@ intercom mute policies are configurable independently of global ban enforcement.
 
 `slforge/tests/run-inprocess.ps1 -Nethost <path>` builds and runs the legacy managed
 ABI rejection fixture. The default Rust test run reports this fixture test as ignored.
+
+The full release workspace fixture preflight is enabled with `SLRUSTED_STRICT_FIXTURES=1`; see [fixture inventory](docs/alpha2-fixture-inventory.md) for its scope and prerequisites.
