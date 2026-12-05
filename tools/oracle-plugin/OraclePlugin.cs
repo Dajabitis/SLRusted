@@ -37,6 +37,7 @@ namespace SLOracle;
 ///   SLORACLE_DECONTAMINATION_START=enabled starts its probe with a normal enabled countdown
 ///   SLORACLE_DECONTAMINATION_BOUNDARIES=1 tests crossing disabled phase deadlines (requires START=enabled)
 ///   SLORACLE_HITBOXES if set to 1, samples the native character Animator instead of map dumps
+///   SLORACLE_EXPERIMENTAL_LOCKER if set to 1, records the generated experimental locker animation
 ///   SLORACLE_EXTENDED if set to 1, also writes extended.json (spawnpoints, rooms, doors, raycasts, role stats)
 ///
 /// The item templates (InventoryItemLoader.AvailableItems) are dumped to items.json on the first
@@ -68,6 +69,7 @@ public sealed class OraclePlugin : Plugin
     private bool _fpcContactsProbe;
     private bool _scp127Probe;
     private bool _doorAnimationProbe;
+    private bool _experimentalLockerProbe;
     private bool _noclipProbe;
     private bool _elevatorProbe;
     private bool _elevatorTransitionsProbe;
@@ -92,6 +94,7 @@ public sealed class OraclePlugin : Plugin
         _fpcContactsProbe = Environment.GetEnvironmentVariable("SLORACLE_FPC") == "contacts";
         _scp127Probe = Environment.GetEnvironmentVariable("SLORACLE_SCP127") == "1";
         _doorAnimationProbe = Environment.GetEnvironmentVariable("SLORACLE_DOOR_ANIMATION") == "1";
+        _experimentalLockerProbe = Environment.GetEnvironmentVariable("SLORACLE_EXPERIMENTAL_LOCKER") == "1";
         _noclipProbe = Environment.GetEnvironmentVariable("SLORACLE_FPC") == "noclip";
         _elevatorProbe = Environment.GetEnvironmentVariable("SLORACLE_ELEVATORS") == "1";
         _elevatorTransitionsProbe = Environment.GetEnvironmentVariable("SLORACLE_ELEVATORS") == "transitions";
@@ -123,6 +126,13 @@ public sealed class OraclePlugin : Plugin
 
     private void OnMapGenerated(MapGeneratedEventArgs ev)
     {
+        if (_experimentalLockerProbe)
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                ExperimentalLockerProbe.Record(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.LateUpdate));
+            return;
+        }
         if (_scp127Probe)
         {
             Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(

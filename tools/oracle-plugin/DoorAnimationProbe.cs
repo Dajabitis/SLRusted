@@ -119,14 +119,14 @@ internal static class DoorAnimationProbe
         }
     }
 
-    private static string PathOf(Transform current, Transform root)
+    internal static string PathOf(Transform current, Transform root)
     {
         var names = new List<string>();
         while (current != root && current != null) { names.Add(current.name); current = current.parent; }
         names.Reverse(); return string.Join("/", names);
     }
 
-    private static void Pose(OraclePlugin.JsonWriter json, Transform t)
+    internal static void Pose(OraclePlugin.JsonWriter json, Transform t)
     {
         json.BeginObject();
         json.Key("local_position"); Vector(json, t.localPosition);
