@@ -1494,6 +1494,10 @@ impl Session {
             physics.set_group_enabled(net_id, state.enabled);
             physics.set_group_trigger(net_id, state.trigger);
             physics.set_group_progress(net_id, state.progress);
+            let native = doors.native_panel_affines(net_id);
+            if let Some(motions) = native {
+                physics.set_group_panel_affines(net_id, &motions);
+            }
             if door_trace() {
                 eprintln!(
                     "door trace id={net_id} enabled={} trigger={} progress={:.3} panels={}",

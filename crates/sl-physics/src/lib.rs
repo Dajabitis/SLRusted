@@ -1346,6 +1346,107 @@ impl PhysicsWorld {
         }
     }
 
+    /// Applies independently evaluated world-space motions to static door leaves. Each path is
+    /// matched against descendants of the animated transform; unmatched colliders are unchanged.
+    /// This does not drive an Animator: the caller supplies the motion from its authored pose.
+    pub fn set_group_panel_affines(&mut self, group: u32, motions: &[(String, Affine)]) -> bool {
+        let Some(panel) = self.panels.get(&group) else {
+            return false;
+        };
+        // Moving-body panels require body-local poses and are deliberately not handled here.
+        if panel.body.is_some()
+            || motions
+                .iter()
+                .any(|(_, m)| m.0.iter().flatten().any(|v| !v.is_finite()) || m.inverse().is_none())
+        {
+            return false;
+        }
+        let entries = panel.entries.clone();
+        let mut moved = Vec::new();
+        let mut expanded = false;
+        for entry in entries {
+            let Some(instance) = self.instances.get_mut(entry.index) else {
+                continue;
+            };
+            let Some((_, motion)) = motions
+                .iter()
+                .filter(|(path, _)| {
+                    instance.path == *path || instance.path.starts_with(&format!("{path}/"))
+                })
+                .max_by_key(|(path, _)| path.len())
+            else {
+                continue;
+            };
+            let transform = motion.then(&entry.closed);
+            let Some(inverse) = transform.inverse() else {
+                return false;
+            };
+            let shape = match entry.shape {
+                Shape::Sphere { center, radius } => Shape::Sphere {
+                    center: motion.point(center),
+                    radius,
+                },
+                Shape::Capsule { a, b, radius } => Shape::Capsule {
+                    a: motion.point(a),
+                    b: motion.point(b),
+                    radius,
+                },
+                other => other,
+            };
+            let bounds = match shape {
+                Shape::Mesh(id) => match self.meshes.get(id as usize) {
+                    Some(mesh) => mesh.bounds.transformed(&transform),
+                    None => return false,
+                },
+                Shape::Box => Aabb {
+                    min: [-0.5; 3],
+                    max: [0.5; 3],
+                }
+                .transformed(&transform),
+                Shape::Sphere { center, radius } => Aabb {
+                    min: center.map(|v| v - radius),
+                    max: center.map(|v| v + radius),
+                },
+                Shape::Capsule { a, b, radius } => Aabb {
+                    min: std::array::from_fn(|i| a[i].min(b[i]) - radius),
+                    max: std::array::from_fn(|i| a[i].max(b[i]) + radius),
+                },
+            };
+            let union = instance.bounds.union(&bounds);
+            if union.min != instance.bounds.min || union.max != instance.bounds.max {
+                instance.bounds = union;
+                expanded = true;
+            }
+            instance.transform = transform;
+            instance.inverse = inverse;
+            instance.mirrored = transform.determinant() < 0.0;
+            instance.shape = shape;
+            let translation = match shape {
+                Shape::Sphere { center, .. } => center,
+                Shape::Capsule { a, b, .. } => std::array::from_fn(|i| (a[i] + b[i]) * 0.5),
+                _ => [transform.0[0][3], transform.0[1][3], transform.0[2][3]],
+            };
+            moved.push((entry.index, translation, q_from_affine(&transform)));
+        }
+        if moved.is_empty() {
+            return false;
+        }
+        if expanded {
+            self.tlas.refit(
+                &self
+                    .instances
+                    .iter()
+                    .map(|instance| instance.bounds)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if let Some(dynamics) = self.dynamics.as_deref_mut() {
+            dynamics.set_group_panel_poses(group, &moved);
+        }
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
+        true
+    }
+
     /// The current animation progress of a door group's panels (0 when it has none).
     pub fn group_progress(&self, group: u32) -> f32 {
         self.panels.get(&group).map_or(0.0, |p| p.progress)
@@ -2587,6 +2688,68 @@ mod tests {
             w.raycast([30.0, 5.0, 0.5], [0.0, 0.0, -1.0], 10.0, all)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn explicit_panel_pose_updates_static_queries_beyond_original_sweep() {
+        let mut leaf = ColliderPlacement::from((Shape::Box, Affine::IDENTITY, 0, false, 40, 40));
+        leaf.path = "Door/Leaf/Collider".into();
+        leaf.panel_motions
+            .push(PanelMotion::sliding([0.0, 0.0, 1.0], [0.0; 3]));
+        let layers = Layers {
+            names: vec!["test".into()],
+            collision_matrix: vec![1],
+        };
+        let mut w = PhysicsWorld::from_placements(layers, vec![], [leaf]);
+        w.register_group_panels(40);
+        assert!(
+            w.raycast([0.0, 0.0, -2.0], [0.0, 0.0, 1.0], 4.0, u32::MAX)
+                .is_some()
+        );
+        assert!(w.set_group_panel_affines(
+            40,
+            &[("Door/Leaf".into(), Affine::translation([8.0, 0.0, 0.0]))]
+        ));
+        assert!(
+            w.raycast([0.0, 0.0, -2.0], [0.0, 0.0, 1.0], 4.0, u32::MAX)
+                .is_none()
+        );
+        assert!(
+            w.raycast([8.0, 0.0, -2.0], [0.0, 0.0, 1.0], 4.0, u32::MAX)
+                .is_some()
+        );
+        assert!(w.set_group_panel_affines(40, &[("Door/Leaf".into(), Affine::IDENTITY)]));
+        assert!(
+            w.raycast([0.0, 0.0, -2.0], [0.0, 0.0, 1.0], 4.0, u32::MAX)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn explicit_panel_rotation_changes_collisions() {
+        let mut leaf = ColliderPlacement::from((
+            Shape::Box,
+            Affine::scaling([2.0, 1.0, 0.2]),
+            0,
+            false,
+            40,
+            40,
+        ));
+        leaf.path = "Door/Leaf/Collider".into();
+        leaf.panel_motions
+            .push(PanelMotion::sliding([0.0, 0.0, 1.0], [0.0; 3]));
+        let layers = Layers {
+            names: vec!["test".into()],
+            collision_matrix: vec![1],
+        };
+        let mut w = PhysicsWorld::from_placements(layers, vec![], [leaf]);
+        w.register_group_panels(40);
+        assert!(w.check_sphere([0.8, 0.0, 0.0], 0.05, u32::MAX));
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let rotation = Affine::from_pose([0.0; 3], [0.0, s, 0.0, s]);
+        assert!(w.set_group_panel_affines(40, &[("Door/Leaf".into(), rotation)]));
+        assert!(!w.check_sphere([0.8, 0.0, 0.0], 0.05, u32::MAX));
+        assert!(w.check_sphere([0.0, 0.0, 0.8], 0.05, u32::MAX));
     }
 
     #[test]

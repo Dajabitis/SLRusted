@@ -11,7 +11,7 @@ damage handlers, including firearms, explosives and Micro-HID.
 Foundation attacker announcements use the captured unit name; other attacker-specific cases
 remain incomplete and client playback is unverified.
 SCP-939 now starts a ready grounded lunge from the received jump input; its original-client
-movement and landing behavior still need acceptance. Animated door travel remains approximate.
+movement and landing behavior still need acceptance. Most animated door travel remains approximate.
 SCP-049 ragdoll damage data now includes its base translation byte; client confirmation is pending.
 SCP-127 can chamber regenerated rounds without being holstered, and reload requests no longer
 interrupt its first draw. Animation and voice playback still require original-client acceptance;
@@ -19,16 +19,17 @@ the reported difference between locker and Remote Admin acquisition remains unre
 SCP termination announcements now request the native CASSIE background, including its start and
 end sounds; audible playback still requires client acceptance.
 Motor sweeps preserve tangential movement along slightly tilted walls while blocking penetration.
-The owner reported high-speed desynchronization on a201005; animated door poses remain approximate
-and the movement defect remains open.
+The owner reported no major movement problems in the latest a201005 session; other high-speed
+movement cases and door interactions still need client verification.
 Grounded movement preserves the CharacterController's extracted skin width above its support;
 this corrects a measured 6 cm difference from Unity for the tested human capsule. Client visual
 confirmation is still required.
 The owner confirmed CASSIE and the SCP-049 ragdoll scenarios on a201005, and SCP-939,
 inventory, SCP-330 and Logicer scenarios on 618bca7; these results cover only the tested cases.
 The LCZ door extractor now records streamed Animator curves. Their positions and rotations were
-compared with a local 14.2.9 Unity capture, but the live collision world still uses the previous
-linear approximation. High-speed movement through opening doors remains a known defect.
+compared with a local 14.2.9 Unity capture and now drive LCZ door collision poses when regenerated
+identities are available. Other doors retain the previous approximation. Client confirmation is
+still needed for movement through animated doors.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.

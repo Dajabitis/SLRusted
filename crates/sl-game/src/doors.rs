@@ -10,6 +10,7 @@ use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash};
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
+use sl_physics::math::Affine;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::geometry::Vec3;
@@ -148,6 +149,16 @@ pub struct DoorAnim {
     /// e.g. the SCP-914 doors), so the extracted moveable rest must be shifted back by one
     /// closed -> open delta to reach the closed pose.
     pub rest_is_open: bool,
+    native: Option<NativeDoorAnimation>,
+}
+
+#[derive(Clone, Debug)]
+struct NativeDoorAnimation {
+    curves: sl_proto::templates::DoorCompiledCurves,
+    root: Affine,
+    moveable_path: String,
+    moveable_rest: Vec3,
+    stator_rest: Vec3,
 }
 
 impl DoorAnim {
@@ -227,6 +238,7 @@ struct Door {
     progress: f32,
     /// The pose the animation is heading to (`TargetState`), or `None` before the first change.
     anim_target: Option<bool>,
+    playback: Option<crate::door_curves::Playback>,
     /// SyncVar indices of the two values the idle cache watches. `None` when the prefab has no
     /// such SyncVar (for example a non-breakable door has no `_destroyed`).
     target_state_index: Option<usize>,
@@ -260,7 +272,9 @@ impl Door {
         if let Some(a) = &self.anim
             && self.anim_target.is_some()
         {
-            let exact = a.exact_state(self.progress);
+            let exact = self
+                .native_exact_state(a)
+                .unwrap_or_else(|| a.exact_state(self.progress));
             if target {
                 if exact > 1.0 - a.interrupt {
                     return false;
@@ -270,6 +284,9 @@ impl Door {
             }
         }
         self.anim_target = Some(target);
+        if let Some(playback) = &mut self.playback {
+            playback.begin(target);
+        }
         self.anim_cooldown = self.cooldown;
         // DoorVariant.Update: closing turns the colliders into triggers until passage is no
         // longer approved; opening clears the closing reason and keeps them solid.
@@ -282,7 +299,9 @@ impl Door {
             return 1.0;
         }
         match &self.anim {
-            Some(a) => a.exact_state(self.progress),
+            Some(a) => self
+                .native_exact_state(a)
+                .unwrap_or_else(|| a.exact_state(self.progress)),
             // No extracted motion: the target state stands in for the settled pose.
             None => {
                 if self.anim_target.unwrap_or(false) {
@@ -292,6 +311,43 @@ impl Door {
                 }
             }
         }
+    }
+
+    fn native_exact_state(&self, animation: &DoorAnim) -> Option<f32> {
+        if animation.max_dis <= animation.min_dis {
+            return None;
+        }
+        let native = animation.native.as_ref()?;
+        let playback = self.playback.as_ref()?;
+        let (source_open, source_time, target_open, target_time, weight) =
+            playback.state(&native.curves);
+        let source = if source_open {
+            &native.curves.open
+        } else {
+            &native.curves.close
+        };
+        let target = if target_open {
+            &native.curves.open
+        } else {
+            &native.curves.close
+        };
+        let motion = crate::door_curves::leaf_motion(
+            native.root,
+            &native.curves.close,
+            source,
+            source_time,
+            target,
+            target_time,
+            weight,
+            &native.moveable_path,
+        )?;
+        let moveable = motion.point(native.root.point(native.moveable_rest));
+        let stator = native.root.point(native.stator_rest);
+        let distance = (0..3).map(|i| (moveable[i] - stator[i]).abs()).sum::<f32>();
+        Some(
+            ((distance - animation.min_dis) / (animation.max_dis - animation.min_dis))
+                .clamp(0.0, 1.0),
+        )
     }
 
     /// `BasicDoor.IsConsideredOpen`.
@@ -326,13 +382,23 @@ impl Door {
             return;
         };
         if let Some(a) = &self.anim {
-            let goal = a.pose(target);
-            let duration = if target { a.open_time } else { a.close_time };
-            let step = dt / duration;
-            if self.progress < goal {
-                self.progress = (self.progress + step).min(goal);
-            } else if self.progress > goal {
-                self.progress = (self.progress - step).max(goal);
+            if let (Some(native), Some(playback)) = (&a.native, &mut self.playback) {
+                playback.advance(&native.curves, dt);
+                let (_, _, target_open, time, _) = playback.state(&native.curves);
+                self.progress = if target_open {
+                    time.clamp(0.0, 1.0)
+                } else {
+                    1.0 - time.clamp(0.0, 1.0)
+                };
+            } else {
+                let goal = a.pose(target);
+                let duration = if target { a.open_time } else { a.close_time };
+                let step = dt / duration;
+                if self.progress < goal {
+                    self.progress = (self.progress + step).min(goal);
+                } else if self.progress > goal {
+                    self.progress = (self.progress - step).max(goal);
+                }
             }
         } else {
             self.progress = if target { 1.0 } else { 0.0 };
@@ -367,6 +433,10 @@ impl Door {
             || self.closing_trigger
             || self.anim_target != Some(self.target)
             || self.progress != goal
+            || self
+                .playback
+                .as_ref()
+                .is_some_and(|p| !p.settled_at_target())
     }
 
     /// Whether the door's colliders are triggers right now (`DoorVariant.SetColliders`).
@@ -714,13 +784,16 @@ fn interrupt_of(schema: &Schema, script: &str) -> f32 {
 /// Builds the world-space animation model from the extracted identity-root-space data.
 /// `spawn_open` is the serialized initial `TargetState`: the authored pose is the open pose for
 /// doors that spawn open (SCP-914), so the moveable rest is shifted back to the closed pose.
+#[allow(clippy::too_many_arguments)]
 fn build_anim(
     schema: &Schema,
     script: &str,
     d: &sl_proto::templates::DoorData,
+    world_position: [f32; 3],
     world_rotation: [f32; 4],
     world_scale: [f32; 3],
     spawn_open: bool,
+    native_lcz: bool,
 ) -> Option<DoorAnim> {
     let a = d.animation.as_ref()?;
     let rot = |v: [f32; 3]| world_delta(world_rotation, world_scale, v);
@@ -743,6 +816,27 @@ fn build_anim(
         max_dis: state.max_dis,
         interrupt: interrupt_of(schema, script),
         rest_is_open: spawn_open,
+        native: if native_lcz && !spawn_open {
+            a.compiled_curves.as_ref().and_then(|curves| {
+                let path = &state.moveable;
+                let supported = [&curves.open, &curves.close].iter().all(|clip| {
+                    a.panels.iter().all(|panel| {
+                        crate::door_curves::position(clip, &panel.path, 0.0).is_some()
+                            && crate::door_curves::rotation(clip, &panel.path, 0.0).is_some()
+                    })
+                });
+                supported.then(|| NativeDoorAnimation {
+                    curves: curves.clone(),
+                    root: Affine::from_pose(world_position, world_rotation)
+                        .then(&Affine::scaling(world_scale)),
+                    moveable_path: path.clone(),
+                    moveable_rest: state.moveable_rest,
+                    stator_rest: state.stator_rest,
+                })
+            })
+        } else {
+            None
+        },
     })
 }
 
@@ -968,10 +1062,16 @@ impl Doors {
                 &self.schema,
                 &b.script,
                 d,
+                world_position,
                 world_rotation,
                 t.local_scale,
                 initial_open,
+                t.object == "LCZ BreakableDoor",
             );
+            let playback = anim
+                .as_ref()
+                .and_then(|a| a.native.as_ref())
+                .map(|_| crate::door_curves::Playback::settled(initial_open));
             self.doors.insert(
                 (net_id, i),
                 Door {
@@ -1004,6 +1104,7 @@ impl Doors {
                     spawn_open: initial_open,
                     progress: if initial_open { 1.0 } else { 0.0 },
                     anim_target: Some(initial_open),
+                    playback,
                     target_state_index,
                     destroyed_index,
                     cached_target_bytes,
@@ -2313,6 +2414,54 @@ impl Doors {
             }
         }
         out
+    }
+
+    /// Evaluated LCZ panel motions, when complete locally extracted native curves are available.
+    pub fn native_panel_affines(&self, net_id: u32) -> Option<Vec<(String, Affine)>> {
+        let (&key, door) = self
+            .doors
+            .iter()
+            .find(|((id, _), door)| *id == net_id && door.playback.is_some())?;
+        let anim = door.anim.as_ref()?;
+        let native = anim.native.as_ref()?;
+        let (source_open, source_time, target_open, target_time, weight) =
+            door.playback.as_ref()?.state(&native.curves);
+        let source = if source_open {
+            &native.curves.open
+        } else {
+            &native.curves.close
+        };
+        let target = if target_open {
+            &native.curves.open
+        } else {
+            &native.curves.close
+        };
+        let template = self.templates.get(&net_id)?;
+        let behaviour_path = &template.behaviours[key.1].path;
+        let prefix = match self
+            .object_paths
+            .get(&net_id)
+            .and_then(|p| p.rsplit_once('/'))
+        {
+            Some((parent, _)) => format!("{parent}/{behaviour_path}"),
+            None => behaviour_path.clone(),
+        };
+        anim.panels
+            .iter()
+            .map(|panel| {
+                let motion = crate::door_curves::leaf_motion(
+                    native.root,
+                    &native.curves.close,
+                    source,
+                    source_time,
+                    target,
+                    target_time,
+                    weight,
+                    &panel.path,
+                )?;
+                Some((format!("{prefix}/{}", panel.path), motion))
+            })
+            .collect()
     }
 
     /// One door object's collision state for the physics world: whether its panels are triggers
