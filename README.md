@@ -51,7 +51,7 @@ identities are available. Other doors retain the previous approximation; behavio
 owner's accepted scenarios remains unverified.
 
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
-The `0.1.0-alpha.2` release candidate targets Windows and Linux x86_64.
+The `0.1.0-alpha.3` pre-release targets Windows and Linux x86_64.
 See [dedicated server configuration](docs/vanilla-configuration.md) for config roots, sharing and migration.
 See [SLForge installation](docs/slforge-installation.md) for plugin layout and runtime setup.
 See the [installation guide](docs/alpha-install.md) for private data extraction,

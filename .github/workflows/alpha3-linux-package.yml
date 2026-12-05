@@ -35,6 +35,7 @@ jobs:
           cp target/release/slrusted dist/package/
           cp tools/release/assets/{start-server.sh,slrusted.service,slrusted.example.toml,LICENSE-NOTICE.txt} dist/package/
           cp CHANGELOG.md docs/alpha-install.md dist/package/
+          python -I -c 'import importlib.util,json,subprocess,pathlib; s=importlib.util.spec_from_file_location("package", "tools/release/package.py"); p=importlib.util.module_from_spec(s); s.loader.exec_module(p); m=json.loads(subprocess.check_output(["cargo","metadata","--locked","--format-version","1"])); sid=next(x["id"] for x in m["packages"] if x["name"]=="slrusted"); p.stage_dependency_notices(pathlib.Path("dist/package"),m,sid)'
           tar -C dist/package -czf dist/SLRusted-alpha3-linux-x86_64.tar.gz .
           sha256sum dist/SLRusted-alpha3-linux-x86_64.tar.gz > dist/linux-SHA256.txt
       - uses: actions/upload-artifact@v4
