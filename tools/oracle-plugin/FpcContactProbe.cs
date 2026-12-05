@@ -80,7 +80,8 @@ internal static class FpcContactProbe
             wall.transform.position = origin + new Vector3(4f, 2f, 0f);
             wall.transform.localScale = new Vector3(0.5f, 4f, 10f);
             Physics.SyncTransforms();
-            ServerStatic.ServerTickrate = 60;
+            ServerStatic.ServerTickrate = short.TryParse(Environment.GetEnvironmentVariable("SLORACLE_FPC_RATE"), out var requestedRate)
+                && requestedRate > 0 ? requestedRate : (short)60;
             foreach (byte stacks in new byte[] { 0, 3 })
             {
                 // Finish the previous frame before teleporting for the next case.

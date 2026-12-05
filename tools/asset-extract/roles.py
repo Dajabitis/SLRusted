@@ -154,6 +154,9 @@ def _movement(ex, obj, ref) -> dict | None:
         out["step_offset"] = cc_tree.get("StepOffset", 0.3)
         out["slope_limit"] = cc_tree.get("SlopeLimit", 45.0)
         out["skin_width"] = cc_tree.get("SkinWidth", 0.08)
+        center = cc_tree.get("Center")
+        if center is not None:
+            out["controller_center"] = _vec(center)
     out["hitboxes"] = _hitboxes(ex, reader, tree.get("CharacterModelTemplate"))
     out["model"] = _hitbox_colliders(ex, reader, tree.get("CharacterModelTemplate"))
     footsteps = _footsteps(ex, reader, tree.get("CharacterModelTemplate"))

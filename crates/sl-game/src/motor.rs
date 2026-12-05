@@ -656,7 +656,9 @@ impl Vertical {
                 // step offset) keeps it grounded.
                 let (origin, reach) = capsule.ground_probe(position, step_offset, dt);
                 if let Some(t) = cast(origin, -1.0, reach) {
-                    out.y = origin[1] - t + half;
+                    // Unity CharacterController maintains skinWidth between the capsule and a
+                    // supporting surface. The sphere cast reports geometric contact instead.
+                    out.y = origin[1] - t + half + capsule.skin_width;
                     self.velocity = 0.0;
                     return out;
                 }
@@ -679,7 +681,7 @@ impl Vertical {
             let bottom = [position[0], position[1] - half, position[2]];
             match cast(bottom, -1.0, capsule.skin_width - dy) {
                 Some(t) => {
-                    out.y = position[1] - t;
+                    out.y = position[1] - t + capsule.skin_width;
                     self.velocity += half_g;
                     let speed = self.max_fall.max(-self.velocity);
                     self.max_fall = 0.0;
@@ -1149,8 +1151,8 @@ mod tests {
 
     #[test]
     fn gravity_lands_on_the_floor_with_the_fall_speed() {
-        // Standing on the floor: the center is half the height above it.
-        let half = CAPSULE.height / 2.0;
+        // Unity keeps the configured skin gap between the capsule and its support.
+        let half = CAPSULE.height / 2.0 + CAPSULE.skin_width;
         let mut v = Vertical::default();
         // 10 m above the floor: about 1.01 s, 19.8 m/s.
         let (frames, y, landed) = fall(&mut v, 10.0 + half, 0.0, 4.9);
@@ -1189,6 +1191,42 @@ mod tests {
             &step,
         );
         assert!((s.y - (half + 0.2)).abs() < 1e-4 && v.grounded);
+    }
+
+    #[test]
+    fn grounded_capsule_keeps_native_skin_separation() {
+        // Independent Unity CharacterController capture: on a flat floor a grounded capsule
+        // keeps its radius/half-height plus its configured skin width above the surface.
+        let floor = room(0.0, 100.0);
+        let mut vertical = Vertical {
+            grounded: true,
+            ..Default::default()
+        };
+        let expected = CAPSULE.height / 2.0 + CAPSULE.skin_width;
+        let first = vertical.step(
+            [0.0, 1.0, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            DEFAULT_GRAVITY,
+            1.0 / 60.0,
+            &floor,
+        );
+        assert!(
+            (first.y - expected).abs() < 1e-5,
+            "grounded y={} expected={expected}",
+            first.y
+        );
+        let again = vertical.step(
+            [0.0, first.y, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            DEFAULT_GRAVITY,
+            1.0 / 60.0,
+            &floor,
+        );
+        assert!((again.y - expected).abs() < 1e-5);
     }
 
     #[test]
@@ -1258,7 +1296,7 @@ mod tests {
         assert!(s.jumped && !v.grounded && v.velocity > 4.0);
         // The jump peaks at v^2 / 2g = 0.61 m and lands at about 4.9 m/s, under any damage.
         let (_, y, landed) = fall(&mut v, s.y, 0.0, 4.9);
-        assert!((y - half).abs() < 1e-4);
+        assert!((y - (half + CAPSULE.skin_width)).abs() < 1e-4);
         assert!((landed.unwrap() - 4.9).abs() < 0.4);
         assert_eq!(HUMAN_FALL.on_landing(landed.unwrap(), 10.0), None);
         // In the air a jump request waits for the ground.
@@ -1282,7 +1320,8 @@ mod tests {
             wants_jump: true,
             ..Default::default()
         };
-        let low = room(0.0, CAPSULE.height + 0.05);
+        // Leave enough space for the native ground skin so the initial pose is not overlapping.
+        let low = room(0.0, CAPSULE.height + 0.20);
         let mut y = half;
         for _ in 0..10 {
             y = v
@@ -1297,7 +1336,7 @@ mod tests {
                 )
                 .y;
         }
-        assert!(y <= half + 0.05 + 1e-4, "{y}");
+        assert!(y <= half + 0.20 + 1e-4, "{y}");
     }
 
     #[test]

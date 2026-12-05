@@ -21,6 +21,9 @@ end sounds; audible playback still requires client acceptance.
 Motor sweeps preserve tangential movement along slightly tilted walls while blocking penetration.
 The owner reported high-speed desynchronization on a201005; animated door poses remain approximate
 and the movement defect remains open.
+Grounded movement preserves the CharacterController's extracted skin width above its support;
+this corrects a measured 6 cm difference from Unity for the tested human capsule. Client visual
+confirmation is still required.
 The owner confirmed CASSIE and the SCP-049 ragdoll scenarios on a201005, and SCP-939,
 inventory, SCP-330 and Logicer scenarios on 618bca7; these results cover only the tested cases.
 The LCZ door extractor now records streamed Animator curves. Their positions and rotations were
