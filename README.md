@@ -32,6 +32,9 @@ with the roles extractor. Model motion is estimated server-side and client playb
 The [gameplay report](docs/final-gameplay-report.md) covers the SCP-079 Tesla and SCP-914 fixes
 and the remaining client checks.
 
+SCP-914 consumes inventory SCP-244 jars on Rough and SCP-2176 on the Very Fine outcome that
+returns no item, matching the processors' temporary pickup handling.
+
 The security review is in progress. Local response handling rejects effects from failed
 Central Server updates, cached token-key reads are bounded and reverified, and encrypted
 channel debug output redacts its key. See [the security report](docs/final-security-report.md)
