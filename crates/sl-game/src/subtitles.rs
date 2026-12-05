@@ -12,6 +12,9 @@ pub mod ty {
     pub const TERMINATION_CAUSE_UNSPECIFIED: u8 = 4;
     pub const TERMINATED_BY_SECURITY_SYSTEM: u8 = 6;
     pub const TERMINATED_BY_WARHEAD: u8 = 7;
+    pub const CONTAINED_BY_SCIENTIST: u8 = 8;
+    pub const CONTAINED_BY_CLASS_D: u8 = 9;
+    pub const CONTAINED_BY_CHAOS: u8 = 10;
     pub const LOST_IN_DECONTAMINATION: u8 = 14;
     pub const GENERATORS_ACTIVATED: u8 = 15;
     pub const ALL_GENERATORS_ENGAGED: u8 = 16;

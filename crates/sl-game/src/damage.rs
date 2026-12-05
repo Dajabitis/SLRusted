@@ -310,6 +310,37 @@ pub struct CassieDeathOverride {
 }
 
 impl DamageHandler {
+    /// `AttackerDamageHandler.CassieDeathAnnouncement` for the teams whose lines do not
+    /// depend on a unit name. Other teams require their own footprint data or rules.
+    pub fn cassie_human_attacker(&self) -> Option<(&'static str, u8)> {
+        if !matches!(
+            self.kind,
+            Kind::Firearm { .. } | Kind::CustomReasonFirearm { .. } | Kind::Explosion { .. }
+        ) {
+            return None;
+        }
+        let attacker = self.attacker.as_ref()?;
+        use crate::{
+            roles::{team, team_of},
+            subtitles::ty,
+        };
+        match team_of(attacker.role) {
+            team::CLASS_D => Some((
+                "CONTAINEDSUCCESSFULLY BY CLASSD PERSONNEL",
+                ty::CONTAINED_BY_CLASS_D,
+            )),
+            team::SCIENTISTS => Some((
+                "CONTAINEDSUCCESSFULLY BY SCIENCE PERSONNEL",
+                ty::CONTAINED_BY_SCIENTIST,
+            )),
+            team::CHAOS_INSURGENCY => Some((
+                "CONTAINEDSUCCESSFULLY BY CHAOSINSURGENCY",
+                ty::CONTAINED_BY_CHAOS,
+            )),
+            _ => None,
+        }
+    }
+
     /// `AttackerDamageHandler.IgnoreFriendlyFireDetector`: the SCP-1509, Marshmallow and
     /// SCP-018 handlers never count towards the detector.
     pub fn ignores_friendly_fire_detector(&self) -> bool {
@@ -1620,6 +1651,45 @@ fn ragdoll_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cassie_human_attacker_uses_the_vanilla_team_lines() {
+        let mut handler = DamageHandler {
+            attacker: Some(Attacker {
+                net_id: 1,
+                player_id: 1,
+                nickname: String::new(),
+                role: crate::roles::role::CLASS_D,
+            }),
+            damage: 1.0,
+            kind: Kind::Explosion {
+                force: [0.0; 3],
+                explosion_type: 0,
+            },
+        };
+        for (role, expected, subtitle) in [
+            (
+                crate::roles::role::CLASS_D,
+                "CONTAINEDSUCCESSFULLY BY CLASSD PERSONNEL",
+                crate::subtitles::ty::CONTAINED_BY_CLASS_D,
+            ),
+            (
+                crate::roles::role::SCIENTIST,
+                "CONTAINEDSUCCESSFULLY BY SCIENCE PERSONNEL",
+                crate::subtitles::ty::CONTAINED_BY_SCIENTIST,
+            ),
+            (
+                crate::roles::role::CHAOS_CONSCRIPT,
+                "CONTAINEDSUCCESSFULLY BY CHAOSINSURGENCY",
+                crate::subtitles::ty::CONTAINED_BY_CHAOS,
+            ),
+        ] {
+            handler.attacker.as_mut().unwrap().role = role;
+            assert_eq!(handler.cassie_human_attacker(), Some((expected, subtitle)));
+        }
+        handler.attacker.as_mut().unwrap().role = crate::roles::role::NTF_PRIVATE;
+        assert_eq!(handler.cassie_human_attacker(), None);
+    }
 
     #[test]
     fn warhead_death_screen_uses_its_own_handler_without_translation_or_attacker() {
