@@ -638,9 +638,17 @@ impl State {
             let ammo_max = tmpl.ammo_max(table, code);
             let prevent = table.value(code, param::PREVENT_RELOAD, ctx.scp1853_intensity) > 0.0;
             let scp127 = item_type == crate::inventory::item::GUN_SCP127;
+            // EventBasedEquipperModule.IsBusy stays true until the draw's Equip event.
+            // SCP-127 requests reload every client frame while its chamber is empty, including
+            // during its first draw. Do not replace that draw's pending animation events.
+            let drawing = scp127
+                && self.draw.as_mut().is_some_and(|draw| {
+                    !draw.advance(now, AnimationRates::for_owner(table, code, ctx))
+                });
             // `AutomaticActionModule.IsBusy`: queued shots and its rate limiter also block reload.
             let action_busy = !self.queue.is_empty() || self.cooldown > 0.0;
-            let allowed = !self.busy()
+            let allowed = !drawing
+                && !self.busy()
                 && !action_busy
                 && !prevent
                 && if scp127 {
@@ -656,7 +664,9 @@ impl State {
                     self.magazine_ammo() > 0
                 };
             if !allowed {
-                let why = if self.busy() {
+                let why = if drawing {
+                    "drawing"
+                } else if self.busy() {
                     "busy"
                 } else if action_busy {
                     "action busy"

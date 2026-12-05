@@ -107,6 +107,52 @@ fn run(fa: &mut Firearms, serial: u16, bank: &mut Bank, from: f64, end: f64) -> 
 }
 
 #[test]
+fn scp127_reload_does_not_interrupt_first_draw() {
+    let Some(templates) = templates() else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing extracted items.json"
+        );
+        return;
+    };
+    let mut firearms = Firearms::new(templates);
+    let mut bank = Bank(HashMap::new());
+    let serial = 13;
+    firearms.on_added(
+        serial,
+        item::GUN_SCP127,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    firearms.set_scp127_owner(serial, &owner(42, 7));
+    firearms.on_equipped(serial, 0.0);
+    let reload = [
+        firearms
+            .templates
+            .get(item::GUN_SCP127)
+            .unwrap()
+            .reloader_sync_id(),
+        0,
+    ];
+    let early = firearms
+        .on_command(serial, &reload, &mut bank, 0.04)
+        .unwrap();
+    assert!(
+        !early
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == &reload)),
+        "reload interrupted first draw: {early:?}"
+    );
+    firearms.update(serial, &mut bank, 1.8);
+    assert!(
+        firearms.get(serial).unwrap().chambered() > 0,
+        "first draw should chamber ammunition"
+    );
+}
+
+#[test]
 fn empty_scp127_chambers_regenerated_ammo_without_re_equipping() {
     let Some(templates) = templates() else {
         assert_ne!(
@@ -191,6 +237,15 @@ fn empty_scp127_chambers_regenerated_ammo_without_re_equipping() {
     assert!(
         firearms.get(serial).unwrap().chambered() > 0,
         "regenerated round must be chambered"
+    );
+    firearms.update(serial, &mut bank, 24.0);
+    firearms
+        .on_command(serial, shoot.as_bytes(), &mut bank, 24.1)
+        .unwrap();
+    let fired = firearms.update(serial, &mut bank, 24.1);
+    assert!(
+        fired.iter().any(|e| matches!(e, Effect::Shot(_))),
+        "regenerated ammunition must fire without re-equipping: {fired:?}"
     );
 }
 
