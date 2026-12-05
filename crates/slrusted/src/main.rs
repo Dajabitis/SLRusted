@@ -2211,7 +2211,22 @@ fn run() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut driver = NetDriver::bind(bind, TransportConfig::default(), server_config)?;
-    let mut slforge = slforge::Runtime::start(&config.slforge, &mut driver.mirror);
+    let mut slforge = match sl_config::slforge::Installation::prepare(
+        &config.admin.app_folder,
+        config.network.port,
+        &config.slforge,
+        &game_settings.toml_keys,
+    ) {
+        Ok(installation) => slforge::Runtime::start(
+            &installation.settings,
+            installation.scopes,
+            &mut driver.mirror,
+        ),
+        Err(error) => {
+            log(format!("SLForge initialization failed: {error}"));
+            None
+        }
+    };
     for id in schema.game_message_ids() {
         driver.mirror.register(id);
     }

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 
-use sl_config::SlForgeSettings;
+use sl_config::{SlForgeSettings, slforge::ManagedScope};
 use sl_game::players::Players;
 use sl_game::session::Session;
 use sl_net::MirrorServer;
@@ -972,14 +972,18 @@ unsafe fn drain_service_events(
 
 pub struct Runtime {
     host: Option<Arc<Host>>,
-    plugins: PathBuf,
+    plugin_roots: Vec<PathBuf>,
     service_ctx: Option<Rc<RefCell<ServiceContext>>>,
     game_api: Option<Rc<RefCell<GameApiContext>>>,
     shutdown: bool,
 }
 
 impl Runtime {
-    pub fn start(settings: &SlForgeSettings, server: &mut MirrorServer) -> Option<Self> {
+    pub fn start(
+        settings: &SlForgeSettings,
+        scopes: Vec<ManagedScope>,
+        server: &mut MirrorServer,
+    ) -> Option<Self> {
         if !settings.enabled {
             return None;
         }
@@ -1069,36 +1073,21 @@ impl Runtime {
             release_runtime();
             return None;
         }
-        match std::fs::read_dir(&settings.plugins) {
-            Ok(entries) => {
-                let mut paths: Vec<_> = entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .filter(|path| path.is_dir() && path.join("plugin.json").is_file())
-                    .collect();
-                paths.sort();
-                for path in paths {
-                    let result = path
-                        .canonicalize()
-                        .map_err(|e| e.to_string())
-                        .and_then(|path| {
-                            let path = path.to_str().ok_or("plugin path is not UTF-8")?;
-                            host.command(1, path)
-                        });
-                    match result {
-                        Ok(()) => crate::log(format!("SLForge loaded {}", path.display())),
-                        Err(error) => crate::log(format!(
-                            "SLForge failed to load {}: {error}",
-                            path.display()
-                        )),
-                    }
-                }
+        let scopes_result = serde_json::to_string(&scopes)
+            .map_err(|error| error.to_string())
+            .and_then(|layout| host.command(5, &layout));
+        let plugin_roots: Vec<_> = scopes.into_iter().map(|scope| scope.plugins).collect();
+        if let Err(error) = scopes_result {
+            crate::log(format!(
+                "SLForge scoped loading unavailable: {error}; using legacy loading"
+            ));
+            for root in &plugin_roots {
+                load_plugins(&host, root);
             }
-            Err(error) => crate::log(format!("SLForge plugin directory: {error}")),
         }
         Some(Self {
             host: Some(host),
-            plugins: settings.plugins.clone(),
+            plugin_roots,
             service_ctx: Some(service_ctx),
             game_api: Some(game_api),
             shutdown: false,
@@ -1177,13 +1166,17 @@ impl Runtime {
             (Some("list"), None, None) => Ok((4, ".".to_string())),
             (Some("reload"), Some(id), None) => module_id(id).map(|id| (3, id.to_string())),
             (Some("unload"), Some(id), None) => module_id(id).map(|id| (2, id.to_string())),
-            (Some("load"), Some(name), None) => {
-                plugin_directory(&self.plugins, name).and_then(|path| {
+            (Some("load"), Some(name), None) => self
+                .plugin_roots
+                .iter()
+                .find(|root| root.join(name).join("plugin.json").is_file())
+                .ok_or_else(|| "plugin directory does not exist".to_string())
+                .and_then(|root| plugin_directory(root, name))
+                .and_then(|path| {
                     path.to_str()
                         .map(|s| (1, s.to_string()))
                         .ok_or("plugin path is not UTF-8".into())
-                })
-            }
+                }),
             _ => Err(
                 "Usage: slforge list | costs | load <directory> | reload <id> | unload <id>".into(),
             ),
@@ -1253,6 +1246,43 @@ fn module_id(id: &str) -> Result<&str, String> {
         return Err("module ID must be a non-empty single token".into());
     }
     Ok(id)
+}
+
+fn load_plugins(host: &Host, root: &Path) {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) => {
+            crate::log(format!(
+                "SLForge plugin directory {}: {error}",
+                root.display()
+            ));
+            return;
+        }
+    };
+    let mut paths: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("plugin.json").is_file())
+        .map(|entry| entry.file_name())
+        .collect();
+    paths.sort();
+    for name in paths {
+        let result = name
+            .to_str()
+            .ok_or_else(|| "plugin name is not UTF-8".into())
+            .and_then(|name| plugin_directory(root, name))
+            .and_then(|path| {
+                let path = path.to_str().ok_or("plugin path is not UTF-8")?;
+                host.command(1, path)
+            });
+        let path = root.join(name);
+        match result {
+            Ok(()) => crate::log(format!("SLForge loaded {}", path.display())),
+            Err(error) => crate::log(format!(
+                "SLForge failed to load {}: {error}",
+                path.display()
+            )),
+        }
+    }
 }
 
 fn plugin_directory(root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -1366,8 +1396,9 @@ mod tests {
         };
         let mut server = MirrorServer::new(Default::default());
         for _ in 0..20 {
-            let mut runtime = Runtime::start(&settings, &mut server).expect("runtime starts");
-            assert!(Runtime::start(&settings, &mut server).is_none());
+            let mut runtime =
+                Runtime::start(&settings, Vec::new(), &mut server).expect("runtime starts");
+            assert!(Runtime::start(&settings, Vec::new(), &mut server).is_none());
             let weak = Arc::downgrade(runtime.host.as_ref().unwrap());
             let token = TOKENS.with(|entries| entries.borrow()[0].id);
             runtime.shutdown();

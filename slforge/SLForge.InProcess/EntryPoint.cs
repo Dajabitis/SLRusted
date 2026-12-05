@@ -129,6 +129,7 @@ public static unsafe class EntryPoint
             else if (command == 1) host.Load(arg);
             else if (command == 2) host.Unload(arg);
             else if (command == 3) host.Reload(arg);
+            else if (command == 5) host.LoadScopes(arg);
             else return 1;
             return 0;
         }

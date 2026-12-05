@@ -9,10 +9,15 @@ namespace SLForge.InProcess;
 sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion,
     string[]? Dependencies, string[]? SharedAssemblies);
 
+sealed record Scope(string Plugins, string[] Dependencies, string Configs, string Data);
+
 /// Runs only on the thread that created it. Plugin methods may not reenter lifecycle operations.
 sealed unsafe class PluginManager : IDisposable
 {
+    static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     readonly int thread = Environment.CurrentManagedThreadId;
+    readonly Dictionary<string, Scope> scopes = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     readonly Dictionary<string, Loaded> plugins = new(StringComparer.Ordinal);
     readonly Dictionary<Type, (Context Owner, object Value)> services = new();
     readonly Dictionary<(string Id, uint Version), (Context Owner, ISlForgeAbiService Service)> abiServices = new();
@@ -75,19 +80,73 @@ sealed unsafe class PluginManager : IDisposable
         return true;
     }
 
+    static Manifest ReadManifest(string directory)
+    {
+        var manifest = JsonSerializer.Deserialize<Manifest>(
+            File.ReadAllText(Path.Combine(directory, "plugin.json")), JsonOptions)
+            ?? throw new InvalidDataException("Empty manifest");
+        if (!IsValidId(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType))
+            throw new InvalidDataException("Invalid manifest");
+        return manifest;
+    }
+
+    internal void LoadScopes(string json)
+    {
+        CheckLifecycle();
+        var configured = JsonSerializer.Deserialize<Scope[]>(json, JsonOptions)
+            ?? throw new InvalidDataException("Missing SLForge scopes");
+        foreach (var scope in configured) scopes.TryAdd(Path.GetFullPath(scope.Plugins), scope);
+        var pending = new Dictionary<string, (string Dir, Manifest Manifest)>(StringComparer.Ordinal);
+        foreach (var root in scopes.Keys)
+        {
+            if (!Directory.Exists(root)) continue;
+            try
+            {
+                foreach (var directory in Directory.GetDirectories(root).Order(StringComparer.Ordinal))
+                {
+                    if (!File.Exists(Path.Combine(directory, "plugin.json"))) continue;
+                    try
+                    {
+                        if (new DirectoryInfo(directory).ResolveLinkTarget(false) is not null)
+                            throw new InvalidDataException("Plugin directory must be a direct child of its scope");
+                        var manifest = ReadManifest(directory);
+                        if (!pending.TryAdd(manifest.Id, (directory, manifest)))
+                            throw new InvalidDataException($"Duplicate plugin ID {manifest.Id}");
+                    }
+                    catch (Exception error) { Console.Error.WriteLine($"SLForge discovery {directory}: {error.Message}"); }
+                }
+            }
+            catch (Exception error) { Console.Error.WriteLine($"SLForge discovery {root}: {error.Message}"); }
+        }
+        while (pending.Count != 0)
+        {
+            var ready = pending.FirstOrDefault(item =>
+                (item.Value.Manifest.Dependencies ?? []).All(plugins.ContainsKey));
+            if (ready.Key is null)
+            {
+                foreach (var (id, item) in pending)
+                    Console.Error.WriteLine($"SLForge loading {id}: missing or cyclic dependencies ({string.Join(", ", item.Manifest.Dependencies ?? [])})");
+                break;
+            }
+            pending.Remove(ready.Key);
+            try { Load(ready.Value.Dir); }
+            catch (Exception error) { Console.Error.WriteLine($"SLForge loading {ready.Key}: {error}"); }
+        }
+    }
+
     internal void Load(string directory)
     {
         CheckLifecycle();
-        var dir = Path.GetFullPath(directory);
-        var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(Path.Combine(dir, "plugin.json")),
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new InvalidDataException("Empty manifest");
-        if (!IsValidId(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType)) throw new InvalidDataException("Invalid manifest");
+        var dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var manifest = ReadManifest(dir);
         if (manifest.ApiVersion != 1 || plugins.ContainsKey(manifest.Id)) throw new InvalidOperationException("Unsupported API version or duplicate ID");
         var dependencies = manifest.Dependencies ?? [];
         foreach (var id in dependencies) if (!plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing plugin dependency: {id}");
-        if (Path.GetFileName(manifest.EntryAssembly) != manifest.EntryAssembly) throw new InvalidDataException("Entry assembly must be a file name");
+        if (!IsDllName(manifest.EntryAssembly)) throw new InvalidDataException("Entry assembly must be a DLL file name");
         var path = Path.Combine(dir, manifest.EntryAssembly);
-        var context = new PluginLoadContext(path, LoadShared(dir, manifest.SharedAssemblies ?? []));
+        scopes.TryGetValue(Path.GetDirectoryName(dir)!, out var installation);
+        var dependencyDirectories = installation?.Dependencies ?? [];
+        var context = new PluginLoadContext(path, LoadShared(dir, dependencyDirectories, manifest.SharedAssemblies ?? []), dependencyDirectories);
         Plugin? plugin = null;
         Context? scope = null;
         try
@@ -97,6 +156,12 @@ sealed unsafe class PluginManager : IDisposable
             plugin = Activator.CreateInstance(type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin");
             scope = new Context(this, manifest.Id, plugin is SLForgeModule);
             plugin.Context = scope;
+            if (installation is not null)
+            {
+                var name = Path.GetFileName(dir);
+                plugin.ConfigurationDirectory = Path.GetFullPath(Path.Combine(installation.Configs, name));
+                plugin.DataDirectory = Path.GetFullPath(Path.Combine(installation.Data, name));
+            }
             scope.Registering = true;
             try { plugin.OnEnabled(); } finally { scope.Registering = false; }
             plugins.Add(manifest.Id, new Loaded(context, plugin, scope, dependencies, dir));
@@ -246,13 +311,17 @@ sealed unsafe class PluginManager : IDisposable
         finally { Measure(entry.Owner.Id, "abi_service", started); }
     }
 
-    Dictionary<string, Assembly> LoadShared(string dir, string[] files)
+    internal static bool IsDllName(string file) =>
+        file.IndexOfAny(['/', '\\', ':']) < 0 && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+
+    Dictionary<string, Assembly> LoadShared(string dir, string[] dependencies, string[] files)
     {
         var result = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
-            if (Path.GetFileName(file) != file || !file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Invalid shared assembly file");
-            var path = Path.GetFullPath(Path.Combine(dir, file));
+            if (!IsDllName(file)) throw new InvalidDataException("Invalid shared assembly file");
+            var path = new[] { dir }.Concat(dependencies).Select(root => Path.GetFullPath(Path.Combine(root, file)))
+                .FirstOrDefault(File.Exists) ?? throw new FileNotFoundException("Shared assembly is missing", file);
             var name = AssemblyName.GetAssemblyName(path);
             if (name.Name is null || name.Name == typeof(Plugin).Assembly.GetName().Name) throw new InvalidDataException("Invalid shared assembly identity");
             var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
@@ -320,7 +389,7 @@ sealed unsafe class PluginManager : IDisposable
     sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory);
 }
 
-sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> shared) : AssemblyLoadContext(isCollectible: true)
+sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> shared, string[] dependencies) : AssemblyLoadContext(isCollectible: true)
 {
     readonly AssemblyDependencyResolver resolver = new(assembly);
     readonly string directory = Path.GetDirectoryName(assembly)!;
@@ -333,7 +402,22 @@ sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> sha
             return contract;
         }
         var path = resolver.ResolveAssemblyToPath(name);
-        if (path is null && name.Name is not null) { var local = Path.Combine(directory, name.Name + ".dll"); if (File.Exists(local)) path = local; }
+        if (path is null && name.Name is not null && PluginManager.IsDllName(name.Name + ".dll"))
+        {
+            foreach (var root in new[] { directory }.Concat(dependencies))
+            {
+                var candidate = Path.GetFullPath(Path.Combine(root, name.Name + ".dll"));
+                if (!File.Exists(candidate)) continue;
+                var actual = AssemblyName.GetAssemblyName(candidate);
+                if (name.Version is null
+                    ? AssemblyName.ReferenceMatchesDefinition(name, actual)
+                    : StringComparer.OrdinalIgnoreCase.Equals(name.FullName, actual.FullName))
+                {
+                    path = candidate;
+                    break;
+                }
+            }
+        }
         return path is null ? null : LoadFromAssemblyPath(path);
     }
     protected override IntPtr LoadUnmanagedDll(string name)

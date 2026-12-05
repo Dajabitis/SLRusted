@@ -6,6 +6,11 @@ public sealed class Fixture : Plugin
     public override void OnEnabled()
     {
         Write("enabled");
+        if (ConfigurationDirectory is not null && DataDirectory is not null)
+        {
+            var settings = LoadOrCreateConfig(new Settings { Value = "default" });
+            Write($"scoped:{System.IO.Path.GetFileName(ConfigurationDirectory)}:{settings.Value}");
+        }
         if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_SERVICE") == "1")
         {
             var args = new AbiWriter();
@@ -27,6 +32,10 @@ public sealed class Fixture : Plugin
             thread.Join();
         }
         CheckHandlesDuringCommand();
+    }
+    public sealed class Settings
+    {
+        public string Value { get; set; } = "";
     }
     public override void OnDisabled() => Write("disabled");
     static void CheckHandlesDuringCommand()

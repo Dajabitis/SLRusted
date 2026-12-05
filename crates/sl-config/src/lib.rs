@@ -8,6 +8,7 @@
 pub mod gameplay;
 pub mod reload;
 pub mod sharing;
+pub mod slforge;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
