@@ -119,7 +119,7 @@ use crate::fpc::{FpcState, PositionHistory, SyncData};
 use crate::geometry::{Bounds, Camera, Vec3, add, euler, scale, sqr_distance, sub};
 use crate::grenades::Grenades;
 use crate::inventory::{Inventories, item};
-use crate::lockers::{LockerInteraction, Lockers};
+use crate::lockers::{LockerInteraction, LockerPhysicsChange, Lockers};
 use crate::nickname::{Nickname, clean_nick_command};
 use crate::objects::set_sync_var;
 use crate::players::Players;
@@ -669,8 +669,8 @@ pub struct Session {
     chopper: Option<crate::chopper::Chopper>,
     /// Door collision states last applied to the physics world.
     door_states: HashMap<u32, crate::doors::DoorPhysics>,
-    /// The flap progress last applied to each locker chamber's collision group.
-    locker_states: HashMap<u32, f32>,
+    /// The flap change last applied to each locker chamber's collision group.
+    locker_states: HashMap<u32, LockerPhysicsChange>,
     /// The inner-door progress last applied to each elevator chamber's collision group.
     chamber_states: HashMap<u32, f32>,
     /// Queued door operations from firearm/throwable/special-weapon ticks.
@@ -1445,18 +1445,34 @@ impl Session {
         let Some(physics) = &mut self.physics else {
             return;
         };
-        for (group, progress) in self.lockers.take_physics_changes() {
-            if self.locker_states.insert(group, progress) == Some(progress) {
+        for (group, change) in self.lockers.take_physics_changes() {
+            if self.locker_states.get(&group) == Some(&change) {
                 continue;
             }
-            physics.set_group_progress(group, progress);
+            match &change {
+                LockerPhysicsChange::Linear(progress) => {
+                    physics.set_group_progress(group, *progress)
+                }
+                LockerPhysicsChange::Native(motions) => {
+                    if !physics.set_group_panel_affines(group, motions) {
+                        // A failed apply must not suppress a later update for this group.
+                        self.locker_states.remove(&group);
+                        continue;
+                    }
+                }
+            }
             if locker_trace(group) {
+                let progress = match &change {
+                    LockerPhysicsChange::Linear(progress) => Some(*progress),
+                    LockerPhysicsChange::Native(_) => None,
+                };
                 for (index, position, rotation, path) in physics.group_panel_poses(group) {
                     eprintln!(
-                        "physics trace locker group={group} progress={progress:.3} collider={index} pos={position:?} rotation={rotation:?} path={path}"
+                        "physics trace locker group={group} progress={progress:?} collider={index} pos={position:?} rotation={rotation:?} path={path}"
                     );
                 }
             }
+            self.locker_states.insert(group, change);
         }
     }
 

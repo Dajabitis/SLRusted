@@ -145,6 +145,28 @@ pub struct DoorCurveBinding {
     pub parent_matrix: [[f32; 4]; 4],
     /// Each streamed key is `[time, cubic, quadratic, linear, value]`.
     pub curves: Vec<Vec<[f32; 5]>>,
+    /// The GameObject's authored local pose (locker data only).
+    #[serde(default)]
+    pub local: Option<TransformLocal>,
+    /// The authored local poses from the identity root to this GameObject (locker data only).
+    #[serde(default)]
+    pub chain: Option<Vec<TransformChainNode>>,
+}
+
+/// A `Transform`'s authored local pose.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TransformLocal {
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
+    pub local_scale: [f32; 3],
+}
+
+/// One node of the authored hierarchy chain from an identity root to a clip binding.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TransformChainNode {
+    pub path: String,
+    #[serde(flatten)]
+    pub local: TransformLocal,
 }
 
 /// `BlastDoor`'s Animator: the networked `IsOpen` bool picks between the clip that holds the

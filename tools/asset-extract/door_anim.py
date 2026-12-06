@@ -66,11 +66,54 @@ def _curve_start(tree: dict) -> dict[int, int]:
     return starts
 
 
-def _compiled_transform_curves(clip_reader, anim_go, root_go) -> list[dict]:
+def _local_trs(go) -> dict | None:
+    """A GameObject's authored local transform, as written by `Transform`."""
+    t = _transform(go)
+    if t is None:
+        return None
+    p, q, sc = t.m_LocalPosition, t.m_LocalRotation, t.m_LocalScale
+    return {
+        "local_position": [p.x, p.y, p.z],
+        "local_rotation": [q.x, q.y, q.z, q.w],
+        "local_scale": [sc.x, sc.y, sc.z],
+    }
+
+
+def _authored_chain(go, root_go) -> list[dict] | None:
+    """The authored local transforms from `root_go` (exclusive) down to `go` (inclusive).
+
+    A native evaluator walks this chain to rebuild the world pose: animated nodes take their
+    sampled local transform, every other node keeps the authored one. This is what makes an
+    animated ancestor carry a static descendant even when the descendant has no clip binding.
+    """
+    chain = []
+    root_id = root_go.object_reader.path_id
+    cur = go
+    while cur is not None:
+        if cur.object_reader.path_id == root_id:
+            break
+        path = _path_to(cur, root_go)
+        local = _local_trs(cur)
+        if path is None or local is None:
+            return None
+        chain.append({"path": path, **local})
+        t = _transform(cur)
+        if t is None or not t.m_Father.m_PathID:
+            return None
+        cur = t.m_Father.read().m_GameObject.read()
+    chain.reverse()
+    return chain
+
+
+def _compiled_transform_curves(
+    clip_reader, anim_go, root_go, with_authored: bool = False
+) -> list[dict]:
     """Preserve streamed Transform polynomial keys and their hierarchy frames verbatim.
 
     This is source data for an Animator evaluator, not a sampled approximation. Bindings with
     no streamed keys are omitted; callers must not treat an omitted curve as an evaluated pose.
+    `with_authored` additionally records the authored local pose and hierarchy chain of every
+    binding, which an evaluator needs as the reference pose the clip moves away from.
     """
     tree = clip_reader.read_typetree()
     bindings = tree.get("m_ClipBindingConstant", {}).get("genericBindings", [])
@@ -101,9 +144,17 @@ def _compiled_transform_curves(clip_reader, anim_go, root_go) -> list[dict]:
         curves = [by_curve.get(first + axis, []) for axis in range(_binding_curves(binding))]
         if not any(curves):
             continue
-        result.append({"path": path, "attribute": binding["attribute"],
-                       "custom_type": binding.get("customType", 0),
-                       "parent_matrix": parent_pose, "curves": curves})
+        entry = {"path": path, "attribute": binding["attribute"],
+                 "custom_type": binding.get("customType", 0),
+                 "parent_matrix": parent_pose, "curves": curves}
+        if with_authored:
+            local = _local_trs(go)
+            chain = _authored_chain(go, root_go)
+            if local is None or chain is None:
+                continue
+            entry["local"] = local
+            entry["chain"] = chain
+        result.append(entry)
     return result
 
 
@@ -547,11 +598,19 @@ def _find_go(anim_go, path):
 
 
 def door_animation(
-    ex, owner, tree, root_go, anim_field: str = "MainAnimator", with_rotation: bool = False
+    ex,
+    owner,
+    tree,
+    root_go,
+    anim_field: str = "MainAnimator",
+    with_rotation: bool = False,
+    with_authored: bool = False,
 ) -> dict | None:
     """The animation settings of a `DoorVariant` (`MainAnimator`) or a `LockerChamber`
     (`_animator`), or None when it has no usable Animator. `with_rotation` also records the
-    clip's rotation and BoxCollider-centre bindings; the door schema keeps translation only."""
+    clip's rotation and BoxCollider-centre bindings; the door schema keeps translation only.
+    `with_authored` keeps each streamed binding's authored local pose and hierarchy chain, which
+    a native evaluator needs to rebuild the world pose; the door schema omits it."""
     ref = tree.get(anim_field) or {}
     if not ref.get("m_PathID"):
         return None
@@ -673,10 +732,12 @@ def door_animation(
         "compiled_curves": {
             "open": {"clip_duration": opened["clip_duration"], "speed": opened["speed"],
                      "transition_duration": transition_duration(closed_state, True),
-                     "bindings": _compiled_transform_curves(opened["reader"], anim_go, root_go)},
+                     "bindings": _compiled_transform_curves(
+                         opened["reader"], anim_go, root_go, with_authored)},
             "close": {"clip_duration": closed["clip_duration"], "speed": closed["speed"],
                       "transition_duration": transition_duration(open_state, False),
-                      "bindings": _compiled_transform_curves(closed["reader"], anim_go, root_go)},
+                      "bindings": _compiled_transform_curves(
+                          closed["reader"], anim_go, root_go, with_authored)},
         },
         "panels": panels,
         "state": state,

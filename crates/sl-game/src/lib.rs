@@ -35,6 +35,7 @@ pub mod inventory;
 pub mod item_states;
 pub mod jailbird;
 pub mod keycards;
+pub mod locker_curves;
 pub mod lockers;
 pub mod map;
 pub mod marshmallow;

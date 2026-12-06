@@ -12,9 +12,10 @@ hierarchy path from the locker's identity root, translation delta, rotation delt
 the pivot those rotations are about, and any `m_Center` shift of a collider under them. All of it
 is in the identity root's space, which is what the collision world places colliders in.
 
-The clips' exact curves live in the compressed `m_StreamedClip`, which this extractor does not
-decode: the server interpolates linearly between the confirmed start and stop poses (the same
-approximation the door panels use, with exact endpoints and timings).
+It also carries `compiled_curves`: the exact streamed polynomial keys of both states, with each
+binding's authored local pose and hierarchy chain. The server evaluates them when they are
+complete, which reproduces the original curve shape rather than a linear interpolation. The
+linear `panels` above stay as the fallback for clips this evaluator cannot drive.
 """
 
 from __future__ import annotations
@@ -51,7 +52,13 @@ def _chambers(ex, root_go) -> list[dict]:
             if path is None:
                 continue
             anim = door_animation(
-                ex, reader, tree, root_go, anim_field="_animator", with_rotation=True
+                ex,
+                reader,
+                tree,
+                root_go,
+                anim_field="_animator",
+                with_rotation=True,
+                with_authored=True,
             )
             if anim is None or not anim.get("panels"):
                 continue
@@ -61,6 +68,7 @@ def _chambers(ex, root_go) -> list[dict]:
                     "open_time": anim["open_time"],
                     "close_time": anim["close_time"],
                     "panels": anim["panels"],
+                    "compiled_curves": anim["compiled_curves"],
                 }
             )
         transform = _transform(go)

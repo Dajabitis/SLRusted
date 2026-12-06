@@ -20,6 +20,8 @@ An experimental independent dedicated server written in Rust for **SCP: Secret L
 
 See [STATUS.md](STATUS.md) for the evidence-based subsystem status, [known issues](docs/alpha-known-issues.md) for current limitations, and [client QA](CLIENT_QA_REQUIRED.md) for pending acceptance. Earlier detailed reports are preserved under `docs/` and [historical README](docs/history/pre-documentation-README.md).
 
+On the Alpha 4 object-physics branch, locker panels use native Animator curves where supported; other chambers keep the existing linear fallback. Regenerate `data/world/locker_anim.json` with the `lockers` extraction target. The Experimental Weapon Locker's panel poses were checked against the 14.2.9 Oracle; original-client interaction and pickup-motion parity are not yet accepted.
+
 ## Quick start (released binaries)
 
 1. Download the archive for your platform and `SHA256SUMS.txt` / `release-manifest.json` from the private release.
