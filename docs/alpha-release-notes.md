@@ -1,43 +1,20 @@
-# SLRusted v0.1.0-alpha.2 candidate
+# SLRusted Alpha 3
 
-SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory
-14.2.9. Its authoritative owner thread runs the round and gameplay state over
-LiteNetLib and Mirror-compatible replication. Rapier-backed item physics and a
-separate hitbox world support combat and interaction. The release includes the
-facility and round lifecycle, roles and SCP abilities, inventory, weapons,
-damage, voice and Remote Admin. Multi-rate scheduling, the network-thread
-implementation and the worker pool remain part of the project.
+Version `0.1.0-alpha.3` · tag `alpha3-pre` · commit `7e1afb464649c222f914185b19240b11d277fd4d` · 2026-12-05.
 
-The Alpha targets Windows x86_64 and Linux x86_64. The release report records
-the exact builds and operating systems that passed acceptance. Generate private
-game data from a legally installed 14.2.9 dedicated server before the first
-start. Connect an offline 14.2.9 client using Direct Connect.
+Experimental independent server for SCP: Secret Laboratory 14.2.9. Not intended for production, not officially supported by Northwood Studios, and not a claim of full vanilla parity.
 
-## Configuration and extensions
+## Changes since Alpha 2
 
-A first start creates the per-port administration files and the SLForge
-layout under the selected application data directory. Explicit TOML keys
-retain priority for legacy deployments. The managed host can discover global
-and per-port plugins, and plugin settings persist across starts.
+- Player movement skin width and collision handling; LCZ door curves from local Unity measurements.
+- SCP-127 locker greeting/registration order, first draw, regenerated ammunition and chambering.
+- Logicer empty reload charging and open-bolt magazine replication; shotgun Animator state speeds, reload/pump/interruption and full-load exit transition.
+- Stationary ragdoll velocity correction, inventory updates and CASSIE improvements.
 
-- [Dedicated server configuration](vanilla-configuration.md)
-- [SLForge installation](slforge-installation.md)
+## Validation and limitations
 
-## Known issues
+Owner accepted movement at 120 TPS on `e7695f1`; SCP-127, earlier shotgun loading/pump and tested ragdolls on `27d49d8`; Logicer and tested automatic weapons on `a9f35cd`. The final shotgun transition remains pending client acceptance. Eight targeted shotgun regressions, affected-package Clippy and strict Windows fixture preflight are reported as passed for the release. Native Linux build exists; private preflight and original-client acceptance were not run for it. No full workspace or universal parity claim for the final revision.
 
-Late SCP-018 bounces and some contact normals diverge. The Chaos vehicle's moving
-lethal trigger is not yet animated. SCP-939 sound behavior and other SCP, item,
-Remote Admin dummy and seasonal edge cases remain incomplete. Animation hitbox
-timing and native Rust SLForge modules remain open. Original-client acceptance,
-including SCP-1344, PitDeath and SCP-1507, has not been completed. The server
-does not claim full vanilla parity. See [Alpha known issues](alpha-known-issues.md).
+The Experimental Weapon Locker, Jailbird and 3-X Particle Disruptor collision motion remains approximate; object physics, rare ragdoll launches, late SCP-018 contacts, dynamic Chaos transport, animation hitboxes and untested interactions remain open. Native out-of-tree Rust SLForge module loading is pending. No production Central Server support is claimed.
 
-## Experimental features
-
-Elevated tick rates and SLForge Stage 1 remain experimental. The packaged
-server leaves the CLR host disabled and ships without managed plugins.
-
-## Unsupported features
-
-Official Central Server registration, Northwood verification, EXILED, LabAPI
-and Harmony compatibility are outside the supported Alpha scope.
+Windows and Linux x86_64 packages contain no game data; generate it locally. See [installation](alpha-install.md), [known issues](alpha-known-issues.md) and [validation record](alpha3-validation.md) for exact evidence and hashes. The release tag and published assets are unchanged by this later documentation update.

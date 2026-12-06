@@ -1,6 +1,6 @@
 # Changelog
 
-## Alpha 3 Pre-release
+## 0.1.0-alpha.3 — 2026-12-05 (Pre-release)
 
 - Correct SCP-127 locker greeting order, first draw and regenerated ammunition handling.
 - Match shotgun reload and pump event timing, including the extracted load-two exit transition.
@@ -8,6 +8,9 @@
 - Correct grounded capsule skin width and use measured LCZ door animation curves.
 - Avoid stale movement velocity on stationary ragdolls.
 - Record owner acceptance and the remaining collider, object physics and client QA limitations.
+- Ship Windows and Linux x86_64 packages at `alpha3-pre` (`7e1afb4`).
+
+Validation: the owner accepted movement, SCP-127, Logicer and the tested automatic weapons on earlier candidate builds; the last shotgun transition is pending client retest. Linux private fixture preflight is pending. See [Alpha 3 validation](docs/alpha3-validation.md) and [known issues](docs/alpha-known-issues.md).
 
 ## 0.1.0-alpha.2
 
