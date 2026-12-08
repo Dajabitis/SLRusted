@@ -20,7 +20,7 @@ linear `panels` above stay as the fallback for clips this evaluator cannot drive
 
 from __future__ import annotations
 
-from door_anim import _path_to, _transform, door_animation
+from door_anim import _matrix_quat, _path_to, _pose_relative, _transform, door_animation
 
 LOCKER_SCRIPTS = {
     "MapGeneration.Distributors.Locker",
@@ -37,12 +37,29 @@ def _chambers(ex, root_go) -> list[dict]:
     """Every `LockerChamber` under a locker's identity that has an animator with panel travel."""
     out: list[dict] = []
 
+    waypoints = {}
+
     def walk(go):
         for comp in go.m_Component:
             reader = comp.component.deref()
             if reader.type.name != "MonoBehaviour":
                 continue
             script = ex.script_name(reader)
+            if script == "RelativePositioning.LockerWaypoint":
+                tree = ex.typetree(reader, script)
+                if tree:
+                    chamber = ex.pptr(reader, tree["_trackedChamber"]).read().m_GameObject.read()
+                    pose = _pose_relative(go, root_go)
+                    bounds = tree["_localBounds"]
+                    xyz = lambda v: [v[k] for k in ("x", "y", "z")]
+                    waypoints[_path_to(chamber, root_go)] = {
+                        "path": _path_to(go, root_go),
+                        "position": [row[3] for row in pose[:3]],
+                        "rotation": _matrix_quat(pose),
+                        "center": xyz(bounds["m_Center"]),
+                        "extents": xyz(bounds["m_Extent"]),
+                    }
+                continue
             if script not in CHAMBER_SCRIPTS:
                 continue
             tree = ex.typetree(reader, script)
@@ -76,6 +93,9 @@ def _chambers(ex, root_go) -> list[dict]:
             walk(child.read().m_GameObject.read())
 
     walk(root_go)
+    for chamber in out:
+        if chamber["path"] in waypoints:
+            chamber["pickup_waypoint"] = waypoints[chamber["path"]]
     return out
 
 

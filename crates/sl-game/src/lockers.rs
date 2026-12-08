@@ -78,6 +78,7 @@ struct ChamberAnim {
     native: Option<NativeChamber>,
     /// Animator state timing for `native`.
     playback: Option<Playback>,
+    pickup_waypoint: Option<PickupWaypoint>,
 }
 
 /// A chamber's validated native curves and the world placement of its identity root.
@@ -509,6 +510,43 @@ impl Lockers {
         Some(pose.point(collider.point))
     }
 
+    /// The `LockerWaypoint` pose follows the same Animator state as the door, but does not
+    /// depend on whether the collision groups have been installed or consumed this tick.
+    pub(crate) fn pickup_waypoint_frame(
+        &self,
+        net_id: u32,
+        chamber: usize,
+    ) -> Option<(crate::waypoints::LockerFrame, f64)> {
+        let chamber = self.lockers.get(&net_id)?.chambers.get(chamber)?;
+        let anim = chamber.anim.as_ref()?;
+        let waypoint = anim.pickup_waypoint.as_ref()?;
+        let motions = anim.native_motions()?;
+        let (_, motion) = motions
+            .iter()
+            .filter(|(path, _)| {
+                waypoint.path == *path
+                    || waypoint
+                        .path
+                        .strip_prefix(path)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            })
+            .max_by_key(|(path, _)| path.len())?;
+        Some((
+            crate::waypoints::LockerFrame {
+                pose: motion.then(&waypoint.closed),
+                center: waypoint.center,
+                extents: waypoint.extents,
+            },
+            chamber.busy_until,
+        ))
+    }
+
+    /// Current animated transform used by the chamber's pickup waypoint.
+    pub fn pickup_waypoint_pose(&self, net_id: u32, chamber: usize) -> Option<Affine> {
+        self.pickup_waypoint_frame(net_id, chamber)
+            .map(|(frame, _)| frame.pose)
+    }
+
     /// Advances flaps from `LockerChamber.SetDoor` until the clip reaches its target.
     pub fn update(&mut self, dt: f32) {
         self.moving_flaps.retain(|&(net_id, index)| {
@@ -640,6 +678,26 @@ struct ChamberAnimation {
     /// The Animator's streamed curves, when the extractor decoded them (locker data only).
     #[serde(default)]
     compiled_curves: Option<DoorCompiledCurves>,
+    #[serde(default)]
+    pickup_waypoint: Option<PickupWaypointData>,
+}
+
+/// Authored `LockerWaypoint` frame, separate from the collision panels.
+#[derive(Clone, Debug, Deserialize)]
+struct PickupWaypointData {
+    path: String,
+    position: [f32; 3],
+    rotation: [f32; 4],
+    center: [f32; 3],
+    extents: [f32; 3],
+}
+
+#[derive(Clone, Debug)]
+struct PickupWaypoint {
+    path: String,
+    closed: Affine,
+    center: [f32; 3],
+    extents: [f32; 3],
 }
 
 /// One animated transform of the clip that runs closed -> open.
@@ -716,6 +774,7 @@ struct ChamberAnimData {
     close_time: f32,
     panels: Vec<LockerPanel>,
     native: Option<NativeChamber>,
+    pickup_waypoint: Option<PickupWaypoint>,
 }
 
 impl LockerPanelSet {
@@ -735,6 +794,7 @@ impl LockerPanelSet {
             progress: 0.0,
             target: 0.0,
             native: data.native.clone(),
+            pickup_waypoint: data.pickup_waypoint.clone(),
             playback: data
                 .native
                 .as_ref()
@@ -898,6 +958,13 @@ impl LockerPanelSet {
                     open_time: animation.open_time,
                     close_time: animation.close_time,
                     panels,
+                    pickup_waypoint: animation.pickup_waypoint.as_ref().map(|w| PickupWaypoint {
+                        path: format!("{root}{}", w.path),
+                        closed: Affine::from_pose(position, rotation)
+                            .then(&Affine::from_pose(w.position, w.rotation)),
+                        center: w.center,
+                        extents: w.extents,
+                    }),
                     native,
                 },
             );
@@ -973,6 +1040,7 @@ mod tests {
                         target: 1.0,
                         native: None,
                         playback: None,
+                        pickup_waypoint: None,
                     }),
                 }],
                 colliders: Vec::new(),

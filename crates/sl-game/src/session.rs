@@ -407,6 +407,11 @@ pub(crate) struct PrismaticCloudState {
     pub expires: f64,
 }
 
+struct ActiveLockerWaypoint {
+    id: u8,
+    frame: crate::waypoints::LockerFrame,
+}
+
 pub struct Session {
     pub(crate) facility: crate::facility::FacilityObjects,
     pub(crate) windows: crate::windows::BreakableWindows,
@@ -686,6 +691,8 @@ pub struct Session {
     pub(crate) health: HashMap<ConnectionId, Health>,
     pub(crate) elevators: Elevators,
     pub(crate) lockers: Lockers,
+    locker_waypoints: std::collections::BTreeMap<(u32, usize), ActiveLockerWaypoint>,
+    locker_waypoint_ids: HashMap<(u32, usize), u8>,
     /// The scene's `DecontaminationController`, when its phases are extracted.
     decontamination: Option<crate::decontamination::Decontamination>,
     /// Controller events waiting for the players' side of `update`.
@@ -910,6 +917,8 @@ impl Session {
             rooms: crate::zones::Rooms::default(),
             connector_poses: Vec::new(),
             lockers: Lockers::default(),
+            locker_waypoints: Default::default(),
+            locker_waypoint_ids: HashMap::new(),
             timed_173_done: false,
             lockdown_unlock: None,
             pending_firearm_sync: Vec::new(),
@@ -2373,6 +2382,37 @@ impl Session {
         self.searches.pickup_views(world)
     }
 
+    /// Prepare current ordinary-waypoint snapshots for this connection's mass spawn.
+    pub fn prepare_locker_late_join(&self, world: &mut World) {
+        let snapshots = self.searches.locker_late_join_snapshots(
+            world,
+            self.physics.as_ref().and_then(PhysicsWorld::dynamics),
+            &self.waypoints,
+        );
+        world.set_next_spawn_list_overrides(snapshots);
+    }
+
+    /// `AuthenticationResponse` is dispatched by the client's Unity Update after locker Start.
+    pub fn defer_locker_late_join(&self, conn: ConnectionId, world: &mut World) {
+        world.defer_pickups_until_authenticated(
+            conn,
+            self.searches.pickup_ids().collect(),
+            self.searches.pickup_asset_ids(),
+        );
+    }
+
+    /// Replay active assignments after the joining client has received the locker spawns.
+    pub fn send_locker_late_join(&self, conn: ConnectionId, server: &mut MirrorServer, now: f64) {
+        for (&key, active) in &self.locker_waypoints {
+            server.send_packed(
+                conn,
+                &Self::locker_waypoint_packet(key, active.id),
+                RELIABLE,
+                now,
+            );
+        }
+    }
+
     /// `ItemDistributor.SpawnPickup` of a distributed item: a new serial (with the item's
     /// initial state, e.g. a firearm's full magazine), its pickup model at the pose. Needs the
     /// inventories and the pickup templates.
@@ -2503,7 +2543,13 @@ impl Session {
         if let Some(feedback) = &feedback {
             self.on_keycard_permission_used(conn, feedback);
         }
-        if let LockerInteraction::Toggled { unlock, spawn, .. } = &result {
+        if let LockerInteraction::Toggled {
+            chamber,
+            unlock,
+            spawn,
+            ..
+        } = &result
+        {
             for &pickup in unlock {
                 self.searches.set_locked(world, pickup, false);
             }
@@ -2515,8 +2561,107 @@ impl Session {
                     }
                 }
             }
+            // LockerChamber.SetDoor calls OnFirstTimeOpen before OnDoorStatusSet.
+            self.begin_locker_waypoint(net_id, *chamber, world, server, now);
         }
         result
+    }
+
+    fn begin_locker_waypoint(
+        &mut self,
+        locker: u32,
+        chamber: usize,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let key = (locker, chamber);
+        if self.locker_waypoints.contains_key(&key) {
+            return;
+        }
+        let Some((frame, _)) = self.lockers.pickup_waypoint_frame(locker, chamber) else {
+            return;
+        };
+        let Some(id) = self
+            .locker_waypoint_ids
+            .get(&key)
+            .copied()
+            .or_else(|| self.waypoints.claim_id())
+        else {
+            return;
+        };
+        self.locker_waypoint_ids.insert(key, id);
+        self.searches.revalidate_locker_pickups(
+            id,
+            frame,
+            world,
+            self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut),
+        );
+        self.searches.adopt_locker_pickups(
+            id,
+            frame,
+            world,
+            self.physics
+                .as_mut()
+                .and_then(PhysicsWorld::dynamics_mut)
+                .as_deref(),
+        );
+        self.locker_waypoints
+            .insert(key, ActiveLockerWaypoint { id, frame });
+        self.waypoints.set_locker_frame(id, frame, true);
+        // The client must register its animated Transform before any pickup snapshot uses the ID.
+        Self::send_locker_waypoint(server, key, id, now);
+    }
+
+    fn send_locker_waypoint(server: &mut MirrorServer, key: (u32, usize), id: u8, now: f64) {
+        let packet = Self::locker_waypoint_packet(key, id);
+        let mut ready = Vec::new();
+        server.ready_connections(&mut ready);
+        for conn in ready {
+            server.send_packed(conn, &packet, RELIABLE, now);
+        }
+    }
+
+    fn locker_waypoint_packet((locker, chamber): (u32, usize), id: u8) -> Vec<u8> {
+        let mut writer = NetworkWriter::new();
+        writer
+            .write_u32(locker)
+            .write_u8(chamber as u8)
+            .write_u8(id);
+        pack(
+            message_id("RelativePositioning.LockerWaypoint+LockerWaypointAssignMessage"),
+            writer.as_bytes(),
+        )
+    }
+
+    fn update_locker_waypoints(
+        &mut self,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<(
+        u8,
+        crate::waypoints::LockerFrame,
+        crate::waypoints::LockerFrame,
+        bool,
+    )> {
+        let mut transports = Vec::new();
+        self.locker_waypoints.retain(|&(locker, chamber), active| {
+            let Some((frame, until)) = self.lockers.pickup_waypoint_frame(locker, chamber) else {
+                self.waypoints
+                    .set_locker_frame(active.id, active.frame, false);
+                Self::send_locker_waypoint(server, (locker, chamber), 0, now);
+                return false;
+            };
+            let moving = now < until;
+            transports.push((active.id, active.frame, frame, !moving));
+            active.frame = frame;
+            self.waypoints.set_locker_frame(active.id, frame, moving);
+            if !moving {
+                Self::send_locker_waypoint(server, (locker, chamber), 0, now);
+            }
+            moving
+        });
+        transports
     }
 
     /// A door opened: a Micro-HID pedestal behind it releases its Micro-HID.
@@ -2591,11 +2736,9 @@ impl Session {
         // item's `OnHolstered` on the server before the refresh; stop a transmitting headset first.
         self.holster_scp1576(conn, serial, players, world, server, now);
         let motion = self.drop_motion(conn, serial, &role, try_throw);
-        let spawn_position = if motion.is_some() {
-            role.position
-        } else {
-            add(role.position, [0.0, 0.25, 0.0])
-        };
+        // `InventoryExtensions.ServerCreatePickup` uses the inventory owner's transform position
+        // even when a physics prototype is unavailable.
+        let spawn_position = role.position;
         let id = {
             let Some(inv) = &mut self.inventories else {
                 return true;
@@ -4399,6 +4542,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<Log> {
+        self.send_locker_late_join(conn, server, now);
         self.send_wave_state(conn, server, None, now);
         // `SpectatableVisibilityManager.OnPlayerAdded`: the hidden players this client missed.
         self.send_hidden_spectatables(conn, players, server, now);
@@ -5398,6 +5542,44 @@ impl Session {
             self.sync_door_physics(world, doors);
         }
         self.lockers.update(simulation_dt as f32);
+        // Animator state is now current. Move locker-owned pickups in that same frame, before
+        // contacts and the normal PickupStandardPhysics publication pass.
+        let locker_transports = self.update_locker_waypoints(server, now);
+        for (id, before, after, finished) in locker_transports {
+            self.searches.adopt_locker_pickups(
+                id,
+                before,
+                world,
+                self.physics
+                    .as_mut()
+                    .and_then(PhysicsWorld::dynamics_mut)
+                    .as_deref(),
+            );
+            self.searches.transport_locker_pickups(
+                id,
+                before,
+                after,
+                world,
+                self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut),
+            );
+            if finished {
+                self.searches.adopt_locker_pickups(
+                    id,
+                    after,
+                    world,
+                    self.physics
+                        .as_mut()
+                        .and_then(PhysicsWorld::dynamics_mut)
+                        .as_deref(),
+                );
+                self.searches.revalidate_locker_pickups(
+                    id,
+                    after,
+                    world,
+                    self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut),
+                );
+            }
+        }
         self.sync_locker_physics();
         self.sync_chopper_physics(simulation_dt.max(0.0) as f32);
         #[cfg(feature = "profiling")]
@@ -6237,19 +6419,38 @@ impl Session {
         if let Some((serial, _)) = self.inventories.as_ref().and_then(|inv| inv.current(conn)) {
             self.holster_scp1576(conn, serial, players, world, server, now);
         }
-        let Some(inv) = &mut self.inventories else {
-            return Vec::new();
-        };
         if !position.iter().all(|v| v.is_finite()) {
             return Vec::new();
         }
-        inv.items(conn)
+        let Some(inv) = &self.inventories else {
+            return Vec::new();
+        };
+        // `ServerDropEverything` calls the same `ServerDropItem` as an ordinary non-throw.
+        let mut state = self.roles.get(&conn).copied();
+        if let Some(state) = &mut state {
+            state.position = position;
+        }
+        let drops: Vec<_> = inv
+            .items(conn)
             .into_iter()
-            .filter_map(|(serial, _)| {
-                self.searches.drop_item(
+            .map(|(serial, _)| {
+                let motion = state
+                    .as_ref()
+                    .and_then(|state| self.drop_motion(conn, serial, state, false));
+                (serial, motion)
+            })
+            .collect();
+        let Some(inv) = &mut self.inventories else {
+            return Vec::new();
+        };
+        drops
+            .into_iter()
+            .filter_map(|(serial, motion)| {
+                self.searches.drop_item_with_motion(
                     conn,
                     serial,
-                    add(position, [0.0, 0.25, 0.0]),
+                    position,
+                    motion,
                     inv,
                     players,
                     world,

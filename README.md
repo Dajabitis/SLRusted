@@ -2,7 +2,7 @@
 
 An experimental independent dedicated server written in Rust for **SCP: Secret Laboratory 14.2.9** (Unity 6000.0.43f1). It targets the original game client using compatible LiteNetLib transport and Mirror replication. The long-term goal is vanilla behaviour, not a claim that parity has already been achieved.
 
-**Current release:** `0.1.0-alpha.3` · `alpha3-pre` · `7e1afb464649c222f914185b19240b11d277fd4d` · 2026-12-05.
+**Local client-QA candidate:** `0.1.0-alpha.4` (Windows, 120 TPS; unpublished). See [Alpha 4 release notes](docs/alpha4-release-notes.md). The published pre-release remains `alpha3-pre`.
 
 [Alpha 3 pre-release](https://github.com/klo344343/SLRusted/releases/tag/alpha3-pre) (private repository; access required). Windows and Linux x86_64 archives are available to authorized repository users. Not for production use; not an official Northwood Studios product or supported deployment. Public Central Server interoperability has not been established.
 
@@ -20,7 +20,11 @@ An experimental independent dedicated server written in Rust for **SCP: Secret L
 
 See [STATUS.md](STATUS.md) for the evidence-based subsystem status, [known issues](docs/alpha-known-issues.md) for current limitations, and [client QA](CLIENT_QA_REQUIRED.md) for pending acceptance. Earlier detailed reports are preserved under `docs/` and [historical README](docs/history/pre-documentation-README.md).
 
-On the Alpha 4 object-physics branch, locker panels use native Animator curves where supported; other chambers keep the existing linear fallback. Regenerate `data/world/locker_anim.json` with the `lockers` extraction target. The Experimental Weapon Locker's panel poses were checked against the 14.2.9 Oracle; original-client interaction and pickup-motion parity are not yet accepted.
+Ordinary inventory drops from rest with zero linear damping now match the 14.2.9 pre-contact gravity displacement without changing the fixed timestep. [Sleep/wake network transitions](docs/alpha4-pickup-sleep.md) are covered by regressions; exact sleep timing still differs between backends. SCP-018 contact-offset rounding matches the reference operation order, but late rebound trajectories remain open. For the keycard, the first measured divergence is a missing Rapier contact response on fixed step 21; matching the onset with soft CCD alone did not match the subsequent motion.
+
+SCP-018 uses a local contact response for the Rigidbody handoff, including tangential and angular impulse. The validated prediction arithmetic is retained; [Oracle results](docs/alpha4-scp018-sphere-cast.md) still show substantial errors on some later rebound sequences.
+
+On the Alpha 4 object-physics branch, locker panels use native Animator curves where supported; other chambers keep the existing linear fallback. Regenerate `data/world/locker_anim.json` with the `lockers` extraction target. Experimental Weapon Locker pickups follow the door, with adopted pickups revalidated and retained bodies woken on waypoint state changes. Online late join holds pickup spawns until authentication, then sends locker assignments and current per-client snapshots; original-client verification remains pending. Offline late join is not covered by this ordering. The vanilla 16-collider overlap limit and cleanup of stale pickup bindings remain to be addressed. The active pickup replication interval remains 0.25 s. Panel poses were checked against the 14.2.9 Oracle; the owner accepted Jailbird and 3-X Particle Disruptor motion at 120 TPS.
 
 ## Quick start (released binaries)
 
@@ -124,4 +128,4 @@ Tests may return early without private fixtures. Use `SLRUSTED_TEST_DATA` where 
 
 Keep original game DLLs, decompilations, extracted game assets, private fixtures, keys/tokens, caches, captures and real configurations out of Git and distributed archives. No production Central Server tests or registration without explicit authorization. See [AGENTS.md](AGENTS.md) for development rules. Repository visibility and future licensing/distribution decisions remain with the owner; workspace package metadata is `MIT OR Apache-2.0`, not a grant of rights to game-derived material. No official endorsement is implied.
 
-[Changelog](CHANGELOG.md) · [Roadmap](PLAN.md) · [Release process](docs/release-process.md) · [Known issues](docs/alpha-known-issues.md)
+[Changelog](CHANGELOG.md) В· [Roadmap](PLAN.md) В· [Release process](docs/release-process.md) В· [Known issues](docs/alpha-known-issues.md)

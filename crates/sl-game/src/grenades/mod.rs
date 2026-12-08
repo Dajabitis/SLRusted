@@ -447,6 +447,7 @@ pub(crate) struct Projectile {
     pub(crate) simulated: f64,
     pub(crate) resting: bool,
     rapier_body: bool,
+    throw_mass: Option<f32>,
     motion_sync: MotionSync,
     pub(crate) scp018: Option<scp018::ProjectileState>,
     pub(crate) scp2176: Option<scp2176::ProjectileState>,
@@ -601,6 +602,7 @@ impl Grenades {
             simulated: now,
             resting: false,
             rapier_body: false,
+            throw_mass: weight,
             motion_sync: MotionSync::after_spawn(),
             scp018: scp018_state,
             scp2176: scp2176_state,
@@ -1043,10 +1045,9 @@ impl Projectile {
                 }
                 match (&config.blast, &mut self.scp018, &mut self.scp2176) {
                     (Blast::Scp018(cfg), Some(st), _) => {
-                        // The activation preserves the resolved tangent and seeds prediction
-                        // from the speculative position solve of the first physical step.
-                        let activation_velocity = sub(tangent, scale(normal_velocity, restitution));
-                        let spec_pos = scp018::speculative_position(
+                        let mut activation_velocity =
+                            sub(tangent, scale(normal_velocity, restitution));
+                        let mut spec_pos = scp018::speculative_position(
                             from,
                             activation_velocity,
                             hit.point,
@@ -1055,6 +1056,56 @@ impl Projectile {
                             dt,
                             restitution > 0.0,
                         );
+                        if let Some(world) = physics
+                            && let Some(settings) =
+                                world.dynamics().and_then(|d| d.contact_settings())
+                            && let Some((point, normal)) = world.sphere_contact_at(
+                                hit.instance,
+                                from,
+                                p.radius + scp018::FRICTION_OFFSET_THRESHOLD,
+                            )
+                            && let Some(friction) =
+                                world.pickup_friction_at(config.template.asset_id, hit.instance)
+                            && let Some(mass) = self
+                                .throw_mass
+                                .filter(|mass| mass.is_finite() && *mass > 0.0)
+                        {
+                            let anchor = match world.instance(hit.instance).map(|i| i.shape) {
+                                Some(sl_physics::Shape::Box) => Some(scp018::FrictionAnchor::Box),
+                                Some(sl_physics::Shape::Mesh(_)) => {
+                                    Some(scp018::FrictionAnchor::Mesh)
+                                }
+                                _ => None,
+                            };
+                            if let Some(anchor) = anchor
+                                && let Some(
+                                    [(positional_velocity, positional_spin), (velocity, spin)],
+                                ) = scp018::speculative_contact_friction(
+                                    incoming,
+                                    self.angular,
+                                    from,
+                                    point,
+                                    normal,
+                                    p.radius,
+                                    mass,
+                                    restitution,
+                                    dt,
+                                    friction,
+                                    settings,
+                                    anchor,
+                                )
+                            {
+                                activation_velocity = velocity;
+                                spec_pos = add(from, scale(positional_velocity, dt));
+                                self.position = spec_pos;
+                                self.velocity = velocity;
+                                self.angular = spin;
+                                let half_step_spin = scale(positional_spin, dt / 2.0);
+                                let [x, y, z] = half_step_spin;
+                                self.rotation =
+                                    normalize_quaternion(multiply([x, y, z, 1.0], self.rotation));
+                            }
+                        }
                         #[cfg(test)]
                         if std::env::var_os("SLRUSTED_TRACE_NATIVE_018").is_some()
                             && st.activated_at.is_none()

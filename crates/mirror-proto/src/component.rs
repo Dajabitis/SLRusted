@@ -122,6 +122,10 @@ pub struct SyncList {
 }
 
 impl SyncList {
+    /// Temporarily replace the initial items while preserving pending deltas and their skip count.
+    pub fn swap_initial_items(&mut self, items: &mut Vec<Vec<u8>>) {
+        std::mem::swap(&mut self.items, items);
+    }
     pub fn items(&self) -> &[Vec<u8>] {
         &self.items
     }

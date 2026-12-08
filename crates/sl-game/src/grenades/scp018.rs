@@ -29,9 +29,9 @@ pub const RPC_PHYSICS: &str = "System.Void InventorySystem.Items.ThrowableProjec
 
 /// `Scp018Physics.PrecalcTime` and `PrecomputeNextBounce`'s `0.1f` step.
 const PRECALC_TIME: f64 = 0.2_f32 as f64;
-const PREDICTION_STEP: f32 = 0.1;
+pub(super) const PREDICTION_STEP: f32 = 0.1;
 /// `Scp018Physics.TrySphereCast` casts `maxDis + 0.04f` and offsets the point back by it.
-const CAST_MARGIN: f32 = 0.04;
+pub(super) const CAST_MARGIN: f32 = 0.04;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Config {
@@ -165,6 +165,122 @@ pub(crate) fn speculative_position(
     sub(integrated, scale(normal, bias))
 }
 
+/// The PCM sphere-mesh anchor lies on the sphere, whereas sphere-box uses the closest
+/// box point. `growPatches` omits friction above the PhysX default separation threshold.
+pub(super) const FRICTION_OFFSET_THRESHOLD: f32 = 0.04;
+
+pub(super) enum FrictionAnchor {
+    Box,
+    Mesh,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn speculative_contact_friction(
+    incoming: Vec3,
+    spin: Vec3,
+    from: Vec3,
+    point: Vec3,
+    normal: Vec3,
+    radius: f32,
+    mass: f32,
+    restitution: f32,
+    dt: f32,
+    friction: (f32, f32),
+    settings: sl_physics::data::ContactSettings,
+    anchor: FrictionAnchor,
+) -> Option<[(Vec3, Vec3); 2]> {
+    let closing_speed = -dot(incoming, normal);
+    let separation = dot(sub(from, point), normal) - radius;
+    if !(separation < FRICTION_OFFSET_THRESHOLD
+        && closing_speed * dt > separation
+        && closing_speed > settings.bounce_threshold
+        && restitution > 0.0)
+    {
+        return None;
+    }
+    let arm = match anchor {
+        FrictionAnchor::Box => sub(point, from),
+        FrictionAnchor::Mesh => scale(normal, -radius),
+    };
+    let delta = (1.0 + restitution) * closing_speed;
+    Some(solve_contact_friction(
+        add(incoming, scale(normal, delta)),
+        spin,
+        normal,
+        arm,
+        radius,
+        mass,
+        delta * mass,
+        friction,
+        settings,
+    ))
+}
+
+/// PGS tangential impulse for a fresh contact of a centered, homogeneous sphere.
+/// Returns the motion used to integrate the pose, then the final velocity solve.
+#[allow(clippy::too_many_arguments)]
+fn solve_contact_friction(
+    mut velocity: Vec3,
+    mut spin: Vec3,
+    normal: Vec3,
+    arm: Vec3,
+    radius: f32,
+    mass: f32,
+    normal_impulse: f32,
+    (static_friction, dynamic_friction): (f32, f32),
+    settings: sl_physics::data::ContactSettings,
+) -> [(Vec3, Vec3); 2] {
+    use sl_physics::math::{cross, normalized};
+    let inv_mass = mass.recip();
+    let inv_inertia = (0.4 * mass * radius * radius).recip();
+    let at_anchor = |linear, angular| add(linear, cross(angular, arm));
+    let contact_velocity = at_anchor(velocity, spin);
+    let tangent = normalized(sub(
+        contact_velocity,
+        scale(normal, dot(contact_velocity, normal)),
+    ));
+    let axes = [tangent, cross(normal, tangent)];
+    let constraints = axes.map(|axis| {
+        let torque = cross(arm, axis);
+        (
+            axis,
+            torque,
+            (inv_mass + inv_inertia * dot(torque, torque)).recip(),
+        )
+    });
+    let mut accumulated = [0.0; 2];
+    let mut solve_friction = |velocity: &mut Vec3, spin: &mut Vec3| {
+        for ((axis, torque, effective_mass), applied) in
+            constraints.into_iter().zip(&mut accumulated)
+        {
+            // DyContactPrep's friction velocity multiplier is 0.8 / unit response.
+            let candidate =
+                *applied - 0.8 * dot(at_anchor(*velocity, *spin), axis) * effective_mass;
+            let next = if candidate.abs() <= static_friction * normal_impulse {
+                candidate
+            } else {
+                candidate.clamp(
+                    -dynamic_friction * normal_impulse,
+                    dynamic_friction * normal_impulse,
+                )
+            };
+            let impulse = next - *applied;
+            *applied = next;
+            *velocity = add(*velocity, scale(axis, impulse * inv_mass));
+            *spin = add(*spin, scale(torque, impulse * inv_inertia));
+        }
+    };
+    // DySolverControl enables patch friction in the last three position iterations.
+    for _ in 0..settings.solver_iterations.min(3) {
+        solve_friction(&mut velocity, &mut spin);
+    }
+    let positional = (velocity, spin);
+    for _ in 0..settings.solver_velocity_iterations.clamp(1, 255) {
+        solve_friction(&mut velocity, &mut spin);
+    }
+    [positional, (velocity, spin)]
+}
+
 #[cfg(test)]
 #[test]
 fn speculative_contact_keeps_separation_bias_only_in_position() {
@@ -247,6 +363,8 @@ impl Prediction {
         physics: &PhysicsWorld,
         mask: u32,
     ) -> Self {
+        #[cfg(test)]
+        let (activation, time) = native_replay::prediction_start(activation, time);
         let relative = waypoints.relative(activation.position);
         let prev = BounceData {
             time,
@@ -367,24 +485,31 @@ impl Prediction {
         waypoints: &Waypoints,
     ) -> BounceData {
         loop {
-            let speed = length(self.last_velocity);
+            let speed = prediction_magnitude(self.last_velocity);
             let max_dis = speed * PREDICTION_STEP;
-            // Vector3.Normalize divides by the magnitude above Vector3.kEpsilon.
-            const VECTOR_NORMALIZE_EPSILON: f32 = 1e-5;
-            let direction = if speed > VECTOR_NORMALIZE_EPSILON {
-                self.last_velocity.map(|component| component / speed)
-            } else {
-                [0.0; 3]
-            };
-            let (origin, direction) = self.cast_start(
-                physics,
-                mask,
-                cfg.radius,
-                waypoints.world(&self.last_position),
-                direction,
+            let direction = prediction_direction(self.last_velocity, speed);
+            let decoded_origin = waypoints.world(&self.last_position);
+            let (origin, direction) =
+                self.cast_start(physics, mask, cfg.radius, decoded_origin, direction);
+            #[cfg(test)]
+            native_replay::trace_prediction_input(
+                self.last_time,
+                decoded_origin,
+                self.last_velocity,
+                max_dis,
             );
             let hit = (max_dis > f32::EPSILON).then(|| {
-                physics.sphere_cast(
+                #[cfg(test)]
+                return native_replay::selected_cast(
+                    physics,
+                    origin,
+                    cfg.radius,
+                    direction,
+                    max_dis + CAST_MARGIN,
+                    mask,
+                );
+                #[cfg(not(test))]
+                physics.sphere_cast_scp018(
                     origin,
                     cfg.radius,
                     direction,
@@ -395,20 +520,23 @@ impl Prediction {
             if let Some(hit) = hit.flatten() {
                 #[cfg(test)]
                 let incoming_velocity = self.last_velocity;
-                let point = sub(
-                    add(hit.point, scale(hit.normal, cfg.radius)),
-                    scale(direction, CAST_MARGIN),
-                );
-                self.last_time += f64::from(hit.distance / speed.max(f32::EPSILON));
+                let point =
+                    prediction_contact_position(hit.point, hit.normal, cfg.radius, direction);
+                // Mono promotes the division result directly into the double clock.
+                self.last_time += f64::from(hit.distance) / f64::from(speed.max(f32::EPSILON));
                 self.last_velocity = bounce_velocity(cfg, self.last_velocity, hit.normal);
                 self.last_position = waypoints.relative(point);
+                #[cfg(test)]
+                self.trace_waypoint(waypoints, decoded_origin, point, true);
                 self.last_safe_origin = Some(origin);
                 #[cfg(test)]
                 if std::env::var_os("SLRUSTED_TRACE_NATIVE_018").is_some() {
                     let outgoing_speed = length(self.last_velocity);
                     eprintln!(
-                        "contact rust time={:.9} position={point:?} waypoint={} origin={origin:?} direction={direction:?} incoming={incoming_velocity:?} outgoing={:?} normal={:?} radius={} distance={} speed_ratio={:.6} energy_per_unit_mass={:.6}->{:.6} layer={} group={} collider={:?}",
+                        "contact rust time={:.9} position={point:?} raw_point={:?} rounded={:?} waypoint={} origin={origin:?} direction={direction:?} incoming={incoming_velocity:?} outgoing={:?} normal={:?} radius={} distance={} speed_ratio={:.6} energy_per_unit_mass={:.6}->{:.6} layer={} group={} collider={:?}",
                         self.last_time,
+                        hit.point,
+                        waypoints.world(&self.last_position),
                         self.last_position.waypoint,
                         self.last_velocity,
                         hit.normal,
@@ -434,7 +562,10 @@ impl Prediction {
             }
             self.last_time += f64::from(PREDICTION_STEP);
             self.last_velocity = add(self.last_velocity, scale(GRAVITY, PREDICTION_STEP));
-            self.last_position = waypoints.relative(add(origin, scale(direction, max_dis)));
+            let point = add(origin, scale(direction, max_dis));
+            self.last_position = waypoints.relative(point);
+            #[cfg(test)]
+            self.trace_waypoint(waypoints, decoded_origin, point, false);
             if self.last_position.out_of_range {
                 self.out_of_bounds = true;
                 return BounceData {
@@ -443,6 +574,21 @@ impl Prediction {
                     vertical_speed: self.last_velocity[1],
                 };
             }
+        }
+    }
+
+    #[cfg(test)]
+    fn trace_waypoint(&self, waypoints: &Waypoints, from: Vec3, raw: Vec3, hit: bool) {
+        if std::env::var_os("SLRUSTED_TRACE_018_WAYPOINTS").is_some() {
+            let rel = &self.last_position;
+            let decoded = waypoints.world(rel);
+            eprintln!(
+                "waypoint rust t={:.9} hit={hit} from={from:?} raw={raw:?} id={} packed={:?} decoded={decoded:?} velocity={:?}",
+                self.last_time,
+                rel.waypoint,
+                [rel.x, rel.y, rel.z],
+                self.last_velocity,
+            );
         }
     }
 
@@ -473,6 +619,36 @@ impl Prediction {
     }
 }
 
+/// Mono evaluates the sum of squares and square root at wider precision,
+/// rounding the magnitude before using it in the managed prediction. This is
+/// separate from the native query normalizing the already-normalized direction.
+fn prediction_magnitude([x, y, z]: Vec3) -> f32 {
+    let [x, y, z] = [x, y, z].map(f64::from);
+    (x * x + y * y + z * z).sqrt() as f32
+}
+
+/// `Vector3.Normalize` divides by the magnitude above `Vector3.kEpsilon`.
+pub(super) fn prediction_direction(velocity: Vec3, speed: f32) -> Vec3 {
+    if speed > 1e-5 {
+        velocity.map(|component| component / speed)
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// `TrySphereCast` forms the offset in local units before adding it to the world point.
+pub(super) fn prediction_contact_position(
+    point: Vec3,
+    normal: Vec3,
+    radius: f32,
+    direction: Vec3,
+) -> Vec3 {
+    add(
+        point,
+        sub(scale(normal, radius), scale(direction, CAST_MARGIN)),
+    )
+}
+
 fn interpolate_segment(
     from: Vec3,
     to: Vec3,
@@ -483,15 +659,19 @@ fn interpolate_segment(
     if duration <= f32::EPSILON {
         return to;
     }
-    let freefall = |t: f32| vertical_speed * t + GRAVITY[1] * 0.5 * t * t;
-    let delta_y = to[1] - from[1] - freefall(duration);
+    let delta_y = to[1] - from[1] - freefall_height(vertical_speed, duration);
     let progress = elapsed / duration;
     let horizontal = progress.clamp(0.0, 1.0);
     [
         from[0] + (to[0] - from[0]) * horizontal,
-        from[1] + freefall(elapsed) + delta_y * progress,
+        from[1] + freefall_height(vertical_speed, elapsed) + delta_y * progress,
         from[2] + (to[2] - from[2]) * horizontal,
     ]
+}
+
+// `GetFreefallHeight` squares elapsed before multiplying by half gravity.
+fn freefall_height(vertical_speed: f32, elapsed: f32) -> f32 {
+    vertical_speed * elapsed + (GRAVITY[1] / 2.0) * (elapsed * elapsed)
 }
 
 /// Counters for QA: physical collisions seen by `ProcessCollision`, the sound RPCs they
@@ -558,9 +738,18 @@ impl ProjectileState {
 
 /// `Scp018Physics.BounceTrajectory`: reflect the velocity and add
 /// `_onBounceVelocityAddition` up to `_maximumVelocity`.
-fn bounce_velocity(cfg: &Config, incoming: Vec3, normal: Vec3) -> Vec3 {
-    let reflected = sub(incoming, scale(normal, 2.0 * dot(incoming, normal)));
-    let speed = length(reflected);
+pub(super) fn bounce_velocity(cfg: &Config, incoming: Vec3, normal: Vec3) -> Vec3 {
+    // Unity's managed Reflect rounds the factor and each returned component,
+    // not the intermediate products and sums inside those expressions.
+    let [x, y, z] = incoming.map(f64::from);
+    let [nx, ny, nz] = normal.map(f64::from);
+    let factor = f64::from((-2.0 * (x * nx + y * ny + z * nz)) as f32);
+    let reflected = [
+        (x + factor * nx) as f32,
+        (y + factor * ny) as f32,
+        (z + factor * nz) as f32,
+    ];
+    let speed = prediction_magnitude(reflected);
     if speed <= f32::EPSILON {
         return [0.0; 3];
     }
@@ -614,6 +803,106 @@ mod tests {
 
     use super::*;
 
+    // Controlled Unity 14.2.9 first-step captures. Translate the launch center to zero;
+    // model the observed closest face by its normal and initial gap, without a private mesh.
+    fn controlled_contact(
+        gap: f32,
+        anchor: FrictionAnchor,
+        velocity: Vec3,
+        angular_x: f32,
+        position: Vec3,
+    ) {
+        const RADIUS: f32 = 0.046655998;
+        const DT: f32 = 0.02;
+        let normal = [0.0, 0.0, -1.0];
+        let center = [0.0; 3];
+        let point = [0.0, 0.0, RADIUS + gap];
+        let incoming = [0.0, 1.4304008, 15.0];
+        let settings = sl_physics::data::ContactSettings {
+            bounce_threshold: 2.0,
+            contact_offset: 0.01,
+            max_depenetration_velocity: 10.0,
+            max_angular_speed: 7.0,
+            sleep_energy_threshold: 0.005,
+            solver_iterations: 6,
+            solver_velocity_iterations: 1,
+            friction_type: None,
+            improved_patch_friction: false,
+        };
+        let (pose, final_velocity, spin) = match speculative_contact_friction(
+            incoming,
+            [0.0; 3],
+            center,
+            point,
+            normal,
+            RADIUS,
+            0.5,
+            0.98,
+            DT,
+            (0.3, 0.3),
+            settings,
+            anchor,
+        ) {
+            Some([(pose_velocity, _), (velocity, spin)]) => {
+                (scale(pose_velocity, DT), velocity, spin)
+            }
+            None => {
+                let outgoing = [incoming[0], incoming[1], -14.700001];
+                (
+                    speculative_position(center, outgoing, point, normal, RADIUS, DT, true),
+                    outgoing,
+                    [0.0; 3],
+                )
+            }
+        };
+        assert!(
+            length(sub(final_velocity, velocity)) < 0.0001,
+            "{final_velocity:?}"
+        );
+        assert!((spin[0] - angular_x).abs() < 0.002, "{spin:?}");
+        assert!(length(sub(pose, position)) < 0.00004, "{pose:?}");
+    }
+
+    #[test]
+    fn handoff_control_poster() {
+        controlled_contact(
+            0.033317566,
+            FrictionAnchor::Mesh,
+            [0.0, 1.0223408, -14.700001],
+            21.864311,
+            [0.0, 0.0205, -0.294],
+        );
+    }
+
+    #[test]
+    fn handoff_control_prison_chamber() {
+        controlled_contact(
+            0.05368805,
+            FrictionAnchor::Mesh,
+            [-0.000035405, 1.430396, -14.700001],
+            0.0002593,
+            [0.0, 0.02861, -0.25105],
+        );
+    }
+
+    #[test]
+    fn handoff_control_box_collider() {
+        controlled_contact(
+            0.033315375,
+            FrictionAnchor::Box,
+            [0.0, 1.2592678, -14.700001],
+            15.717864,
+            [0.0, 0.025207285, -0.2939999],
+        );
+        controlled_contact(
+            0.04331751,
+            FrictionAnchor::Box,
+            [0.0, 1.4304008, -14.700001],
+            0.0,
+            [0.0, 0.028608006, -0.25934592],
+        );
+    }
+
     #[test]
     fn bounce_boost_uses_the_magnitude_after_reflection() {
         let cfg = Config::resolve(&raw()).unwrap();
@@ -622,6 +911,16 @@ mod tests {
         let reflected = sub(incoming, scale(normal, 2.0 * dot(incoming, normal)));
         let expected = length(reflected) + cfg.on_bounce_velocity_addition;
         assert!((length(bounce_velocity(&cfg, incoming, normal)) - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn prediction_first_native_bounce_matches_outgoing_bits() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let velocity = [0xb814_7fff, 0xc0cd_5d03, 0xc16b_3334].map(f32::from_bits);
+        assert_eq!(
+            bounce_velocity(&cfg, velocity, [0.0, 1.0, 0.0]).map(f32::to_bits),
+            [0xb815_e383, 0x40cf_48a9, 0xc16d_6648],
+        );
     }
 
     fn curve() -> AnimationCurveData {
@@ -787,6 +1086,80 @@ mod tests {
                 bounce_sound_events: 1,
             }
         );
+    }
+
+    #[test]
+    fn prediction_cast_limit_matches_mono_magnitude_rounding() {
+        // Eighth actual query in the exact 260866326 capture, before any bounce.
+        let velocity = [0xb814_7fff, 0xc0ad_f8a9, 0xc16b_3334].map(f32::from_bits);
+        let speed = prediction_magnitude(velocity);
+        assert_eq!((speed * PREDICTION_STEP).to_bits(), 0x3fc8_9dae);
+        assert_eq!(
+            prediction_direction(velocity, speed).map(f32::to_bits),
+            [0xb617_98dd, 0xbeb1_9986, 0xbf70_1afa],
+        );
+    }
+
+    #[test]
+    fn prediction_interpolation_squares_elapsed_before_gravity() {
+        assert_eq!(freefall_height(0.0, 0.001).to_bits(), 0xb6a4_95a3);
+    }
+
+    #[test]
+    fn prediction_waypoint_truncates_towards_zero_on_both_sides_of_a_cell() {
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let boundary = 1.0_f32 / 256.0;
+        let below = boundary.next_down();
+        let above = boundary.next_up();
+        for (raw, expected) in [(below, 0), (boundary, 1), (above, 1)] {
+            let relative = waypoints.relative([raw, -raw, 0.0]);
+            assert_eq!([relative.x, relative.y], [expected, -expected]);
+            let decoded = waypoints.world(&relative);
+            assert_eq!(
+                decoded,
+                [expected as f32 * boundary, -expected as f32 * boundary, 0.0]
+            );
+        }
+    }
+
+    #[test]
+    fn prediction_ceiling_approach_requantizes_the_first_missed_step() {
+        let wp = Waypoints::from_net_ids(vec![(100, [37.5, 99.978_905, 89.996_36])]);
+        let start = wp.relative([31.320_313, 100.045_31, 78.715_11]);
+        assert_eq!([start.x, start.y, start.z], [-1582, 17, -2888]);
+        let step = |position, velocity| {
+            let speed = length(velocity);
+            let raw = add(
+                wp.world(&position),
+                scale(
+                    prediction_direction(velocity, speed),
+                    speed * PREDICTION_STEP,
+                ),
+            );
+            (
+                wp.relative(raw),
+                add(velocity, scale(GRAVITY, PREDICTION_STEP)),
+            )
+        };
+        let (native, native_v) = step(start, [-0.001_054_445, 12.890_777, 10.988_584_5]);
+        let (rust, rust_v) = step(start, [0.0, 12.887_178, 10.992_797]);
+        assert_eq!([native.x, native.y, native.z], [-1582, 347, -2606]);
+        assert_eq!([rust.x, rust.y, rust.z], [-1582, 346, -2606]);
+        let (native, _) = step(native, native_v);
+        let (rust, _) = step(rust, rust_v);
+        assert_eq!([native.x, native.y, native.z], [-1582, 651, -2324]);
+        assert_eq!([rust.x, rust.y, rust.z], [-1582, 650, -2324]);
+    }
+
+    #[test]
+    fn prediction_offsets_a_contact_before_rounding_at_world_scale() {
+        let point = [0.0, 1024.0, 0.0];
+        let normal = [0.0, 1.0, 0.0];
+        let direction = [0.0, -1.0, 0.0];
+        let radius = 0.0467;
+        let adjusted = prediction_contact_position(point, normal, radius, direction);
+        assert_eq!(adjusted[1], 1024.0867_f32);
+        assert_ne!(adjusted[1], (point[1] + radius) + CAST_MARGIN);
     }
 
     #[test]

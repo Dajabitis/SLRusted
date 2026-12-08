@@ -145,6 +145,7 @@ internal static class PickupProbe
         ItemPickupBase? pickup = null;
         CollisionDetectionPickup? observedBall = null;
         Action<Collision>? recordContact = null;
+        Physics.ContactEventDelegate? recordDropContact = null;
         try
         {
             dummy = DummyUtils.SpawnDummy("Oracle Pickups") ?? throw new InvalidOperationException("Could not spawn pickup dummy.");
@@ -203,6 +204,26 @@ internal static class PickupProbe
                     recordContact = collision => physicalContacts.Add(WritePhysicalContact(body, collision));
                     observedBall.OnCollided += recordContact;
                 }
+                if (!thrown)
+                {
+                    int bodyId = body.GetInstanceID();
+                    recordDropContact = (_, headers) =>
+                    {
+                        foreach (var header in headers)
+                        {
+                            if (header.bodyInstanceID != bodyId && header.otherBodyInstanceID != bodyId)
+                                continue;
+                            bool first = header.bodyInstanceID == bodyId;
+                            for (int i = 0; i < header.pairCount; i++)
+                            {
+                                ref readonly var pair = ref header.GetContactPair(i);
+                                if (pair.contactCount > 0)
+                                    physicalContacts.Add(WriteDropContact(pair, first));
+                            }
+                        }
+                    };
+                    Physics.ContactEvent += recordDropContact;
+                }
                 var started = NetworkTime.time;
                 json.BeginObject();
                 json.Key("item").String(type.ToString());
@@ -241,6 +262,12 @@ internal static class PickupProbe
                     json.Key("angular_velocity"); Vector(json, body.angularVelocity);
                     json.Key("sleeping").Bool(body.IsSleeping());
                     json.Key("mass").Float(body.mass);
+                    if (!thrown)
+                    {
+                        json.Key("center_of_mass"); Vector(json, body.centerOfMass);
+                        json.Key("inertia_tensor"); Vector(json, body.inertiaTensor);
+                        json.Key("inertia_tensor_rotation"); Rotation(json, body.inertiaTensorRotation);
+                    }
                     var colliders = pickup.GetComponentsInChildren<Collider>();
                     json.Key("colliders").Number((long)colliders.Length);
                     json.Key("active_solid_colliders").Number((long)colliders.Count(c => c.enabled && !c.isTrigger));
@@ -286,6 +313,14 @@ internal static class PickupProbe
                     foreach (var contact in physicalContacts) json.Raw(contact);
                     json.EndArray();
                 }
+                if (recordDropContact is not null)
+                {
+                    Physics.ContactEvent -= recordDropContact;
+                    recordDropContact = null;
+                    json.Key("rigid_contact_pairs").BeginArray();
+                    foreach (var contact in physicalContacts) json.Raw(contact);
+                    json.EndArray();
+                }
                 json.Key("destroyed").Bool(pickup == null);
                 json.EndObject();
                 if (pickup != null) NetworkServer.Destroy(pickup.gameObject);
@@ -297,12 +332,67 @@ internal static class PickupProbe
         }
         finally
         {
+            if (recordDropContact is not null)
+                Physics.ContactEvent -= recordDropContact;
             if (observedBall is not null && recordContact is not null)
                 observedBall.OnCollided -= recordContact;
             if (pickup != null) NetworkServer.Destroy(pickup.gameObject);
             if (dummy != null) NetworkServer.Destroy(dummy.gameObject);
             shutdown?.Invoke();
         }
+    }
+
+    // Keep Unity's pair ordering: normal and impulse signs refer to that ordering.
+    private static string WriteDropContact(in ContactPair pair, bool pickupFirst)
+    {
+        var json = new OraclePlugin.JsonWriter();
+        json.BeginObject();
+        json.Key("fixed_time").Raw(Time.fixedTimeAsDouble.ToString("R", CultureInfo.InvariantCulture));
+        json.Key("pickup_first").Bool(pickupFirst);
+        WriteContactCollider(json, "pickup_collider", pickupFirst ? pair.collider : pair.otherCollider);
+        WriteContactCollider(json, "other_collider", pickupFirst ? pair.otherCollider : pair.collider);
+        json.Key("impulse_sum"); Vector(json, pair.impulseSum);
+        json.Key("contacts").BeginArray();
+        for (int i = 0; i < pair.contactCount; i++)
+        {
+            ref readonly var point = ref pair.GetContactPoint(i);
+            json.BeginObject();
+            json.Key("position"); Vector(json, point.position);
+            json.Key("normal"); Vector(json, point.normal);
+            json.Key("impulse"); Vector(json, point.impulse);
+            json.Key("separation").Float(point.separation);
+            json.EndObject();
+        }
+        json.EndArray().EndObject();
+        return json.ToString();
+    }
+
+    private static void WriteContactCollider(OraclePlugin.JsonWriter json, string key, Collider? collider)
+    {
+        json.Key(key);
+        if (collider == null)
+        {
+            json.Raw("null");
+            return;
+        }
+        json.BeginObject();
+        json.Key("name").String(collider.name);
+        json.Key("type").String(collider.GetType().Name);
+        json.Key("contact_offset").Float(collider.contactOffset);
+        if (collider is CapsuleCollider capsule)
+        {
+            json.Key("center"); Vector(json, capsule.center);
+        }
+        if (collider.sharedMaterial is PhysicsMaterial material && material != null)
+        {
+            json.Key("material").String(material.name);
+            json.Key("static_friction").Float(material.staticFriction);
+            json.Key("dynamic_friction").Float(material.dynamicFriction);
+            json.Key("restitution").Float(material.bounciness);
+            json.Key("friction_combine").String(material.frictionCombine.ToString());
+            json.Key("bounce_combine").String(material.bounceCombine.ToString());
+        }
+        json.EndObject();
     }
 
     private static string WritePhysicalContact(Rigidbody body, Collision collision)

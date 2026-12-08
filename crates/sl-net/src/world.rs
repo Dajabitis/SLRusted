@@ -343,6 +343,9 @@ pub struct World {
     objects: BTreeMap<u32, NetObject>,
     next_net_id: u32,
     players: HashMap<ConnectionId, u32>,
+    next_spawn_list_overrides: HashMap<u32, (usize, Vec<u8>)>,
+    deferred_pickups: HashMap<ConnectionId, BTreeSet<u32>>,
+    deferred_pickup_assets: BTreeSet<u32>,
     plan: TickPlan,
     tick_time: Option<f64>,
     /// Bumped whenever identities are removed, so stale plugin handles can be rejected
@@ -384,6 +387,7 @@ fn add_observer_to_object(
     conn: ConnectionId,
     now: f64,
     initial: Option<&(Vec<u8>, Vec<u8>)>,
+    list_override: Option<&(usize, Vec<u8>)>,
     is_local_player: bool,
     scratch: &mut SerializationScratch,
     spawn_writer: &mut NetworkWriter,
@@ -397,7 +401,26 @@ fn add_observer_to_object(
         }
     }
     let fallback = if initial.is_none() {
-        serialize_initial_object(object, scratch, now)
+        let mut items =
+            list_override.map(|(_, bytes)| bytes.iter().map(|&b| vec![b]).collect::<Vec<_>>());
+        if let (Some((component, _)), Some(items)) = (list_override, items.as_mut())
+            && let Some(list) = object
+                .components
+                .get_mut(*component)
+                .and_then(|c| c.state_mut().lists.first_mut())
+        {
+            list.swap_initial_items(items);
+        }
+        let payload = serialize_initial_object(object, scratch, now);
+        if let (Some((component, _)), Some(items)) = (list_override, items.as_mut())
+            && let Some(list) = object
+                .components
+                .get_mut(*component)
+                .and_then(|c| c.state_mut().lists.first_mut())
+        {
+            list.swap_initial_items(items);
+        }
+        payload
     } else {
         None
     };
@@ -434,6 +457,62 @@ fn add_observer_to_object(
 impl World {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Per-connection list contents for the next mass spawn only.
+    pub fn set_next_spawn_list_overrides(&mut self, overrides: Vec<(u32, usize, Vec<u8>)>) {
+        self.next_spawn_list_overrides = overrides
+            .into_iter()
+            .map(|(id, component, bytes)| (id, (component, bytes)))
+            .collect();
+    }
+
+    /// Hold pickup spawns for an online player until its ordinary authentication completes.
+    pub fn defer_pickups_until_authenticated(
+        &mut self,
+        conn: ConnectionId,
+        ids: Vec<u32>,
+        assets: Vec<u32>,
+    ) {
+        self.deferred_pickup_assets.extend(assets);
+        self.deferred_pickups
+            .insert(conn, ids.into_iter().collect());
+    }
+
+    /// Show held pickups after the locker assignments, using freshly prepared spawn snapshots.
+    pub fn release_authenticated_pickups(
+        &mut self,
+        server: &mut MirrorServer,
+        conn: ConnectionId,
+        now: f64,
+    ) {
+        let Some(ids) = self.deferred_pickups.remove(&conn) else {
+            self.next_spawn_list_overrides.clear();
+            return;
+        };
+        let overrides = std::mem::take(&mut self.next_spawn_list_overrides);
+        let local = self.players.get(&conn).copied();
+        for id in ids {
+            let Some(object) = self.objects.get_mut(&id) else {
+                continue;
+            };
+            if !object.force_hidden
+                && add_observer_to_object(
+                    server,
+                    object,
+                    id,
+                    conn,
+                    now,
+                    None,
+                    overrides.get(&id),
+                    local == Some(id),
+                    &mut self.plan.scratch,
+                    &mut self.spawn_writer,
+                )
+            {
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
     }
 
     /// Replaces the message-building executor. Sequential by default; an external executor must
@@ -613,6 +692,14 @@ impl World {
                 self.serialize_initial(net_id, now)
             };
             for &conn in &ready {
+                if self
+                    .deferred_pickup_assets
+                    .contains(&self.objects[&net_id].asset_id)
+                    && let Some(ids) = self.deferred_pickups.get_mut(&conn)
+                {
+                    ids.insert(net_id);
+                    continue;
+                }
                 self.add_observer(server, net_id, conn, now, initial.as_ref());
             }
             self.ready_scratch = ready;
@@ -630,6 +717,7 @@ impl World {
         now: f64,
     ) -> Option<u32> {
         if self.players.contains_key(&conn) {
+            self.next_spawn_list_overrides.clear();
             return None;
         }
         // conn.identity is set before the net id exists; reserve the id it will get.
@@ -663,6 +751,8 @@ impl World {
     pub fn on_ready(&mut self, server: &mut MirrorServer, conn: ConnectionId, now: f64) {
         if self.players.contains_key(&conn) {
             self.spawn_observers_for_connection(server, conn, now);
+        } else {
+            self.next_spawn_list_overrides.clear();
         }
     }
 
@@ -673,9 +763,12 @@ impl World {
         now: f64,
     ) {
         if !server.is_ready(conn) {
+            self.next_spawn_list_overrides.clear();
             return;
         }
         server.send(conn, &Message::ObjectSpawnStarted, RELIABLE, now);
+        let overrides = std::mem::take(&mut self.next_spawn_list_overrides);
+        let held = self.deferred_pickups.get(&conn);
         // Traverse the authoritative map directly: collecting ids and looking each one up again
         // adds an allocation and repeated tree searches to every late join.
         let Self {
@@ -690,7 +783,8 @@ impl World {
         // instead of hashing `players` for every object in the late-join spawn list.
         let local_player = players.get(&conn).copied();
         for (&net_id, object) in objects.iter_mut() {
-            if !object.force_hidden
+            if !held.is_some_and(|ids| ids.contains(&net_id))
+                && !object.force_hidden
                 && add_observer_to_object(
                     server,
                     object,
@@ -698,6 +792,7 @@ impl World {
                     conn,
                     now,
                     None,
+                    overrides.get(&net_id),
                     local_player == Some(net_id),
                     &mut plan.scratch,
                     spawn_writer,
@@ -737,6 +832,7 @@ impl World {
             conn,
             now,
             initial,
+            None,
             players.get(&conn) == Some(&net_id),
             &mut plan.scratch,
             spawn_writer,
@@ -778,6 +874,7 @@ impl World {
     /// `OnTransportDisconnected` → `DestroyPlayerForConnection`: owned objects are destroyed and
     /// the connection stops observing.
     pub fn on_disconnected(&mut self, server: &mut MirrorServer, conn: ConnectionId, now: f64) {
+        self.deferred_pickups.remove(&conn);
         let mut observer_changed = false;
         for object in self.objects.values_mut() {
             observer_changed |= object.observers.remove(&conn);
@@ -1127,6 +1224,153 @@ mod tests {
     use crate::server::ServerConfig;
     use mirror_proto::component::{ComponentState, SyncDirection, SyncMode, SyncVars};
     use mirror_proto::unbatch;
+
+    fn locker_late_join_spawn_order(snapshot: &[u8], moving: bool) {
+        use mirror_proto::component::ListChange;
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        server.on_connected(1, 0.0);
+        world.add_player(&mut server, 1, NetObject::new(0, 99, vec![]), 0.0);
+        let locker = world.spawn(&mut server, NetObject::new(0, 100, vec![]), None, 0.0);
+        let mut state = ComponentState::new(SyncVars::new(vec![], vec![]), 1);
+        state.lists[0].reset_bytes(&[11, 12, 13]);
+        let pickup = world.spawn(
+            &mut server,
+            NetObject::new(0, 101, vec![Box::new(state)]),
+            None,
+            0.0,
+        );
+        let list = &mut world.get_mut(pickup).unwrap().components[0]
+            .state_mut()
+            .lists[0];
+        list.apply(ListChange::Add(vec![14]));
+        let original = list.clone();
+        server.flush(0.0);
+        while server.poll_transmit().is_some() {}
+        server.on_connected(2, 1.0);
+        // The pose at initial readiness can be stale by the time authentication completes.
+        world.set_next_spawn_list_overrides(vec![(pickup, 0, vec![91, 92, 93])]);
+        world.defer_pickups_until_authenticated(2, vec![pickup], vec![101]);
+        world.add_player(&mut server, 2, NetObject::new(0, 99, vec![]), 1.0);
+        assert!(!world.get(pickup).unwrap().observers().any(|conn| conn == 2));
+        assert!(world.get(pickup).unwrap().observers().any(|conn| conn == 1));
+        let id = mirror_proto::hash::message_id(
+            "RelativePositioning.LockerWaypoint+LockerWaypointAssignMessage",
+        );
+        if moving {
+            server.send_packed(
+                2,
+                &mirror_proto::batch::pack(id, &[1, 2, 3, 4, 0, 1]),
+                RELIABLE,
+                1.0,
+            );
+        }
+        world.set_next_spawn_list_overrides(vec![(pickup, 0, snapshot.to_vec())]);
+        world.release_authenticated_pickups(&mut server, 2, 1.0);
+        server.flush(1.0);
+        let mut messages = Vec::new();
+        while let Some(t) = server.poll_transmit() {
+            if t.conn == 2 {
+                messages.extend(unbatch(&t.data).unwrap().1.into_iter().map(|m| m.to_vec()));
+            }
+        }
+        let index = |predicate: &dyn Fn(&Message) -> bool| {
+            messages
+                .iter()
+                .position(|m| {
+                    Message::decode(m)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|v| predicate(&v))
+                })
+                .unwrap()
+        };
+        let locker_index = index(&|m| matches!(m, Message::Spawn(s) if s.net_id == locker));
+        let pickup_index = index(&|m| matches!(m, Message::Spawn(s) if s.net_id == pickup));
+        let finished = index(&|m| matches!(m, Message::ObjectSpawnFinished));
+        assert!(locker_index < finished && finished < pickup_index);
+        let Message::Spawn(spawn) = Message::decode(&messages[pickup_index]).unwrap().unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(
+            spawn
+                .payload
+                .unwrap()
+                .windows(snapshot.len())
+                .any(|bytes| bytes == snapshot)
+        );
+        if moving {
+            let assignment = messages
+                .iter()
+                .position(|m| m.starts_with(&id.to_le_bytes()))
+                .unwrap();
+            assert!(finished < assignment && assignment < pickup_index);
+        }
+        assert_eq!(
+            world.get(pickup).unwrap().components[0].state().lists[0],
+            original
+        );
+    }
+
+    #[test]
+    fn locker_closed_late_join_order() {
+        locker_late_join_spawn_order(&[51, 52, 53], false);
+    }
+    #[test]
+    fn locker_moving_late_join_order() {
+        locker_late_join_spawn_order(&[61, 62, 63], true);
+    }
+    #[test]
+    fn locker_open_late_join_order() {
+        locker_late_join_spawn_order(&[71, 72, 73], false);
+    }
+
+    #[test]
+    fn pickup_spawned_during_auth_is_held_only_for_joiner() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        for conn in [1, 2] {
+            server.on_connected(conn, 0.0);
+        }
+        world.add_player(&mut server, 1, NetObject::new(0, 99, vec![]), 0.0);
+        world.defer_pickups_until_authenticated(2, vec![], vec![101]);
+        world.add_player(&mut server, 2, NetObject::new(0, 99, vec![]), 0.0);
+        let pickup = world.spawn(&mut server, NetObject::new(0, 101, vec![]), None, 1.0);
+        assert!(world.get(pickup).unwrap().observers().any(|conn| conn == 1));
+        assert!(!world.get(pickup).unwrap().observers().any(|conn| conn == 2));
+        world.on_ready(&mut server, 2, 1.05);
+        assert!(!world.get(pickup).unwrap().observers().any(|conn| conn == 2));
+        server.flush(1.05);
+        while server.poll_transmit().is_some() {}
+        world.send_rpc(
+            &mut server,
+            RemoteCall {
+                net_id: pickup,
+                component_index: 0,
+                function_hash: 1,
+                payload: vec![],
+            },
+            true,
+            RELIABLE,
+            1.1,
+        );
+        server.flush(1.1);
+        let mut rpc_receivers = Vec::new();
+        while let Some(transmit) = server.poll_transmit() {
+            if unbatch(&transmit.data)
+                .unwrap()
+                .1
+                .iter()
+                .any(|message| matches!(Message::decode(message), Ok(Some(Message::Rpc(_)))))
+            {
+                rpc_receivers.push(transmit.conn);
+            }
+        }
+        assert_eq!(rpc_receivers, vec![1]);
+        world.release_authenticated_pickups(&mut server, 2, 2.0);
+        assert!(world.get(pickup).unwrap().observers().any(|conn| conn == 2));
+    }
 
     fn component(value: u8) -> Box<dyn Component> {
         Box::new(ComponentState::new(

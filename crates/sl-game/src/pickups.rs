@@ -153,6 +153,7 @@ struct Pickup {
     radio_fields: Option<(usize, usize)>,
     ammo_index: Option<usize>,
     initial_motion: Option<Motion>,
+    ordinary_inventory_drop: bool,
     motion_sync: Option<MotionSync>,
     attachment_code: u32,
 }
@@ -191,6 +192,8 @@ pub struct Searches {
     schema: Option<std::sync::Arc<Schema>>,
     catalog: HashMap<i32, (ObjectTemplate, Option<f32>)>,
     pickups: HashMap<u32, Pickup>,
+    /// Pickup transform parent, retained across waypoint deactivation.
+    locker_parents: HashMap<u32, u8>,
     new_pickups: BTreeSet<u32>,
     active: HashMap<ConnectionId, Search>,
     last_request: HashMap<ConnectionId, f64>,
@@ -371,6 +374,11 @@ impl Searches {
         }
         if let Some(pickup) = self.pickups.get_mut(&id) {
             pickup.initial_motion = motion;
+            pickup.ordinary_inventory_drop = !deploy_jar
+                && item_type != item::SCP018
+                && motion.is_some_and(|motion| {
+                    motion.velocity == [0.0; 3] && motion.angular_velocity == [0.0; 3]
+                });
             pickup.attachment_code = inventories
                 .firearms
                 .attachment_code(serial)
@@ -541,6 +549,13 @@ impl Searches {
         self.catalog.insert(item_type, (template, weight));
     }
 
+    pub(crate) fn pickup_asset_ids(&self) -> Vec<u32> {
+        self.catalog
+            .values()
+            .map(|(template, _)| template.asset_id)
+            .collect()
+    }
+
     pub(crate) fn has_drop_template(&self, item_type: i32) -> bool {
         self.catalog.contains_key(&item_type)
     }
@@ -643,6 +658,7 @@ impl Searches {
     pub(crate) fn set_initial_motion(&mut self, id: u32, motion: Motion) {
         if let Some(pickup) = self.pickups.get_mut(&id) {
             pickup.initial_motion = Some(motion);
+            pickup.ordinary_inventory_drop = false;
             self.pending_bodies.insert(id);
         }
     }
@@ -828,6 +844,7 @@ impl Searches {
                     .zip(template.behaviours[component].sync_var_index("SavedRange")),
                 ammo_index: template.behaviours[component].sync_var_index("SavedAmmo"),
                 initial_motion: None,
+                ordinary_inventory_drop: false,
                 motion_sync: None,
                 attachment_code: 0,
             },
@@ -868,6 +885,137 @@ impl Searches {
         }
     }
 
+    pub(crate) fn transport_locker_pickups(
+        &self,
+        waypoint: u8,
+        before: crate::waypoints::LockerFrame,
+        after: crate::waypoints::LockerFrame,
+        world: &mut World,
+        mut dynamics: Option<&mut Dynamics>,
+    ) {
+        if before.pose == after.pose {
+            return;
+        }
+        let Some(inverse) = before.pose.inverse() else {
+            return;
+        };
+        let delta = after.pose.then(&inverse);
+        let rotation = sl_physics::math::q_from_affine(&delta);
+        for (&id, _) in self
+            .locker_parents
+            .iter()
+            .filter(|(_, parent)| **parent == waypoint)
+        {
+            let Some(object) = world.get_mut(id) else {
+                continue;
+            };
+            let motion = dynamics
+                .as_deref()
+                .and_then(|sim| sim.motion(id))
+                .unwrap_or_else(|| Motion::at(object.position, object.rotation));
+            object.position = delta.point(motion.position);
+            object.rotation = crate::geometry::multiply(rotation, motion.rotation);
+            if let Some(sim) = dynamics.as_deref_mut() {
+                sim.transport_pickup(id, object.position, object.rotation, rotation);
+            }
+        }
+    }
+
+    /// `LockerWaypoint.AdoptPickups`: the position and pickup collider must overlap the bounds.
+    pub(crate) fn adopt_locker_pickups(
+        &mut self,
+        waypoint: u8,
+        frame: crate::waypoints::LockerFrame,
+        world: &World,
+        dynamics: Option<&Dynamics>,
+    ) {
+        let (center, extents) = frame.bounds();
+        for &id in self.pickups.keys() {
+            let Some(object) = world.get(id) else {
+                continue;
+            };
+            let motion = dynamics
+                .and_then(|sim| sim.motion(id))
+                .unwrap_or_else(|| Motion::at(object.position, object.rotation));
+            if frame.contains(motion.position)
+                && (self.pending_bodies.contains(&id)
+                    || dynamics.is_none_or(|sim| {
+                        sim.locker_pickup_intersects_box(id, center, extents)
+                            .unwrap_or(false)
+                    }))
+            {
+                self.locker_parents.insert(id, waypoint);
+            }
+        }
+    }
+
+    /// `LockerWaypoint.RevalidateAdoptedPickups`, called on both state changes.
+    pub(crate) fn revalidate_locker_pickups(
+        &mut self,
+        waypoint: u8,
+        frame: crate::waypoints::LockerFrame,
+        world: &World,
+        mut dynamics: Option<&mut Dynamics>,
+    ) {
+        self.locker_parents.retain(|&id, parent| {
+            if *parent != waypoint {
+                return true;
+            }
+            let Some(object) = world.get(id) else {
+                return false;
+            };
+            let position = dynamics
+                .as_deref()
+                .and_then(|sim| sim.motion(id))
+                .map_or(object.position, |m| m.position);
+            if !frame.contains(position) {
+                return false;
+            }
+            if let Some(sim) = dynamics.as_deref_mut() {
+                sim.wake_pickup(id);
+            }
+            true
+        });
+    }
+
+    /// Builds per-observer spawn snapshots without changing the shared SyncList or sequence.
+    /// The snapshot does not depend on a locker waypoint assignment.
+    pub(crate) fn locker_late_join_snapshots(
+        &self,
+        world: &World,
+        dynamics: Option<&Dynamics>,
+        waypoints: &Waypoints,
+    ) -> Vec<(u32, usize, Vec<u8>)> {
+        self.pickups
+            .iter()
+            .filter_map(|(&id, pickup)| {
+                if !pickup.from_locker && !self.locker_parents.contains_key(&id) {
+                    return None;
+                }
+                let object = world.get(id)?;
+                let motion = dynamics
+                    .and_then(|sim| sim.motion(id))
+                    .unwrap_or_else(|| Motion::at(object.position, object.rotation));
+                let sequence = pickup
+                    .motion_sync
+                    .as_ref()
+                    .map_or(0, |sync| sync.sequence.wrapping_sub(1));
+                let mut writer = NetworkWriter::new();
+                if !write_relative_motion(
+                    &mut writer,
+                    sequence,
+                    motion,
+                    motion.sleeping,
+                    waypoints,
+                    waypoints.relative_static(motion.position),
+                ) {
+                    return None;
+                }
+                Some((id, pickup.component, writer.into_bytes()))
+            })
+            .collect()
+    }
+
     pub fn sync_bodies(&mut self, sim: &mut Dynamics, world: &World, waypoints: &Waypoints) {
         self.remove_bodies(sim);
         while let Some(id) = self.pending_bodies.pop_first() {
@@ -879,14 +1027,18 @@ impl Searches {
                 .take()
                 .unwrap_or_else(|| Motion::at(object.position, object.rotation));
             let continuous = motion.velocity != [0.0; 3];
-            if sim.spawn_item(
-                id,
-                object.asset_id,
-                waypoints.spawn_motion(motion),
-                Some(pickup.weight.max(MIN_PHYSICS_WEIGHT)),
-                continuous,
-                Some((pickup.item, pickup.attachment_code)),
-            ) {
+            let motion = waypoints.spawn_motion(motion);
+            let mass = Some(pickup.weight.max(MIN_PHYSICS_WEIGHT));
+            let variant = Some((pickup.item, pickup.attachment_code));
+            let spawned = if pickup.ordinary_inventory_drop
+                && !pickup.from_locker
+                && !self.locker_parents.contains_key(&id)
+            {
+                sim.spawn_inventory_drop(id, object.asset_id, motion, mass, variant)
+            } else {
+                sim.spawn_item(id, object.asset_id, motion, mass, continuous, variant)
+            };
+            if spawned {
                 pickup
                     .motion_sync
                     .get_or_insert_with(MotionSync::after_spawn);
@@ -922,7 +1074,10 @@ impl Searches {
         object.position = motion.position;
         object.rotation = motion.rotation;
         let delivery = sync.observe(motion, now)?;
-        let relative = relative.unwrap_or_else(|| waypoints.relative_static(motion.position));
+        let relative = waypoints
+            .locker_relative(motion.position)
+            .or(relative)
+            .unwrap_or_else(|| waypoints.relative_static(motion.position));
         let mut snapshot = NetworkWriter::new();
         let in_range = write_relative_motion(
             &mut snapshot,
@@ -1505,7 +1660,7 @@ fn write_motion(
         motion,
         frozen,
         waypoints,
-        waypoints.relative(motion.position),
+        waypoints.relative_pickup(motion.position),
     )
 }
 
@@ -1593,6 +1748,170 @@ mod pocket_tests {
     use mirror_proto::component::{ComponentState, SyncVars};
 
     #[test]
+    fn ordinary_pickup_sends_one_sleep_snapshot_and_wakes_before_the_rpc_deadline() {
+        let mut sync = MotionSync::after_spawn();
+        let mut motion = Motion::at([0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        motion.velocity[1] = -3.0;
+        let running = sync.observe(motion, 1.0).unwrap();
+        assert!(!running.snapshot_only && !running.frozen);
+        assert_eq!(sync.next_sequence(), 1);
+        assert!(sync.observe(motion, 1.01).is_none());
+
+        motion.sleeping = true;
+        motion.velocity = [0.0; 3];
+        let stopped = sync.observe(motion, 1.02).unwrap();
+        assert!(stopped.snapshot_only && stopped.frozen);
+        assert_eq!(sync.next_sequence(), 2);
+        assert!(sync.observe(motion, 1.03).is_none());
+
+        motion.sleeping = false;
+        motion.velocity[1] = 3.0;
+        let awake = sync.observe(motion, 1.04).unwrap();
+        assert!(!awake.snapshot_only && !awake.frozen);
+        assert_eq!(sync.next_sequence(), 3);
+        assert!(sync.observe(motion, 1.25).is_none());
+        assert!(sync.observe(motion, 1.30).is_some());
+        motion.sleeping = true;
+        assert!(sync.observe(motion, 1.31).unwrap().snapshot_only);
+        assert!(sync.observe(motion, 2.0).is_none());
+    }
+
+    fn late_join_locker_snapshot(position: [f32; 3], moving: bool) {
+        use sl_physics::math::Affine;
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = World::new();
+        let mut component = ComponentState::new(SyncVars::new(vec![], vec![]), 1);
+        component.lists[0].reset_bytes(&[99, 1, 2, 3]);
+        let id = world.spawn(
+            &mut server,
+            NetObject::new(0, 1, vec![Box::new(component)]),
+            None,
+            0.0,
+        );
+        world.get_mut(id).unwrap().position = position;
+        let original = world.get(id).unwrap().components[0].state().lists[0].clone();
+        let mut searches = Searches::default();
+        searches.pickups.insert(
+            id,
+            Pickup {
+                item: crate::inventory::item::SCP500,
+                serial: 1,
+                weight: 1.0,
+                component: 0,
+                info_index: 0,
+                flags: 0,
+                from_locker: true,
+                radio_fields: None,
+                ammo_index: None,
+                initial_motion: None,
+                ordinary_inventory_drop: false,
+                motion_sync: Some(MotionSync {
+                    sequence: 7,
+                    ..Default::default()
+                }),
+                attachment_code: 0,
+            },
+        );
+        let mut waypoints = Waypoints::from_net_ids(vec![(1, [10.0, 0.0, 0.0])]);
+        waypoints.set_locker_frame(
+            1,
+            crate::waypoints::LockerFrame {
+                pose: Affine::from_pose(position, [0.0, 0.0, 0.0, 1.0]),
+                center: [0.0; 3],
+                extents: [2.0; 3],
+            },
+            moving,
+        );
+        let snapshots = searches.locker_late_join_snapshots(&world, None, &waypoints);
+        let [(actual_id, component, bytes)] = snapshots.as_slice() else {
+            panic!("expected one snapshot")
+        };
+        assert_eq!((*actual_id, *component), (id, 0));
+        let mut reader = NetworkReader::new(bytes);
+        assert_eq!(reader.read_u8().unwrap(), 6);
+        let relative = crate::waypoints::RelativePosition::read(&mut reader).unwrap();
+        assert_eq!(
+            relative.waypoint,
+            waypoints.relative_static(position).waypoint
+        );
+        let actual = waypoints.world(&relative);
+        assert!(crate::geometry::length(crate::geometry::sub(actual, position)) < 0.01);
+        assert_eq!(
+            world.get(id).unwrap().components[0].state().lists[0],
+            original
+        );
+        assert_eq!(
+            searches.pickups[&id].motion_sync.as_ref().unwrap().sequence,
+            7
+        );
+    }
+
+    #[test]
+    fn locker_late_join_closed_snapshot() {
+        late_join_locker_snapshot([10.0, 1.0, 0.0], false);
+    }
+
+    #[test]
+    fn locker_late_join_moving_snapshot() {
+        late_join_locker_snapshot([10.5, 1.0, 0.0], true);
+    }
+
+    #[test]
+    fn locker_late_join_open_snapshot() {
+        late_join_locker_snapshot([11.0, 1.0, 0.0], false);
+    }
+
+    #[test]
+    fn locker_adoption_persists_until_revalidated() {
+        use sl_physics::math::Affine;
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = World::new();
+        let id = world.spawn(&mut server, NetObject::new(0, 0, vec![]), None, 0.0);
+        let mut searches = Searches::default();
+        searches.pickups.insert(
+            id,
+            Pickup {
+                item: crate::inventory::item::SCP500,
+                serial: 1,
+                weight: 1.0,
+                component: 0,
+                info_index: 0,
+                flags: 0,
+                from_locker: false,
+                radio_fields: None,
+                ammo_index: None,
+                initial_motion: None,
+                ordinary_inventory_drop: false,
+                motion_sync: None,
+                attachment_code: 0,
+            },
+        );
+        let frame = crate::waypoints::LockerFrame {
+            pose: Affine::IDENTITY,
+            center: [0.0; 3],
+            extents: [1.0; 3],
+        };
+        let moved = crate::waypoints::LockerFrame {
+            pose: Affine::from_pose([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+            ..frame
+        };
+        searches.adopt_locker_pickups(1, frame, &world, None);
+        assert_eq!(searches.locker_parents.get(&id), Some(&1));
+        // A body can leave the bounds between updates: parenting continues until a state change.
+        world.get_mut(id).unwrap().position = [2.0, 0.0, 0.0];
+        searches.transport_locker_pickups(1, frame, moved, &mut world, None);
+        assert_eq!(world.get(id).unwrap().position, [3.0, 0.0, 0.0]);
+        searches.revalidate_locker_pickups(1, moved, &world, None);
+        assert!(!searches.locker_parents.contains_key(&id));
+        searches.transport_locker_pickups(1, moved, frame, &mut world, None);
+        assert_eq!(world.get(id).unwrap().position, [3.0, 0.0, 0.0]);
+        world.get_mut(id).unwrap().position = [1.0, 0.0, 0.0];
+        searches.adopt_locker_pickups(1, moved, &world, None);
+        searches.revalidate_locker_pickups(1, moved, &world, None);
+        assert_eq!(searches.locker_parents.get(&id), Some(&1));
+    }
+
+    #[test]
     fn warhead_destroys_only_scp244_pickups_inside_lifts_and_cancels_their_searches() {
         let mut server = MirrorServer::new(sl_net::ServerConfig::default());
         let mut world = World::new();
@@ -1631,6 +1950,7 @@ mod pocket_tests {
                     radio_fields: None,
                     ammo_index: None,
                     initial_motion: None,
+                    ordinary_inventory_drop: false,
                     motion_sync: None,
                     attachment_code: 0,
                 },
@@ -1707,6 +2027,7 @@ mod pocket_tests {
                     radio_fields: None,
                     ammo_index: None,
                     initial_motion: None,
+                    ordinary_inventory_drop: false,
                     motion_sync: None,
                     attachment_code: 0,
                 },

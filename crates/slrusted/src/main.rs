@@ -2947,8 +2947,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                         send_seed(&mut driver.mirror, conn, seed, now);
                     }
                 }
-                ServerEvent::Ready(conn) => world.on_ready(&mut driver.mirror, conn, now),
+                ServerEvent::Ready(conn) => {
+                    session.prepare_locker_late_join(&mut world);
+                    world.on_ready(&mut driver.mirror, conn, now);
+                }
                 ServerEvent::AddPlayer(conn) => {
+                    session.prepare_locker_late_join(&mut world);
+                    if config.network.online && players.get(conn).is_none() {
+                        session.defer_locker_late_join(conn, &mut world);
+                    }
                     match players.on_add_player(&mut world, &mut driver.mirror, conn, now)? {
                         Some(handle) => {
                             if let Some(transition) = idle.player_added(Instant::now()) {
@@ -2994,7 +3001,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 handle.player_id, handle.net_id
                             ));
                         }
-                        None => log(format!("connection {conn} asked for a second player")),
+                        None => {
+                            world.set_next_spawn_list_overrides(Vec::new());
+                            log(format!("connection {conn} asked for a second player"));
+                        }
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
@@ -3311,6 +3321,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                         ) {
                             log(l);
                         }
+                        session.prepare_locker_late_join(&mut world);
+                        world.release_authenticated_pickups(&mut driver.mirror, j.conn, now);
                         if let Some(handle) = players.get(j.conn) {
                             driver.mirror.plugin_events().dispatch(
                                 &mut sl_plugin_api::PlayerJoined {

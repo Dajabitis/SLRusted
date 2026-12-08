@@ -91,6 +91,7 @@ fn lockers_pedestals_and_door_spawns() {
         serde_json::from_str(&std::fs::read_to_string(root.join("world/roles.json")).unwrap())
             .unwrap();
     let mut rng = rand::thread_rng();
+    let ordinary_waypoints = Waypoints::from_net_ids(anchors.clone());
     let mut session = Session::new(
         SessionConfig::default(),
         schema.clone(),
@@ -453,16 +454,97 @@ fn lockers_pedestals_and_door_spawns() {
             view.position,
             std::array::from_fn(|i| origin[i] + spawnpoint.local_position[i])
         );
-        for _ in 0..60 {
-            session.lockers_mut().update(dt);
+        let object = world.get(view.net_id).unwrap();
+        let spawn_waypoint = object
+            .components
+            .iter()
+            .find_map(|component| {
+                let list = component.state().lists.first()?;
+                (list.items().len() >= 11).then(|| list.items()[1][0])
+            })
+            .expect("pickup spawn physics snapshot");
+        assert_eq!(
+            spawn_waypoint,
+            ordinary_waypoints.relative(view.position).waypoint,
+            "the pickup spawns using the ordinary waypoint before the locker assignment"
+        );
+        let ordinary = session
+            .pickup_views(&world)
+            .into_iter()
+            .find(|p| p.net_id != view.net_id)
+            .expect("an ordinary pickup");
+        let advance = |session: &mut Session,
+                       world: &mut World,
+                       server: &mut MirrorServer,
+                       first: usize,
+                       last: usize,
+                       at: f64| {
+            for frame in first..=last {
+                let now = at + frame as f64 * dt;
+                session.update_with_simulation(&players, world, server, &[], now, now, dt);
+            }
+        };
+        let closed_door = session.lockers().pickup_waypoint_pose(id, 0).unwrap();
+        let closed_item = sl_physics::math::Affine::from_pose(
+            view.position,
+            world.get(view.net_id).unwrap().rotation,
+        );
+        advance(&mut session, &mut world, &mut server, 1, 96, start + 0.1);
+        let still_door = session.lockers().pickup_waypoint_pose(id, 0).unwrap();
+        let still_item = world.get(view.net_id).unwrap();
+        assert_eq!(
+            still_door, closed_door,
+            "Oracle: central door is stationary at 0.8 s"
+        );
+        assert_eq!(
+            still_item.position, view.position,
+            "pickup is stationary before the central door moves"
+        );
+        assert_eq!(
+            sl_physics::math::Affine::from_pose(still_item.position, still_item.rotation),
+            closed_item,
+            "pickup rotation is stationary before the central door moves"
+        );
+        advance(&mut session, &mut world, &mut server, 97, 150, start + 0.1);
+        let moving_door = session.lockers().pickup_waypoint_pose(id, 0).unwrap();
+        let moving_item = world.get(view.net_id).unwrap();
+        let expected_item = moving_door
+            .then(&closed_door.inverse().unwrap())
+            .then(&closed_item);
+        assert_ne!(
+            moving_door, closed_door,
+            "Oracle: central door has moved by 1.25 s"
+        );
+        for i in 0..3 {
+            assert!(
+                (moving_item.position[i] - expected_item.0[i][3]).abs() < 0.002,
+                "pickup must retain its position relative to the door"
+            );
         }
+        let expected_rotation = sl_physics::math::q_from_affine(&expected_item);
+        let dot = moving_item
+            .rotation
+            .iter()
+            .zip(expected_rotation)
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            .abs();
+        assert!(
+            dot > 0.99999,
+            "pickup must retain its rotation relative to the door: {dot}"
+        );
+        assert_eq!(
+            world.get(ordinary.net_id).unwrap().position,
+            ordinary.position
+        );
         assert_eq!(
             session.locker_interact(1, id, 0, &mut world, &mut server, start + 0.6),
             LockerInteraction::Ignored
         );
-        for _ in 60..384 {
-            session.lockers_mut().update(dt);
-        }
+        advance(&mut session, &mut world, &mut server, 151, 394, start + 0.1);
+        let settled = world.get(view.net_id).unwrap().position;
+        advance(&mut session, &mut world, &mut server, 395, 395, start + 0.1);
+        assert_eq!(world.get(view.net_id).unwrap().position, settled);
         for (offset, open) in [(3.4, false), (6.7, true)] {
             let now = start + offset;
             let point = session.lockers().chamber_point(id, 0).unwrap();
@@ -473,9 +555,7 @@ fn lockers_pedestals_and_door_spawns() {
             );
             assert_eq!(session.lockers().opened(&world, id), Some(u16::from(open)));
             assert_eq!(session.lockers().chambers(id)[0].2, ids);
-            for _ in 0..384 {
-                session.lockers_mut().update(dt);
-            }
+            advance(&mut session, &mut world, &mut server, 1, 391, now);
         }
     }
     item_types.sort_unstable();

@@ -99,12 +99,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             sleeping: first.sleeping,
         };
         let spawned = match case.input.as_str() {
-            "inventory_drop" => dynamics.spawn_item(
+            "inventory_drop" => dynamics.spawn_inventory_drop(
                 1,
                 case.asset_id,
                 initial,
                 Some(first.mass),
-                initial.velocity != [0.0; 3],
                 Some((case.item_type, case.attachment_code.unwrap_or_default())),
             ),
             "throw_full_force" => {

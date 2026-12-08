@@ -16,6 +16,8 @@ pub mod bvh;
 pub mod data;
 pub mod dynamics;
 pub mod math;
+mod physx_sphere_reference;
+mod prediction_sweep;
 pub mod query_batch;
 
 use std::collections::{HashMap, HashSet};
@@ -28,6 +30,16 @@ use math::{
     Aabb, Affine, Vec3, add, closest_on_triangle, cross, dot, length, normalized, q_from_affine,
     q_normalized, q_slerp_identity, ray_triangle, scale, sub,
 };
+
+type MeshSweep = fn(&TriangleMesh, &Instance, Vec3, f32, Vec3, f32) -> Option<(f32, Vec3, Vec3)>;
+
+#[derive(Clone, Copy)]
+enum SphereMeshMode {
+    Standard,
+    Prediction,
+    Reference,
+    Hybrid,
+}
 
 /// A triangle mesh in its own space.
 #[derive(Clone, Debug)]
@@ -888,6 +900,46 @@ impl PhysicsWorld {
             self.instance(collider)?.material,
             incoming_normal_speed,
         )
+    }
+
+    /// Closest front-side point at the start of a sphere's physical step, not its sweep impact.
+    pub fn sphere_contact_at(
+        &self,
+        index: usize,
+        center: Vec3,
+        reach: f32,
+    ) -> Option<(Vec3, Vec3)> {
+        let inst = self.instance(index)?;
+        let query = Aabb {
+            min: center.map(|c| c - reach),
+            max: center.map(|c| c + reach),
+        };
+        let mut best = None;
+        let mut closest = f32::INFINITY;
+        self.instance_contacts(
+            index,
+            inst,
+            center,
+            reach,
+            Filter::solid(u32::MAX),
+            &query,
+            &mut |_, _, point, face| {
+                let delta = sub(center, point);
+                let d2 = dot(delta, delta);
+                if d2 < closest && dot(face, delta) >= 0.0 {
+                    best = Some((point, if d2 > 0.0 { normalized(delta) } else { face }));
+                    closest = d2;
+                }
+                true
+            },
+        );
+        best
+    }
+
+    /// Static and dynamic friction combined from the authored materials.
+    pub fn pickup_friction_at(&self, asset_id: u32, index: usize) -> Option<(f32, f32)> {
+        self.dynamics()?
+            .pickup_friction(asset_id, self.instance(index)?.material)
     }
 
     /// A point inside a collider's current shape: the box's origin, the sphere's or capsule's
@@ -2128,6 +2180,7 @@ impl PhysicsWorld {
         limit: f32,
         mask: Filter,
         initial_overlap: bool,
+        mesh_mode: SphereMeshMode,
         accepts_normal: impl Fn(Vec3) -> bool,
     ) -> Option<Hit> {
         if !self.active(inst, mask)
@@ -2138,15 +2191,35 @@ impl PhysicsWorld {
         {
             return None;
         }
-        let (distance, point, normal) = self.sphere_instance(
-            inst,
-            origin,
-            radius,
-            dir,
-            limit,
-            initial_overlap,
-            accepts_normal,
-        )?;
+        let mesh_sweep = match mesh_mode {
+            SphereMeshMode::Standard => None,
+            SphereMeshMode::Prediction => Some(prediction_sweep::sweep_mesh as MeshSweep),
+            SphereMeshMode::Reference => Some(physx_sphere_reference::sweep_mesh as MeshSweep),
+            SphereMeshMode::Hybrid => Some(prediction_sweep::sweep_mesh_hybrid as MeshSweep),
+        };
+        let (distance, point, normal) = if let (Shape::Mesh(mesh), Some(sweep)) =
+            (inst.shape, mesh_sweep)
+            && !inst.convex
+        {
+            sweep(
+                &self.meshes[mesh as usize],
+                inst,
+                origin,
+                radius,
+                dir,
+                limit,
+            )
+        } else {
+            self.sphere_instance(
+                inst,
+                origin,
+                radius,
+                dir,
+                limit,
+                initial_overlap,
+                accepts_normal,
+            )
+        }?;
         Some(Hit {
             distance,
             point,
@@ -2168,6 +2241,7 @@ impl PhysicsWorld {
         mut max: f32,
         mask: Filter,
         initial_overlap: bool,
+        mesh_mode: SphereMeshMode,
         accepts_normal: impl Fn(Vec3) -> bool,
         mut visit: impl FnMut(Hit) -> f32,
     ) {
@@ -2188,6 +2262,7 @@ impl PhysicsWorld {
                 limit,
                 mask,
                 initial_overlap,
+                mesh_mode,
                 &accepts_normal,
             ) {
                 max = max.min(visit(hit));
@@ -2209,6 +2284,7 @@ impl PhysicsWorld {
                     max,
                     mask,
                     initial_overlap,
+                    mesh_mode,
                     &accepts_normal,
                 ) {
                     max = max.min(visit(hit));
@@ -2231,6 +2307,193 @@ impl PhysicsWorld {
         filter: impl Into<Filter>,
     ) -> Option<Hit> {
         self.sphere_cast_with_normal(origin, radius, dir, max, filter, |_| true)
+    }
+
+    /// Mesh-compatible swept sphere for the SCP-018 prediction phase.
+    pub fn sphere_cast_scp018(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+    ) -> Option<Hit> {
+        let filter = filter.into();
+        if radius <= 0.0 {
+            return self.sphere_cast(origin, radius, dir, max, filter);
+        }
+        self.sphere_cast_scp018_unit(
+            origin,
+            radius,
+            Self::scp018_query_direction(dir),
+            max,
+            filter,
+            SphereMeshMode::Prediction,
+        )
+    }
+
+    /// Old direction normalization for Oracle A/B comparisons only.
+    #[doc(hidden)]
+    pub fn diagnostic_sphere_cast_scp018_legacy_direction(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: Filter,
+    ) -> Option<Hit> {
+        self.sphere_cast_scp018_with_mesh(
+            origin,
+            radius,
+            dir,
+            max,
+            filter,
+            SphereMeshMode::Prediction,
+        )
+    }
+
+    /// Experimental comparison only. The live SCP-018 path never calls this.
+    #[doc(hidden)]
+    pub fn diagnostic_sphere_cast_scp018_reference(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+    ) -> Option<Hit> {
+        self.sphere_cast_scp018_with_mesh(
+            origin,
+            radius,
+            dir,
+            max,
+            filter.into(),
+            SphereMeshMode::Reference,
+        )
+    }
+
+    /// Experimental reconstruction after the live predictor selects a triangle.
+    #[doc(hidden)]
+    pub fn diagnostic_sphere_cast_scp018_hybrid(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+    ) -> Option<Hit> {
+        self.sphere_cast_scp018_with_mesh(
+            origin,
+            radius,
+            dir,
+            max,
+            filter.into(),
+            SphereMeshMode::Hybrid,
+        )
+    }
+
+    /// Unity Mono preserves intermediate precision in the managed magnitude expression.
+    #[doc(hidden)]
+    pub fn scp018_query_direction(dir: Vec3) -> Vec3 {
+        let [x, y, z] = dir.map(f64::from);
+        let magnitude = (x * x + y * y + z * z).sqrt() as f32;
+        if magnitude > 1e-12 {
+            dir.map(|d| d / magnitude)
+        } else {
+            [0.0; 3]
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn diagnostic_sphere_cast_scp018_precise_direction(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: Filter,
+        hybrid: bool,
+    ) -> Option<Hit> {
+        self.sphere_cast_scp018_unit(
+            origin,
+            radius,
+            Self::scp018_query_direction(dir),
+            max,
+            filter,
+            if hybrid {
+                SphereMeshMode::Hybrid
+            } else {
+                SphereMeshMode::Prediction
+            },
+        )
+    }
+
+    /// Compare the three mesh paths with the direction already normalized by Unity.
+    #[doc(hidden)]
+    pub fn diagnostic_sphere_cast_scp018_native_direction(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+    ) -> [Option<Hit>; 3] {
+        let filter = filter.into();
+        [
+            SphereMeshMode::Prediction,
+            SphereMeshMode::Reference,
+            SphereMeshMode::Hybrid,
+        ]
+        .map(|mode| self.sphere_cast_scp018_unit(origin, radius, dir, max, filter, mode))
+    }
+
+    fn sphere_cast_scp018_with_mesh(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: Filter,
+        mesh_mode: SphereMeshMode,
+    ) -> Option<Hit> {
+        if radius <= 0.0 {
+            return self.sphere_cast(origin, radius, dir, max, filter);
+        }
+        let dir = if length(dir) > 1e-12 {
+            dir.map(|d| d / length(dir))
+        } else {
+            [0.0; 3]
+        };
+        self.sphere_cast_scp018_unit(origin, radius, dir, max, filter, mesh_mode)
+    }
+
+    fn sphere_cast_scp018_unit(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: Filter,
+        mesh_mode: SphereMeshMode,
+    ) -> Option<Hit> {
+        let mut best: Option<Hit> = None;
+        self.walk_sphere(
+            origin,
+            radius,
+            dir,
+            max,
+            filter,
+            false,
+            mesh_mode,
+            |_| true,
+            |hit| {
+                if best.is_none_or(|b| hit.distance < b.distance) {
+                    best = Some(hit);
+                }
+                best.map_or(max, |b| b.distance)
+            },
+        );
+        best
     }
 
     /// Sweeps a sphere for the first contact whose normal is accepted. Rejected faces leave the
@@ -2266,7 +2529,17 @@ impl PhysicsWorld {
                 }
             });
         } else {
-            self.walk_sphere(origin, radius, dir, max, mask, false, accepts_normal, visit);
+            self.walk_sphere(
+                origin,
+                radius,
+                dir,
+                max,
+                mask,
+                false,
+                SphereMeshMode::Standard,
+                accepts_normal,
+                visit,
+            );
         }
         best
     }
@@ -2296,6 +2569,7 @@ impl PhysicsWorld {
             max,
             mask,
             true,
+            SphereMeshMode::Standard,
             |_| true,
             |hit| {
                 hits.push(hit);
@@ -2362,6 +2636,8 @@ fn ray_primitive(
 
 #[cfg(test)]
 mod differential;
+#[cfg(test)]
+mod scp018_cast_geometry_tests;
 
 #[cfg(test)]
 mod tests {

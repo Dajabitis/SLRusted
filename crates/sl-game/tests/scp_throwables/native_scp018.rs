@@ -1,11 +1,91 @@
 //! Compare the native gameplay capture with the authoritative projectile path.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::{Path, PathBuf},
 };
 
 use super::*;
+
+thread_local! {
+    static NATIVE_START: Cell<Option<(super::super::scp018::Activation, f64)>> = const { Cell::new(None) };
+    static TRACE_PREDICTION_BITS: bool = std::env::var_os("SLRUSTED_TRACE_018_STATE_BITS").is_some();
+    static PRECISE_DIRECTION: bool = std::env::var_os("SLRUSTED_ORACLE_018_PRECISE_DIRECTION").is_some();
+    static HYBRID_MESH: bool = std::env::var_os("SLRUSTED_ORACLE_018_HYBRID_MESH").is_some();
+    static REFERENCE_MESH: bool = std::env::var_os("SLRUSTED_ORACLE_018_REFERENCE_MESH").is_some();
+}
+
+pub(super) fn prediction_start(
+    activation: super::super::scp018::Activation,
+    time: f64,
+) -> (super::super::scp018::Activation, f64) {
+    NATIVE_START.with(|start| start.take().unwrap_or((activation, time)))
+}
+
+pub(super) fn trace_prediction_input(time: f64, origin: Vec3, velocity: Vec3, max_dis: f32) {
+    if TRACE_PREDICTION_BITS.with(|enabled| *enabled) {
+        eprintln!(
+            "prediction bits t={:016x} p={:08x?} v={:08x?} max={:08x}",
+            time.to_bits(),
+            origin.map(f32::to_bits),
+            velocity.map(f32::to_bits),
+            max_dis.to_bits(),
+        );
+    }
+}
+
+pub(super) fn using_reference_mesh() -> bool {
+    REFERENCE_MESH.with(|enabled| *enabled)
+}
+
+pub(super) fn using_precise_direction() -> bool {
+    PRECISE_DIRECTION.with(|enabled| *enabled)
+}
+
+pub(super) fn using_hybrid_mesh() -> bool {
+    HYBRID_MESH.with(|enabled| *enabled)
+}
+
+pub(super) fn selected_cast(
+    physics: &sl_physics::PhysicsWorld,
+    origin: Vec3,
+    radius: f32,
+    direction: Vec3,
+    limit: f32,
+    mask: u32,
+) -> Option<sl_physics::Hit> {
+    if using_precise_direction() && !using_hybrid_mesh() {
+        physics.sphere_cast_scp018(
+            origin,
+            radius,
+            direction,
+            limit,
+            sl_physics::Filter::solid(mask),
+        )
+    } else if using_precise_direction() {
+        physics.diagnostic_sphere_cast_scp018_precise_direction(
+            origin,
+            radius,
+            direction,
+            limit,
+            sl_physics::Filter::solid(mask),
+            using_hybrid_mesh(),
+        )
+    } else if using_hybrid_mesh() {
+        physics.diagnostic_sphere_cast_scp018_hybrid(origin, radius, direction, limit, mask)
+    } else if using_reference_mesh() {
+        physics.diagnostic_sphere_cast_scp018_reference(origin, radius, direction, limit, mask)
+    } else {
+        physics.diagnostic_sphere_cast_scp018_legacy_direction(
+            origin,
+            radius,
+            direction,
+            limit,
+            sl_physics::Filter::solid(mask),
+        )
+    }
+}
 
 #[test]
 fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::error::Error>> {
@@ -131,6 +211,19 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
     let mut server = MirrorServer::new(sl_net::ServerConfig::default());
     let mut grenades = super::super::Grenades::default();
     grenades.load(Inventories::new(items).take_grenade_configs(), &templates);
+    if let Some(path) = std::env::var_os("SLRUSTED_NATIVE_018_CASTS") {
+        let config = &grenades.configs[&item::SCP018];
+        let mask = super::super::flight_mask(&physics, config.raw.projectile.root_layer);
+        let super::super::Blast::Scp018(cast_config) = &config.blast else {
+            return Err("SCP-018 fixture has the wrong blast config".into());
+        };
+        compare_captured_casts(Path::new(&path), &physics, mask, &waypoints, cast_config)?;
+    }
+    if let Some(path) = std::env::var_os("SLRUSTED_NATIVE_018_CAST_BITS") {
+        let config = &grenades.configs[&item::SCP018];
+        let mask = super::super::flight_mask(&physics, config.raw.projectile.root_layer);
+        compare_exact_casts(Path::new(&path), &physics, mask)?;
+    }
     assert!(grenades.spawn(
         sl_net::world::HOST_CONNECTION,
         Attacker {
@@ -155,6 +248,37 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         false,
         Some(&mut physics),
     ));
+
+    if std::env::var_os("SLRUSTED_ORACLE_018_SEED_PREDICTION").is_some() {
+        #[derive(Deserialize)]
+        struct NativeStart {
+            time_bits: u64,
+            origin: [u32; 3],
+            velocity: [u32; 3],
+        }
+        let path = std::env::var_os("SLRUSTED_NATIVE_018_CAST_BITS")
+            .ok_or("prediction seed requires a full exact cast capture")?;
+        let input = std::fs::read_to_string(path)?;
+        let first_cast: NativeStart =
+            serde_json::from_str(input.lines().next().ok_or("empty exact cast capture")?)?;
+        let handoff = trace_case
+            .samples
+            .iter()
+            .find_map(|sample| sample.previous_bounce.as_ref())
+            .ok_or("missing native handoff")?;
+        let time = f64::from_bits(first_cast.time_bits);
+        let position = first_cast.origin.map(f32::from_bits);
+        let velocity = first_cast.velocity.map(f32::from_bits);
+        assert_eq!(time, handoff.network_time);
+        assert_eq!(position, handoff.position);
+        assert_eq!(velocity[1], handoff.vertical_speed);
+        NATIVE_START.with(|start| {
+            start.set(Some((
+                super::super::scp018::Activation { position, velocity },
+                time,
+            )));
+        });
+    }
 
     let mut native_active = None;
     let mut rust_active = None;
@@ -211,7 +335,13 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
                     );
                     // Across the reference throws, the wall contact preserves vertical
                     // velocity through the handoff. Compare it before any prediction casts.
-                    assert!((prediction.prev.vertical_speed - native.vertical_speed).abs() < 0.01);
+                    assert!(
+                        (prediction.prev.vertical_speed - native.vertical_speed).abs() < 0.01,
+                        "seed {} handoff vertical speed: native {:.6} m/s, Rust {:.6} m/s",
+                        trace.seed,
+                        native.vertical_speed,
+                        prediction.prev.vertical_speed
+                    );
                     if let Some(native_contact) = &sample.next_bounce {
                         assert!((prediction.next.time - native_contact.network_time).abs() < 0.001);
                     }
@@ -336,5 +466,351 @@ fn replay_native_scp018_through_the_physics_switch() -> Result<(), Box<dyn std::
         );
         assert!(interpolation_samples > 100 && interpolation_error < 0.01);
     }
+    Ok(())
+}
+
+/// Replay native hit queries independently of the Rust prediction state. The postfix observes
+/// the normalized (or fallback) direction and the origin actually used by TrySphereCast.
+fn compare_captured_casts(
+    path: &Path,
+    physics: &sl_physics::PhysicsWorld,
+    mask: u32,
+    waypoints: &Waypoints,
+    cfg: &super::super::scp018::Config,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::super::scp018::{
+        CAST_MARGIN, PREDICTION_STEP, bounce_velocity, prediction_contact_position,
+        prediction_direction,
+    };
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    struct Cast {
+        time: f64,
+        origin: Vec3,
+        velocity: Vec3,
+        direction_input: Vec3,
+        max_dis: f32,
+        radius: f32,
+        distance: f32,
+        point_adjusted: Vec3,
+        normal: Vec3,
+        triangle: i32,
+        collider: String,
+    }
+    let input = std::fs::read_to_string(path)?;
+    let casts = input
+        .lines()
+        .map(serde_json::from_str::<Cast>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut quantized_mismatches = Vec::new();
+    let mut native_gap_mismatches = Vec::new();
+    let mut gap_count = 0;
+    for (index, cast) in casts.iter().enumerate() {
+        let count = index + 1;
+        let hit = selected_cast(
+            physics,
+            cast.origin,
+            cast.radius,
+            cast.direction_input,
+            cast.max_dis + CAST_MARGIN,
+            mask,
+        );
+        let limit = cast.max_dis + CAST_MARGIN;
+        let reference = physics.diagnostic_sphere_cast_scp018_reference(
+            cast.origin,
+            cast.radius,
+            cast.direction_input,
+            limit,
+            mask,
+        );
+        let hybrid = physics.diagnostic_sphere_cast_scp018_hybrid(
+            cast.origin,
+            cast.radius,
+            cast.direction_input,
+            limit,
+            mask,
+        );
+        if let Some(h) = hybrid {
+            let adjusted =
+                prediction_contact_position(h.point, h.normal, cast.radius, cast.direction_input);
+            eprintln!(
+                "hybrid cast #{count} normal_error={:.9} distance_delta={:+.9} point_error={:.9}",
+                length(sub(h.normal, cast.normal)),
+                h.distance - cast.distance,
+                length(sub(adjusted, cast.point_adjusted)),
+            );
+        } else {
+            eprintln!("hybrid cast #{count} missed");
+        }
+        // Archived managed captures use Single.ToString("R"). Print the decoded bits
+        // rather than comparing decimal-rounded displays of either implementation.
+        let vec_bits = |v: Vec3| v.map(f32::to_bits);
+        let native_bits = (
+            cast.distance.to_bits(),
+            vec_bits(cast.point_adjusted),
+            vec_bits(cast.normal),
+        );
+        let bits = |h: sl_physics::Hit| {
+            (
+                h.distance.to_bits(),
+                vec_bits(prediction_contact_position(
+                    h.point,
+                    h.normal,
+                    cast.radius,
+                    cast.direction_input,
+                )),
+                vec_bits(h.normal),
+            )
+        };
+        eprintln!(
+            "sphere-bits #{count} origin={:08x?} dir={:08x?} radius={:08x} limit={:08x} native={native_bits:08x?} current={:08x?} reference={:08x?}",
+            vec_bits(cast.origin),
+            vec_bits(cast.direction_input),
+            cast.radius.to_bits(),
+            limit.to_bits(),
+            hit.map(bits),
+            reference.map(bits),
+        );
+        if let Some(h) = reference {
+            let adjusted =
+                prediction_contact_position(h.point, h.normal, cast.radius, cast.direction_input);
+            eprintln!(
+                "reference cast #{count} normal_error={:.9} distance_delta={:+.9} point_error={:.9}",
+                length(sub(h.normal, cast.normal)),
+                h.distance - cast.distance,
+                length(sub(adjusted, cast.point_adjusted))
+            );
+        } else {
+            eprintln!("reference cast #{count} missed");
+        }
+        if let Some(hit) = hit {
+            let point = prediction_contact_position(
+                hit.point,
+                hit.normal,
+                cast.radius,
+                cast.direction_input,
+            );
+            eprintln!(
+                "same-input cast #{count} t={:.9} origin={:?} velocity={:?} dir={:?} limit={:.9} native={}/{} rust={:?} native_normal={:?} rust_normal={:?} normal_error={:.9} distance_delta={:+.9} point_error={:.9}",
+                cast.time,
+                cast.origin,
+                cast.velocity,
+                cast.direction_input,
+                cast.max_dis + CAST_MARGIN,
+                cast.collider,
+                cast.triangle,
+                physics.instance(hit.instance).map(|i| &i.path),
+                cast.normal,
+                hit.normal,
+                length(sub(hit.normal, cast.normal)),
+                hit.distance - cast.distance,
+                length(sub(point, cast.point_adjusted)),
+            );
+            let speed = length(cast.velocity);
+            let native_relative = waypoints.relative(cast.point_adjusted);
+            let rust_relative = waypoints.relative(point);
+            let native_rounded = waypoints.world(&native_relative);
+            let rust_rounded = waypoints.world(&rust_relative);
+            if rust_relative != native_relative {
+                quantized_mismatches.push(count);
+            }
+            // Substitute only the native normal in the offset, retaining the Rust raw hit.
+            // The same normal is used independently for the outgoing velocity below.
+            let point_with_native_normal = prediction_contact_position(
+                hit.point,
+                cast.normal,
+                cast.radius,
+                cast.direction_input,
+            );
+            let relative_with_native_normal = waypoints.relative(point_with_native_normal);
+            let rounded_with_native_normal = waypoints.world(&relative_with_native_normal);
+            eprintln!(
+                "same-input quant #{count} native={native_relative:?} rust={rust_relative:?} only_native_normal_raw={point_with_native_normal:?} only_native_normal_rounded={rounded_with_native_normal:?}"
+            );
+            eprintln!(
+                "same-input state #{count} point_adjusted_native={:?} point_adjusted_rust={point:?} point_raw_rust={:?} rounded_native={native_rounded:?} rounded_rust={rust_rounded:?} outgoing_from_native_normal={:?} outgoing_rust={:?} impact_native={:.9} impact_rust={:.9}",
+                cast.point_adjusted,
+                hit.point,
+                bounce_velocity(cfg, cast.velocity, cast.normal),
+                bounce_velocity(cfg, cast.velocity, hit.normal),
+                cast.time + f64::from(cast.distance / speed.max(f32::EPSILON)),
+                cast.time + f64::from(hit.distance / speed.max(f32::EPSILON)),
+            );
+            if let Some(next) = casts.get(index + 1) {
+                let impact_time = cast.time + f64::from(cast.distance / speed);
+                let step_time = f64::from(PREDICTION_STEP);
+                let free_steps = ((next.time - impact_time) / step_time).round();
+                // The capture records hits, not misses. Infer the missing steps only if
+                // the native timestamps are consistent with an uninterrupted prediction.
+                if (0.0..=100.0).contains(&free_steps)
+                    && (next.time - impact_time - free_steps * step_time).abs() < 1e-6
+                {
+                    gap_count += 1;
+                    let native_velocity = bounce_velocity(cfg, cast.velocity, cast.normal);
+                    let rust_velocity = bounce_velocity(cfg, cast.velocity, hit.normal);
+                    let mut simulated = [
+                        (native_relative, native_velocity),
+                        (relative_with_native_normal, native_velocity),
+                        (native_relative, rust_velocity),
+                        (rust_relative, rust_velocity),
+                    ];
+                    let mut first_packed_difference = [None; 3];
+                    for step in 0..=free_steps as usize {
+                        for case in 0..3 {
+                            if simulated[case + 1].0 != simulated[0].0 {
+                                first_packed_difference[case].get_or_insert(step);
+                            }
+                        }
+                        if step < free_steps as usize {
+                            for (relative, velocity) in &mut simulated {
+                                let speed = length(*velocity);
+                                let direction = prediction_direction(*velocity, speed);
+                                *relative = waypoints.relative(add(
+                                    waypoints.world(relative),
+                                    scale(direction, speed * PREDICTION_STEP),
+                                ));
+                                *velocity = add(*velocity, scale(GRAVITY, PREDICTION_STEP));
+                            }
+                        }
+                    }
+                    let origin_errors =
+                        simulated.map(|(rel, _)| sub(waypoints.world(&rel), next.origin));
+                    let velocity_error = sub(simulated[0].1, next.velocity);
+                    if origin_errors[0] != [0.0; 3] {
+                        native_gap_mismatches.push(count);
+                    }
+                    eprintln!(
+                        "same-input gap #{count} -> #{} misses={free_steps} first_packed_difference(point/normal/both)={first_packed_difference:?} origin_error(native/point/normal/both)={origin_errors:?} native_velocity_error={velocity_error:?}",
+                        count + 1,
+                    );
+                }
+            }
+        } else {
+            eprintln!(
+                "same-input cast #{count} t={:.9}: native={}/{} Rust missed",
+                cast.time, cast.collider, cast.triangle
+            );
+        }
+    }
+    assert!(!casts.is_empty(), "empty native cast capture");
+    eprintln!(
+        "same-input quant summary: {} queries, distinct packed waypoints at {quantized_mismatches:?}; {gap_count} gaps, native-origin mismatches after {native_gap_mismatches:?}",
+        casts.len(),
+    );
+    Ok(())
+}
+
+/// Replay the native query boundary directly, including misses and direction bits.
+fn compare_exact_casts(
+    path: &Path,
+    physics: &sl_physics::PhysicsWorld,
+    mask: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::super::scp018::{CAST_MARGIN, PREDICTION_STEP, prediction_magnitude};
+    use serde::Deserialize;
+
+    type Bits = [u32; 3];
+    #[derive(Deserialize)]
+    struct Cast {
+        format: String,
+        origin: Bits,
+        velocity: Bits,
+        direction_input: Bits,
+        radius: u32,
+        max_dis: u32,
+        hit: bool,
+        native_query: Query,
+    }
+    #[derive(Deserialize)]
+    struct Query {
+        origin: Bits,
+        direction: Bits,
+        radius: u32,
+        max_distance: u32,
+        hit: bool,
+        raw_point: Option<Bits>,
+        normal: Option<Bits>,
+        distance: Option<u32>,
+        triangle: Option<i32>,
+        layer_mask: u32,
+        trigger_interaction: i32,
+        queries_hit_backfaces: bool,
+    }
+    let filter = sl_physics::Filter::solid(mask);
+    let mut normalizations = [0; 4];
+    let mut count = 0;
+    let mut hits = 0;
+    let mut hit_disagreements = [0; 4];
+    for line in std::fs::read_to_string(path)?.lines() {
+        let cast: Cast = serde_json::from_str(line)?;
+        let q = cast.native_query;
+        assert_eq!(cast.format, "sloracle-sphere-bits-v1");
+        assert_eq!(q.origin, cast.origin);
+        assert_eq!(q.radius, cast.radius);
+        assert_eq!(q.hit, cast.hit);
+        assert_eq!(q.trigger_interaction, 1); // Ignore
+        assert!(!q.queries_hit_backfaces);
+        assert_eq!(
+            q.max_distance,
+            (f32::from_bits(cast.max_dis) + CAST_MARGIN).to_bits()
+        );
+        assert_eq!(
+            (prediction_magnitude(cast.velocity.map(f32::from_bits)) * PREDICTION_STEP).to_bits(),
+            cast.max_dis,
+            "managed sweep limit on exact cast #{}",
+            count + 1,
+        );
+        let input = cast.direction_input.map(f32::from_bits);
+        let m = sl_physics::math::length(input);
+        for (n, dir) in [
+            input.map(|d| d / m),
+            input.map(|d| d * (1.0 / m)),
+            input,
+            sl_physics::PhysicsWorld::scp018_query_direction(input),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            normalizations[n] += usize::from(dir.map(f32::to_bits) == q.direction);
+        }
+        let origin = q.origin.map(f32::from_bits);
+        let dir = q.direction.map(f32::from_bits);
+        let radius = f32::from_bits(q.radius);
+        let limit = f32::from_bits(q.max_distance);
+        let outcomes = physics
+            .diagnostic_sphere_cast_scp018_native_direction(origin, radius, dir, limit, filter);
+        let selected = selected_cast(physics, origin, radius, input, limit, mask);
+        hit_disagreements[3] += usize::from(selected.is_some() != q.hit);
+        let pack = |hit: sl_physics::Hit| {
+            (
+                hit.distance.to_bits(),
+                hit.point.map(f32::to_bits),
+                hit.normal.map(f32::to_bits),
+            )
+        };
+        count += 1;
+        hits += usize::from(q.hit);
+        let expected = q
+            .distance
+            .zip(q.raw_point)
+            .zip(q.normal)
+            .map(|((t, p), n)| (t, p, n));
+        for (i, result) in outcomes.iter().enumerate() {
+            hit_disagreements[i] += usize::from(result.is_some() != q.hit);
+        }
+        eprintln!(
+            "exact-cast #{count} hit={hits} mask={:08x}/{mask:08x} triangle={:?} native={expected:08x?} current={:08x?} reference={:08x?} hybrid={:08x?} selected={:08x?}",
+            q.layer_mask,
+            q.triangle,
+            outcomes[0].map(pack),
+            outcomes[1].map(pack),
+            outcomes[2].map(pack),
+            selected.map(pack),
+        );
+    }
+    eprintln!(
+        "exact-summary calls={count} hits={hits} normalized_bits(div/mul/none/precise)={normalizations:?} hit_disagreements={hit_disagreements:?}"
+    );
+    assert!(count > 0, "empty native sphere query capture");
     Ok(())
 }

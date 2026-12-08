@@ -2,7 +2,9 @@
 //! the parent module. Rapier's broad phase serves queries that specifically need rigid bodies.
 
 pub mod adaptive;
+mod contact_trace;
 mod contacts;
+mod free_fall;
 mod geometry;
 mod parallel;
 
@@ -21,7 +23,7 @@ pub use parallel::{
     ComputeLease, ComputePhase, ComputePhaseOwner, PhysicsExecutor, PhysicsMode, PhysicsModeError,
 };
 
-use crate::data::{DataError, DynamicsData, TerrainData};
+use crate::data::{ContactSettings, DataError, DynamicsData, TerrainData};
 use crate::math::Vec3;
 use crate::{
     Body, ColliderPlacement, Layers, PhysicsWorld, TriangleMesh, make_instance, scaled_placement,
@@ -177,6 +179,7 @@ pub struct Dynamics {
     step_counts: StepCounts,
     prototypes: HashMap<PrototypeKey, Prototype>,
     items: HashMap<u32, r::RigidBodyHandle>,
+    inventory_falls: Vec<r::RigidBodyHandle>,
     groups: HashMap<u32, Vec<r::ColliderHandle>>,
     /// Map collider handle → its index in `PhysicsWorld::instances`, so animated door panels
     /// slide the rigid-body collider with the query-world one.
@@ -191,7 +194,9 @@ pub struct Dynamics {
     contacts: contacts::Contacts,
     trace_step: u64,
     map_layers: u32,
+    locker_pickup_layer: u32,
     fixed_step: f64,
+    contact_settings: Option<ContactSettings>,
     accumulated: f64,
     dirty: bool,
     /// A body was removed since the last step. Used to release the contact graph once the
@@ -307,6 +312,7 @@ impl Clone for Dynamics {
             step_counts: self.step_counts,
             prototypes: self.prototypes.clone(),
             items: self.items.clone(),
+            inventory_falls: self.inventory_falls.clone(),
             groups: self.groups.clone(),
             collider_instance: self.collider_instance.clone(),
             body_collider_instance: self.body_collider_instance.clone(),
@@ -315,7 +321,9 @@ impl Clone for Dynamics {
             contacts: self.contacts,
             trace_step: self.trace_step,
             map_layers: self.map_layers,
+            locker_pickup_layer: self.locker_pickup_layer,
             fixed_step: self.fixed_step,
+            contact_settings: self.contact_settings,
             accumulated: self.accumulated,
             dirty: self.dirty,
             removals_pending: self.removals_pending,
@@ -394,6 +402,7 @@ impl Dynamics {
             step_counts: StepCounts::default(),
             prototypes: HashMap::new(),
             items: HashMap::new(),
+            inventory_falls: Vec::new(),
             groups: HashMap::new(),
             collider_instance: HashMap::new(),
             body_collider_instance: HashMap::new(),
@@ -414,7 +423,9 @@ impl Dynamics {
             },
             trace_step: 0,
             map_layers: 0,
+            locker_pickup_layer: map.layers().mask(&["InteractableNoPlayerCollision"]),
             fixed_step: data.fixed_step,
+            contact_settings: data.contact_settings,
             accumulated: 0.0,
             dirty: false,
             removals_pending: false,
@@ -947,6 +958,34 @@ impl Dynamics {
         )
     }
 
+    /// An ordinary inventory drop (not a throw or a projectile).
+    pub fn spawn_inventory_drop(
+        &mut self,
+        net_id: u32,
+        asset_id: u32,
+        motion: Motion,
+        mass: Option<f32>,
+        item_and_attachments: Option<(i32, u32)>,
+    ) -> bool {
+        let ccd = motion.velocity != [0.0; 3];
+        if !self.spawn_item(net_id, asset_id, motion, mass, ccd, item_and_attachments) {
+            return false;
+        }
+        let handle = self.items[&net_id];
+        let body = &self.world.bodies[handle];
+        if body.is_dynamic()
+            && !ccd
+            && motion.angular_velocity == [0.0; 3]
+            && !body.is_sleeping()
+            && body.gravity_scale() != 0.0
+            && body.linear_damping() == 0.0
+            && body.locked_axes().is_empty()
+        {
+            self.inventory_falls.push(handle);
+        }
+        true
+    }
+
     /// `ThrowableItem.PropelBody` sets the Unity rigid body's centre of mass to its local origin.
     pub fn spawn_thrown_projectile(
         &mut self,
@@ -1236,6 +1275,7 @@ impl Dynamics {
                 adaptive.ccd_bodies -= 1;
             }
         }
+        self.inventory_falls.retain(|&falling| falling != handle);
         self.world.remove_body(handle);
         self.dirty = true;
         self.removals_pending = true;
@@ -1251,6 +1291,32 @@ impl Dynamics {
     /// The fixed simulation interval exported from the Unity time settings.
     pub fn fixed_step(&self) -> f64 {
         self.fixed_step
+    }
+
+    pub fn contact_settings(&self) -> Option<ContactSettings> {
+        self.contact_settings
+    }
+
+    pub(super) fn pickup_friction(&self, asset_id: u32, surface: Material) -> Option<(f32, f32)> {
+        let part = &Self::prototype(&self.prototypes, asset_id, None)?
+            .parts
+            .first()?
+            .builder;
+        let combine = |first, second| {
+            r::CoefficientCombineRule::combine(
+                first,
+                second,
+                part.friction_combine_rule,
+                geometry::combine(surface.friction_combine),
+            )
+        };
+        Some((
+            combine(
+                f32::from_bits(part.user_data as u32),
+                surface.static_friction.unwrap_or(surface.friction),
+            ),
+            combine(part.friction, surface.friction),
+        ))
     }
 
     pub(super) fn pickup_restitution(
@@ -1334,6 +1400,26 @@ impl Dynamics {
         center: Vec3,
         half_extents: Vec3,
     ) -> Option<bool> {
+        self.item_intersects_box_on_layers(net_id, center, half_extents, u32::MAX)
+    }
+
+    /// `LockerWaypoint.AdoptPickups` detects only the authored pickup layer.
+    pub fn locker_pickup_intersects_box(
+        &self,
+        net_id: u32,
+        center: Vec3,
+        half_extents: Vec3,
+    ) -> Option<bool> {
+        self.item_intersects_box_on_layers(net_id, center, half_extents, self.locker_pickup_layer)
+    }
+
+    fn item_intersects_box_on_layers(
+        &self,
+        net_id: u32,
+        center: Vec3,
+        half_extents: Vec3,
+        mask: u32,
+    ) -> Option<bool> {
         let body = self.world.bodies.get(*self.items.get(&net_id)?)?;
         let chamber = r::Cuboid::new(r::Vector::from_array(half_extents));
         let pose = r::Pose::from_translation(r::Vector::from_array(center));
@@ -1343,6 +1429,7 @@ impl Dynamics {
                 .position_wrt_parent()
                 .map_or(*collider.position(), |local| body.position() * local);
             collider.is_enabled()
+                && collider.collision_groups().memberships.bits() & mask != 0
                 && rapier3d::parry::query::intersection_test(
                     &pose,
                     &chamber,
@@ -1351,6 +1438,37 @@ impl Dynamics {
                 )
                 .is_ok_and(|hit| hit.intersecting)
         }))
+    }
+
+    /// `LockerWaypoint.RevalidateAdoptedPickups` wakes retained rigid bodies.
+    pub fn wake_pickup(&mut self, id: u32) {
+        if let Some(body) = self
+            .items
+            .get(&id)
+            .and_then(|&h| self.world.bodies.get_mut(h))
+        {
+            body.wake_up(true);
+            self.dirty = true;
+        }
+    }
+
+    /// A locker waypoint moves a dynamic pickup's parent without replacing its velocities.
+    pub fn transport_pickup(
+        &mut self,
+        id: u32,
+        position: Vec3,
+        rotation: [f32; 4],
+        delta: [f32; 4],
+    ) {
+        let Some(&handle) = self.items.get(&id) else {
+            return;
+        };
+        let body = &mut self.world.bodies[handle];
+        let delta = pose([0.0; 3], delta).rotation;
+        body.set_position(pose(position, rotation), false);
+        body.set_linvel(delta * body.linvel(), false);
+        self.transported.insert(handle);
+        self.dirty = true;
     }
 
     pub fn teleport(&mut self, net_id: u32, position: Vec3, rotation: [f32; 4]) -> bool {
@@ -1574,6 +1692,10 @@ impl Dynamics {
                     }
                 }
             }
+            let contact_trace = trace
+                .filter(|_| contact_trace::enabled())
+                .and_then(|id| self.items.get(&id).copied())
+                .map(|handle| contact_trace::Step::before(&self.world, handle));
             #[cfg(feature = "profiling")]
             let _step_span = sl_profiling::begin(sl_profiling::scopes::RAPIER_STEP);
             if let Some(output) = item_contacts.as_deref_mut() {
@@ -1588,12 +1710,29 @@ impl Dynamics {
             } else {
                 self.world.step_with_events(&self.contacts, &());
             }
+            if let Some(snapshot) = contact_trace {
+                snapshot.log_after(&self.world, self.trace_step + 1);
+            }
+            free_fall::finish(
+                &mut self.world,
+                &mut self.inventory_falls,
+                &self.transported,
+            );
             if let Some(net_id) = trace {
                 self.trace_step += 1;
                 if let Some(motion) = self.motion(net_id) {
                     eprintln!(
                         "physics trace step id={net_id} tick={} frame_dt={game_dt:.6} substep={step}/{steps} {motion:?}",
                         self.trace_step
+                    );
+                    let body = &self.world.bodies[self.items[&net_id]];
+                    let activation = body.activation();
+                    eprintln!(
+                        "physics trace activation id={net_id} tick={} energy_per_mass={:.9} quiet_seconds={:.6} required_seconds={:.6}",
+                        self.trace_step,
+                        body.kinetic_energy() / body.mass(),
+                        activation.time_since_can_sleep,
+                        activation.time_until_sleep,
                     );
                 }
             }
@@ -2021,6 +2160,45 @@ mod tests {
     }
 
     #[test]
+    fn inventory_drop_matches_single_step_gravity_at_120_tps() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        let initial = Motion::at([0.0, 5.0, 0.0], ROTATION);
+        assert!(sim.spawn_inventory_drop(ID, ASSET, initial, None, None));
+        let control = ID + 1;
+        assert!(sim.spawn(
+            control,
+            ASSET,
+            Motion::at([1.0, 5.0, 0.0], ROTATION),
+            None,
+            false
+        ));
+        let mut updated = Vec::new();
+        for _ in 0..48 {
+            sim.advance(1.0 / 120.0, &mut updated);
+        }
+        let corrected = sim.motion(ID).unwrap();
+        let uncorrected = sim.motion(control).unwrap();
+        let (ticks, dt) = (20.0_f32, STEP as f32);
+        let g = sim.world.gravity.y;
+        let expected_y = initial.position[1] + g * dt * dt * ticks * (ticks + 1.0) / 2.0;
+        assert!(
+            (corrected.position[1] - expected_y).abs() < 2e-5,
+            "{corrected:?}"
+        );
+        assert!((corrected.velocity[1] - g * dt * ticks).abs() < 2e-5);
+        assert_eq!(corrected.velocity, uncorrected.velocity);
+        let n = sim.world.integration_parameters.num_solver_iterations as f32;
+        let expected_gap = -g * dt * dt * ticks * (1.0 - n.recip()) / 2.0;
+        assert!((uncorrected.position[1] - corrected.position[1] - expected_gap).abs() < 2e-5);
+        let part = sim.world.bodies[sim.items[&ID]].colliders()[0];
+        assert_eq!(
+            sim.world.colliders[part].position().translation.to_array(),
+            corrected.position
+        );
+    }
+
+    #[test]
     fn publishes_the_start_of_solid_pickup_contacts_at_every_game_tick_rate() {
         for rate in [60, 120, 255] {
             let mut map = world();
@@ -2102,6 +2280,37 @@ mod tests {
 
     fn attach(map: &mut PhysicsWorld, data: DynamicsData, spec: RigidBodyData, ball: Placement) {
         attach_with_executor(map, data, spec, ball, None);
+    }
+
+    #[test]
+    fn locker_revalidation_wakes_sleeping_pickup() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.spawn(
+            ID,
+            ASSET,
+            Motion::at([0.0, 3.0, 0.0], ROTATION),
+            None,
+            false
+        ));
+        sim.locker_pickup_layer = MASK;
+        assert_eq!(
+            sim.locker_pickup_intersects_box(ID, [0.0, 3.0, 0.0], [1.0; 3]),
+            Some(true)
+        );
+        sim.locker_pickup_layer = 1 << DEFAULT;
+        assert_eq!(
+            sim.locker_pickup_intersects_box(ID, [0.0, 3.0, 0.0], [1.0; 3]),
+            Some(false)
+        );
+        let handle = sim.items[&ID];
+        sim.world.bodies[handle].sleep();
+        assert!(sim.motion(ID).unwrap().sleeping);
+        sim.wake_pickup(ID);
+        assert!(!sim.motion(ID).unwrap().sleeping);
+        let mut updates = Vec::new();
+        sim.advance(STEP, &mut updates);
+        assert!(updates.iter().any(|(id, _)| *id == ID));
     }
 
     fn attach_with_executor(
@@ -2806,6 +3015,43 @@ mod tests {
         sim.overlap_sphere(resting.position, 2.0, MASK, |_, _, _, _| {
             panic!("removed collider")
         });
+    }
+
+    #[test]
+    fn ordinary_inventory_drop_reports_sleep_once_and_wakes_on_nonzero_impulse() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.spawn_inventory_drop(
+            ID,
+            ASSET,
+            Motion::at([0.0, 1.5, 0.0], ROTATION),
+            None,
+            None,
+        ));
+        let mut updated = Vec::new();
+        let mut sleep_updates = 0;
+        for _ in 0..150 {
+            sim.advance(STEP, &mut updated);
+            sleep_updates += updated
+                .iter()
+                .filter(|(id, m)| *id == ID && m.sleeping)
+                .count();
+        }
+        assert_eq!(sleep_updates, 1);
+        assert!(sim.motion(ID).unwrap().sleeping);
+        assert!(sim.apply_impulse(ID, [0.0; 3]));
+        sim.advance(STEP, &mut updated);
+        assert!(updated.is_empty());
+        assert!(sim.motion(ID).unwrap().sleeping);
+
+        assert!(sim.apply_impulse(ID, [0.0, 4.0, 0.0]));
+        assert!(!sim.motion(ID).unwrap().sleeping);
+        sim.advance(STEP, &mut updated);
+        assert!(
+            updated
+                .iter()
+                .any(|(id, m)| *id == ID && !m.sleeping && m.velocity[1] > 0.0)
+        );
     }
 
     #[test]

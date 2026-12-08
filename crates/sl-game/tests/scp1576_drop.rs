@@ -35,6 +35,245 @@ const REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefres
 const OWNER: ConnectionId = 1;
 const LISTENER: ConnectionId = 2;
 
+#[test]
+fn ordinary_drop_and_death_spawn_at_owner_position_without_physics() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    for death in [false, true] {
+        let Some(mut f) = Fixture::new() else { return };
+        let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
+        let templates =
+            sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+        let items: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("world/items.json")).unwrap()).unwrap();
+        let medkit = items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["item_type"].as_i64() == Some(i64::from(item::MEDKIT)))
+            .unwrap();
+        let asset = medkit["pickup"]["asset_id"].as_u64().unwrap() as u32;
+        f.session
+            .add_pickup_template(item::MEDKIT, templates.prefabs[&asset].clone(), Some(1.0));
+        let serial = f
+            .session
+            .inventories_mut()
+            .unwrap()
+            .give(
+                OWNER,
+                item::MEDKIT,
+                1,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                0.0,
+            )
+            .unwrap();
+        let position = [20.0, 100.0, 30.0];
+        assert!(f.session.teleport(OWNER, position, &mut f.server, 0.1));
+        if death {
+            let handler = DamageHandler::universal(sl_game::damage::KILL, translation::UNKNOWN);
+            assert!(f.session.kill(
+                OWNER,
+                &handler,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                1.0
+            ));
+        } else {
+            assert!(f.drop(serial, false, 1.0));
+        }
+        let pickup = f
+            .session
+            .pickup_views(&f.world)
+            .into_iter()
+            .find(|p| p.serial == serial)
+            .unwrap();
+        assert_eq!(
+            pickup.position, position,
+            "InventoryExtensions.ServerCreatePickup uses the owner's position (death={death})"
+        );
+    }
+}
+
+#[test]
+fn death_drop_uses_camera_and_pickup_prefab_rotation() {
+    use sl_physics::data::{ColliderFile, WorldBuilder};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let colliders = root.join("world/colliders.json");
+    if !colliders.exists() {
+        return;
+    }
+    let Some(mut f) = Fixture::new() else { return };
+    let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let items: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("world/items.json")).unwrap()).unwrap();
+    let medkit = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["item_type"].as_i64() == Some(i64::from(item::MEDKIT)))
+        .unwrap();
+    let asset = medkit["pickup"]["asset_id"].as_u64().unwrap() as u32;
+    f.session
+        .add_pickup_template(item::MEDKIT, templates.prefabs[&asset].clone(), Some(1.0));
+    let data = ColliderFile::load(&colliders).unwrap();
+    let physics = WorldBuilder::new(&data).build_with_dynamics().unwrap();
+    let prefab_rotation = physics
+        .dynamics()
+        .unwrap()
+        .default_rotation(asset, item::MEDKIT)
+        .expect("regenerate colliders.json");
+    f.session.set_physics(physics, &f.world);
+    let serial = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            OWNER,
+            item::MEDKIT,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.0,
+        )
+        .unwrap();
+    let mut look = NetworkWriter::new();
+    sl_game::fpc::SyncData {
+        movement_state: 0,
+        position: None,
+        rotation: Some((16384, 32768)),
+        custom: false,
+    }
+    .write(&mut look);
+    assert!(f.session.on_fpc_from_client(OWNER, look.as_bytes()));
+    let camera = f.session.camera_of(OWNER).unwrap();
+    let expected = sl_game::geometry::multiply(
+        sl_game::geometry::euler(-camera.pitch, camera.yaw, 0.0),
+        prefab_rotation,
+    );
+    let handler = DamageHandler::universal(sl_game::damage::KILL, translation::UNKNOWN);
+    assert!(f.session.kill(
+        OWNER,
+        &handler,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0
+    ));
+    let pickup = f
+        .session
+        .pickup_views(&f.world)
+        .into_iter()
+        .find(|p| p.serial == serial)
+        .unwrap();
+    let dot = pickup
+        .rotation
+        .iter()
+        .zip(expected)
+        .map(|(a, b)| a * b)
+        .sum::<f32>()
+        .abs();
+    assert!(
+        dot > 0.99999,
+        "ServerDropEverything must use camera × prefab rotation: actual {:?}, expected {expected:?}",
+        pickup.rotation
+    );
+}
+
+#[test]
+fn ordinary_throw_uses_prefab_mass_camera_velocity_and_torque() {
+    use sl_physics::data::{ColliderFile, WorldBuilder};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let colliders = root.join("world/colliders.json");
+    if !colliders.exists() {
+        return;
+    }
+    let Some(mut f) = Fixture::new() else { return };
+    let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let items: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("world/items.json")).unwrap()).unwrap();
+    let medkit = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["item_type"].as_i64() == Some(i64::from(item::MEDKIT)))
+        .unwrap();
+    let asset = medkit["pickup"]["asset_id"].as_u64().unwrap() as u32;
+    let mass = medkit["fields"]["_weight"].as_f64().unwrap() as f32;
+    let torque = &medkit["throw_torque"];
+    for axis in ["x", "y", "z"] {
+        assert_eq!(
+            torque["RandomTorqueA"][axis].as_f64(),
+            Some(0.0),
+            "regenerate items.json"
+        );
+        assert_eq!(
+            torque["RandomTorqueB"][axis].as_f64(),
+            Some(0.0),
+            "regenerate items.json"
+        );
+    }
+    f.session
+        .add_pickup_template(item::MEDKIT, templates.prefabs[&asset].clone(), Some(mass));
+    let data = ColliderFile::load(&colliders).unwrap();
+    f.session.set_physics(
+        WorldBuilder::new(&data).build_with_dynamics().unwrap(),
+        &f.world,
+    );
+    let serial = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            OWNER,
+            item::MEDKIT,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.0,
+        )
+        .unwrap();
+    let position = [20.0, 100.0, 30.0];
+    assert!(f.session.teleport(OWNER, position, &mut f.server, 0.1));
+    let camera = f.session.camera_of(OWNER).unwrap();
+    assert!(f.drop(serial, true, 1.0));
+    let id = f
+        .session
+        .pickup_views(&f.world)
+        .into_iter()
+        .find(|p| p.serial == serial)
+        .unwrap()
+        .net_id;
+    f.session
+        .update_with_simulation(&f.players, &mut f.world, &mut f.server, &[], 1.0, 1.0, 0.0);
+    let motion = f
+        .session
+        .physics()
+        .unwrap()
+        .dynamics()
+        .unwrap()
+        .motion(id)
+        .unwrap();
+    assert!(
+        sl_game::geometry::length(sl_game::geometry::sub(motion.position, camera.position)) < 1e-4
+    );
+    // `Inventory.CmdDropItem`: 6 * (InverseLerp(7, 0.1, mass) + 0.3).
+    let speed = 6.0 * (((7.0 - mass) / (7.0 - 0.1)).clamp(0.0, 1.0) + 0.3);
+    let expected = sl_game::geometry::scale(camera.forward(), speed);
+    assert!(
+        sl_game::geometry::length(sl_game::geometry::sub(motion.velocity, expected)) < 1e-4,
+        "{motion:?}, expected {expected:?}"
+    );
+    assert_eq!(motion.angular_velocity, [0.0; 3]);
+}
+
 struct Fixture {
     session: Session,
     players: Players,
