@@ -1690,7 +1690,9 @@ impl Scp953 {
         if !disguise_inventory_enabled(p, &disguise) {
             out.push(Action::DropSelfInventory);
         }
-        if first {
+        // `ServerSaveCustomDisguiseData`: the first disguise grants its target
+        // role's loadout; the reveal form returns before the grant.
+        if first && disguise.target_role >= 0 {
             out.push(Action::GrantLoadout(disguise.target_role));
         }
         // `Scp953PolymorphicAbility.OnDisguiseChanged`: the disguise cooldown.

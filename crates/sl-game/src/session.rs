@@ -5971,8 +5971,9 @@ impl Session {
     /// `RoleSpawnFlags.None` (`false, false`) for `Scp1509Item` resurrection.
     ///
     /// Compatibility wrapper for tests; production call sites pass a `role_trace` context.
+    #[doc(hidden)]
     #[allow(dead_code, clippy::too_many_arguments)]
-    pub(crate) fn set_role_with_flags(
+    pub fn set_role_with_flags(
         &mut self,
         conn: ConnectionId,
         r: i8,
@@ -6173,8 +6174,11 @@ impl Session {
             ..self.roles.get(&conn).copied().unwrap_or_default()
         };
         // `Scp953SpawnpointHandler`: spawn at a random default disguise role's
-        // spawnpoint, disguised as that role.
-        let scp953_spawn_disguise = if r == role::SCP_953 {
+        // spawnpoint, disguised as that role. The handler runs only from
+        // `TryGetSpawnpoint`, i.e. with `RoleSpawnFlags.UseSpawnpoint`; without
+        // it the position stays and the spawn disguise defaults to the reveal
+        // form (`Scp953PolymorphicAbility.SpawnObject`).
+        let scp953_spawn_disguise = if r == role::SCP_953 && use_spawnpoint {
             self.scp953_params.as_ref().and_then(|p| {
                 let defaults = p.default_disguises();
                 defaults.choose(rng).copied()
@@ -6444,7 +6448,9 @@ impl Session {
             }
         }
         // SCP-953 spawns disguised: grant the disguise role's loadout on top of the
-        // (empty) SCP loadout and broadcast the disguise.
+        // (empty) SCP loadout and broadcast the disguise. The disguise sync always
+        // runs, but its inventory effects honor `RoleSpawnFlags.AssignInventory`:
+        // without it the player's items and reserve ammo stay exactly as they were.
         if r == role::SCP_953
             && let Some(p) = self.scp953_params.clone()
             && let Some(mut s) = self.scp953.remove(&conn)
@@ -6464,6 +6470,14 @@ impl Session {
             );
             self.scp953.insert(conn, s);
             for a in out {
+                let inventory_effect = matches!(
+                    a,
+                    crate::scp953::Action::GrantLoadout(_)
+                        | crate::scp953::Action::DropSelfInventory
+                );
+                if inventory_effect && !assign_inventory {
+                    continue;
+                }
                 self.run_scp953_action(conn, a, players, world, server, now);
             }
         }

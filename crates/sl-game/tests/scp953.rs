@@ -9,7 +9,7 @@ use std::sync::Arc;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{Attacker, DamageHandler, Ragdolls};
 use sl_game::fpc::{SyncData, write_player_id};
-use sl_game::inventory::{Inventories, ItemData};
+use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -94,7 +94,30 @@ struct Fixture {
     roles: Vec<HumanRoleData>,
 }
 
+/// Under `SLRUSTED_STRICT_FIXTURES=1` missing/invalid extracted data fails the
+/// test instead of silently skipping it.
+fn require(f: Option<Fixture>) -> Option<Fixture> {
+    if f.is_none() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing SCP-953 fixtures"
+        );
+    }
+    f
+}
+
 fn fixture() -> Option<Fixture> {
+    fixture_inner(true, true)
+}
+
+/// A fixture without the pre-assigned SCP-953/Class-D roles (flag tests assign
+/// their own), optionally without registering the SCP-953 params at all.
+fn fixture_bare(with_params: bool) -> Option<Fixture> {
+    fixture_inner(false, with_params)
+}
+
+fn fixture_inner(assign_roles: bool, with_params: bool) -> Option<Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
         root.join("schema/schema.json"),
@@ -138,7 +161,9 @@ fn fixture() -> Option<Fixture> {
         None,
         20,
     );
-    session.set_scp953(params.clone());
+    if with_params {
+        session.set_scp953(params.clone());
+    }
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
     let items_json = std::fs::read_to_string(&paths[5]).unwrap();
     session.set_inventories(Inventories::new(ItemData::parse(&items_json).unwrap()));
@@ -157,24 +182,26 @@ fn fixture() -> Option<Fixture> {
         (2, "ID_Offline_2".to_owned()),
     ];
     session.update(&players, &mut world, &mut server, &ready, 0.0);
-    session.set_role(
-        1,
-        role::SCP_953,
-        &players,
-        &mut world,
-        &mut server,
-        0.5,
-        &mut rng,
-    );
-    session.set_role(
-        2,
-        role::CLASS_D,
-        &players,
-        &mut world,
-        &mut server,
-        0.5,
-        &mut rng,
-    );
+    if assign_roles {
+        session.set_role(
+            1,
+            role::SCP_953,
+            &players,
+            &mut world,
+            &mut server,
+            0.5,
+            &mut rng,
+        );
+        session.set_role(
+            2,
+            role::CLASS_D,
+            &players,
+            &mut world,
+            &mut server,
+            0.5,
+            &mut rng,
+        );
+    }
     Some(Fixture {
         session,
         players,
@@ -288,7 +315,9 @@ impl Fixture {
 
 #[test]
 fn spawn_disguised_slash_gated_until_reveal() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = require(fixture()) else {
+        return;
+    };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 1.0, 32768);
     f.update(1.0);
@@ -329,10 +358,17 @@ fn spawn_disguised_slash_gated_until_reveal() {
 
 #[test]
 fn fox_hunt_pounce_grapple_kill_decision() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = require(fixture()) else {
+        return;
+    };
     // Physics floor so the motor grounds the pounce (pattern from the SCP-939 tests).
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/colliders.json");
     if !path.exists() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing colliders.json for the SCP-953 motor test"
+        );
         return;
     }
     let mut colliders = sl_physics::data::ColliderFile::load(&path).unwrap();
@@ -455,4 +491,136 @@ fn fox_hunt_pounce_grapple_kill_decision() {
         "grapple kill decision must kill the victim"
     );
     assert!(fate_seen, "fate changed message must be sent");
+}
+
+/// Gives connection 1 a gun and reserve 9mm ammo as a Class-D, parked far away.
+fn arm_class_d(f: &mut Fixture) {
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut f.rng,
+    );
+    let inv = f.session.inventories_mut().unwrap();
+    inv.give(
+        1,
+        item::GUN_COM15,
+        1,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.1,
+    )
+    .unwrap();
+    inv.give(
+        1,
+        item::AMMO_9,
+        17,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.1,
+    )
+    .unwrap();
+    assert!(
+        f.session
+            .teleport(1, [500.0, 0.0, 500.0], &mut f.server, 1.2)
+    );
+}
+
+#[test]
+fn spawn_without_assign_inventory_preserves_items_and_reserve() {
+    let Some(mut f) = require(fixture_bare(true)) else {
+        return;
+    };
+    arm_class_d(&mut f);
+    let before_items = f.session.inventories().unwrap().items(1);
+    assert!(!before_items.is_empty(), "setup must hold a gun");
+    // UseSpawnpoint only: the disguise applies (and teleports), inventory is untouched.
+    f.session.set_role_with_flags(
+        1,
+        role::SCP_953,
+        true,
+        false,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+        &mut f.rng,
+    );
+    assert_eq!(f.session.role(1).unwrap().role, role::SCP_953);
+    let position = f.session.role(1).unwrap().position;
+    assert_ne!(
+        position,
+        [500.0, 0.0, 500.0],
+        "UseSpawnpoint must move the player to the disguise spawnpoint"
+    );
+    let inv = f.session.inventories().unwrap();
+    assert_eq!(
+        inv.items(1),
+        before_items,
+        "items must survive a spawn without AssignInventory"
+    );
+    assert_eq!(
+        inv.reserve_ammo(1, item::AMMO_9),
+        17,
+        "reserve ammo must survive a spawn without AssignInventory"
+    );
+}
+
+#[test]
+fn spawn_without_use_spawnpoint_preserves_position() {
+    let Some(mut f) = require(fixture_bare(true)) else {
+        return;
+    };
+    arm_class_d(&mut f);
+    // AssignInventory only: no spawnpoint handler, so the start disguise is the
+    // reveal form and the SCP-953 (empty) loadout replaces the Class-D's items.
+    f.session.set_role_with_flags(
+        1,
+        role::SCP_953,
+        false,
+        true,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+        &mut f.rng,
+    );
+    assert_eq!(f.session.role(1).unwrap().role, role::SCP_953);
+    assert_eq!(
+        f.session.role(1).unwrap().position,
+        [500.0, 0.0, 500.0],
+        "position must survive a spawn without UseSpawnpoint"
+    );
+    assert!(
+        f.session.inventories().unwrap().items(1).is_empty(),
+        "the reveal spawn must not grant a disguise loadout"
+    );
+}
+
+#[test]
+fn direct_assignment_without_params_is_inert() {
+    let Some(mut f) = require(fixture_bare(false)) else {
+        return;
+    };
+    // No disguise registry was registered with the session: a direct assignment
+    // still sets the role (admin intent) but must not panic or grant abilities.
+    f.session.set_role(
+        1,
+        role::SCP_953,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut f.rng,
+    );
+    assert_eq!(f.session.role(1).unwrap().role, role::SCP_953);
+    f.update(1.5);
+    f.command(1, 1, &[], 1.6);
+    f.update(1.7);
+    assert_eq!(f.session.role(1).unwrap().role, role::SCP_953);
 }
