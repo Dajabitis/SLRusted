@@ -887,6 +887,7 @@ fn kicked_payload(message: &str) -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn target_rpc(
     players: &Players,
     world: &World,

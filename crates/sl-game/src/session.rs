@@ -4534,19 +4534,19 @@ impl Session {
                 "Timer",
                 json!(value),
             );
-            // 15.0 `RoundStart.StartTimer`: the countdown start timestamp at Timer=-1.
-            if value == -1 {
-                if let Some(object) = world.get_mut(*net_id) {
-                    let _ = set_sync_var(
-                        &self.schema,
-                        &template,
-                        object,
-                        ROUND_START,
-                        "RoundStartTimestamp",
-                        json!(now),
-                    );
-                }
-            }
+        }
+        // 15.0 `RoundStart.StartTimer`: the countdown start timestamp at Timer=-1.
+        if value == -1
+            && let Some(object) = world.get_mut(*net_id)
+        {
+            let _ = set_sync_var(
+                &self.schema,
+                &template,
+                object,
+                ROUND_START,
+                "RoundStartTimestamp",
+                json!(now),
+            );
         }
     }
 
