@@ -22,9 +22,15 @@ is not part of this change. This is not a claim of full vanilla parity.
   selected triangle's contact with the PhysX reference (hybrid): identical-input
   bit matches rise from 10 to 18 of 81 casts and the seeded exact replay stays
   bitwise equal through segment 7 instead of segment 2. Captured-state injection
-  remains diagnostic-only. Continuous maxima move both ways (6.7043 → 0.5501 m on
-  `alpha4-cast-native`; 0.3014 → 1.2631 m on `out-actual-cast`); all replay
-  assertions pass with unchanged tolerances. [Oracle details](alpha4-scp018-sphere-cast.md).
+  remains diagnostic-only. The handoff now resolves every speculative contact
+  in the step's travel (in facility generation order) with mesh normals
+  computed in local space, which makes the activation velocity bitwise equal
+  in `Vy`/`Vz` on the exact recordings (within 1 ULP in `Vx`). Continuous
+  maxima through the gameplay path: `out-actual-cast` 1.2631 → 0.2851 m and
+  the exact recording 1.2464 → 0.9291 m after the handoff fix (hybrid values
+  in parentheses in the Oracle doc); all replay assertions pass with
+  unchanged tolerances. Four recordings still reach ~10–12 m through later
+  edge/face boundary contacts. [Oracle details](alpha4-scp018-sphere-cast.md).
 
 | SCP-018 recording | Max position error before → after reflection (m) |
 |---|---:|
@@ -37,9 +43,10 @@ is not part of this change. This is not a claim of full vanilla parity.
 | `native-contact/isolated/out-regression` | 12.3003 → 12.3003 |
 
 All seven replay assertions passed without changing their tolerances; passing
-is not continuous trajectory parity. The exact-state replay likewise remained
-at 0.9291 m. Late sweep differences and the residual handoff-state mismatch are
-recorded for 15.0, not worked around here.
+is not continuous trajectory parity. The exact-state recording measures
+0.9291 m through the gameplay path after the handoff fix. Remaining late
+sweep differences (seeded exact replay first diverges at segment 7) and the
+~10–12 m boundary-contact recordings are documented in the Oracle doc.
 
 ## Validation and local package
 

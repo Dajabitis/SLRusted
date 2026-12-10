@@ -289,3 +289,61 @@ whose ~10–12 m errors come from the earlier handoff state divergence, not
 the sweep. The reference-only sweep is still not used in gameplay: it picks
 the wrong feature on cast main #10/#31 where hybrid keeps the prediction
 selection. Private logs are under `pickup-parity/autonomous2/scp018-hybrid/`.
+
+## Handoff: all speculative contacts, local mesh normals
+
+The first bitwise divergence was the handoff state itself: at the first exact
+cast the native activation velocity is `[-35.405e-6, 1.430396, -14.700001]`
+while Rust produced `[0, 1.4304008, -14.700001]`. Two causes were confirmed
+with controlled captures and same-step queries:
+
+- PhysX generates speculative contacts for every pair within the step's
+  travel and resolves them in actor order. At the seed 260866326 handoff both
+  the poster (gap 0.0435 m, normal `[0,0,-1]`) and the PrisonChamber mesh
+  behind it (gap 0.0539 m) are in swept range; the native outgoing velocity
+  is the chamber contact's response. In the seed 507630272 facility the
+  generation order is reversed (poster instance before chamber) and the
+  native outcome is correspondingly the poster's friction response
+  (`Vy = 1.022341`). The Rust handoff now collects all cast hits, resolves
+  them in facility generation order with per-contact restitution and the
+  existing PGS friction model, and only then activates prediction.
+- Mesh contact normals are generated in local space. The chamber triangle's
+  world-space face normal is `[-1.96e-6, 0, -1]` (f32 cancellation at world
+  magnitudes ~31–102 m), while the local face normal rotated to world is
+  `[-1.192e-6, -1.63e-7, -1]`, which reproduces the native lateral velocity
+  components. `PhysicsWorld::mesh_contact_normal` computes the normal in
+  local space (face normal for interior features, centre-to-closest delta
+  otherwise) and rotates it by the instance linear part.
+
+With both fixes the activation velocity on the exact and actual-cast
+recordings is bitwise equal in `Vy`/`Vz` and within 1 ULP in `Vx`
+(`0xb8148000` vs native `0xb8147fff`); the poster-friction recording
+(`out-exact`) keeps its small residual (`Vy` 1.0223688 vs native 1.022341,
+inside the existing controlled-probe tolerance).
+
+Continuous maxima through the gameplay path, hybrid-only → hybrid+handoff
+(all replay assertions pass, unchanged tolerances):
+
+| Recording | Hybrid | + handoff fix |
+|---|---:|---:|
+| `alpha4-handoff-native/out-actual-cast` | 1.2631 | **0.2851** |
+| `sphere-sweep/.../exact-260866326-v2/out` | 1.2464 | **0.9291** |
+| `alpha4-handoff-native/out` | 0.4000 | 0.4147 |
+| `alpha4-cast-native/out` | 0.5501 | 0.7998 |
+| `alpha4-handoff-native/out-exact` | 10.3443 | 10.3443 |
+| `native-contact/out-isolated` | 12.4059 | 12.4068 |
+| `native-contact/out` | 10.2680 | 10.2680 |
+| `native-contact/isolated/out-regression` | 12.2985 | 12.2995 |
+
+Remaining residuals, measured on identical inputs: the seeded exact replay
+still first diverges at segment 7 (cast #26, t ≈ 2.178750 s, distance 130 ULP
+below native in both the prediction and reference world-space sweeps). A
+fused-multiply-add vertex transform matches that cast within 2 ULP but breaks
+cast #31 (TUNNELS edge, plain transform bitwise native) by -15 ULP, so no
+single vertex-transform grouping reproduces the native compiler's
+reassociation on both; the plain form is retained. The ~10–12 m recordings
+diverge materially at later edge/face boundary casts (e.g. the floor bounce
+at 1.466979 s in `out-isolated`, outgoing `Vy` off by 0.0035 m/s), where the
+native feature choice itself flips between runs at the same inputs within
+displayed precision. Private logs are under
+`pickup-parity/autonomous2/`.
