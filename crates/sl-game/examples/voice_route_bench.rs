@@ -84,7 +84,7 @@ fn main() {
         session.on_player_added(id);
     }
     if mode == "human" {
-        assert!(session.force_start(&mut world));
+        assert!(session.force_start(&mut world, 0.0));
         for id in 1..=n {
             server.set_ready(id);
             session.set_role(

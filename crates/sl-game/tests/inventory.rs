@@ -76,7 +76,7 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
         ready.push((conn, format!("ID_Offline_{conn}")));
     }
     session.update(&players, &mut world, &mut server, &ready, 0.0);
-    session.force_start(&mut world);
+    session.force_start(&mut world, 0.0);
     session.update(&players, &mut world, &mut server, &ready, 1.0);
 
     // The queue 4,0,1 gives an SCP, a Class-D and a guard.

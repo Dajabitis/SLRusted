@@ -270,7 +270,7 @@ impl Round {
             ready.push((conn, format!("ID_Offline_{conn}")));
         }
         session.update(&players, &mut world, &mut server, &ready, 0.0);
-        session.force_start(&mut world);
+        session.force_start(&mut world, 0.0);
         session.update(&players, &mut world, &mut server, &ready, 1.0);
         // Everyone alive as a human so movement, stats and inventory run (forceclass path).
         for i in 0..args.players {

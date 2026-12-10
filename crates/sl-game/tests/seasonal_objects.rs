@@ -285,7 +285,7 @@ fn cake_slice_enables_the_effect_and_spends_a_slice() {
     let mut w = mirror_proto::NetworkWriter::new();
     data.write(&mut w);
     assert!(f.session.on_fpc_from_client(1, w.as_bytes()));
-    f.session.force_start(&mut f.world);
+    f.session.force_start(&mut f.world, 0.0);
     // The round starts on the next update (started_at = 40), then 30 s must pass before the
     // cake's first appearance.
     f.session

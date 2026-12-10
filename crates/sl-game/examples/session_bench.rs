@@ -324,7 +324,7 @@ impl Round {
         }
         session.update(&players, &mut world, &mut server, &ready, 0.0);
         if args.scenario != "stress" || std::env::var_os("SLRUSTED_P1B_MOVING").is_none() {
-            session.force_start(&mut world);
+            session.force_start(&mut world, 0.0);
         }
         session.update(&players, &mut world, &mut server, &ready, 1.0);
         // Everyone alive as a human so movement, stats and inventory run (forceclass path).

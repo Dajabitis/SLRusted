@@ -1019,15 +1019,16 @@ fn guard_shoots_class_d() {
     // A wall: a bullet hole (ServerSendImpactDecal); glass: a crack on each side.
     // A breakable window three metres ahead, with its colliders in the physics group of its
     // net id (as `build_collisions` groups the Glass layer of the map).
-    // This Gate A pane survives a single FSP-9 hit and breaks within the tested sequence.
-    // Other BreakableWindow prefabs have different health and cannot be selected by map order.
+    // This pane survives a single FSP-9 hit and breaks within the tested sequence.
+    // Other BreakableGlass prefabs have different health and cannot be selected by map order.
+    // (15.0 removed the Gate A elevator panes; this checkpoint pane also has Health 45.)
     let window_template = templates
         .nested
         .get(&(
-            "EZ_GateA".into(),
-            "EZ_GateA/GateA_Elevator/GLASS (5)".into(),
+            "HCZ_EZ_Checkpoint Part".into(),
+            "HCZ_EZ_Checkpoint Part/Checkpoint/Glass & Reflection Probes 1 1/Checkpoint Breakable Glass".into(),
         ))
-        .expect("the Gate A glass fixture is present in identities.json")
+        .expect("the checkpoint glass fixture is present in identities.json")
         .clone();
     let window_id = world.spawn(
         &mut server,
@@ -1043,9 +1044,11 @@ fn guard_shoots_class_d() {
         None,
         &mut world,
     );
-    let window_component = window_template.behaviour_index("BreakableWindow").unwrap();
+    let window_component = window_template
+        .behaviour_index("MapGeneration.Spawnables.BreakableGlass")
+        .unwrap();
     let is_broken = window_template.behaviours[window_component]
-        .sync_var_index("IsBroken")
+        .sync_var_index("_isBroken")
         .unwrap();
     let broken = |world: &World| {
         world.get(window_id).unwrap().components[window_component]

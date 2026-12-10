@@ -101,7 +101,7 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
         .nested
         .values()
         .find(|t| {
-            t.behaviour_index("BreakableWindow")
+            t.behaviour_index("MapGeneration.Spawnables.BreakableGlass")
                 .is_some_and(|component| {
                     let settings = &t.behaviours[component].settings;
                     let hp = settings
@@ -163,7 +163,7 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
             .unwrap();
         session.on_player_added(conn);
     }
-    session.force_start(&mut world);
+    session.force_start(&mut world, 0.0);
     let mut rng = rand::thread_rng();
     for conn in [1, 2, 3] {
         session.set_role(
@@ -305,9 +305,11 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
         after < before,
         "the beam must use the claimed camera and victim pose ({before} -> {after})"
     );
-    let component = window_template.behaviour_index("BreakableWindow").unwrap();
+    let component = window_template
+        .behaviour_index("MapGeneration.Spawnables.BreakableGlass")
+        .unwrap();
     let is_broken = window_template.behaviours[component]
-        .sync_var_index("IsBroken")
+        .sync_var_index("_isBroken")
         .unwrap();
     assert_eq!(
         world.get(window_id).unwrap().components[component]

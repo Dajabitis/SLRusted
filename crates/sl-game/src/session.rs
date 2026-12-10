@@ -4510,29 +4510,43 @@ impl Session {
     }
 
     /// `ForceRoundStart` (the `forcestart` command).
-    pub fn force_start(&mut self, world: &mut World) -> bool {
+    pub fn force_start(&mut self, world: &mut World, now: f64) -> bool {
         match self.round.force_start() {
             Some(RoundEvent::Timer(t)) => {
-                self.set_timer(world, t);
+                self.set_timer(world, t, now);
                 true
             }
             _ => false,
         }
     }
 
-    fn set_timer(&mut self, world: &mut World, value: i16) {
+    fn set_timer(&mut self, world: &mut World, value: i16, now: f64) {
         let Some((net_id, template)) = &self.round_start else {
             return;
         };
+        let template = template.clone();
         if let Some(object) = world.get_mut(*net_id) {
             let _ = set_sync_var(
                 &self.schema,
-                template,
+                &template,
                 object,
                 ROUND_START,
                 "Timer",
                 json!(value),
             );
+            // 15.0 `RoundStart.StartTimer`: the countdown start timestamp at Timer=-1.
+            if value == -1 {
+                if let Some(object) = world.get_mut(*net_id) {
+                    let _ = set_sync_var(
+                        &self.schema,
+                        &template,
+                        object,
+                        ROUND_START,
+                        "RoundStartTimestamp",
+                        json!(now),
+                    );
+                }
+            }
         }
     }
 
@@ -4547,6 +4561,19 @@ impl Session {
         now: f64,
     ) -> Option<Log> {
         self.send_locker_late_join(conn, server, now);
+        // 15.0 `SendElapsedTime` on player added.
+        if self.decontamination.is_some() {
+            let elapsed = self
+                .decontamination
+                .as_ref()
+                .and_then(|d| d.elapsed(now))
+                .unwrap_or(0.0) as f32;
+            let msg = pack(
+                message_id("LightContainmentZoneDecontamination.DecontaminationElapsedMessage"),
+                &elapsed.to_le_bytes(),
+            );
+            server.send_packed(conn, &msg, RELIABLE, now);
+        }
         self.send_wave_state(conn, server, None, now);
         // `SpectatableVisibilityManager.OnPlayerAdded`: the hidden players this client missed.
         self.send_hidden_spectatables(conn, players, server, now);
@@ -5666,7 +5693,7 @@ impl Session {
         self.update_tesla(players, world, server, now, simulation_dt as f32);
         for event in self.round.update(now, ready_clients.len()) {
             match event {
-                RoundEvent::Timer(t) => self.set_timer(world, t),
+                RoundEvent::Timer(t) => self.set_timer(world, t, now),
                 RoundEvent::Started => {
                     logs.extend(self.start_round(players, world, server, ready_clients, now))
                 }

@@ -275,7 +275,7 @@ fn scp1344_applies_wearable_status_and_allows_canceling_removal() {
     f.session
         .add_pickup_template(item::SCP1344, pickup.clone(), Some(0.4));
     f.session.on_player_added(1);
-    f.session.force_start(&mut f.world);
+    f.session.force_start(&mut f.world, 0.0);
     f.session.set_role(
         1,
         role::CLASS_D,

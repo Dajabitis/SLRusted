@@ -418,7 +418,7 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
     // A controller disabled in the lobby must still start its clock when it is enabled after
     // the round has begun: the original's `ServersideSetup()` runs every frame.
     assert!(session.set_decontamination_status(Status::Disabled, &mut world, &mut doors));
-    session.force_start(&mut world);
+    session.force_start(&mut world, 0.0);
     let mut now = 1.0;
     session.update_map(&mut world, &mut doors, now);
     session.update(&players, &mut world, &mut server, &ready, now);

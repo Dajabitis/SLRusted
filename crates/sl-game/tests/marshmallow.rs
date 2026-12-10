@@ -87,7 +87,7 @@ fn fixture_with_holiday(victim_role: i8, active_holiday: i32) -> Option<Fixture>
             .unwrap();
         session.on_player_added(conn);
     }
-    session.force_start(&mut world);
+    session.force_start(&mut world, 0.0);
     let mut rng = rand::thread_rng();
     for conn in [1, 2] {
         session.set_role(

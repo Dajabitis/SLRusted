@@ -362,7 +362,7 @@ fn session_shuts_blast_doors_before_detonation_and_they_block() {
             0.0,
         );
     }
-    assert!(session.force_start(&mut f.world));
+    assert!(session.force_start(&mut f.world, 0.0));
 
     // The gate is open and passable before the countdown.
     let gates: Vec<(u32, Vec<Leaf>)> = f

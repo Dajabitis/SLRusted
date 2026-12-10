@@ -105,7 +105,7 @@ fn setup_with_holiday_and_waypoints(active_holiday: i32, waypoints: Waypoints) -
     let mut server = MirrorServer::new(ServerConfig::default());
     players.spawn_host(&mut world, &mut server, 0.0).unwrap();
     let bowl_id = world.spawn(&mut server, instantiate(bowl), None, 0.0);
-    session.force_start(&mut world);
+    session.force_start(&mut world, 0.0);
     session.register_facility_object(
         bowl_id,
         bowl,

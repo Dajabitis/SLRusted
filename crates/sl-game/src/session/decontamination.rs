@@ -1,6 +1,7 @@
 //! The LCZ decontamination in the round: the controller's events applied to doors, elevators,
 //! subtitles and the `Decontaminating` effect.
 
+use mirror_proto::{message_id, pack};
 use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
@@ -114,7 +115,7 @@ impl Session {
         let physics = self.physics.as_ref();
         for event in &events {
             match event {
-                Event::Announce { .. } => {}
+                Event::Announce { .. } | Event::PhaseAdvanced { .. } => {}
                 Event::Broadcast { .. } => {}
                 Event::Evacuate => doors
                     .trigger_event(world, OpenerEvent::DeconEvac, |p| rooms.zone_at(p, physics)),
@@ -222,6 +223,28 @@ impl Session {
                         duration,
                         now,
                     );
+                }
+                Event::PhaseAdvanced { index, elapsed } => {
+                    // 15.0 `UpdateCountdown`: announcement (type = phase index as
+                    // i32) then the elapsed clock, to authenticated clients.
+                    let announcement = pack(
+                        message_id(
+                            "LightContainmentZoneDecontamination.DecontaminationAnnouncementMessage",
+                        ),
+                        &(index as i32).to_le_bytes(),
+                    );
+                    let elapsed_msg = pack(
+                        message_id(
+                            "LightContainmentZoneDecontamination.DecontaminationElapsedMessage",
+                        ),
+                        &elapsed.to_le_bytes(),
+                    );
+                    for &conn in &self.order {
+                        if conn != HOST_CONNECTION && server.is_ready(conn) {
+                            server.send_packed(conn, &announcement, RELIABLE, now);
+                            server.send_packed(conn, &elapsed_msg, RELIABLE, now);
+                        }
+                    }
                 }
                 Event::Evacuate => logs.push("LCZ decontamination: checkpoints open".into()),
                 Event::Finish => {

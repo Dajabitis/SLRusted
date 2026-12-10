@@ -97,6 +97,13 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "Christmas.Scp2536.Scp2536Controller": ("_minDistanceSqr", "_maxDistanceSqr"),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script == "MapGeneration.Spawnables.BreakableGlass":
+                    # 15.0 replaced BreakableWindow; Health is an auto-property
+                    # serialized under its backing-field name.
+                    entry["settings"] = {
+                        "Health": _jsonable(tree.get("<Health>k__BackingField", tree.get("Health"))),
+                        "_preventScpDamage": _jsonable(tree.get("_preventScpDamage", 0)),
+                    }
                 if script == "PlayerRoles.Voice.Intercom":
                     entry["settings"] = {key: tree[source] for key, source in (
                         ("range", "_range"), ("wakeup_time", "_wakeupTime"),

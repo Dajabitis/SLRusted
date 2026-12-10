@@ -120,7 +120,7 @@ fn fixture(start_round: bool) -> Option<Fixture> {
     f.session
         .update(&f.players, &mut f.world, &mut f.server, &ready, 0.0);
     if start_round {
-        f.session.force_start(&mut f.world);
+        f.session.force_start(&mut f.world, 0.0);
         f.session
             .update(&f.players, &mut f.world, &mut f.server, &ready, 1.0);
     }

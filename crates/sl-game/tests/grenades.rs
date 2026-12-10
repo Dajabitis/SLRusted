@@ -419,7 +419,10 @@ fn run_grenades(rapier: bool) {
     let window_template = templates
         .nested
         .values()
-        .find(|t| t.behaviour_index("BreakableWindow").is_some())
+        .find(|t| {
+            t.behaviour_index("MapGeneration.Spawnables.BreakableGlass")
+                .is_some()
+        })
         .unwrap()
         .clone();
     let window_id = world.spawn(
@@ -488,9 +491,11 @@ fn run_grenades(rapier: bool) {
         &world,
     );
     session.update(&players, &mut world, &mut server, &[], 19.51);
-    let component = window_template.behaviour_index("BreakableWindow").unwrap();
+    let component = window_template
+        .behaviour_index("MapGeneration.Spawnables.BreakableGlass")
+        .unwrap();
     let is_broken = window_template.behaviours[component]
-        .sync_var_index("IsBroken")
+        .sync_var_index("_isBroken")
         .unwrap();
     assert_eq!(
         world.get(window_id).unwrap().components[component]

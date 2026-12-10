@@ -45,7 +45,8 @@ impl BreakableWindows {
         position: Vec3,
         rotation: [f32; 4],
     ) -> bool {
-        let Some(component) = template.behaviour_index("BreakableWindow") else {
+        let Some(component) = template.behaviour_index("MapGeneration.Spawnables.BreakableGlass")
+        else {
             return false;
         };
         let b = &template.behaviours[component];
@@ -152,8 +153,8 @@ impl BreakableWindows {
                 schema,
                 &window.template,
                 object,
-                "BreakableWindow",
-                "IsBroken",
+                "MapGeneration.Spawnables.BreakableGlass",
+                "_isBroken",
                 serde_json::Value::Bool(true),
             );
         }
@@ -251,7 +252,10 @@ mod tests {
         let found = templates
             .nested
             .values()
-            .find(|t| t.behaviour_index("BreakableWindow").is_some())?
+            .find(|t| {
+                t.behaviour_index("MapGeneration.Spawnables.BreakableGlass")
+                    .is_some()
+            })?
             .clone();
         Some((schema, found))
     }
@@ -324,9 +328,11 @@ mod tests {
         ));
         assert!(windows.is_broken(net_id));
         let object = world.get_mut(net_id).unwrap();
-        let component = template.behaviour_index("BreakableWindow").unwrap();
+        let component = template
+            .behaviour_index("MapGeneration.Spawnables.BreakableGlass")
+            .unwrap();
         let index = template.behaviours[component]
-            .sync_var_index("IsBroken")
+            .sync_var_index("_isBroken")
             .unwrap();
         assert_eq!(
             object.components[component].state().sync_vars.get(index),

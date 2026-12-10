@@ -2094,7 +2094,7 @@ fn dummy_late_join_uses_shared_user_id_after_round_start() {
     let Some(mut f) = fixture() else { return };
     f.session.config.late_join_time = 100.0;
     f.session.config.team_queue = "1".to_owned();
-    assert!(f.session.force_start(&mut f.world));
+    assert!(f.session.force_start(&mut f.world, 0.0));
     let ready: Vec<_> = f
         .join_order
         .iter()
@@ -2125,7 +2125,7 @@ fn dummy_present_at_round_start_counts_as_previously_spawned() {
     f.run(&Sender::Console, "dummy spawn Original", 0.5)
         .unwrap();
     let original = f.players.dummies()[0];
-    assert!(f.session.force_start(&mut f.world));
+    assert!(f.session.force_start(&mut f.world, 0.0));
     let ready = vec![(original, sl_game::auth::DUMMY_USER_ID.to_owned())];
     f.session
         .update(&f.players, &mut f.world, &mut f.server, &ready, 1.0);
