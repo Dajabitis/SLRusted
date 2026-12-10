@@ -70,6 +70,36 @@ fn scp018_cast_fourth_bounce_hits_exported_floor_triangle() {
 }
 
 #[test]
+fn scp018_cast31_edge_distance_matches_native_bits() {
+    // Exact cast #31 (seed 260866326): the same edge geometry as the tenth
+    // bounce. The prediction sweep's capsule distance is 15 ULP above the
+    // native result; the gameplay hybrid sweep must match it bitwise, with
+    // the native adjusted point and normal.
+    let vertices = vec![
+        [-3.8932126, 3.271493, -2.517743],
+        [-41.18835, 3.271493, -2.1905928],
+        [-41.18835, 3.271493, -2.517743],
+    ];
+    let hit = cast(
+        vertices,
+        vec![[0, 1, 2]],
+        [31.320313, 101.36562, 77.73855],
+        [-7.739666e-5, 0.7344341, -0.67868006],
+        1.6654519 + 0.04,
+        TUNNELS,
+    );
+    assert_eq!(hit.distance.to_bits(), 0x3fa8_a69d);
+    assert_eq!(
+        hit.point.map(f32::to_bits),
+        [0x41fa_8fdd, 0x42cc_c27b, 0x4299_b244]
+    );
+    assert_eq!(
+        hit.normal.map(f32::to_bits),
+        [0xba40_ba69, 0xbf7f_216f, 0xbda8_a31c]
+    );
+}
+
+#[test]
 fn scp018_cast_tenth_bounce_edge_normal_exists_on_native_triangle() {
     let vertices = vec![
         [-3.8932126, 3.271493, -2.517743],

@@ -26,6 +26,20 @@ pub(super) fn sweep_mesh_hybrid(
     limit: f32,
 ) -> Option<Impact> {
     let (hit, vertices) = sweep_mesh_selected(mesh, inst, origin, radius, dir, limit)?;
+    // On edge/vertex hits the prediction sweep's capsule distance can differ
+    // from the PhysX result by several ULPs (cast #31: +15 ULP), while the
+    // reference narrow phase reproduces the native distance bitwise. Face
+    // hits keep the prediction distance, which already matches natively;
+    // the reference face distance does not.
+    if let Some((impact, face)) =
+        physx_sphere_reference::sweep_triangle(inst, origin, dir, radius, vertices)
+        && !face
+    {
+        let tolerance = SAME_DISTANCE * hit.0.max(1.0);
+        if (impact.0 - hit.0).abs() <= tolerance {
+            return Some(impact);
+        }
+    }
     Some(physx_sphere_reference::reconstruct_contact(
         inst, origin, radius, dir, hit.0, vertices,
     ))

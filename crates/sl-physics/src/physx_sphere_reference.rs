@@ -93,7 +93,7 @@ pub(super) fn sweep_mesh(
             }
             let current = selected.map_or(limit, |hit| hit.0);
             let narrow_limit = current + SAME_DISTANCE * current.max(1.0);
-            let Some((t, score)) = query.triangle(tri, scaled.then_some(narrow_limit)) else {
+            let Some((t, score, _)) = query.triangle(tri, scaled.then_some(narrow_limit)) else {
                 return Some(node_limit);
             };
             if prediction_sweep::keep_triangle(t, score, closest, alignment, limit) {
@@ -140,6 +140,28 @@ fn mesh_query(inst: &Instance, origin: Vec3, dir: Vec3, radius: f32) -> (Sweep, 
     (query, scaled)
 }
 
+/// Sweep one already-selected triangle with the reference narrow phase.
+/// Returns the impact and whether it is a face hit (the hybrid path keeps the
+/// prediction distance for face hits, where it matches the native result,
+/// and takes the reference distance for edge/vertex hits).
+pub(super) fn sweep_triangle(
+    inst: &Instance,
+    origin: Vec3,
+    dir: Vec3,
+    radius: f32,
+    mut vertices: [Vec3; 3],
+) -> Option<(Impact, bool)> {
+    let (query, scaled) = mesh_query(inst, origin, dir, radius);
+    if scaled {
+        if inst.mirrored {
+            vertices.swap(1, 2);
+        }
+        vertices = vertices.map(|v| inst.transform.point(v));
+    }
+    let (t, _, face) = query.triangle(vertices, None)?;
+    Some((query.contact(inst, scaled, t, vertices), face))
+}
+
 /// Reconstruct only the contact, on the already selected prediction triangle and distance.
 pub(super) fn reconstruct_contact(
     inst: &Instance,
@@ -184,7 +206,7 @@ impl Sweep {
             )
         }
     }
-    fn triangle(self, tri: [Vec3; 3], scaled_limit: Option<f32>) -> Option<(f32, f32)> {
+    fn triangle(self, tri: [Vec3; 3], scaled_limit: Option<f32>) -> Option<(f32, f32, bool)> {
         let [a, b, c] = tri;
         let ab = sub(b, a);
         let ac = sub(c, a);
@@ -202,7 +224,7 @@ impl Sweep {
             self.center,
         );
         if dot(delta, delta) <= self.radius * self.radius {
-            return Some((0.0, -dot(normal, self.dir).abs()));
+            return Some((0.0, -dot(normal, self.dir).abs(), false));
         }
         if scaled_limit.is_some_and(|lim| self.cull(tri, lim)) {
             return None;
@@ -224,7 +246,9 @@ impl Sweep {
         let q = cross(shifted, ab);
         let v = dot(self.dir, q) * inv;
         let uv = u + v;
+        let mut face = false;
         let t = if (0.0..=1.0).contains(&u) && v >= 0.0 && uv <= 1.0 {
+            face = true;
             dot(ac, q) * inv
         } else {
             let vertex_or_edge = |i: usize, j: usize, k: usize| {
@@ -253,7 +277,7 @@ impl Sweep {
             }
         };
         (t >= 0.0 && scaled_limit.is_none_or(|lim| t <= lim))
-            .then(|| (t, -dot(normal, self.dir).abs()))
+            .then(|| (t, -dot(normal, self.dir).abs(), face))
     }
 
     fn cull(self, tri: [Vec3; 3], limit: f32) -> bool {
@@ -420,11 +444,11 @@ mod tests {
             }
             .triangle(TRI, Some(2.0))
         };
-        assert_eq!(cast([0.5, 0.5, 2.0]), Some((1.5, -1.0)));
+        assert_eq!(cast([0.5, 0.5, 2.0]), Some((1.5, -1.0, true)));
         assert!((cast([0.5, -0.3, 2.0]).unwrap().0 - 1.6).abs() < 1e-6);
         let vertex_time = 2.0 - (0.25_f32 - 0.18).sqrt();
         assert!((cast([-0.3, -0.3, 2.0]).unwrap().0 - vertex_time).abs() < 1e-6);
-        assert_eq!(cast([0.5, 0.5, 0.25]), Some((0.0, -1.0)));
+        assert_eq!(cast([0.5, 0.5, 0.25]), Some((0.0, -1.0, false)));
         assert_eq!(cast([-0.5, -0.5, 2.0]), None);
         assert_eq!(
             Sweep {
