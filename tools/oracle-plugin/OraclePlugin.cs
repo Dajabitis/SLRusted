@@ -182,6 +182,9 @@ public sealed class OraclePlugin : Plugin
                 Segment.FixedUpdate));
             return;
         }
+#if !SLORACLE_15
+        // 15.0 reworked ElevatorChamber (abstract) and DecontaminationController
+        // (elapsed-time API); those probes do not compile against 15.0 yet.
         if (_decontaminationProbe)
         {
             Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
@@ -206,6 +209,7 @@ public sealed class OraclePlugin : Plugin
                 Segment.Update));
             return;
         }
+#endif
         if (_controllerProbe)
         {
             Timing.CallDelayed(DumpDelaySeconds, () =>
@@ -269,7 +273,11 @@ public sealed class OraclePlugin : Plugin
 
             if (_collectTarget > 0 && Directory.GetFiles(_outDir, "map_*.json").Length < _collectTarget)
             {
+#if SLORACLE_15
+                RoundRestart.ServerRestartRound();
+#else
                 RoundRestart.InitiateRoundRestart();
+#endif
             }
             else if (_quitWhenDone)
             {
@@ -436,7 +444,11 @@ public sealed class OraclePlugin : Plugin
             json.Key("script").String(item.GetType().FullName);
             json.Key("prefab").String(item.gameObject.name);
             json.Key("category").Number((int)item.Category);
+#if SLORACLE_15
+            json.Key("tier_flags").Number((long)(uint)item.Flags);
+#else
             json.Key("tier_flags").Number((int)item.TierFlags);
+#endif
             json.Key("weight").Float(item.Weight);
             var pickup = item.PickupDropModel;
             if (pickup == null)
