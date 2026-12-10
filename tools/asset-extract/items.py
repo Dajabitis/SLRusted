@@ -41,7 +41,17 @@ def item_prefabs(ex):
     if len(found) != 1:
         raise RuntimeError(f"expected one FastResourcesDatabase, found {len(found)}")
     db_obj, db = found[0]
-    pair = next((p for p in db["_resources"] if p["TypeName"] == ITEM_BASE_TYPE_NAME), None)
+    # 15.0 moved ItemBase into Northwood.SCPSL; match the type name without
+    # the assembly part so both layouts resolve.
+    pair = next(
+        (
+            p
+            for p in db["_resources"]
+            if p["TypeName"] == ITEM_BASE_TYPE_NAME
+            or p["TypeName"].split(",")[0].strip() == "InventorySystem.Items.ItemBase"
+        ),
+        None,
+    )
     if pair is None:
         raise RuntimeError("FastResourcesDatabase has no ItemBase entry")
 
@@ -68,7 +78,8 @@ def extract_items(ex) -> dict:
             "armor_category_limits": _plain(tree.get("CategoryLimits")) if script.endswith(".BodyArmor") else None,
             "heal_curve": _curve(tree.get("_healProgress")),
             "deterioration": _deterioration(tree.get("_deterioration")),
-            "tier_flags": tree["TierFlags"],
+            # 15.0 renamed ItemBase.TierFlags to _itemFlags (ItemFlags enum).
+            "tier_flags": tree.get("TierFlags", tree.get("_itemFlags", 0)),
             "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
             "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
             "throw_torque": _plain(tree.get("ThrowSettings")),
