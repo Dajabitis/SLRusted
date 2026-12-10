@@ -1041,6 +1041,22 @@ impl Dynamics {
     /// drift below 0.05 m/s for 0.5 s) keeps slowly rolling/sliding inventory bodies
     /// awake long after the native body froze; the sustained duration here remains
     /// Rapier's existing `time_until_sleep`.
+    /// Whether the body currently sits inside some chamber's movable waypoint bounds.
+    fn inside_chamber_waypoint(&self, handle: r::RigidBodyHandle) -> bool {
+        let Some(body) = self.world.bodies.get(handle) else {
+            return false;
+        };
+        let position = body.translation();
+        self.chambers.values().any(|chamber| {
+            let Some(bounds) = chamber.waypoint else {
+                return false;
+            };
+            let start = *self.world.bodies[chamber.body].position();
+            start.translation.distance_squared(position) <= bounds.radius_squared
+                && bounds.contains(start.inverse_transform_point(position))
+        })
+    }
+
     fn update_energy_sleep(&mut self) {
         let Some(settings) = self.contact_settings else {
             return;
@@ -1073,7 +1089,14 @@ impl Dynamics {
                 *time += self.fixed_step as f32;
                 if *time >= required {
                     self.sleep_energy_times.remove(&handle);
-                    if let Some(body) = self.world.bodies.get_mut(handle) {
+                    // A body resting inside a chamber's waypoint is carried by the
+                    // chamber's kinematic transport; manually sleeping it makes the
+                    // solver integrate gravity without a contact impulse once the
+                    // chamber stops, and the body sinks through the cabin floor.
+                    // Rapier's own activation sleep handles such bodies correctly.
+                    if !self.inside_chamber_waypoint(handle)
+                        && let Some(body) = self.world.bodies.get_mut(handle)
+                    {
                         body.sleep();
                     }
                 }
@@ -3260,12 +3283,29 @@ mod tests {
             false,
         ));
         assert!(advance(&mut map, 240));
+        {
+            let sim = map.dynamics_mut().unwrap();
+            sim.contact_settings = Some(inventory_contact_settings());
+            // The carried bodies are inventory drops in the real server: register
+            // the energy-sleep bookkeeping and put the rested body to sleep.
+            sim.angular_limits
+                .insert(sim.items[&ID], Default::default());
+            sim.world.bodies[sim.items[&ID]].sleep();
+            sim.set_chamber_waypoint(CHAMBER, [0.0, 1.0, 0.0], [4.0, 4.0, 4.0]);
+        }
         for tick in 1..=50 {
             map.set_body_pose(CHAMBER, [12.0, tick as f32 * 0.025, 0.0], ROTATION);
             advance(&mut map, 1);
         }
         let after = map.dynamics().unwrap().motion(ID).unwrap();
         assert!((after.position[1] - 1.45).abs() < 0.1, "{after:?}");
+        // The chamber stops: the carried pickup must stay supported by its floor.
+        assert!(advance(&mut map, 120));
+        let stopped = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!(
+            (stopped.position[1] - after.position[1]).abs() < 0.05,
+            "pickup fell after the chamber stopped: {after:?} -> {stopped:?}"
+        );
     }
 
     #[test]
