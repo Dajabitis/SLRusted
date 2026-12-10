@@ -846,6 +846,14 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             format!("{} is not ported to this server yet.", role_name(r)),
         );
     }
+    // Without the disguise registry SCP-953 would spawn with no abilities;
+    // refuse explicitly instead of assigning a half-initialized role.
+    if r == role::SCP_953 && !ctx.session.scp953_available() {
+        return (
+            false,
+            "SCP-953 is unavailable: disguise registry data is missing.".to_owned(),
+        );
+    }
     let any_not_overwatch = t
         .players
         .iter()

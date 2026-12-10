@@ -45,6 +45,7 @@ struct Fixture {
     join_order: Vec<ConnectionId>,
     schema: Arc<sl_proto::Schema>,
     requests: Requests,
+    roles_data: Vec<HumanRoleData>,
 }
 
 fn fixture(start_round: bool) -> Option<Fixture> {
@@ -117,6 +118,7 @@ fn fixture(start_round: bool) -> Option<Fixture> {
         join_order,
         schema,
         requests: Requests::default(),
+        roles_data,
     };
     let ready = f.ready();
     f.session
@@ -1088,4 +1090,157 @@ fn ra_forcerole_intro_screen_bit_is_independent() {
     let owner = syncs.iter().find(|(c, _)| *c == 2).expect("owner sync");
     assert_eq!(owner.1[5], u8::MAX, "default flags byte must be All");
     assert_eq!(f.session.role(2).unwrap().spawn_flags, u8::MAX);
+}
+
+/// Without a disguise registry RA must refuse SCP-953 outright (no role change);
+/// with valid data the same command assigns it normally.
+#[test]
+fn ra_forcerole_scp953_requires_the_disguise_registry() {
+    let Some(mut f) = fixture(true) else { return };
+    let target_pid = f.pid(2);
+    let before = f.session.role(2).unwrap().role;
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {target_pid}. SCP953"),
+            2.0,
+        )
+        .unwrap();
+    assert!(
+        reply.contains("unavailable"),
+        "expected an explicit refusal, got: {reply}"
+    );
+    assert_eq!(
+        f.session.role(2).unwrap().role,
+        before,
+        "a refused forcerole must not change the role"
+    );
+
+    // Register valid SCP-953 data; the same command now assigns the role.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let disguises_path = root.join("world/disguises.json");
+    if !disguises_path.exists() {
+        return;
+    }
+    let disguises = serde_json::from_str::<serde_json::Value>(
+        &std::fs::read_to_string(&disguises_path).unwrap(),
+    )
+    .ok()
+    .and_then(|v| serde_json::from_value(v.get("disguises")?.clone()).ok())
+    .expect("disguises.json must parse");
+    let params = sl_game::scp953::Scp953Params::from_roles(&f.roles_data, disguises)
+        .expect("SCP-953 params");
+    f.session.set_scp953(params);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {target_pid}. SCP953"),
+            3.0,
+        )
+        .unwrap();
+    assert!(reply.starts_with("Done!"), "expected success, got: {reply}");
+    assert_eq!(f.session.role(2).unwrap().role, role::SCP_953);
+}
+
+/// Without `UseSpawnpoint` the player's view direction (yaw and pitch) survives
+/// a general role change: position stays, yaw stays, and the next FPC sync the
+/// observer receives still carries the client's pitch. With the flag the fresh
+/// movement module starts at pitch 0 (sync value 32768).
+#[test]
+fn spawn_without_spawnpoint_preserves_yaw_and_pitch() {
+    use mirror_proto::NetworkWriter;
+    use sl_game::fpc::{FPC_POSITION, SyncData};
+
+    let Some(mut f) = fixture(true) else { return };
+    let target_pid = f.pid(2);
+    let far = [800.0, 2.0, -800.0];
+    for (target_role, flags, expect_pitch_reset) in [
+        (
+            role::CLASS_D,
+            SPAWN_ASSIGN_INVENTORY | SPAWN_SHOW_INTRO_SCREEN,
+            false,
+        ),
+        (
+            role::SCP_173,
+            SPAWN_ASSIGN_INVENTORY | SPAWN_SHOW_INTRO_SCREEN,
+            false,
+        ),
+        (
+            role::SCP_173,
+            SPAWN_USE_SPAWNPOINT | SPAWN_SHOW_INTRO_SCREEN,
+            true,
+        ),
+    ] {
+        f.session.set_role(
+            2,
+            role::FACILITY_GUARD,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.0,
+            &mut rand::thread_rng(),
+        );
+        assert!(f.session.teleport(2, far, &mut f.server, 2.1));
+        // A nonzero pitch (and a distinctive yaw) from the client.
+        let mut packet = NetworkWriter::new();
+        SyncData {
+            movement_state: 1,
+            position: None,
+            rotation: Some((1000, 30000)),
+            custom: false,
+        }
+        .write(&mut packet);
+        assert!(f.session.on_fpc_from_client(2, packet.as_bytes()));
+        let yaw_before = f.session.role(2).unwrap().yaw;
+        let role_name = match target_role {
+            role::CLASS_D => "ClassD",
+            _ => "SCP173",
+        };
+        let reply = f
+            .run(
+                &Sender::Console,
+                &format!("forcerole {target_pid}. {role_name} {flags}"),
+                3.0,
+            )
+            .unwrap();
+        assert!(reply.starts_with("Done!"), "flags {flags}: {reply}");
+        assert_eq!(f.session.role(2).unwrap().role, target_role);
+        if !expect_pitch_reset {
+            assert_eq!(f.session.role(2).unwrap().position, far, "flags {flags}");
+            assert_eq!(f.session.role(2).unwrap().yaw, yaw_before, "flags {flags}");
+        }
+        // The next FPC update to the observer carries the (preserved or reset) pitch.
+        let ready = f.ready();
+        f.session
+            .update(&f.players, &mut f.world, &mut f.server, &ready, 3.1);
+        f.server.flush(3.1);
+        let mut pitch = None;
+        while let Some(tx) = f.server.poll_transmit() {
+            for message in unbatch(&tx.data).unwrap().1 {
+                let (id, payload) = unpack(message).unwrap();
+                if id != mirror_proto::message_id(FPC_POSITION) || tx.conn != 1 {
+                    continue;
+                }
+                let mut reader = NetworkReader::new(payload);
+                let Ok(count) = reader.read_u16() else {
+                    continue;
+                };
+                for _ in 0..count {
+                    if reader.read_u8().is_err() {
+                        break;
+                    }
+                    if let Ok(sync) = SyncData::read(&mut reader)
+                        && let Some((_, v)) = sync.rotation
+                    {
+                        pitch = Some(v);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            pitch,
+            Some(if expect_pitch_reset { 32768 } else { 30000 }),
+            "flags {flags}: pitch after the role change"
+        );
+    }
 }

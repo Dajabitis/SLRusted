@@ -1166,6 +1166,11 @@ impl Session {
         self.assigner.set_scp953_available(true);
     }
 
+    /// Whether SCP-953's abilities were initialized from valid extracted data.
+    pub fn scp953_available(&self) -> bool {
+        self.scp953_params.is_some()
+    }
+
     pub fn set_scp939(&mut self, params: crate::scp939::Scp939Params) {
         self.scp939_params = Some(params);
     }
@@ -6351,13 +6356,23 @@ impl Session {
         self.clear_sent_position(conn);
         if state.is_alive() && crate::roles::is_fpc(r) {
             let relative = self.waypoints.relative(state.position);
+            // `RoleSpawnpointManager.SetPosition` applies the spawnpoint's position
+            // and horizontal rotation only with `UseSpawnpoint`; the fresh movement
+            // module's vertical starts at 0 (`FpcMouseLook` constructor). Without
+            // the flag the player stays put, so the previously synced pitch is
+            // preserved into the new module (the next FPC sync carries it onward).
+            let rot_v = if use_spawnpoint {
+                // CurrentVertical 0: InverseLerp(-88, 88, 0) * 65535, rounded.
+                32768
+            } else {
+                self.fpc.get(&conn).map_or(32768, |f| f.rot_v)
+            };
             let fpc = FpcState {
                 position: relative,
                 rot_h: crate::roles::sync_horizontal(
                     self.waypoints.relative_yaw(relative.waypoint, state.yaw),
                 ),
-                // CurrentVertical 0: InverseLerp(-88, 88, 0) * 65535, rounded.
-                rot_v: 32768,
+                rot_v,
                 ..Default::default()
             };
             self.fpc.insert(conn, fpc);
