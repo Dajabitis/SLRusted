@@ -846,6 +846,14 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             format!("{} is not ported to this server yet.", role_name(r)),
         );
     }
+    // Without its extracted data the Chaos car would spawn with no relay;
+    // refuse explicitly instead of assigning a half-initialized role.
+    if r == role::DRIVABLE_CHAOS_CAR && !ctx.session.chaoscar_available() {
+        return (
+            false,
+            "DrivableChaosCar is unavailable: role data is missing.".to_owned(),
+        );
+    }
     // Without the disguise registry SCP-953 would spawn with no abilities;
     // refuse explicitly instead of assigning a half-initialized role.
     if r == role::SCP_953 && !ctx.session.scp953_available() {

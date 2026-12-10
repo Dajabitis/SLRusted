@@ -323,6 +323,9 @@ pub fn is_supported(role: i8) -> bool {
     is_scp(role)
         || is_human(role)
         || is_flamingo(role)
+        // The Chaos car is a relay-only role (`ChaosCarSynchronizer` rebroadcast);
+        // its data is ported even though it has no FPC body or health bar.
+        || role == role::DRIVABLE_CHAOS_CAR
         || matches!(
             role,
             role::NONE | role::SPECTATOR | role::OVERWATCH | role::FILMMAKER | role::SCP_079

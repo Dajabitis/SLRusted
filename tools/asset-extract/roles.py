@@ -27,6 +27,8 @@ SCP_ROLE_SCRIPTS = {
     "PlayerRoles.PlayableScps.Scp939.Scp939Role",
     # 15.0: SCP-953 (FpcStandardScp subclass like the others above).
     "PlayerRoles.PlayableScps.Scp953.Scp953Role",
+    # 15.0: the drivable Chaos car role (PlayerRoleBase, frame-relay subroutines).
+    "PlayerRoles.ChaosCar.ChaosCarRole",
 }
 
 
@@ -531,6 +533,8 @@ def _role_type_id(ex, script: str, tree: dict) -> int:
     if "_roleTypeId" in tree:
         return tree["_roleTypeId"]
     member = script.rsplit(".", 1)[-1].removesuffix("Role")
+    # ChaosCarRole's RoleTypeId member is DrivableChaosCar, not ChaosCar.
+    member = {"ChaosCar": "DrivableChaosCar"}.get(member, member)
     import json
     import os
     candidates = []
@@ -564,7 +568,8 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
         entry = {
             "role": tree["_roleId"] if human else _role_type_id(ex, script, tree),
             # Team.SCPs for FpcStandardScp; the flamingo variants carry their own team.
-            "team": tree["_team"] if (human or flamingo) else 0,
+            # ChaosCarRole.Team is OtherAlive (6).
+            "team": tree["_team"] if (human or flamingo) else (6 if script.endswith("ChaosCarRole") else 0),
             "script": script,
             "object": go.m_Name,
             "active": bool(go.m_IsActive),

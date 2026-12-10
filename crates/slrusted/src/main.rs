@@ -1919,6 +1919,10 @@ fn build_round(
         Some(p) => session.set_scp953(p),
         None => log("roles.json/disguises.json have no SCP-953 data: re-run tools/asset-extract"),
     }
+    match sl_game::chaoscar::ChaosCarParams::from_roles(&roles) {
+        Some(p) => session.set_chaoscar(p),
+        None => log("roles.json has no DrivableChaosCar data: re-run tools/asset-extract (roles)"),
+    }
     if let Some(t) = templates
         .prefabs
         .values()

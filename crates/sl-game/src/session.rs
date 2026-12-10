@@ -572,6 +572,7 @@ pub struct Session {
     scp939_cloud_template: Option<ObjectTemplate>,
     scp939_cloud_ids: HashMap<ConnectionId, u32>,
     scp953_params: Option<crate::scp953::Scp953Params>,
+    chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
     scp953_serial_clock: u16,
     /// Attackers who left/died mid-grapple: (victim, serial, footprint) to finish
@@ -851,6 +852,7 @@ impl Session {
             scp939_cloud_ids: HashMap::new(),
             detached_scp939_clouds: Vec::new(),
             scp953_params: None,
+            chaoscar_params: None,
             scp953: HashMap::new(),
             scp953_serial_clock: 0,
             scp953_pending_gone: Vec::new(),
@@ -1169,6 +1171,16 @@ impl Session {
     /// Whether SCP-953's abilities were initialized from valid extracted data.
     pub fn scp953_available(&self) -> bool {
         self.scp953_params.is_some()
+    }
+
+    /// Enables the ChaosCar frame relay (`ChaosCarSynchronizer` indices).
+    pub fn set_chaoscar(&mut self, params: crate::chaoscar::ChaosCarParams) {
+        self.chaoscar_params = Some(params);
+    }
+
+    /// Whether the ChaosCar relay was initialized from valid extracted data.
+    pub fn chaoscar_available(&self) -> bool {
+        self.chaoscar_params.is_some()
     }
 
     pub fn set_scp939(&mut self, params: crate::scp939::Scp939Params) {
@@ -2048,8 +2060,46 @@ impl Session {
     ) -> bool {
         if !position.iter().all(|coordinate| coordinate.is_finite())
             || !self.roles.get(&conn).is_some_and(|r| r.is_alive())
-            || !self.fpc.contains_key(&conn)
         {
+            return false;
+        }
+        // `ChaosCarRole.ServerOverridePosition`: the car has no FPC motor; the
+        // override rides its position-receiver subroutine to the owner only.
+        if self
+            .roles
+            .get(&conn)
+            .is_some_and(|r| r.role == role::DRIVABLE_CHAOS_CAR)
+        {
+            let Some(p) = self.chaoscar_params else {
+                return false;
+            };
+            self.rooms.forget(conn);
+            self.hitbox_motion.remove(&conn);
+            self.history.remove(&conn);
+            if let Some(r) = self.roles.get_mut(&conn) {
+                r.position = position;
+            }
+            self.record_position(conn, position, now);
+            let player_id = self.scp079_player_ids.get(&conn).copied().unwrap_or(0);
+            let msg = SubroutineMessage {
+                index: p.position_override,
+                target: player_id,
+                role: role::DRIVABLE_CHAOS_CAR,
+                payload: {
+                    let mut w = NetworkWriter::new();
+                    for c in position {
+                        w.write_f32(c);
+                    }
+                    w.into_bytes()
+                },
+            };
+            let mut w = NetworkWriter::new();
+            msg.write(&mut w);
+            let packed = pack(self.network.subroutine_id, w.as_bytes());
+            server.send_packed(conn, &packed, sl_net::server::RELIABLE, now);
+            return true;
+        }
+        if !self.fpc.contains_key(&conn) {
             return false;
         }
         // `ServerOverridePosition`: `MainModule.Position` becomes the requested point and the
@@ -6696,6 +6746,8 @@ impl Session {
             self.on_scp939_subroutine(conn, &msg, players, world, server, now)
         } else if state.role == role::SCP_953 {
             self.on_scp953_subroutine(conn, &msg, players, world, server, now)
+        } else if state.role == role::DRIVABLE_CHAOS_CAR {
+            self.on_chaoscar_subroutine(conn, &msg, players, server, now)
         } else {
             let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn))
             else {
@@ -6732,6 +6784,34 @@ impl Session {
             );
         }
         result
+    }
+
+    /// `ChaosCarSynchronizer.ServerProcessCmd`: validate the frame and rebroadcast
+    /// it unchanged to every observer (`ServerSendRpc(toAll: true)`).
+    fn on_chaoscar_subroutine(
+        &mut self,
+        conn: ConnectionId,
+        msg: &SubroutineMessage,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<Vec<Log>, ReadError> {
+        let Some(p) = self.chaoscar_params else {
+            return Ok(Vec::new());
+        };
+        if msg.index == p.synchronizer {
+            crate::chaoscar::validate_frame(&msg.payload)?;
+            self.send_subroutine(
+                conn,
+                msg.index,
+                msg.payload.clone(),
+                &Recipients::All,
+                players,
+                server,
+                now,
+            );
+        }
+        Ok(Vec::new())
     }
 
     /// The SCP-079 branch of `SubroutineMessage.ServerApplyTrigger`.

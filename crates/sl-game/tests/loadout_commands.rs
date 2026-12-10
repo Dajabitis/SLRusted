@@ -1142,6 +1142,137 @@ fn ra_forcerole_scp953_requires_the_disguise_registry() {
     assert_eq!(f.session.role(2).unwrap().role, role::SCP_953);
 }
 
+/// The Chaos car is relay-only: without its extracted data RA refuses it; with
+/// data, forcerole assigns it, its frames rebroadcast unchanged to observers,
+/// and a server teleport reaches the owner as a position-override RPC.
+#[test]
+fn ra_forcerole_chaoscar_requires_data_and_relays_frames() {
+    use mirror_proto::NetworkWriter;
+    use sl_game::subroutines::SubroutineMessage;
+
+    let Some(mut f) = fixture(true) else { return };
+    let target_pid = f.pid(2);
+    let before = f.session.role(2).unwrap().role;
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {target_pid}. DrivableChaosCar"),
+            2.0,
+        )
+        .unwrap();
+    assert!(
+        reply.contains("unavailable"),
+        "expected an explicit refusal, got: {reply}"
+    );
+    assert_eq!(f.session.role(2).unwrap().role, before);
+
+    let params = sl_game::chaoscar::ChaosCarParams::from_roles(&f.roles_data)
+        .expect("ChaosCar params from extracted roles");
+    f.session.set_chaoscar(params);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {target_pid}. DrivableChaosCar"),
+            3.0,
+        )
+        .unwrap();
+    assert!(reply.starts_with("Done!"), "expected success, got: {reply}");
+    assert_eq!(f.session.role(2).unwrap().role, role::DRIVABLE_CHAOS_CAR);
+
+    // One well-formed frame (Vector3 + Quaternion + bool + float) rebroadcasts.
+    let mut w = NetworkWriter::new();
+    w.write_f32(1.0)
+        .write_f32(2.0)
+        .write_f32(3.0)
+        .write_f32(0.0)
+        .write_f32(0.0)
+        .write_f32(0.0)
+        .write_f32(1.0)
+        .write_bool(true)
+        .write_f32(-0.25);
+    let frame = w.into_bytes();
+    let msg = SubroutineMessage {
+        index: params.synchronizer,
+        target: target_pid,
+        role: role::DRIVABLE_CHAOS_CAR,
+        payload: frame.clone(),
+    };
+    let mut packet = NetworkWriter::new();
+    msg.write(&mut packet);
+    f.session
+        .on_subroutine(
+            2,
+            packet.as_bytes(),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            3.1,
+        )
+        .unwrap();
+    f.server.flush(3.1);
+    let mut relayed = false;
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id != mirror_proto::message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                continue;
+            }
+            let rpc = SubroutineMessage::read(&mut NetworkReader::new(payload)).unwrap();
+            if tx.conn == 1 && rpc.index == params.synchronizer && rpc.payload == frame {
+                relayed = true;
+            }
+        }
+    }
+    assert!(relayed, "the frame must rebroadcast to observers unchanged");
+
+    // A malformed frame is rejected without a panic.
+    let bad = SubroutineMessage {
+        payload: vec![0u8; 10],
+        ..msg
+    };
+    let mut packet = NetworkWriter::new();
+    bad.write(&mut packet);
+    assert!(
+        f.session
+            .on_subroutine(
+                2,
+                packet.as_bytes(),
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                3.2,
+            )
+            .is_err(),
+        "a short frame must be rejected"
+    );
+
+    // Teleport reaches the owner as a position-override RPC.
+    while f.server.poll_transmit().is_some() {}
+    assert!(
+        f.session
+            .teleport(2, [10.0, 20.0, 30.0], &mut f.server, 3.3)
+    );
+    assert_eq!(f.session.role(2).unwrap().position, [10.0, 20.0, 30.0]);
+    f.server.flush(3.3);
+    let mut overridden = false;
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id != mirror_proto::message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                continue;
+            }
+            let rpc = SubroutineMessage::read(&mut NetworkReader::new(payload)).unwrap();
+            if tx.conn == 2 && rpc.index == params.position_override && rpc.payload.len() == 12 {
+                let mut r = NetworkReader::new(&rpc.payload);
+                overridden = r.read_f32() == Ok(10.0)
+                    && r.read_f32() == Ok(20.0)
+                    && r.read_f32() == Ok(30.0);
+            }
+        }
+    }
+    assert!(overridden, "the owner must receive the position override");
+}
+
 /// Without `UseSpawnpoint` the player's view direction (yaw and pitch) survives
 /// a general role change: position stays, yaw stays, and the next FPC sync the
 /// observer receives still carries the client's pitch. With the flag the fresh
