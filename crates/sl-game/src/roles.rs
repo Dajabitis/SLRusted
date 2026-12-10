@@ -407,6 +407,30 @@ pub fn write_role_sync(
     waypoints: &Waypoints,
     zombie: Option<(u16, bool)>,
 ) {
+    write_role_sync_with_screen(
+        w,
+        target_net_id,
+        r,
+        receiver_is_target,
+        receiver_has_gameplay_data,
+        waypoints,
+        zombie,
+        None,
+    );
+}
+
+/// All role-change paths, including death, share the owner's flags header.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_role_sync_with_screen(
+    w: &mut NetworkWriter,
+    target_net_id: u32,
+    r: &PlayerRole,
+    receiver_is_target: bool,
+    receiver_has_gameplay_data: bool,
+    waypoints: &Waypoints,
+    zombie: Option<(u16, bool)>,
+    death_screen: Option<&[u8]>,
+) {
     w.write_u32(target_net_id).write_i8(visible_role(
         r.role,
         receiver_is_target,
@@ -423,9 +447,7 @@ pub fn write_role_sync(
             w.write_u8(r.spawn_reason);
             let position = waypoints.relative(r.position);
             position.write(w);
-            w.write_u16(sync_horizontal(
-                waypoints.relative_yaw(position.waypoint, r.yaw),
-            ));
+            w.write_u16(sync_horizontal(r.yaw));
         }
         x if is_human(x) || is_scp(x) => {
             // HumanRole: Foundation Forces carry a unit name id.
@@ -437,17 +459,18 @@ pub fn write_role_sync(
                 let (max, confirm) = zombie.unwrap_or((0, false));
                 w.write_u16(max).write_bool(confirm);
             }
-            // FpcStandardRoleBase.WritePublicSpawnData. The horizontal angle is relative to
-            // the written waypoint (`FpcMouseLook.GetSyncValues`).
+            // FpcStandardRoleBase.WritePublicSpawnData uses GetSyncValues(0), not
+            // the position waypoint used by ordinary movement updates.
             let position = waypoints.relative(r.position);
             position.write(w);
-            w.write_u16(sync_horizontal(
-                waypoints.relative_yaw(position.waypoint, r.yaw),
-            ));
+            w.write_u16(sync_horizontal(r.yaw));
         }
         role::SPECTATOR | role::OVERWATCH if receiver_is_target => {
-            // SpectatorRole.WritePrivateSpawnData: no death screen.
-            w.write_u8(0);
+            // SpectatorRole.WritePrivateSpawnData: only the dying owner gets the handler.
+            w.write_bytes(match (r.role, death_screen) {
+                (role::SPECTATOR, Some(screen)) => screen,
+                _ => &[0], // SpectatorSpawnReason.None
+            });
         }
         _ => {}
     }
@@ -764,6 +787,43 @@ mod tests {
             owner.as_bytes(),
             &[7, 0, 0, 0, 1, 3, 32, 0, 1, 0, 0, 0, 0, 0x00, 0x80]
         );
+    }
+
+    #[test]
+    fn role_sync_writes_world_look_on_rotated_waypoints() {
+        let mut waypoints = Waypoints::default();
+        let id = waypoints
+            .add_toy_waypoint(
+                [0.0; 3],
+                crate::geometry::yaw_rotation(90.0),
+                [20.0; 3],
+                0.0,
+                false,
+            )
+            .unwrap();
+        let position = [0.0, 0.0, 1.0];
+        let yaw = 135.0;
+        assert_eq!(waypoints.relative(position).waypoint, id);
+        assert_ne!(
+            sync_horizontal(waypoints.relative_yaw(id, yaw)),
+            sync_horizontal(yaw)
+        );
+        for role in [role::CLASS_D, role::SCP_953, role::FLAMINGO] {
+            let r = PlayerRole {
+                role,
+                position,
+                yaw,
+                ..Default::default()
+            };
+            for owner in [false, true] {
+                let mut out = NetworkWriter::new();
+                write_role_sync(&mut out, 9, &r, owner, false, &waypoints, None);
+                assert!(
+                    out.as_bytes()
+                        .ends_with(&sync_horizontal(yaw).to_le_bytes())
+                );
+            }
+        }
     }
 
     #[test]

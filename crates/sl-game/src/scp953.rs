@@ -501,6 +501,8 @@ pub struct GrappleState {
     pub victim_nickname: String,
     pub victim_unit: u8,
     pub fate_sent: u8,
+    /// Set from the actual AutoHumanRagdoll spawned for this grapple, never a prior life.
+    pub ragdoll_serial: u16,
 }
 
 /// The server-side state of one SCP-953.
@@ -1128,6 +1130,7 @@ impl Scp953 {
                 victim_nickname: String::new(),
                 victim_unit: 0,
                 fate_sent: fate::DRAGGED_ALIVE,
+                ragdoll_serial: 0,
             });
             self.set_pounce_state(p, pounce_state::LAND_GRAPPLE, out);
             out.push(Action::GrappleInit {
@@ -1504,7 +1507,15 @@ impl Scp953 {
                     let decision = g.decision;
                     let victim = g.victim;
                     let serial = g.serial;
-                    self.grapple = None;
+                    // Keep the grapple alive while death spawns the ragdoll. The
+                    // session records its serial before consuming the grapple for the final fate.
+                    out.push(Action::Damage {
+                        target: victim,
+                        damage: -1.0,
+                        damage_type: scp953_damage::GRAPPLED,
+                        hit_position: RelativePosition::NONE,
+                        zombie: false,
+                    });
                     out.push(Action::FateChanged {
                         serial,
                         fate: if decision == grapple_decision::DISGUISE {
@@ -1520,13 +1531,6 @@ impl Scp953 {
                     } else {
                         0.0
                     };
-                    out.push(Action::Damage {
-                        target: victim,
-                        damage: -1.0,
-                        damage_type: scp953_damage::GRAPPLED,
-                        hit_position: RelativePosition::NONE,
-                        zombie: false,
-                    });
                     let mut w = NetworkWriter::new();
                     w.write_u8(grapple_request::DECISION_ANIMATION_FINALIZED)
                         .write_f64(self.boost_until);
@@ -2086,6 +2090,7 @@ mod tests {
             victim_nickname: String::new(),
             victim_unit: 0,
             fate_sent: fate::DRAGGED_ALIVE,
+            ragdoll_serial: 0,
         });
         let mut out = Vec::new();
         s.server_process_decision(&p, grapple_decision::KILL, 1.0, &mut out);
@@ -2097,11 +2102,24 @@ mod tests {
         s.update(&p, &ctx(2.0), &me(), &[], 0.0, 1.4, &mut out);
         assert!(s.grapple.is_some(), "still applying");
         s.update(&p, &ctx(2.6), &me(), &[], 0.0, 0.2, &mut out);
-        assert!(s.grapple.is_none());
-        assert!(out.iter().any(|a| matches!(
-            a,
-            Action::Damage { damage_type, .. } if *damage_type == scp953_damage::GRAPPLED
-        )));
+        // The session consumes the grapple only after the actual ragdoll is available.
+        let damage = out.iter().position(|a| matches!(
+            a, Action::Damage { target: 2, damage_type, .. } if *damage_type == scp953_damage::GRAPPLED
+        )).unwrap();
+        let fate = out
+            .iter()
+            .position(|a| {
+                matches!(
+                    a,
+                    Action::FateChanged {
+                        serial: 7,
+                        fate: fate::ABANDONED,
+                        victim: 2
+                    }
+                )
+            })
+            .unwrap();
+        assert!(damage < fate);
     }
 
     #[test]

@@ -124,7 +124,7 @@ use crate::nickname::{Nickname, clean_nick_command};
 use crate::objects::set_sync_var;
 use crate::players::Players;
 use crate::respawn::{self, UnitNames, Wave, Waves};
-use crate::roles::{PlayerRole, RoleAssigner, role, write_role_pack, write_role_sync};
+use crate::roles::{PlayerRole, RoleAssigner, role, write_role_pack, write_role_sync_with_screen};
 use crate::roles::{is_enemy, is_flamingo, is_scp, role_name, team};
 use crate::round::{Round, RoundEvent};
 use crate::round_end::{self, ClassList, RoundEnd};
@@ -6144,8 +6144,8 @@ impl Session {
             self.previous_wave.remove(&conn);
         }
         self.scp_damage_steps.remove(&conn);
-        let prev_role = self.roles.get(&conn).map_or(role::NONE, |s| s.role);
-        let prev = self.roles.get(&conn).copied().unwrap_or_default();
+        let prev = self.role_with_live_yaw(conn);
+        let prev_role = prev.role;
         // `FirstPersonMovementModule.OnRoleDisabled` shuts down the old role's Noclip;
         // the separate permission to toggle it remains until explicitly revoked.
         if self.fpc.contains_key(&conn) {
@@ -6185,14 +6185,11 @@ impl Session {
             role: r,
             unit_name_id: self.unit_names.current_id(),
             spawn_flags,
-            ..self.roles.get(&conn).copied().unwrap_or_default()
+            ..prev
         };
-        // `Scp953SpawnpointHandler`: spawn at a random default disguise role's
-        // spawnpoint, disguised as that role. The handler runs only from
-        // `TryGetSpawnpoint`, i.e. with `RoleSpawnFlags.UseSpawnpoint`; without
-        // it the position stays and the spawn disguise defaults to the reveal
-        // form (`Scp953PolymorphicAbility.SpawnObject`).
-        let scp953_spawn_disguise = if r == role::SCP_953 && use_spawnpoint {
+        // RoleSpawnpointManager asks the handler before testing UseSpawnpoint.
+        // SCP-953 therefore chooses its start disguise even when it must stay put.
+        let scp953_spawn_disguise = if r == role::SCP_953 {
             self.scp953_params.as_ref().and_then(|p| {
                 let defaults = p.default_disguises();
                 defaults.choose(rng).copied()
@@ -6414,25 +6411,16 @@ impl Session {
                 continue;
             }
             let mut w = NetworkWriter::new();
-            match &death_screen {
-                // SpectatorRole.WritePrivateSpawnData with the damage handler of the death.
-                Some(screen) if receiver == conn && state.role == role::SPECTATOR => {
-                    w.write_u32(target.net_id)
-                        .write_i8(state.role)
-                        .write_bytes(screen);
-                }
-                _ => {
-                    write_role_sync(
-                        &mut w,
-                        target.net_id,
-                        &state,
-                        receiver == conn,
-                        self.gameplay_data(receiver),
-                        &self.waypoints,
-                        self.zombie_health.get(&conn).copied(),
-                    );
-                }
-            }
+            write_role_sync_with_screen(
+                &mut w,
+                target.net_id,
+                &state,
+                receiver == conn,
+                self.gameplay_data(receiver),
+                &self.waypoints,
+                self.zombie_health.get(&conn).copied(),
+                death_screen.as_deref(),
+            );
             server.send_packed(
                 receiver,
                 &pack(self.network.role_sync_id, w.as_bytes()),
@@ -6825,6 +6813,13 @@ impl Session {
             });
         }
         out
+    }
+
+    // Movement stores look samples in FpcState, not in the role's spawn snapshot.
+    fn role_with_live_yaw(&self, conn: ConnectionId) -> PlayerRole {
+        let mut role = self.roles.get(&conn).copied().unwrap_or_default();
+        role.yaw = self.view_yaw(conn, role.yaw);
+        role
     }
 
     /// The player's look yaw in world space. `FpcMouseLook.GetSyncValues` encodes the
@@ -7307,6 +7302,7 @@ impl Session {
                 disguise_role,
             ) {
                 self.ragdolls_alive.push((net_id, now));
+                self.scp953_grapple_ragdoll_created(victim, net_id, server, now);
                 // `RagdollManager.AllRagdolls` with the data the corpse abilities read.
                 self.ragdoll_records.insert(
                     net_id,
@@ -8521,12 +8517,7 @@ impl Session {
         let list: Vec<(u32, PlayerRole)> = self
             .order
             .iter()
-            .filter_map(|c| {
-                Some((
-                    players.get(*c)?.net_id,
-                    self.roles.get(c).copied().unwrap_or_default(),
-                ))
-            })
+            .filter_map(|c| Some((players.get(*c)?.net_id, self.role_with_live_yaw(*c))))
             .collect();
         let mut w = NetworkWriter::new();
         let zombie_health: HashMap<u32, (u16, bool)> = self

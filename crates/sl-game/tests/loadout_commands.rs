@@ -1019,7 +1019,7 @@ fn ra_forcerole_intro_screen_bit_is_independent() {
             &mut rand::thread_rng(),
         );
         assert!(f.session.teleport(2, far, &mut f.server, 2.1));
-        let yaw_before = f.session.role(2).unwrap().yaw;
+        let yaw_before = f.session.view_yaw(2, f.session.role(2).unwrap().yaw);
         let guard_items = f.items(2);
         let _ = drain_role_syncs(&mut f, target_net, role::FACILITY_GUARD, 2.2);
 
@@ -1191,7 +1191,7 @@ fn spawn_without_spawnpoint_preserves_yaw_and_pitch() {
         }
         .write(&mut packet);
         assert!(f.session.on_fpc_from_client(2, packet.as_bytes()));
-        let yaw_before = f.session.role(2).unwrap().yaw;
+        let yaw_before = f.session.view_yaw(2, f.session.role(2).unwrap().yaw);
         let role_name = match target_role {
             role::CLASS_D => "ClassD",
             _ => "SCP173",
@@ -1215,9 +1215,20 @@ fn spawn_without_spawnpoint_preserves_yaw_and_pitch() {
             .update(&f.players, &mut f.world, &mut f.server, &ready, 3.1);
         f.server.flush(3.1);
         let mut pitch = None;
+        let mut owner_yaw = None;
+        let target_net = f.players.get(2).unwrap().net_id;
         while let Some(tx) = f.server.poll_transmit() {
             for message in unbatch(&tx.data).unwrap().1 {
                 let (id, payload) = unpack(message).unwrap();
+                if id == mirror_proto::message_id(sl_game::roles::ROLE_SYNC_INFO)
+                    && tx.conn == 2
+                    && payload.starts_with(&target_net.to_le_bytes())
+                    && payload.get(4) == Some(&(target_role as u8))
+                {
+                    owner_yaw = Some(u16::from_le_bytes(
+                        payload[payload.len() - 2..].try_into().unwrap(),
+                    ));
+                }
                 if id != mirror_proto::message_id(FPC_POSITION) || tx.conn != 1 {
                     continue;
                 }
@@ -1236,6 +1247,13 @@ fn spawn_without_spawnpoint_preserves_yaw_and_pitch() {
                     }
                 }
             }
+        }
+        if !expect_pitch_reset {
+            assert_eq!(
+                owner_yaw,
+                Some(1000),
+                "the owner gets its last client yaw, not the old spawn yaw"
+            );
         }
         assert_eq!(
             pitch,

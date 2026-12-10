@@ -799,7 +799,11 @@ fn overwatch_role_is_obfuscated_without_gameplay_data() {
         .iter()
         .find(|(conn, target, _, _)| *conn == 1 && *target == net_id)
         .unwrap();
-    assert_eq!(own.3, vec![0], "the private spawn data has no death screen");
+    assert_eq!(
+        own.3,
+        vec![sl_game::roles::spawn_flags::ALL, 0],
+        "owner flags precede the empty death screen"
+    );
 
     f.session.set_gameplay_data(3, true);
     f.set_role(1, role::OVERWATCH, 3.0);

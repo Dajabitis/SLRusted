@@ -208,12 +208,21 @@ fn observed_then_snapped() {
         .expect("RoleSyncInfo to the victim");
     let mut expected = victim_net_id.to_le_bytes().to_vec();
     expected.push(role::SPECTATOR as u8);
+    let public = expected.clone();
+    expected.push(sl_game::roles::spawn_flags::ALL);
     expected.push(1);
     expected.extend(attacker_net_id.to_le_bytes());
     expected.extend([7, 0]);
     expected.extend(b"Statue");
     expected.push(0);
     assert_eq!(sync, expected);
+    assert!(
+        messages.iter().any(|(conn, packet)| {
+            let (id, payload) = unpack(packet).unwrap();
+            *conn == 1 && id == message_id(ROLE_SYNC_INFO) && payload == public.as_slice()
+        }),
+        "observers get neither private flags nor the victim's death screen"
+    );
     assert!(
         messages
             .iter()

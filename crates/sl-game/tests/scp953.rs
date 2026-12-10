@@ -358,6 +358,21 @@ fn spawn_disguised_slash_gated_until_reveal() {
 
 #[test]
 fn fox_hunt_pounce_grapple_kill_decision() {
+    check_grapple_decision(
+        sl_game::scp953::grapple_decision::KILL,
+        sl_game::scp953::fate::ABANDONED,
+    );
+}
+
+#[test]
+fn fox_hunt_pounce_grapple_disguise_decision() {
+    check_grapple_decision(
+        sl_game::scp953::grapple_decision::DISGUISE,
+        sl_game::scp953::fate::DISGUISED,
+    );
+}
+
+fn check_grapple_decision(choice: u8, final_fate: u8) {
     let Some(mut f) = require(fixture()) else {
         return;
     };
@@ -439,6 +454,7 @@ fn fox_hunt_pounce_grapple_kill_decision() {
     let mut req = NetworkWriter::new();
     req.write_bool(true).write_bool(true);
     f.command(1, f.params.pounce, req.as_bytes(), t);
+    let victim_spawn_yaw = f.session.role(2).unwrap().yaw;
     // Drive forward in 60 Hz frames claiming pounce motion until the grapple lands.
     let mut grappled = false;
     for _ in 0..90 {
@@ -465,32 +481,62 @@ fn fox_hunt_pounce_grapple_kill_decision() {
         }
     }
     assert!(grappled, "pounce must grapple the hexed victim");
-    // Kill decision: after the 1.5 s animation delay the victim dies.
+    t += 1.0 / 60.0;
+    f.update(t);
+    assert_eq!(
+        f.session.role(2).unwrap().yaw,
+        victim_spawn_yaw,
+        "drag must not overwrite look"
+    );
+    // Both choices kill the victim after the decision animation.
     let mut decision = NetworkWriter::new();
     decision
         .write_u8(sl_game::scp953::grapple_request::DECISION_MADE)
-        .write_u8(sl_game::scp953::grapple_decision::KILL);
+        .write_u8(choice);
     f.command(1, f.params.grapple, decision.as_bytes(), t + 0.1);
-    let mut fate_seen = false;
+    let mut fates = Vec::new();
     for _ in 0..150 {
         t += 1.0 / 60.0;
         f.update(t);
-        for (_, m) in f.messages(t) {
-            if unpack(&m).map_or(0, |(id, _)| id)
-                == message_id(
-                    "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+FateChangedMessage",
-                )
+        for (conn, m) in f.messages(t) {
+            let (id, payload) = unpack(&m).unwrap();
+            if conn == 2
+                && id
+                    == message_id(
+                        "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+FateChangedMessage",
+                    )
             {
-                fate_seen = true;
+                let mut r = NetworkReader::new(payload);
+                fates.push((
+                    r.read_u16().unwrap(),
+                    r.read_u8().unwrap(),
+                    r.read_u16().unwrap(),
+                ));
             }
         }
     }
     assert_eq!(
         f.session.role(2).unwrap().role,
         role::SPECTATOR,
-        "grapple kill decision must kill the victim"
+        "the grapple decision must kill the victim"
     );
-    assert!(fate_seen, "fate changed message must be sent");
+    let body = f
+        .session
+        .ragdoll_infos()
+        .find(|(_, info)| info.owner_player_id == f.players.get(2).unwrap().player_id)
+        .expect("dead grapple victim's body")
+        .1
+        .serial;
+    assert_ne!(body, 0);
+    assert_eq!(fates.len(), 2, "one DraggedDead then one final fate");
+    let sim = fates[0].0;
+    assert_eq!(
+        fates,
+        [
+            (sim, sl_game::scp953::fate::DRAGGED_DEAD, body),
+            (sim, final_fate, body),
+        ]
+    );
 }
 
 /// Gives connection 1 a gun and reserve 9mm ammo as a Class-D, parked far away.
@@ -577,14 +623,23 @@ fn spawn_without_assign_inventory_preserves_items_and_reserve() {
 }
 
 #[test]
-fn spawn_without_use_spawnpoint_preserves_position() {
+fn spawn_without_use_spawnpoint_preserves_pose_but_still_assigns_a_disguise() {
     let Some(mut f) = require(fixture_bare(true)) else {
         return;
     };
     arm_class_d(&mut f);
-    let yaw_before = f.session.role(1).unwrap().yaw;
-    // AssignInventory only: no spawnpoint handler, so the start disguise is the
-    // reveal form and the SCP-953 (empty) loadout replaces the Class-D's items.
+    let yaw_before = f.session.view_yaw(1, f.session.role(1).unwrap().yaw);
+    let old_gun = f
+        .session
+        .inventories()
+        .unwrap()
+        .items(1)
+        .into_iter()
+        .find(|(_, kind)| *kind == item::GUN_COM15)
+        .unwrap();
+    // Clear earlier traffic; check the disguise actually sent for this role change.
+    let _ = f.messages(1.3);
+    // AssignInventory runs, but the selected disguise must not move this player.
     f.session.set_role_with_flags(
         1,
         role::SCP_953,
@@ -612,10 +667,24 @@ fn spawn_without_use_spawnpoint_preserves_position() {
         sl_game::roles::spawn_flags::ASSIGN_INVENTORY
             | sl_game::roles::spawn_flags::SHOW_INTRO_SCREEN
     );
-    assert!(
-        f.session.inventories().unwrap().items(1).is_empty(),
-        "the reveal spawn must not grant a disguise loadout"
-    );
+    let owner = f.players.get(1).unwrap().player_id;
+    let disguise_controller = f.params.disguise_controller;
+    let active = f
+        .messages(2.0)
+        .into_iter()
+        .find_map(|(conn, m)| {
+            let (id, data) = unpack(&m).ok()?;
+            if conn != 1 || id != message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                return None;
+            }
+            let rpc = SubroutineMessage::read(&mut NetworkReader::new(data)).ok()?;
+            (rpc.target == owner && rpc.role == role::SCP_953 && rpc.index == disguise_controller)
+                .then(|| NetworkReader::new(&rpc.payload).read_i32().unwrap() as usize)
+        })
+        .expect("disguise RPC to the owner");
+    assert!(f.params.default_disguises().contains(&active));
+    assert_ne!(active, f.params.reveal_index);
+    assert!(!f.session.inventories().unwrap().items(1).contains(&old_gun));
 }
 
 #[test]

@@ -357,28 +357,6 @@ impl Session {
                 let stat = crate::stats::essence_stat(cur, scp953::ESSENCE_MAX);
                 self.send_current_stat(conn, net_id, &stat, server, now);
             }
-            // A victim who died while dragged transitions to DraggedDead.
-            let dragged_dead = self.scp953.get(&conn).and_then(|s| {
-                let g = s.grapple.as_ref()?;
-                let victim_alive = self.roles.get(&g.victim).is_some_and(|st| st.is_alive());
-                (!victim_alive && g.fate_sent == scp953::fate::DRAGGED_ALIVE)
-                    .then_some((g.serial, g.victim))
-            });
-            if let Some((serial, victim)) = dragged_dead {
-                if let Some(s) = self.scp953.get_mut(&conn)
-                    && let Some(g) = s.grapple.as_mut()
-                {
-                    g.fate_sent = scp953::fate::DRAGGED_DEAD;
-                }
-                let ragdoll_serial = self.scp953_ragdoll_serial(victim, players);
-                self.scp953_send_fate(
-                    serial,
-                    scp953::fate::DRAGGED_DEAD,
-                    ragdoll_serial,
-                    server,
-                    now,
-                );
-            }
             // Grapple drag: the victim's position follows the attacker.
             self.scp953_drag_victims(conn, players, world, server, now);
             for a in pre {
@@ -407,17 +385,12 @@ impl Session {
         let Some(attacker_pos) = self.roles.get(&conn).map(|s| s.position) else {
             return;
         };
-        let facing = self
-            .roles
-            .get(&conn)
-            .map_or(0.0, |s| self.view_yaw(conn, s.yaw))
-            + 180.0;
         if let Some(vstate) = self.roles.get_mut(&victim) {
             if !vstate.is_alive() {
                 return;
             }
+            // Grappled steers the POV on the client; it does not change MouseLook.
             vstate.position = attacker_pos;
-            vstate.yaw = facing;
         }
         let relative = self.waypoints.relative(attacker_pos);
         if let Some(fpc) = self.fpc.get_mut(&victim) {
@@ -555,8 +528,12 @@ impl Session {
                 fate,
                 victim,
             } => {
-                let ragdoll_serial = self.scp953_ragdoll_serial(victim, players);
-                self.scp953_send_fate(serial, fate, ragdoll_serial, server, now);
+                if let Some(g) = self.scp953.get_mut(&owner).and_then(|s| {
+                    s.grapple
+                        .take_if(|g| g.serial == serial && g.victim == victim)
+                }) {
+                    self.scp953_send_fate(serial, fate, g.ragdoll_serial, server, now);
+                }
                 Vec::new()
             }
             Action::DropSelfInventory => {
@@ -855,6 +832,44 @@ impl Session {
             }
             _ => {}
         }
+    }
+
+    /// RagdollManager.ServerOnRagdollCreated links the newly spawned body, not the
+    /// most recent corpse with this (recyclable) player id.
+    pub(super) fn scp953_grapple_ragdoll_created(
+        &mut self,
+        victim: ConnectionId,
+        net_id: u32,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(g) = self.scp953.values_mut().find_map(|s| {
+            s.grapple
+                .as_mut()
+                .filter(|g| g.victim == victim && g.fate_sent == scp953::fate::DRAGGED_ALIVE)
+        }) else {
+            return;
+        };
+        let Some(info) = self.ragdolls.info(net_id) else {
+            return;
+        };
+        if !self
+            .ragdolls
+            .prefab(info.role)
+            .is_some_and(|(_, prefab)| prefab.script == "PlayerRoles.Ragdolls.AutoHumanRagdoll")
+        {
+            return;
+        }
+        let (serial, ragdoll_serial) = (g.serial, info.serial);
+        g.fate_sent = scp953::fate::DRAGGED_DEAD;
+        g.ragdoll_serial = ragdoll_serial;
+        self.scp953_send_fate(
+            serial,
+            scp953::fate::DRAGGED_DEAD,
+            ragdoll_serial,
+            server,
+            now,
+        );
     }
 
     /// Captures a grapple whose attacker died/left for the next update to finish
