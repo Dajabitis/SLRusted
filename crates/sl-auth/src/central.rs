@@ -328,7 +328,7 @@ mod tests {
         let c = CentralConfig::default();
         assert_eq!(
             c.public_key_url(),
-            "https://api.scpslgame.com/v5/publickey.php?major=14"
+            "https://api.scpslgame.com/v5/publickey.php?major=15"
         );
     }
 
