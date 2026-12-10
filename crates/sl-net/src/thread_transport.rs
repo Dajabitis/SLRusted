@@ -56,6 +56,7 @@ pub enum TransportCommand {
     },
     Disconnect {
         key: PeerKey,
+        data: Vec<u8>,
     },
     SetMetrics(Arc<sl_metrics::Metrics>),
 }
@@ -460,12 +461,12 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                         if shutdown {
                             rejected_reliable += 1;
                         }
-                        udp.host.disconnect(key.peer, &[]);
+                        udp.host.disconnect(key.peer, &data);
                     }
                 }
                 TransportCommand::Disconnect { key } => {
                     if peers.get(&key.peer) == Some(&key.generation) {
-                        udp.host.disconnect(key.peer, &[]);
+                        udp.host.disconnect(key.peer, &data);
                     } else {
                         stale += 1;
                     }
@@ -840,7 +841,10 @@ mod tests {
         }
         let old = old.unwrap();
         transport
-            .submit(TransportCommand::Disconnect { key: old })
+            .submit(TransportCommand::Disconnect {
+                key: old,
+                data: Vec::new(),
+            })
             .unwrap();
         let mut disconnected = false;
         while !disconnected {
@@ -1476,10 +1480,12 @@ impl ThreadNetDriver {
                 })?;
             }
         }
-        while let Some(conn) = self.mirror.poll_disconnect() {
+        while let Some((conn, data)) = self.mirror.poll_disconnect() {
             if let Some((_, (key, _))) = self.peers.transport(conn) {
-                self.transport
-                    .submit(TransportCommand::Disconnect { key: *key })?;
+                self.transport.submit(TransportCommand::Disconnect {
+                    key: *key,
+                    data: data.unwrap_or_default(),
+                })?;
             }
             self.mirror.on_disconnected(conn);
         }

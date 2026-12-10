@@ -68,16 +68,20 @@ mod tps;
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
 const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
-// RoundRestartType.FastRestart has no fields after the type byte.
-const FAST_RESTART: u8 = 1;
-/// `RoundRestartType.FullRestart`.
-const FULL_RESTART: u8 = 0;
-/// `RoundRestartType.RedirectRestart`.
+/// `RoundRestartType.RegularRestart`: only the type byte follows.
+const REGULAR_RESTART: u8 = 0;
+/// `RoundRestartType.ServerRebootRestart`: a delay byte follows.
+const SERVER_REBOOT_RESTART: u8 = 1;
+/// `RoundRestartType.RedirectRestart`: a u16 port and a delay byte follow.
 const REDIRECT_RESTART: u8 = 2;
-/// `RoundRestart.ChangeLevel`: redirected players reconnect after 0.1 s.
-const REDIRECT_DELAY: f32 = 0.1;
-/// `full_restart_rejoin_time`: seconds clients wait before rejoining a restarted server.
+/// `full_restart_rejoin_time`: seconds clients wait before rejoining a restarted server
+/// (`RoundRestart` sends `_bootupTime ?? 25f` with the reboot restart message).
 const FULL_RESTART_REJOIN_TIME: f32 = 25.0;
+
+/// `RoundRestartMessage.WriteSelf`: reconnect delay as one ceiling byte in [0, 255].
+fn restart_delay_byte(delay: f32) -> u8 {
+    delay.clamp(0.0, 255.0).ceil() as u8
+}
 /// `ServerLogs.AppendLog` writes queued entries every 100 ms.
 const SERVER_LOGS_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 /// `CustomNetworkManager.FastRestartDelay`.
@@ -4121,8 +4125,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             // ServerShutdown: players are told the server is going down (a full restart
             // without reconnecting).
             send_code(OutputCode::ExitActionShutdown);
-            let mut payload = vec![FULL_RESTART, 0];
-            payload.extend_from_slice(&0f32.to_le_bytes());
+            let payload = vec![REGULAR_RESTART];
             let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
             let connections: Vec<_> = driver.mirror.connections().collect();
             for conn in connections {
@@ -4185,28 +4188,23 @@ fn run() -> Result<(), Box<dyn Error>> {
                     send_code(OutputCode::ExitActionShutdown);
                     log("Shutting down the server (StopNextRound command was used)...");
                 }
-                // FullRestart with reconnect when restarting; RedirectRestart to another port or
-                // a plain shutdown otherwise.
+                // ServerRebootRestart (with the rejoin delay byte) when restarting;
+                // RedirectRestart to another port or a plain shutdown otherwise.
                 let port = server_info.redirect_port;
-                let mut payload = if restart {
-                    vec![FULL_RESTART, 1, 1]
+                let payload = if restart {
+                    vec![
+                        SERVER_REBOOT_RESTART,
+                        restart_delay_byte(FULL_RESTART_REJOIN_TIME),
+                    ]
                 } else if port != 0 {
                     log(format!("Redirecting players to port {port}..."));
                     let mut p = vec![REDIRECT_RESTART];
                     p.extend_from_slice(&port.to_le_bytes());
-                    p.push(0);
+                    p.push(restart_delay_byte(0.0));
                     p
                 } else {
-                    vec![FULL_RESTART, 0]
+                    vec![REGULAR_RESTART]
                 };
-                let offset = if restart {
-                    FULL_RESTART_REJOIN_TIME
-                } else if port != 0 {
-                    REDIRECT_DELAY
-                } else {
-                    0.0
-                };
-                payload.extend_from_slice(&offset.to_le_bytes());
                 let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
                 let connections: Vec<_> = driver.mirror.connections().collect();
                 for conn in connections {
@@ -4223,7 +4221,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 return Ok(());
             }
-            let msg = pack(message_id(ROUND_RESTART_MESSAGE), &[FAST_RESTART]);
+            let msg = pack(message_id(ROUND_RESTART_MESSAGE), &[REGULAR_RESTART]);
             let connections: Vec<_> = driver.mirror.connections().collect();
             for &conn in &connections {
                 driver.mirror.send_packed(conn, &msg, RELIABLE, now);

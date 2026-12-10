@@ -244,12 +244,14 @@ impl NetDriver {
                 self.udp.host.disconnect(peer, &[]);
             }
         }
-        while let Some(conn) = self.mirror.poll_disconnect() {
+        while let Some((conn, data)) = self.mirror.poll_disconnect() {
             if disconnect_trace() {
                 eprintln!("disconnect trace conn={conn} source=server requested_disconnect");
             }
             if let Some((peer, _)) = self.peers.transport(conn) {
-                self.udp.host.disconnect(peer, &[]);
+                self.udp
+                    .host
+                    .disconnect(peer, data.as_deref().unwrap_or(&[]));
             }
             self.mirror.on_disconnected(conn);
         }

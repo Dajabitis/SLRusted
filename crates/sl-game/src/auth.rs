@@ -27,7 +27,6 @@ pub const ENCRYPTED_MESSAGE: &str = "EncryptedChannelManager+EncryptedMessageOut
 /// `PlayerAuthenticationManager.DummyId`.
 pub const DUMMY_USER_ID: &str = "ID_Dummy";
 const RPC_REQUEST_AUTHENTICATION: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcRequestAuthentication(System.String,System.String)";
-const TARGET_SET_DISCONNECT_ERROR: &str = "System.Void CharacterClassManager::TargetSetDisconnectError(Mirror.NetworkConnection,System.String)";
 const TARGET_SET_REAL_ID: &str = "System.Void CentralAuth.PlayerAuthenticationManager::TargetSetRealId(Mirror.NetworkConnection,System.String)";
 const RPC_FINISH_EXCHANGE: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcFinishExchange(System.String,System.Byte[])";
 const RPC_ANIMATE_INVALID_PASSWORD: &str =
@@ -38,7 +37,6 @@ const AUTH_MANAGER: &str = "CentralAuth.PlayerAuthenticationManager";
 const MAX_PASSWORD_ATTEMPTS: u32 = 2;
 /// `_passwordCooldown` after each attempt.
 const PASSWORD_COOLDOWN: f32 = 1.8;
-const CLASS_MANAGER: &str = "CharacterClassManager";
 const NICKNAME: &str = "NicknameSync";
 
 /// `Time.fixedDeltaTime`.
@@ -124,6 +122,8 @@ struct PlayerAuth {
     /// `_passwordCooldown`, seconds.
     password_cooldown: f32,
     disconnect_in: Option<u32>,
+    /// Kick reason delivered with the transport disconnect (15.0 `KickedResponse`).
+    disconnect_message: Option<String>,
 }
 
 /// Available only after the badge and its association with the account were verified.
@@ -293,7 +293,12 @@ impl Authentication {
                 *frames = frames.saturating_sub(1);
                 if *frames == 0 {
                     p.disconnect_in = None;
-                    server.disconnect(conn);
+                    match p.disconnect_message.take() {
+                        Some(message) => {
+                            server.disconnect_with_data(conn, kicked_payload(&message))
+                        }
+                        None => server.disconnect(conn),
+                    }
                 }
             }
             if p.user_id.is_some() || !self.settings.online_mode || p.timer < 0.0 {
@@ -646,31 +651,22 @@ impl Authentication {
         );
     }
 
-    /// `ServerConsole.Disconnect` → `CharacterClassManager.DisconnectClient`: the reason, then
-    /// the transport disconnect a few frames later.
+    /// `ServerConsole.Disconnect` → `CustomNetworkManager.DisconnectConnection`:
+    /// in 15.0 the reason rides the transport disconnect as a `KickedResponse`
+    /// (id 10 + LiteNetLib string) a few frames later; there is no RPC anymore.
     pub fn kick(
         &mut self,
-        players: &Players,
-        world: &World,
-        server: &mut MirrorServer,
+        _players: &Players,
+        _world: &World,
+        _server: &mut MirrorServer,
         conn: ConnectionId,
         message: &str,
-        now: f64,
+        _now: f64,
     ) {
-        let mut w = NetworkWriter::new();
-        w.write_string(Some(message));
-        target_rpc(
-            players,
-            world,
-            server,
-            conn,
-            CLASS_MANAGER,
-            TARGET_SET_DISCONNECT_ERROR,
-            w.into_bytes(),
-            now,
-        );
         if let Some(p) = self.players.get_mut(&conn) {
             p.disconnect_in.get_or_insert(DISCONNECT_DELAY_FRAMES);
+            p.disconnect_message
+                .get_or_insert_with(|| message.to_owned());
         }
     }
 
@@ -878,6 +874,19 @@ impl Authentication {
 
 /// A TargetRpc on a component of `conn`'s player.
 #[allow(clippy::too_many_arguments)]
+/// `KickedResponse.Write` (15.0): response id 10, then the LiteNetLib
+/// `NetDataWriter.Put(string)` encoding (u16 byte count + 1, 0 for empty).
+fn kicked_payload(message: &str) -> Vec<u8> {
+    let mut out = vec![10u8];
+    if message.is_empty() {
+        out.extend_from_slice(&0u16.to_le_bytes());
+    } else {
+        out.extend_from_slice(&((message.len() + 1) as u16).to_le_bytes());
+        out.extend_from_slice(message.as_bytes());
+    }
+    out
+}
+
 fn target_rpc(
     players: &Players,
     world: &World,

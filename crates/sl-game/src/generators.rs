@@ -24,7 +24,7 @@ const UNLOCKED: u8 = 2;
 const OPEN: u8 = 4;
 const ACTIVATING: u8 = 8;
 const ENGAGED: u8 = 16;
-const RPC_DENIED: &str = "System.Void MapGeneration.Distributors.Scp079Generator::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
+const RPC_DENIED: &str = "System.Void MapGeneration.Distributors.GeneratorBase::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
 
 pub mod collider {
     pub const DOOR: u8 = 0;

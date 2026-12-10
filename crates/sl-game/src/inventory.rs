@@ -37,7 +37,7 @@ pub const CMD_DROP_AMMO: &str =
     "System.Void InventorySystem.Inventory::CmdDropAmmo(System.Byte,System.UInt16)";
 pub const CMD_CONFIRM_ACQUISITION: &str =
     "System.Void InventorySystem.Inventory::CmdConfirmAcquisition(System.UInt16[])";
-const TARGET_REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])";
+const TARGET_REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.Identifiers.ItemIdentifier[])";
 const TARGET_REFRESH_AMMO: &str =
     "System.Void InventorySystem.Inventory::TargetRefreshAmmo(System.Byte[],System.UInt16[])";
 

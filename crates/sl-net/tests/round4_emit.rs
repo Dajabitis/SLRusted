@@ -364,7 +364,7 @@ fn oversized_entity_state_disconnects_only_its_recipient() {
 
     run_tick(&mut server, &mut world, 1.0);
     let mut disconnected = Vec::new();
-    while let Some(conn) = server.poll_disconnect() {
+    while let Some((conn, _)) = server.poll_disconnect() {
         disconnected.push(conn);
     }
     // Every recipient refuses its own oversized reliable copy exactly once: the disconnect policy

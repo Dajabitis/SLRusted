@@ -241,7 +241,7 @@ impl Session {
                         }
                     }
                     if let Some(warhead) = &self.warhead {
-                        warhead.shake(world, server, now);
+                        warhead.detonate_rpc(world, server, now);
                     }
                     logs.push("Alpha Warhead detonated".into());
                 }

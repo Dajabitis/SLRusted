@@ -8106,7 +8106,7 @@ impl Session {
         const MESSAGE: &str =
             "PlayerRoles.PlayableScps.HumeShield.DynamicHumeShieldController+ShieldBreakMessage";
         let mut writer = NetworkWriter::new();
-        crate::fpc::write_player_id(&mut writer, target.player_id);
+        writer.write_u32(target.net_id);
         let packet = pack(message_id(MESSAGE), writer.as_bytes());
         for &receiver in &self.order {
             if receiver != HOST_CONNECTION && server.is_ready(receiver) {

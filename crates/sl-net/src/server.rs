@@ -241,7 +241,7 @@ pub struct MirrorServer {
     last_send_time: f64,
     events: VecDeque<ServerEvent>,
     transmits: VecDeque<Transmit>,
-    disconnects: VecDeque<ConnectionId>,
+    disconnects: VecDeque<(ConnectionId, Option<Vec<u8>>)>,
     metrics: Option<std::sync::Arc<Metrics>>,
     plugin_events: EventBus,
     /// Reused connection list for the send tick: no allocation per tick.
@@ -311,7 +311,7 @@ impl MirrorServer {
     /// let mut server = MirrorServer::new(ServerConfig::default());
     /// server.plugin_events().subscribe::<ConnectionOpening>(|event| event.cancel()).unwrap();
     /// server.on_connected(1, 0.0);
-    /// assert_eq!(server.poll_disconnect(), Some(1));
+    /// assert_eq!(server.poll_disconnect(), Some((1, None)));
     /// ```
     pub fn plugin_events(&mut self) -> &mut EventBus {
         &mut self.plugin_events
@@ -408,8 +408,9 @@ impl MirrorServer {
         (batches, bytes)
     }
 
-    /// Connections the transport should disconnect.
-    pub fn poll_disconnect(&mut self) -> Option<ConnectionId> {
+    /// Connections the transport should disconnect, with optional payload
+    /// bytes carried by the transport Disconnect packet (15.0 kick reasons).
+    pub fn poll_disconnect(&mut self) -> Option<(ConnectionId, Option<Vec<u8>>)> {
         self.disconnects.pop_front()
     }
 
@@ -419,13 +420,13 @@ impl MirrorServer {
             || self.connections.contains_key(&conn)
             || self.connections.len() >= self.config.max_connections
         {
-            self.disconnects.push_back(conn);
+            self.disconnects.push_back((conn, None));
             return;
         }
         let mut opening = ConnectionOpening::new(conn);
         self.plugin_events.dispatch(&mut opening);
         if opening.is_cancelled() {
-            self.disconnects.push_back(conn);
+            self.disconnects.push_back((conn, None));
             return;
         }
         self.connections.insert(
@@ -502,12 +503,22 @@ impl MirrorServer {
 
     /// `NetworkConnectionToClient.Disconnect`.
     pub fn disconnect(&mut self, conn: ConnectionId) {
+        self.disconnect_inner(conn, None);
+    }
+
+    /// Disconnects with payload bytes in the transport Disconnect packet
+    /// (15.0 `DisconnectClient` with a typed disconnect response).
+    pub fn disconnect_with_data(&mut self, conn: ConnectionId, data: Vec<u8>) {
+        self.disconnect_inner(conn, Some(data));
+    }
+
+    fn disconnect_inner(&mut self, conn: ConnectionId, data: Option<Vec<u8>>) {
         if let Some(c) = self.connections.get_mut(&conn)
             && !c.closing
         {
             c.ready = false;
             c.closing = true;
-            self.disconnects.push_back(conn);
+            self.disconnects.push_back((conn, data));
         }
     }
 
@@ -900,7 +911,7 @@ mod tests {
         server.on_connected(1, 0.0);
         server.on_connected(2, 0.0);
         assert_eq!(server.connections().collect::<Vec<_>>(), vec![1]);
-        assert_eq!(server.poll_disconnect(), Some(2));
+        assert_eq!(server.poll_disconnect(), Some((2, None)));
         assert_eq!(server.poll_event(), Some(ServerEvent::Connected(1)));
         assert_eq!(server.poll_event(), None);
         server.on_disconnected(2);
@@ -1052,7 +1063,7 @@ mod tests {
         let mut bad = Batcher::new(usize::MAX);
         bad.add_message(&mirror_proto::pack(0x4321, &[]), 0.0);
         s.on_data(1, &bad.take_batch().unwrap(), 0.0);
-        assert_eq!(s.poll_disconnect(), Some(1));
+        assert_eq!(s.poll_disconnect(), Some((1, None)));
     }
 
     #[test]
@@ -1134,7 +1145,7 @@ mod tests {
         assert!(!server.send_packed(1, &vec![0; reliable_max + 1], RELIABLE, 0.0));
         assert!(!server.send_packed(1, &vec![0; reliable_max + 1], RELIABLE, 0.0));
         assert!(!server.send_packed(1, &[0, 0], RELIABLE, 0.0));
-        assert_eq!(server.poll_disconnect(), Some(1));
+        assert_eq!(server.poll_disconnect(), Some((1, None)));
         assert_eq!(server.poll_disconnect(), None);
         server.set_ready(1);
         assert!(!server.is_ready(1));

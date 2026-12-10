@@ -28,7 +28,6 @@ use sl_net::{MirrorServer, ServerConfig};
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 const USER: &str = "76561198000000000@steam";
 const REQUEST: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcRequestAuthentication(System.String,System.String)";
-const DISCONNECT: &str = "System.Void CharacterClassManager::TargetSetDisconnectError(Mirror.NetworkConnection,System.String)";
 
 struct Game {
     schema: Arc<sl_proto::Schema>,
@@ -249,7 +248,7 @@ impl Game {
             "DoNotTrack": false, "SkipIpCheck": false, "BypassBans": false, "BypassGeoRestrictions": false,
             "BypassWhitelists": false, "GlobalBadge": false, "PrivateBetaOwnership": false, "SyncHashed": false,
             "PublicKey": response.public_key_hash(), "Challenge": challenge,
-            "PlayerId": self.players.get(1).unwrap().player_id, "GameVersion": "14.2.9", "UserId": USER,
+            "PlayerId": self.players.get(1).unwrap().player_id, "GameVersion": "15.0.0", "UserId": USER,
             "Nickname": B64.encode("Paw <mii>"), "IssuanceTime": (now - Duration::minutes(1)).to_rfc3339(),
             "ExpirationTime": (now + Duration::minutes(10)).to_rfc3339(), "Usage": "Authentication",
             "IssuedBy": "test-central", "Serial": "SERIAL-1", "TestSignature": false, "TokenVersion": 2,
@@ -308,10 +307,17 @@ fn global_ban_kick_requires_a_signed_staff_claim_and_the_separate_ip_setting() {
                 .unwrap();
             assert_eq!(ban.is_some(), staff && gban_ban_ip && ip_banning);
         });
-        assert_eq!(
-            rpc(&g.sent(), DISCONNECT).as_ref().map(rpc_string),
-            staff.then(|| reason.to_owned())
-        );
+        if staff {
+            for _ in 0..150 {
+                g.fixed_update();
+            }
+            assert_eq!(
+                g.server.poll_disconnect(),
+                Some((1, Some(kicked_payload(reason))))
+            );
+        } else {
+            assert_eq!(g.server.poll_disconnect(), None);
+        }
     }
 }
 
@@ -326,11 +332,16 @@ fn rpc(messages: &[Vec<u8>], signature: &str) -> Option<RemoteCall> {
         })
 }
 
-fn rpc_string(call: &RemoteCall) -> String {
-    NetworkReader::new(&call.payload)
-        .read_string()
-        .unwrap()
-        .unwrap()
+/// `KickedResponse` wire form (15.0): id 10 + LiteNetLib string encoding.
+fn kicked_payload(message: &str) -> Vec<u8> {
+    let mut out = vec![10u8];
+    if message.is_empty() {
+        out.extend_from_slice(&0u16.to_le_bytes());
+    } else {
+        out.extend_from_slice(&((message.len() + 1) as u16).to_le_bytes());
+        out.extend_from_slice(message.as_bytes());
+    }
+    out
 }
 
 /// Game console messages, unpacked as the client would.
@@ -465,16 +476,20 @@ fn wrong_challenge_is_rejected_and_disconnected_later() {
         console(&sent, &mut channel),
         vec![(SecurityLevel::Unsecured, format!("red#{reason}"))]
     );
-    assert_eq!(
-        rpc_string(&rpc(&sent, DISCONNECT).expect("TargetSetDisconnectError")),
-        reason
-    );
+    assert!(rpc(
+        &sent,
+        "System.Void CharacterClassManager::TargetSetDisconnectError(Mirror.NetworkConnection,System.String)"
+    )
+    .is_none());
     for _ in 0..149 {
         g.fixed_update();
     }
     assert_eq!(g.server.poll_disconnect(), None);
     g.fixed_update();
-    assert_eq!(g.server.poll_disconnect(), Some(1));
+    assert_eq!(
+        g.server.poll_disconnect(),
+        Some((1, Some(kicked_payload(reason))))
+    );
 }
 
 #[test]
@@ -493,12 +508,20 @@ fn silence_times_out() {
     for _ in 0..frames - 2 {
         g.fixed_update();
     }
-    assert!(rpc(&g.sent(), DISCONNECT).is_none());
+    assert!(g.server.poll_disconnect().is_none());
     g.fixed_update();
-    let call = rpc(&g.sent(), DISCONNECT).expect("timeout");
+    assert!(g.server.poll_disconnect().is_none());
+    for _ in 0..150 {
+        g.fixed_update();
+    }
     assert_eq!(
-        rpc_string(&call),
-        "Authentication failure: authentication timeout exceeded."
+        g.server.poll_disconnect(),
+        Some((
+            1,
+            Some(kicked_payload(
+                "Authentication failure: authentication timeout exceeded."
+            ))
+        ))
     );
 }
 
