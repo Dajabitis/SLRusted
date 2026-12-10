@@ -152,3 +152,10 @@ dissipates nothing there), and the facility 12° medkit peak error rises from
 acceptance; the paired tables above are the pre-fix baseline. Private logs
 are under
 `AppData/development/pickup-parity/{shallow-oracle,autonomous,autonomous2}/`.
+
+Autonomous candidate: `AppData/development/alpha4-autonomous-win120/` built
+from this branch (Windows x64, 120 TPS, `online=true`, `refresh_keys=true`,
+`listing=false`, `idle_mode_enabled=false`; see `SHA256SUMS.txt` there for the
+executable hash). Offline loopback smoke on a separate port/config generated
+106 rooms, bound UDP at 120 TPS and exited cleanly on `quit`. No original
+client or online mode was exercised in this pass.
