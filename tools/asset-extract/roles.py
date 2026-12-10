@@ -25,6 +25,8 @@ SCP_ROLE_SCRIPTS = {
     "PlayerRoles.PlayableScps.Scp173.Scp173Role",
     "PlayerRoles.PlayableScps.Scp3114.Scp3114Role",
     "PlayerRoles.PlayableScps.Scp939.Scp939Role",
+    # 15.0: SCP-953 (FpcStandardScp subclass like the others above).
+    "PlayerRoles.PlayableScps.Scp953.Scp953Role",
 }
 
 
