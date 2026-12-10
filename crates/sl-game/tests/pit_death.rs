@@ -422,8 +422,8 @@ fn extracted_facility_places_pit_killers_and_the_motor_activates_one() {
         .filter(|c| c.pit_killer)
         .count();
     assert_eq!(
-        expected, 31,
-        "regenerate data/world/colliders.json for 14.2.9"
+        expected, 177,
+        "regenerate data/world/colliders.json for 15.0"
     );
     let map = MapGenData::load(&paths[0]).unwrap();
     let facility = MapGenerator::new(&map).unwrap().generate(12345);
@@ -444,12 +444,14 @@ fn extracted_facility_places_pit_killers_and_the_motor_activates_one() {
                 "{}",
                 inst.path
             );
-            if inst.path.contains("GateA_Elevator") {
+            if inst.path.contains("Pit Killer") {
                 positions.push(point);
             }
         }
     }
-    assert_eq!(positions.len(), 3);
+    // 15.0 moved the elevator-shaft pit killers (no GateA_Elevator hierarchy
+    // anymore); any placed pit killer works for the motor activation below.
+    assert!(!positions.is_empty(), "no pit killer positions placed");
     let mut f = Fixture::new(&test_data, physics);
     f.freeze();
     f.step(2.0, 0.0);

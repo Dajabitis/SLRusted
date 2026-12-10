@@ -1,4 +1,4 @@
-//! Regression for native vs. fallback coverage in the 14.2.9 locker extraction.
+//! Regression for native vs. fallback coverage in the 15.0 locker extraction.
 
 mod locker_fixtures;
 
@@ -31,7 +31,7 @@ struct Panel {
 }
 
 #[test]
-fn locker_curve_coverage_matches_14_2_9() {
+fn locker_curve_coverage_matches_15_0() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/locker_anim.json");
     if !locker_fixtures::available([path.as_path()]) {
         return;
@@ -63,7 +63,7 @@ fn locker_curve_coverage_matches_14_2_9() {
         }
     }
     rejected.sort_unstable();
-    assert_eq!((native, center), (26, 4));
+    assert_eq!((native, center), (41, 4));
     assert_eq!(
         rejected,
         [

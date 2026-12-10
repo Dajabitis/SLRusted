@@ -521,22 +521,27 @@ fn atlas_teleports_to_a_room() {
     let start_rel = f.session.waypoints.relative(room_pos);
     place_rel(&mut f.session, 1, start_rel, 0);
     f.update(1.0);
-    // Grant vigor by moving: walk past the 5 m detector and keep the moving window open.
+    // Grant vigor by moving: walk out and back so the atlas destination can stay
+    // inside the starting room on the 15.0 layout (walking only forward leaves
+    // the generated facility).
     // The atlas needs >= 0.25 vigor; 0.03/s regen takes ~9 s of continuous moving.
     let mut now = 1.1;
-    let mut z = room_pos[2];
-    for _ in 0..160 {
+    for i in 0..320 {
         now += 0.1;
-        z += 0.4;
-        let p = [room_pos[0], room_pos[1], z];
+        let offset = if i < 160 {
+            (i as f32) * 0.4
+        } else {
+            ((320 - i) as f32) * 0.4
+        };
+        let p = [room_pos[0], room_pos[1], room_pos[2] + offset];
         let r = f.session.waypoints.relative(p);
         place_rel(&mut f.session, 1, r, 0);
         f.update(now);
     }
-    // The atlas destination: 10 m ahead of the SCP-106 (close, so the cost is low), expressed
-    // as a waypoint-relative position the server resolves to a real room.
-    let cur = f.session.role(1).unwrap().position;
-    let dest_world = [cur[0], cur[1], cur[2] + 5.0];
+    // The atlas destination: near the starting room's center (close, so the cost
+    // is low), expressed as a waypoint-relative position the server resolves to
+    // a real room.
+    let dest_world = [room_pos[0], room_pos[1], room_pos[2] + 2.0];
     let dest = f.session.waypoints.relative(dest_world);
     let mut payload = NetworkWriter::new();
     dest.write(&mut payload);

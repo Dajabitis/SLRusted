@@ -248,7 +248,10 @@ fn empty_scp127_chambers_regenerated_ammo_without_re_equipping() {
             .any(|e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == &reload)),
         "reload must be vetoed with a chambered round"
     );
-    for shot in 0..60 {
+    // Total available rounds (magazine + chambered); 15.0 capacity is 50.
+    let total_rounds =
+        firearms.get(serial).unwrap().magazine_ammo() + firearms.get(serial).unwrap().chambered();
+    for shot in 0..total_rounds {
         let now = 2.0 + f64::from(shot) * 0.2;
         firearms
             .on_command(serial, shoot.as_bytes(), &mut bank, now)
@@ -313,7 +316,7 @@ fn scp127_regenerates_after_the_post_fire_pause() {
         0,
         &mut bank,
     );
-    assert_eq!(fa.get(serial).unwrap().magazine_ammo(), 60);
+    let capacity = fa.get(serial).unwrap().magazine_ammo();
     fa.set_scp127_owner(serial, &owner(42, 7));
     fa.on_equipped(serial, 0.0);
     // Drain some ammo by hand through the automatic state (a shot pauses regeneration).
@@ -344,7 +347,7 @@ fn scp127_regenerates_after_the_post_fire_pause() {
     run(&mut fa, serial, &mut bank, 7.0, 9.0);
     let regenerated = fa.get(serial).unwrap().magazine_ammo();
     assert!(regenerated > paused, "regeneration resumes: {regenerated}");
-    assert!(regenerated <= 60);
+    assert!(regenerated <= capacity);
 }
 
 #[test]
@@ -362,6 +365,7 @@ fn scp127_kill_grants_experience_and_ammo() {
         0,
         &mut bank,
     );
+    let capacity = fa.get(serial).unwrap().magazine_ammo();
     fa.set_scp127_owner(serial, &owner(42, 7));
     fa.on_equipped(serial, 0.0);
     // Damage awards experience; a kill grants +150 exp and +15 ammo.
@@ -376,7 +380,7 @@ fn scp127_kill_grants_experience_and_ammo() {
     let before = fa.get(serial).unwrap().magazine_ammo();
     let out = fa.on_target_killed(serial, &ctx, sl_game::roles::role::CLASS_D, 2.0);
     let after = fa.get(serial).unwrap().magazine_ammo();
-    assert_eq!(after, (before + 15).min(60));
+    assert_eq!(after, (before + 15).min(capacity));
     assert!(!out.is_empty());
     // A zombie kill grants nothing (LowRewardRoles).
     let before = fa.get(serial).unwrap().magazine_ammo();

@@ -40,7 +40,7 @@ const STALK_SUBMERGE_TIME: f32 = 3.1;
 const STALK_EMERGE_TIME: f32 = 1.9;
 const ATLAS_EMERGE_TIME: f32 = 1.0;
 /// `Scp106HuntersAtlasAbility`.
-pub const ATLAS_COST_PER_METER: f32 = 0.019;
+pub const ATLAS_COST_PER_METER: f32 = 0.015;
 const ATLAS_SUBMERGE_TIME: f32 = 2.0;
 const ATLAS_MIN_VIGOR: f32 = 0.25;
 const ATLAS_BASE_COST: f32 = 0.15;

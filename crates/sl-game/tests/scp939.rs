@@ -1213,14 +1213,13 @@ fn changing_the_role_resets_scp939() {
 }
 
 #[test]
-fn damaged_effect_fires_on_a_shield_only_hit() {
+fn damaged_effect_is_absent_on_a_shield_only_hit() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 0);
     f.update(1.0);
     // The SCP-939 starts with a full hume shield. A 40-damage hit is absorbed entirely by the
-    // shield; the pre-damage shield matches ShieldOverHealth at full health, so the damaged
-    // effect fires (Scp939DamagedEffect.CheckDamagedConditions).
+    // shield; in 14.2.9 this fired Scp939DamagedEffect, which 15.0 removed from the role.
     let before = f.session.health(1).unwrap();
     assert!(before.hume_shield > 0.0, "the shield starts full");
     let attacker = sl_game::damage::Attacker {
@@ -1251,10 +1250,14 @@ fn damaged_effect_fires_on_a_shield_only_hit() {
         "the shield absorbed the hit"
     );
     assert!(after.hume_shield < before.hume_shield);
+    // 15.0 removed `Scp939DamagedEffect` from the role (no such subroutine in
+    // roles.json), so no damaged-effect RPC exists anymore.
+    assert_eq!(
+        f.params.damaged, 0,
+        "15.0 has no Scp939DamagedEffect subroutine"
+    );
     let rpcs = f.rpcs(1, f.params.damaged, 4.0);
-    assert_eq!(rpcs.len(), 1, "the damaged RPC fires");
-    assert_eq!(rpcs[0].len(), 1);
-    assert!(rpcs[0][0] < 255, "Random.Range(0, 255)");
+    assert!(rpcs.is_empty(), "no damaged RPC in 15.0: {rpcs:?}");
 }
 
 #[test]
