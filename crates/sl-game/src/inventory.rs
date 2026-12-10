@@ -2107,7 +2107,11 @@ impl Inventories {
         let Some(serial) = self.first_radio(conn) else {
             return true;
         };
-        let count = self.data.radio_idle_costs.len().max(4);
+        // `RadioItem`: ChangeRange wraps at `Ranges.Length` (15.0 ships two ranges).
+        let count = match self.data.radio_idle_costs.len() {
+            0 => 4,
+            len => len,
+        };
         if let Some(state) = self.radios.get_mut(&serial) {
             state.command(*command, count);
         }

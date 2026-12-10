@@ -30,7 +30,7 @@ use std::{path::Path, sync::Arc};
 const STATUS: &str = "InventorySystem.Items.Usables.StatusMessage";
 const COOLDOWN: &str = "InventorySystem.Items.Usables.ItemCooldownMessage";
 const INVENTORY: &str = "InventorySystem.Inventory";
-const REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])";
+const REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.Identifiers.ItemIdentifier[])";
 
 const OWNER: ConnectionId = 1;
 const LISTENER: ConnectionId = 2;

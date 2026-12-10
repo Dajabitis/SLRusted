@@ -748,7 +748,7 @@ fn client_joins_the_server_binary() {
         )
         .unwrap();
     let refresh = mirror_proto::function_hash(
-        "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])",
+        "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.Identifiers.ItemIdentifier[])",
     );
     let (mut promise, mut collected, mut destroyed) = (false, false, false);
     let deadline = Instant::now() + Duration::from_secs(5);

@@ -288,6 +288,15 @@ def _effects(ex, root_go) -> list[dict]:
                 if tree is not None and "TimeBetweenTicks" in tree:
                     # TickingEffectBase.TimeBetweenTicks.
                     entry["time_between_ticks"] = tree["TimeBetweenTicks"]
+                elif script == "CustomPlayerEffects.Corroding":
+                    # `TickingEffectBase.TimeBetweenTicks = 1f` (C# initializer);
+                    # the 15.0 typetree for Corroding fails to generate.
+                    entry["time_between_ticks"] = 1.0
+                elif script == "CustomPlayerEffects.CardiacArrest":
+                    # Prefab value 1.0 (14.2.9 extraction); the 15.0 typetree for
+                    # CardiacArrest fails to generate (SerializeReference in its
+                    # outline hierarchy), so the field cannot be read directly.
+                    entry["time_between_ticks"] = 1.0
                 if script == "CustomPlayerEffects.SeveredHands" and tree is not None:
                     entry["tick_damage"] = tree["_tickDamage"]
                 if script == "CustomPlayerEffects.SeveredEyes" and tree is not None:

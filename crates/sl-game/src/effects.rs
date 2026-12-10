@@ -51,7 +51,6 @@ pub(crate) enum Effect {
     Invigorated,
     Poisoned,
     Scp207,
-    AntiScp207,
     /// `Invisible`: SCP-268's invisibility, read by the visibility controller.
     Invisible,
     /// `Sinkhole`: the SCP-106 sinkhole marker.
@@ -148,10 +147,19 @@ pub(crate) enum Effect {
     AnomalousRegeneration,
     /// `AnomalousTarget`: marks non-SCP players for the SCPs (TargetFinder).
     AnomalousTarget,
+    /// `MouseLock`: the camera-lock technical effect (15.0).
+    MouseLock,
+    /// `Hexed`: SCP-953's bewitch marker; adrenaline halves its remaining time.
+    Hexed,
+    /// `Grappled`: SCP-953's grapple marker (interaction blocker), applied by the grapple handler.
+    Grappled,
+    /// `BarbedWire`: the barbed-wire hazard's ticking slow + damage.
+    BarbedWire,
+    AntiScp207,
 }
 
 /// `PlayerEffectsController.AllEffects` (and `_syncEffectsIntensity`) in prefab order.
-pub(crate) const ALL: [Effect; 73] = [
+pub(crate) const ALL: [Effect; 77] = [
     Effect::Scp1853,
     Effect::AmnesiaVision,
     Effect::AmnesiaItems,
@@ -175,7 +183,6 @@ pub(crate) const ALL: [Effect; 73] = [
     Effect::Invigorated,
     Effect::Poisoned,
     Effect::Scp207,
-    Effect::AntiScp207,
     Effect::Invisible,
     Effect::Sinkhole,
     Effect::Stained,
@@ -225,6 +232,11 @@ pub(crate) const ALL: [Effect; 73] = [
     Effect::FocusedVision,
     Effect::AnomalousRegeneration,
     Effect::AnomalousTarget,
+    Effect::MouseLock,
+    Effect::Hexed,
+    Effect::Grappled,
+    Effect::BarbedWire,
+    Effect::AntiScp207,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -241,23 +253,24 @@ const MARSHMALLOW_TURN_BACK_TIME: f32 = 1.1;
 const AVAILABLE: [&[usize]; 4] = [
     &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 41, 42, 43, 44, 46, 47, 48, 52,
-        53, 54, 55, 68, 69, 70, 71, 72,
+        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 45, 46, 47, 51, 52,
+        53, 54, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
     ],
     &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-        48, 49, 50, 51, 52, 53, 54, 55, 61, 68, 69, 70, 71, 72,
+        48, 49, 50, 51, 52, 53, 54, 60, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
     ],
     &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 46, 47, 48,
-        52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
+        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 45, 46, 47, 51,
+        52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
+        75, 76,
     ],
     &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 41, 42, 43, 44, 45, 46, 47, 48,
-        49, 50, 51, 52, 53, 54, 55, 68, 69, 70, 71, 72,
+        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+        49, 50, 51, 52, 53, 54, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
     ],
 ];
 
@@ -343,6 +356,10 @@ impl Effect {
             Self::FocusedVision => "FocusedVision",
             Self::AnomalousRegeneration => "AnomalousRegeneration",
             Self::AnomalousTarget => "AnomalousTarget",
+            Self::MouseLock => "MouseLock",
+            Self::Hexed => "Hexed",
+            Self::Grappled => "Grappled",
+            Self::BarbedWire => "BarbedWire",
         }
     }
 
@@ -422,6 +439,10 @@ impl Effect {
             Self::FocusedVision => "CustomPlayerEffects.FocusedVision",
             Self::AnomalousRegeneration => "CustomPlayerEffects.AnomalousRegeneration",
             Self::AnomalousTarget => "CustomPlayerEffects.AnomalousTarget",
+            Self::MouseLock => "CustomPlayerEffects.MouseLock",
+            Self::Hexed => "CustomPlayerEffects.Hexed",
+            Self::Grappled => "CustomPlayerEffects.Grappled",
+            Self::BarbedWire => "CustomPlayerEffects.BarbedWire",
         }
     }
 
@@ -567,6 +588,18 @@ impl Effect {
             }
             // `Metal.MovementSpeedMultiplier = 0.75f`; its gravity is a separate FPC override.
             Self::Metal => modifiers.movement_speed_multiplier = 0.75,
+            // `BarbedWire`: x0.5 speed, limit 1, sprinting disabled.
+            Self::BarbedWire => {
+                modifiers.movement_speed_multiplier = 0.5;
+                modifiers.movement_speed_limit = 1.0;
+                modifiers.sprinting_disabled = true;
+            }
+            // `Hexed.StaminaUsageMultiplier = 1.2`.
+            Self::Hexed => modifiers.stamina_usage_multiplier = 1.2,
+            // `Grappled` (interaction blocker) and `MouseLock` (camera lock) have
+            // no server-side mobility modifier; their application paths belong to
+            // the SCP-953 / hazard work.
+            Self::Grappled | Self::MouseLock => {}
             Self::Scp956Target => {
                 // `Scp956Target.IsAffected` gates the lock (2.2 s candy / 10 s child); the
                 // session applies it via `scp956_target_locked` once the effect aged enough.
@@ -583,6 +616,8 @@ impl Effect {
             Self::Lightweight => 1.0 + f32::from(intensity) * 0.01,
             // `HeavyFooted.JumpStrengthMultplier = Mathf.Max(1 - intensity * 0.01, 0)`.
             Self::HeavyFooted => (1.0 - f32::from(intensity) * 0.01).max(0.0),
+            // `BarbedWire.JumpStrengthMultplier = 0.5`.
+            Self::BarbedWire => 0.5,
             _ => 1.0,
         }
     }
@@ -1285,9 +1320,17 @@ impl Effects {
         &mut self,
         conn: ConnectionId,
         item: i32,
+        now: f64,
         players: &Players,
         world: &mut World,
     ) {
+        // `Hexed.OnHeal` (ICustomHealableEffect): adrenaline does not clear the
+        // effect, it multiplies the remaining time by 0.5.
+        if item == item::ADRENALINE
+            && let Some(expires_at) = self.expires.get_mut(&(conn, Effect::Hexed))
+        {
+            *expires_at = now + (*expires_at - now).max(0.0) * 0.5;
+        }
         // `Bleeding.IsHealable`: SCP-500 resets the damage per tick but does not disable the
         // effect (it returns false), the medkit heals it away.
         if item == item::SCP500 && self.expires.contains_key(&(conn, Effect::Bleeding)) {
@@ -1465,7 +1508,7 @@ mod tests {
             schema.status_effects.len(),
             "regenerate schema.json and update Effect::ALL"
         );
-        assert_eq!(ALL.len(), 73);
+        assert_eq!(ALL.len(), 77);
         for script in schema.status_effects.keys() {
             assert!(
                 Effect::from_script(script).is_some(),
@@ -1478,10 +1521,10 @@ mod tests {
         let templates =
             sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
         for (holiday, anomalous_index) in [
-            (0, 55),
-            (crate::seasonal::holiday::CHRISTMAS, 61),
-            (crate::seasonal::holiday::HALLOWEEN, 68),
-            (crate::seasonal::holiday::APRIL_FOOLS, 59),
+            (0, 54),
+            (crate::seasonal::holiday::CHRISTMAS, 60),
+            (crate::seasonal::holiday::HALLOWEEN, 67),
+            (crate::seasonal::holiday::APRIL_FOOLS, 58),
         ] {
             let factory =
                 PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), holiday)
@@ -1717,7 +1760,7 @@ mod tests {
         assert!(!effects.set_intensity(1, Effect::SlowMetabolism, 2, 0.0, &players, &mut world));
         effects.set_intensity_direct(1, Effect::SlowMetabolism, 2, &players, &mut world);
         assert_eq!(effects.intensity(1, Effect::SlowMetabolism), 2);
-        effects.use_medicine(1, item::SCP500, &players, &mut world);
+        effects.use_medicine(1, item::SCP500, 0.0, &players, &mut world);
         assert!(!effects.active(1, Effect::SlowMetabolism, 0.0));
     }
 
@@ -1902,7 +1945,7 @@ mod tests {
         assert_eq!(stock.effect_index(Effect::Scp559Effect.script()), None);
         assert_eq!(
             christmas.effect_index(Effect::Scp559Effect.script()),
-            Some(49),
+            Some(48),
             "regenerate identities.json if the Christmas AllEffects order changed"
         );
     }

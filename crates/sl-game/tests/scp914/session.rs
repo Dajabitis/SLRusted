@@ -983,10 +983,10 @@ fn scp914_recharges_an_upgraded_radio_without_changing_its_settings() {
     let serial = f.give(item::RADIO);
     {
         let inv = f.session.inventories_mut().unwrap();
-        assert!(inv.on_radio_command(OWNER, &[2])); // MR -> LR
-        inv.update(600.0);
+        assert!(inv.on_radio_command(OWNER, &[2])); // LR wraps to SR (15.0 has two ranges)
+        inv.update(3600.0);
         let state = inv.radio_state(serial).unwrap();
-        assert_eq!(state.range, 2);
+        assert_eq!(state.range, 0);
         assert!(
             state.battery < 0.9,
             "the radio must start partially drained"
@@ -1006,7 +1006,7 @@ fn scp914_recharges_an_upgraded_radio_without_changing_its_settings() {
         );
         let state = inv.radio_state(serial).unwrap();
         assert!(state.enabled);
-        assert_eq!(state.range, 2);
+        assert_eq!(state.range, 0);
         assert_eq!(state.battery, 1.0);
     }
     let messages = f
@@ -1022,7 +1022,7 @@ fn scp914_recharges_an_upgraded_radio_without_changing_its_settings() {
         mirror_proto::message_id(crate::item_states::RADIO_STATUS)
     );
     let mut r = NetworkReader::new(bytes);
-    assert_eq!(r.read_i8().unwrap(), 2);
+    assert_eq!(r.read_i8().unwrap(), 0);
     assert_eq!(r.read_u8().unwrap(), 100);
     assert_eq!(r.read_u32().unwrap(), f.players.get(OWNER).unwrap().net_id);
 }

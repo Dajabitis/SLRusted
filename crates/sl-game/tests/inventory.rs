@@ -101,7 +101,7 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
     // TargetRefreshItems reached the guard with the six items.
     server.broadcast(1.0, |_| vec![]);
     let refresh = function_hash(
-        "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])",
+        "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.Identifiers.ItemIdentifier[])",
     );
     let mut listed = None;
     while let Some(t) = server.poll_transmit() {

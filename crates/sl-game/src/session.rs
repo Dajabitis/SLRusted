@@ -3849,7 +3849,7 @@ impl Session {
                     if let Some(inv) = &mut self.inventories {
                         inv.use_lock(s, Some(true));
                     }
-                    self.effects.use_medicine(c, item, players, world);
+                    self.effects.use_medicine(c, item, now, players, world);
                     if Self::cola_effect(item).is_some() {
                         self.activate_cola(c, item, players, world);
                     } else if item == crate::inventory::item::ADRENALINE {
@@ -5209,6 +5209,14 @@ impl Session {
                         self.effects
                             .disable(conn, Status::PocketCorroding, players, world);
                     }
+                }
+                Status::BarbedWire => {
+                    // `BarbedWire.OnTick`: a tenth of the max health, Bleeding translation.
+                    let Some(max) = self.health.get(&conn).map(|h| h.max_health) else {
+                        continue;
+                    };
+                    let handler = DamageHandler::universal(max / 10.0, translation::BLEEDING);
+                    self.deal_damage(conn, handler, None, players, world, server, now);
                 }
                 Status::Decontaminating => {
                     // Decontaminating.OnTick: a tenth of the max health, 5 more every tick.
