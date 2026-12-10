@@ -342,7 +342,7 @@ mod tests {
             let ctx = AuthContext {
                 challenge: "",
                 player_id: 0,
-                server_version: (14, 2, 9),
+                server_version: (15, 0, 0),
                 preauth_user_id: None,
                 fast_reload: false,
                 token_key: &key,

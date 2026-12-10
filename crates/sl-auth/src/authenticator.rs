@@ -517,7 +517,7 @@ mod tests {
                 objects: vec!["test@steam".to_owned()],
             },
             full: Some(ListingInfo {
-                game_version: "14.2.9".to_owned(),
+                game_version: "15.0.0".to_owned(),
                 title: "Test server".to_owned(),
                 pastebin: "fixture&info".to_owned(),
                 private_beta: false,

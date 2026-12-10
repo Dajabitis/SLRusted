@@ -53,8 +53,8 @@ fn json_file(path: &Path) -> Result<serde_json::Value, String> {
 }
 
 fn check_game_version(value: &serde_json::Value) -> Result<(), &'static str> {
-    if value.get("game_version").and_then(|v| v.as_str()) != Some("14.2.9") {
-        return Err("schema is not for game version 14.2.9");
+    if value.get("game_version").and_then(|v| v.as_str()) != Some("15.0.0") {
+        return Err("schema is not for game version 15.0.0");
     }
     Ok(())
 }
@@ -108,7 +108,7 @@ fn strict_release_workspace_fixtures() {
     let data = root.join("data");
     let managed = std::env::var_os("SL_MANAGED")
         .map(PathBuf::from)
-        .expect("SL_MANAGED must point to the 14.2.9 Managed directory");
+        .expect("SL_MANAGED must point to the 15.0 Managed directory");
     let replay = root.join("target/sl-bot-reports/local-session.json");
     check(&root, &data, &managed, &replay)
         .unwrap_or_else(|e| panic!("required release fixture missing or invalid: {e}"));
@@ -172,7 +172,7 @@ fn missing_fixture_fails_validation() {
 fn incompatible_game_version_fails_validation() {
     assert!(check_game_version(&serde_json::json!({"game_version":"14.2.8"})).is_err());
     assert!(check_game_version(&serde_json::json!({})).is_err());
-    assert!(check_game_version(&serde_json::json!({"game_version":"14.2.9"})).is_ok());
+    assert!(check_game_version(&serde_json::json!({"game_version":"15.0.0"})).is_ok());
 }
 
 #[test]

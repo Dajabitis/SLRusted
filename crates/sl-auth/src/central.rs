@@ -36,7 +36,7 @@ impl Default for CentralConfig {
         Self {
             domain: "scpslgame.com".into(),
             server: "api".into(),
-            major_version: 14,
+            major_version: 15,
         }
     }
 }

@@ -73,7 +73,7 @@ impl Default for AuthSettings {
         Self {
             online_mode: true,
             timeout: 45,
-            server_version: (14, 2, 9),
+            server_version: (15, 0, 0),
             test_server: false,
             verified: false,
             use_global_bans: true,

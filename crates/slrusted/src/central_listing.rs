@@ -288,7 +288,7 @@ mod tests {
                 objects: vec!["76561198000000000@steam".to_owned()],
             },
             ListingInfo {
-                game_version: "14.2.9".to_owned(),
+                game_version: "15.0.0".to_owned(),
                 title: "Loopback Test".to_owned(),
                 pastebin: "7wV681fT".to_owned(),
                 private_beta: false,
