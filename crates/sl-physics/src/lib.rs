@@ -2030,6 +2030,28 @@ impl PhysicsWorld {
         any
     }
 
+    /// The outward normal of the deepest surface overlapping the sphere, if any:
+    /// penetration depth is `radius - distance(center, closest point)` per surface.
+    /// Unlike `sphere_cast_all`'s initial overlaps (normal `-dir`), this is the
+    /// surface's own normal, which a capsule sweep needs to stop and slide when it
+    /// starts a step already penetrating (e.g. after a teleport against a door).
+    pub fn sphere_overlap_normal(
+        &self,
+        center: Vec3,
+        radius: f32,
+        filter: impl Into<Filter>,
+    ) -> Option<Vec3> {
+        let mut deepest: Option<(f32, Vec3)> = None;
+        self.sphere_contacts(center, radius, filter.into(), |_, _, point, normal| {
+            let depth = radius - length(sub(center, point));
+            if deepest.is_none_or(|(d, _)| depth > d) {
+                deepest = Some((depth, normal));
+            }
+            true
+        });
+        deepest.map(|(_, normal)| normal)
+    }
+
     /// `Physics.OverlapSphere`: every collider overlapping the sphere.
     pub fn overlap_sphere(
         &self,
@@ -3354,6 +3376,20 @@ mod tests {
         // away in +z does not falsely report the mesh's back face.
         let behind = w.sphere_cast_all([0.0, 1.0, 10.2], 0.3, [0.0, 0.0, 1.0], 5.0, solid);
         assert!(behind.is_empty(), "{behind:?}");
+    }
+
+    #[test]
+    fn sphere_overlap_normal_reports_the_surface_normal() {
+        let w = corridor_world();
+        let solid = Filter::solid(w.layers().mask(&["Default", "Door", "Glass"]));
+        // The window's front face (z = 2.95) overlaps a 0.5 sphere at z = 2.6:
+        // the deepest surface normal points back at the sphere center.
+        assert_eq!(
+            w.sphere_overlap_normal([0.0, 1.0, 2.6], 0.5, solid),
+            Some([0.0, 0.0, -1.0])
+        );
+        // No overlap just outside the sphere's reach.
+        assert_eq!(w.sphere_overlap_normal([0.0, 1.0, 2.3], 0.5, solid), None);
     }
 
     /// A sphere thinner than 5 cm must still be swept: `Physics.SphereCast(0.025)` (SCP-173's

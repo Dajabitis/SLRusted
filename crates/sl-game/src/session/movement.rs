@@ -446,6 +446,15 @@ fn solve_motor(
                             contact(&hit);
                             (hit.distance, hit.normal)
                         })
+                        .or_else(|| {
+                            // `sphere_cast` ignores a sphere that starts overlapped;
+                            // the sweep must still stop (and slide) there instead of
+                            // walking through, e.g. a capsule pressed into a door.
+                            physics
+                                .sphere_overlap_normal(origin, capsule.radius, solid)
+                                .filter(|normal| normal[1] < walkable)
+                                .map(|normal| (0.0, normal))
+                        })
                 },
             );
             [moved[0], from[1], moved[2]]

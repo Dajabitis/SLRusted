@@ -644,6 +644,23 @@ def door_animation(
         anim_go = anim.read().m_GameObject.read()
     except Exception:  # noqa: BLE001
         return None
+    # AnimatorOverrideController (e.g. the Gate A chamber): its states live on the
+    # referenced base controller, and state clips resolve through the override list.
+    clip_overrides = {}
+    if isinstance(ct.get("m_Clips"), list) and isinstance(ct.get("m_Controller"), dict):
+        base_ref = ct["m_Controller"]
+        if base_ref.get("m_PathID"):
+            try:
+                base = ex.pptr(ctrl, base_ref).deref()
+                base_ct = base.read_typetree()
+            except Exception:  # noqa: BLE001
+                return None
+            for entry in ct["m_Clips"]:
+                orig = entry.get("m_OriginalClip") or {}
+                over = entry.get("m_OverrideClip") or {}
+                if orig.get("m_PathID") and over.get("m_PathID"):
+                    clip_overrides[(orig.get("m_FileID", 0), orig["m_PathID"])] = over
+            ctrl, ct = base, base_ct
     controller = ct.get("m_Controller") or {}
     machines = controller.get("m_StateMachineArray") or []
     if not machines:
@@ -682,7 +699,11 @@ def door_animation(
         speed = d.get("m_Speed", 1.0)
         if speed == 0:
             return None
-        reader = ex.pptr(ctrl, clips[clip_id]).deref()
+        clip_ref = clips[clip_id]
+        override = clip_overrides.get(
+            (clip_ref.get("m_FileID", 0), clip_ref.get("m_PathID"))
+        )
+        reader = ex.pptr(ctrl, override or clip_ref).deref()
         length = reader.read_typetree().get("m_MuscleClip", {}).get("m_StopTime", 0.0)
         return {
             "reader": reader,

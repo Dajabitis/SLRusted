@@ -760,16 +760,18 @@ fn surface_elevator_door_and_cabin_colliders_follow_the_trip() {
         physics.group_panel_count(starting_door) > 0,
         "regenerate identities.json with elevator door animation metadata"
     );
-    // The Gates cabin's animated `MovingPart` has no collider, so it must not become a phantom
-    // inner door. Its floor door keeps the animated panels asserted above.
+    // The 15.0 Gate A cabin's inner double doors (`Internal_EvelDoorDouble`) carry box
+    // colliders animated by the chamber's inner-door progress (extracted through the
+    // AnimatorOverrideController). Standing open at the floor door, the slid-apart
+    // leaves must not block the cabin center.
     assert_eq!(
         physics.group_panel_count(f.chamber_net_id()),
-        0,
-        "the Gate A cabin must not gain an animated body panel"
+        2,
+        "the Gate A cabin inner leaves must be animated body panels"
     );
     assert!(
         !f.inner_door_blocks(),
-        "the Gate A cabin has no inner-door collider"
+        "the open Gate A inner leaves obstruct the cabin center"
     );
     let mask = physics
         .layers()
