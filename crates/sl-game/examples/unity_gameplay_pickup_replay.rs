@@ -10,7 +10,10 @@ use sl_game::{
     map::map_objects,
 };
 use sl_mapgen::{MapGenData, MapGenerator};
-use sl_physics::{data::ColliderFile, dynamics::Motion};
+use sl_physics::{
+    data::{ColliderData, ColliderFile, WorldBuilder},
+    dynamics::Motion,
+};
 
 #[derive(Deserialize)]
 struct Trace {
@@ -29,6 +32,9 @@ struct Case {
     asset_id: u32,
     input: String,
     attachment_code: Option<u32>,
+    pitch_down: Option<f32>,
+    #[serde(default)]
+    isolated_floor: bool,
     samples: Vec<Sample>,
 }
 
@@ -73,17 +79,50 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    let schema = sl_proto::Schema::load(&data.join("schema/schema.json"))?;
-    let templates = sl_proto::Templates::load(&schema, &data.join("world/identities.json"))?;
-    let facility =
-        MapGenerator::new(&MapGenData::load(data.join("world/mapgen.json"))?)?.generate(trace.seed);
-    let (objects, _) = map_objects(&facility, &templates);
-    let owners: HashMap<_, _> = objects
+    let isolated_floor = trace.cases[0].isolated_floor;
+    if trace
+        .cases
         .iter()
-        .enumerate()
-        .map(|(index, object)| ((object.instance, object.path.clone()), index as u32 + 2))
-        .collect();
-    let (mut physics, _) = build_collisions(&colliders, &facility, &owners, Default::default())?;
+        .any(|case| case.isolated_floor != isolated_floor)
+    {
+        return Err("mixed replay scenes".into());
+    }
+    let mut physics = if isolated_floor {
+        let mut colliders = colliders;
+        let default = colliders
+            .layers
+            .iter()
+            .position(|name| name == "Default")
+            .ok_or("missing Default layer")?;
+        let floor: ColliderData = serde_json::from_value(serde_json::json!({
+            "layer": default, "matrix": [1, 0, 0, 300, 0, 1, 0, 99.5, 0, 0, 1, 300],
+            "identity": null, "path": "Oracle shallow floor", "shape": "box", "center": [0, 0, 0], "size": [40, 1, 40],
+        }))?;
+        colliders
+            .prefabs
+            .insert("oracle-shallow-floor".into(), vec![floor]);
+        let mut builder = WorldBuilder::new(&colliders);
+        builder.add_prefab(
+            "oracle-shallow-floor",
+            [0.0; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            0,
+            |_| 0,
+        )?;
+        builder.build_with_dynamics()?
+    } else {
+        let schema = sl_proto::Schema::load(&data.join("schema/schema.json"))?;
+        let templates = sl_proto::Templates::load(&schema, &data.join("world/identities.json"))?;
+        let facility = MapGenerator::new(&MapGenData::load(data.join("world/mapgen.json"))?)?
+            .generate(trace.seed);
+        let (objects, _) = map_objects(&facility, &templates);
+        let owners: HashMap<_, _> = objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| ((object.instance, object.path.clone()), index as u32 + 2))
+            .collect();
+        build_collisions(&colliders, &facility, &owners, Default::default())?.0
+    };
     let dynamics = physics.dynamics_mut().ok_or("missing Rapier world")?;
     println!(
         "game={} unity={} seed={} fixed_step={step}",
@@ -125,6 +164,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut sleep_disagreements = 0;
         let mut previous_tick = 0;
         let mut compared = 0;
+        let mut max_horizontal_unity = 0.0_f32;
+        let mut max_horizontal_rust = 0.0_f32;
+        let mut final_horizontal_unity = 0.0;
+        let mut final_horizontal_rust = 0.0;
+        let mut sleep_tick_unity = None;
+        let mut sleep_tick_rust = None;
+        let horizontal = |p: [f32; 3]| (p[0] - first.position[0]).hypot(p[2] - first.position[2]);
         for sample in case
             .samples
             .iter()
@@ -146,14 +192,28 @@ fn main() -> Result<(), Box<dyn Error>> {
                 sample.angular_velocity,
             )));
             sleep_disagreements += usize::from(actual.sleeping != sample.sleeping);
+            final_horizontal_unity = horizontal(sample.position);
+            final_horizontal_rust = horizontal(actual.position);
+            max_horizontal_unity = max_horizontal_unity.max(final_horizontal_unity);
+            max_horizontal_rust = max_horizontal_rust.max(final_horizontal_rust);
+            if sample.sleeping {
+                sleep_tick_unity.get_or_insert(tick);
+            }
+            if actual.sleeping {
+                sleep_tick_rust.get_or_insert(tick);
+            }
             compared += 1;
         }
         dynamics.remove(1);
         println!(
-            "item={} input={} samples={compared}/{} max_position_m={position_error:.4} max_velocity_mps={velocity_error:.4} max_angular_velocity_radps={angular_velocity_error:.4} sleep_disagreements={sleep_disagreements}",
+            "item={} input={} pitch_down={:?} samples={compared}/{} max_position_m={position_error:.4} max_velocity_mps={velocity_error:.4} max_angular_velocity_radps={angular_velocity_error:.4} sleep_disagreements={sleep_disagreements}",
             case.item,
             case.input,
+            case.pitch_down,
             case.samples.len(),
+        );
+        println!(
+            "  horizontal_m (unity/rust) max={max_horizontal_unity:.4}/{max_horizontal_rust:.4} final={final_horizontal_unity:.4}/{final_horizontal_rust:.4} sleep_tick={sleep_tick_unity:?}/{sleep_tick_rust:?}"
         );
     }
     Ok(())

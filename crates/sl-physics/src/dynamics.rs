@@ -180,6 +180,17 @@ pub struct Dynamics {
     prototypes: HashMap<PrototypeKey, Prototype>,
     items: HashMap<u32, r::RigidBodyHandle>,
     inventory_falls: Vec<r::RigidBodyHandle>,
+    /// Per-body angular velocity limits for ordinary inventory bodies: the extracted
+    /// `max_angular_speed`, raised to the spawn spin when a throw exceeds it
+    /// (`Inventory.CmdDropItem` raises `maxAngularVelocity` the same way). PhysX clamps
+    /// angular velocity before the contact solve, so a contact may still push a body
+    /// above its limit within that step; the next step clamps it back.
+    angular_limits: HashMap<r::RigidBodyHandle, f32>,
+    /// Seconds each inventory body has stayed below the extracted sleep energy
+    /// threshold. PhysX sleeps bodies by kinetic energy per unit mass, not by
+    /// Rapier's point-velocity drift gate; the sustained duration stays Rapier's
+    /// existing `time_until_sleep`.
+    sleep_energy_times: HashMap<r::RigidBodyHandle, f32>,
     groups: HashMap<u32, Vec<r::ColliderHandle>>,
     /// Map collider handle → its index in `PhysicsWorld::instances`, so animated door panels
     /// slide the rigid-body collider with the query-world one.
@@ -313,6 +324,8 @@ impl Clone for Dynamics {
             prototypes: self.prototypes.clone(),
             items: self.items.clone(),
             inventory_falls: self.inventory_falls.clone(),
+            angular_limits: self.angular_limits.clone(),
+            sleep_energy_times: self.sleep_energy_times.clone(),
             groups: self.groups.clone(),
             collider_instance: self.collider_instance.clone(),
             body_collider_instance: self.body_collider_instance.clone(),
@@ -403,6 +416,8 @@ impl Dynamics {
             prototypes: HashMap::new(),
             items: HashMap::new(),
             inventory_falls: Vec::new(),
+            angular_limits: HashMap::new(),
+            sleep_energy_times: HashMap::new(),
             groups: HashMap::new(),
             collider_instance: HashMap::new(),
             body_collider_instance: HashMap::new(),
@@ -974,6 +989,17 @@ impl Dynamics {
         let handle = self.items[&net_id];
         let body = &self.world.bodies[handle];
         if body.is_dynamic()
+            && let Some(settings) = self.contact_settings
+        {
+            // `Inventory.CmdDropItem`: the throw raises the body's angular velocity
+            // limit to the imparted spin when that spin exceeds the prefab limit.
+            let spin = crate::math::length(motion.angular_velocity);
+            let limit = settings.max_angular_speed.max(spin);
+            if limit.is_finite() && limit > 0.0 {
+                self.angular_limits.insert(handle, limit);
+            }
+        }
+        if body.is_dynamic()
             && !ccd
             && motion.angular_velocity == [0.0; 3]
             && !body.is_sleeping()
@@ -984,6 +1010,77 @@ impl Dynamics {
             self.inventory_falls.push(handle);
         }
         true
+    }
+
+    /// PhysX clamps angular velocity during velocity integration, before contacts are
+    /// solved. Applying the per-body limit here keeps contact impulses within the
+    /// step from being pre-clamped, matching the native traces (the limit is exceeded
+    /// only on contact steps and restored on the next one).
+    fn clamp_angular_velocities(&mut self) {
+        if self.angular_limits.is_empty() {
+            return;
+        }
+        let limits: Vec<(r::RigidBodyHandle, f32)> =
+            self.angular_limits.iter().map(|(h, l)| (*h, *l)).collect();
+        for (handle, limit) in limits {
+            let Some(body) = self.world.bodies.get_mut(handle) else {
+                continue;
+            };
+            if !body.is_dynamic() || body.is_sleeping() {
+                continue;
+            }
+            let w = body.angvel();
+            if w.length_squared() > limit * limit {
+                body.set_angvel(w.normalize() * limit, false);
+            }
+        }
+    }
+
+    /// PhysX puts a body to sleep when its kinetic energy per unit mass stays below
+    /// the extracted `sleep_energy_threshold`. Rapier's own gate (farthest-point
+    /// drift below 0.05 m/s for 0.5 s) keeps slowly rolling/sliding inventory bodies
+    /// awake long after the native body froze; the sustained duration here remains
+    /// Rapier's existing `time_until_sleep`.
+    fn update_energy_sleep(&mut self) {
+        let Some(settings) = self.contact_settings else {
+            return;
+        };
+        let threshold = settings.sleep_energy_threshold;
+        if !threshold.is_finite() || threshold <= 0.0 || self.angular_limits.is_empty() {
+            return;
+        }
+        let required = r::RigidBodyActivation::default_time_until_sleep();
+        let handles: Vec<r::RigidBodyHandle> = self.angular_limits.keys().copied().collect();
+        for handle in handles {
+            let energy = {
+                let Some(body) = self.world.bodies.get_mut(handle) else {
+                    self.sleep_energy_times.remove(&handle);
+                    continue;
+                };
+                if !body.is_dynamic() || body.is_sleeping() {
+                    self.sleep_energy_times.remove(&handle);
+                    continue;
+                }
+                let mass = body.mass();
+                if mass > 0.0 {
+                    body.kinetic_energy() / mass
+                } else {
+                    f32::INFINITY
+                }
+            };
+            if energy < threshold {
+                let time = self.sleep_energy_times.entry(handle).or_insert(0.0);
+                *time += self.fixed_step as f32;
+                if *time >= required {
+                    self.sleep_energy_times.remove(&handle);
+                    if let Some(body) = self.world.bodies.get_mut(handle) {
+                        body.sleep();
+                    }
+                }
+            } else {
+                self.sleep_energy_times.remove(&handle);
+            }
+        }
     }
 
     /// `ThrowableItem.PropelBody` sets the Unity rigid body's centre of mass to its local origin.
@@ -1276,6 +1373,8 @@ impl Dynamics {
             }
         }
         self.inventory_falls.retain(|&falling| falling != handle);
+        self.angular_limits.remove(&handle);
+        self.sleep_energy_times.remove(&handle);
         self.world.remove_body(handle);
         self.dirty = true;
         self.removals_pending = true;
@@ -1692,6 +1791,7 @@ impl Dynamics {
                     }
                 }
             }
+            self.clamp_angular_velocities();
             let contact_trace = trace
                 .filter(|_| contact_trace::enabled())
                 .and_then(|id| self.items.get(&id).copied())
@@ -1718,6 +1818,7 @@ impl Dynamics {
                 &mut self.inventory_falls,
                 &self.transported,
             );
+            self.update_energy_sleep();
             if let Some(net_id) = trace {
                 self.trace_step += 1;
                 if let Some(motion) = self.motion(net_id) {
@@ -3052,6 +3153,81 @@ mod tests {
                 .iter()
                 .any(|(id, m)| *id == ID && !m.sleeping && m.velocity[1] > 0.0)
         );
+    }
+
+    fn inventory_contact_settings() -> crate::data::ContactSettings {
+        crate::data::ContactSettings {
+            bounce_threshold: 2.0,
+            contact_offset: 0.01,
+            max_depenetration_velocity: 10.0,
+            max_angular_speed: 7.0,
+            sleep_energy_threshold: 0.005,
+            solver_iterations: 6,
+            solver_velocity_iterations: 1,
+            friction_type: Some(0),
+            improved_patch_friction: false,
+        }
+    }
+
+    #[test]
+    fn inventory_angular_clamp_uses_prefab_limit_raised_by_throw_spin() {
+        let mut map = world_with_three_part_pickup();
+        let sim = map.dynamics_mut().unwrap();
+        sim.contact_settings = Some(inventory_contact_settings());
+        // A throw spin above the prefab limit raises the limit (`CmdDropItem`).
+        let mut thrown_motion = Motion::at([0.0, 3.0, 0.0], ROTATION);
+        thrown_motion.angular_velocity = [0.0, 20.0, 0.0];
+        assert!(sim.spawn_inventory_drop(ID, ASSET, thrown_motion, Some(0.5), None));
+        let handle = sim.items[&ID];
+        sim.world.bodies[handle].set_angvel(r::Vector::new(0.0, 30.0, 0.0), false);
+        advance(&mut map, 1);
+        let motion = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!(
+            (crate::math::length(motion.angular_velocity) - 20.0).abs() < 0.01,
+            "{motion:?}"
+        );
+        assert!(map.dynamics_mut().unwrap().remove(ID));
+
+        // Without a throw spin the prefab limit applies.
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.spawn_inventory_drop(
+            ID,
+            ASSET,
+            Motion::at([0.0, 3.0, 0.0], ROTATION),
+            Some(0.5),
+            None
+        ));
+        let handle = sim.items[&ID];
+        sim.world.bodies[handle].set_angvel(r::Vector::new(0.0, 30.0, 0.0), false);
+        advance(&mut map, 1);
+        let motion = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!(
+            (crate::math::length(motion.angular_velocity) - 7.0).abs() < 0.01,
+            "{motion:?}"
+        );
+    }
+
+    #[test]
+    fn inventory_body_below_sleep_energy_sleeps_after_the_sustained_interval() {
+        let mut map = world_with_three_part_pickup();
+        let sim = map.dynamics_mut().unwrap();
+        sim.contact_settings = Some(inventory_contact_settings());
+        let mut motion = Motion::at([0.0, 3.0, 0.0], ROTATION);
+        motion.angular_velocity = [0.0, 1.2, 0.0];
+        assert!(sim.spawn_inventory_drop(ID, ASSET, motion, Some(0.5), None));
+        let handle = sim.items[&ID];
+        // Rapier's drift gate would keep this spinning body awake indefinitely;
+        // its kinetic energy per unit mass stays below the Unity threshold.
+        sim.world.bodies[handle].set_gravity_scale(0.0, false);
+        advance(&mut map, 10);
+        assert!(
+            !map.dynamics().unwrap().motion(ID).unwrap().sleeping,
+            "must stay awake below the sustained interval"
+        );
+        advance(&mut map, 30);
+        let motion = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!(motion.sleeping, "{motion:?}");
+        assert_eq!(motion.angular_velocity, [0.0; 3]);
     }
 
     #[test]

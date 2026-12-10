@@ -16,10 +16,15 @@ is not part of this change. This is not a claim of full vanilla parity.
   COM-15, medkit). [Sleep step timing](alpha4-pickup-sleep.md) is not identical.
 - SCP-018: local PhysX PGS compatibility before handoff includes tangential and
   angular impulse, verified on poster, PrisonChamber, and BoxCollider controls.
-  Gameplay retains KeepTriangle, precise direction normalization, wider speed
-  and impact-time arithmetic, and the validated reflection order (32/32 exact
-  native outgoing velocities). Diagnostic sweeps and captured-state injection
-  are not enabled in gameplay. [Oracle details](alpha4-scp018-sphere-cast.md).
+  Gameplay retains KeepTriangle selection, precise direction normalization,
+  wider speed and impact-time arithmetic, and the validated reflection order
+  (32/32 exact native outgoing velocities). The mesh sweep now recomputes the
+  selected triangle's contact with the PhysX reference (hybrid): identical-input
+  bit matches rise from 10 to 18 of 81 casts and the seeded exact replay stays
+  bitwise equal through segment 7 instead of segment 2. Captured-state injection
+  remains diagnostic-only. Continuous maxima move both ways (6.7043 → 0.5501 m on
+  `alpha4-cast-native`; 0.3014 → 1.2631 m on `out-actual-cast`); all replay
+  assertions pass with unchanged tolerances. [Oracle details](alpha4-scp018-sphere-cast.md).
 
 | SCP-018 recording | Max position error before → after reflection (m) |
 |---|---:|
@@ -64,3 +69,86 @@ Set-Location 'D:\SLRusted-alpha3\AppData\development\alpha4-final-win120'
 
 Binds to `127.0.0.1:7777`; `online=true`, `refresh_keys=true`, `listing=false`,
 `idle_mode_enabled=false`. See `SHA256SUMS.txt` in the local package.
+
+
+## Pickup retest
+
+The owner reported 11/14 PASS on `ed7c82b0`, with ordinary launch direction,
+excess sliding (including unprimed grenades), and SCP-018 still open. This retest
+changes only the inherited velocity of ordinary inventory throws. Native 14.2.9
+`Inventory.CmdDropItem` reads `FpcMotor.Velocity` (displacement in one motor frame);
+Alpha 3 and the initial Alpha 4 instead read the two most recent distinct pose
+samples. A stopped player could therefore still add a sideways component before
+any contact. The new field records stationary frames and clears on server moves;
+it does not change motor positions or active projectile launch.
+
+- Native camera pitch clamps to ±88°. The regression measures 108 initial motions
+  across four real pickup prefabs and three yaw values, including the encoded
+  pitch endpoints. It is not a new native throw capture or a client retest.
+- The saved flat-box sliding control ends at 0.4868 m in PhysX and 0.5046 m with
+  the existing Rust contact model (1.0141 m without its patch-friction adaptation).
+  Neither the material mapping nor that contact model changed since Alpha 3;
+  this control does not reproduce or resolve the reported pickup sliding. The
+  free-fall position correction does not run for throws and stops at contact.
+- SCP-018 and its previously validated fixes are unchanged. No shared cause for
+  the client report has been established.
+
+### Shallow throws — paired replays
+
+Saved 14.2.9 / Unity 6000.0.43f1, seed 260866326, 20 ms fixed step.
+Each replay starts from the same recorded pose, linear/angular velocities and
+mass for that case. Five real prefabs × 2 pitches (3°, 12°) × 2 surfaces,
+301 samples each. The free-floor set uses a passive clone of the actual thrown
+pickup; the facility set includes wall impacts. The Alpha 3 and Alpha 4 replay
+summaries are identical for both sets (this comparison starts **after** launch).
+
+| Free floor, 3° | Unity final horizontal displacement, m | Alpha 3 / Alpha 4, m |
+|---|---:|---:|
+| KeycardJanitor | 4.2022 | 4.3380 |
+| GunCOM15 | 3.9817 | 3.8431 |
+| Medkit | 3.9517 | 3.8623 |
+| GrenadeHE | 7.8452 | 7.9209 |
+| GrenadeFlash | 8.5925 | 7.5393 |
+
+This is not uniformly excessive travel. The HE grenade at 3° sleeps at step
+170 in Unity but not within 300 steps in Rust. Principal inertias agree to
+within 0.1% on the free-floor set; the first detectable upward impulse in Unity
+arrives 1–2 steps earlier and without measurable horizontal impulse on this
+floor, unlike Rapier. For example the 3° keycard receives about 0.00994 N·s
+normal impulse at step 25 in Unity, versus 0.04178 N·s at step 26 in Rapier;
+angular speed after those steps is 28.88 versus 45.47 rad/s. These are body
+velocity differences with gravity removed, not per-contact friction estimates.
+Unity uses ContinuousSpeculative; Rapier's moving inventory path uses hard CCD
+and has a different contact response as well as a timing difference. Matching
+mass moments or changing only the launch cannot establish contact parity.
+
+Two native mechanisms were missing from the Rapier inventory path. Unity
+clamps angular velocity to `maxAngularVelocity` (7 rad/s on these prefabs)
+during velocity integration, before the contact solve; a contact may exceed
+the limit within its step, and the next step clamps back. `CmdDropItem` also
+raises the limit to the imparted throw spin when that spin is larger.
+Separately, PhysX sleeps a body by kinetic energy per unit mass
+(`sleep_energy_threshold` 0.005 here), while Rapier's gate needs the
+farthest-point drift below 0.05 m/s for 0.5 s, which a slowly rolling body
+essentially never satisfies. Rapier kept inventory bodies spinning at
+20–45 rad/s and, for grenades, awake past step 300; the client therefore
+kept receiving and locally simulating motion the native body had stopped.
+
+The completed port applies both, scoped to ordinary inventory-drop bodies:
+the per-body limit `max(7, |spawn spin|)` is clamped before each step, and a
+body whose kinetic energy per unit mass stays below the extracted threshold
+for Rapier's existing sustained interval is put to sleep. No friction,
+inertia, solver settings or tolerances changed. On the paired facility
+replays (same recorded initial pose/velocities) the 3° keycard final error
+improved from 0.650 m to 0.134 m and its sleep tick from 98 to 64 (Unity 65);
+the 3° COM-15 final error improved from 0.881 m to 0.104 m. Free-floor
+sleep disagreements for HE 3° fell from 131 to 49 and Flash 3° from 121 to
+35. Residuals remain: free-floor HE 3° final error grows from 0.076 m to
+0.505 m (its sleep now occurs at step 219 instead of never; Unity 170), the
+free-floor HE 12° body still never sleeps in Rapier (rolling without slipping
+dissipates nothing there), and the facility 12° medkit peak error rises from
+0.208 m to 0.427 m. Ordinary drops from rest are unchanged (keycard peak
+159.8 mm, sleep disagreements 17–18). This still needs original-client
+acceptance; the paired tables above are the pre-fix baseline. Private logs
+are under
+`AppData/development/pickup-parity/{shallow-oracle,autonomous,autonomous2}/`.

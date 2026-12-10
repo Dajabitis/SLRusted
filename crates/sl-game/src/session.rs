@@ -2814,7 +2814,11 @@ impl Session {
         );
         let mut motion = Motion::at(state.position, rotation);
         if throw {
-            let player_velocity = self.velocity(conn);
+            // GetVelocity reads FpcMotor.Velocity, not the last two distinct movement samples.
+            let player_velocity = self
+                .motors
+                .get(&conn)
+                .map_or([0.0; 3], movement::Motor::frame_velocity);
             let mass = inv
                 .pickup_weight(serial, *weight)
                 .unwrap_or_default()

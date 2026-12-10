@@ -2328,7 +2328,13 @@ impl PhysicsWorld {
             Self::scp018_query_direction(dir),
             max,
             filter,
-            SphereMeshMode::Prediction,
+            // KeepTriangle selection, then the PhysX reference contact
+            // recomputation. On identical captured inputs this matches the
+            // native 14.2.9 result bitwise far more often than the plain
+            // prediction sweep (18 of 81 casts, 10x lower normal RMS in the
+            // hybrid-pass matrix), and the seeded exact replay stays bitwise
+            // equal through segment 7 instead of segment 2.
+            SphereMeshMode::Hybrid,
         )
     }
 

@@ -120,6 +120,7 @@ pub(crate) struct Motor {
     /// The stamina last sent (`SyncedStatBase._lastSent`).
     sent_stamina: u8,
     vertical: Vertical,
+    frame_velocity: Vec3,
     /// `_fallDamageImmunity` was started at this time.
     immunity_since: f64,
     /// `_lastOverrideTime`, expressed as the shared planning `Cooldown`.
@@ -150,6 +151,7 @@ impl Motor {
             stamina,
             crouch: Crouch::default(),
             vertical: Vertical::default(),
+            frame_velocity: [0.0; 3],
             immunity_since: now,
             // FpcMotor constructs a running Stopwatch, so the first correction is also delayed.
             override_cooldown: Cooldown::from_last_use(OVERRIDE_COOLDOWN, now),
@@ -167,8 +169,22 @@ impl Motor {
         self.received = None;
         self.position_epoch = self.position_epoch.wrapping_add(1);
         self.vertical.reset();
+        self.frame_velocity = [0.0; 3];
         self.footstep_phase = 0.0;
         self.flamingo_relocation = None;
+    }
+
+    /// `FpcMotor.Velocity`: displacement over the last motor frame, even when stationary.
+    pub(super) fn frame_velocity(&self) -> Vec3 {
+        self.frame_velocity
+    }
+
+    fn record_frame_velocity(&mut self, start: Vec3, end: Vec3, dt: f32) {
+        self.frame_velocity = if dt > 0.0 {
+            sub(end, start).map(|axis| axis / dt)
+        } else {
+            [0.0; 3]
+        };
     }
 
     /// `ServerOverridePosition`: restart the motor at the authoritative destination.
@@ -1393,6 +1409,7 @@ impl Session {
         let accepted_waypoint = fpc.position.waypoint;
         let grounded = fpc.grounded;
         let moved = position != start;
+        motor.record_frame_velocity(start, position, dt);
         if moved {
             fpc.position = match motor.received {
                 Some(r) if self.waypoints.world(&r) == position => r,
@@ -2222,6 +2239,26 @@ mod tests {
         assert_eq!(session.motors[&1].received(), None);
         assert_eq!(session.role(1).unwrap().position, ground);
         assert!(!session.teleport(1, [f32::NAN, 0.0, 0.0], &mut server, 3.2));
+    }
+
+    #[test]
+    fn pickup_velocity_uses_the_latest_motor_frame_and_clears_on_stop_or_override() {
+        let mut motor = Motor::new(
+            crate::roles::role::CLASS_D,
+            &StaminaSettings::default(),
+            0.0,
+        );
+        let start = [12.0, 10.0, 2.0];
+        let end = [11.96875, 10.0, 2.0];
+        motor.record_frame_velocity(start, end, 1.0 / 120.0);
+        assert!((motor.frame_velocity()[0] + 3.75).abs() < 1e-6);
+        motor.record_frame_velocity(end, end, 1.0 / 120.0);
+        assert_eq!(motor.frame_velocity(), [0.0; 3]);
+        motor.record_frame_velocity(start, end, 0.0);
+        assert_eq!(motor.frame_velocity(), [0.0; 3]);
+        motor.record_frame_velocity(start, end, 1.0 / 120.0);
+        motor.on_server_moved();
+        assert_eq!(motor.frame_velocity(), [0.0; 3]);
     }
 
     #[test]

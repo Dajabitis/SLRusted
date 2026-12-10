@@ -55,8 +55,18 @@ fn scp018_cast_fourth_bounce_hits_exported_floor_triangle() {
     );
     assert!((hit.distance - 0.7165333).abs() < 2e-6);
     // This is a face hit. The native contact normal has a small lateral component even
-    // though the face itself is horizontal. Do not require bit-identical normals here.
-    assert!(length(sub(hit.normal, [-8.1686e-5, 1.0, 0.0])) < 1e-4);
+    // though the face itself is horizontal. On the identical captured input the
+    // gameplay (hybrid) sweep reproduces the native adjusted point and normal
+    // bitwise, unlike the plain prediction sweep ([41fa8fff, ..], [-0.0, 1, 0]);
+    // the distance stays one ULP below the native result.
+    assert_eq!(
+        hit.point.map(f32::to_bits),
+        [0x41fa_9001, 0x42c7_ffff, 0x4293_73e0]
+    );
+    assert_eq!(
+        hit.normal.map(f32::to_bits),
+        [0xb8ab_4ed6, 0x3f80_0000, 0x0000_0000]
+    );
 }
 
 #[test]

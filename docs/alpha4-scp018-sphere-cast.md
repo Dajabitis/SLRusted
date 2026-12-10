@@ -264,3 +264,28 @@ The remaining continuous divergence is not fixed. See
 [Alpha 4 release notes](alpha4-release-notes.md) for the measurements.
 The control source, experimental patch, status files and per-replay logs remain
 local in `sphere-sweep/hybrid-pass/state-bits/{final,reflection}` and its parent.
+
+## Hybrid sweep in gameplay
+
+The first divergence after the reflection fix is cast #13: the prediction
+sweep returns normal `[0, -0.99999994, 0]` instead of the native `[0, -1, 0]`,
+so request #14 outgoing `Vy` is 2 ULP off. On identical captured inputs the
+hybrid sweep (prediction triangle selection, PhysX reference contact
+recomputation) matches 18 of 81 casts bitwise with roughly ten times lower
+normal RMS than the prediction sweep, and in the seeded exact replay its
+bounced segments stay bitwise equal through segment 7 instead of segment 2
+(first difference: a 1 µs / 1 ULP endpoint at 2.178750 s). The gameplay
+`TrySphereCast` path therefore now uses the hybrid sweep; the plain
+prediction sweep remains only in the diagnostic legacy-direction entry point.
+The reduced fourth-bounce fixture pins the native adjusted point and normal
+bits, which the prediction sweep does not reproduce.
+
+Continuous maxima over the seven recordings plus the exact-state recording
+were re-measured through the gameplay path (all replay assertions pass,
+unchanged tolerances): prediction → hybrid is 6.7043 → 0.5501 m
+(`alpha4-cast-native`), 0.3014 → 1.2631 m (`out-actual-cast`), 0.9291 →
+1.2464 m (exact seeded recording), and within 0.22 m on the remaining five,
+whose ~10–12 m errors come from the earlier handoff state divergence, not
+the sweep. The reference-only sweep is still not used in gameplay: it picks
+the wrong feature on cast main #10/#31 where hybrid keeps the prediction
+selection. Private logs are under `pickup-parity/autonomous2/scp018-hybrid/`.

@@ -190,88 +190,151 @@ fn ordinary_throw_uses_prefab_mass_camera_velocity_and_torque() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let colliders = root.join("world/colliders.json");
     if !colliders.exists() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "ordinary throw regression requires extracted colliders"
+        );
         return;
     }
-    let Some(mut f) = Fixture::new() else { return };
+    let position = [20.0, 100.0, 30.0];
+    let waypoints = Waypoints::from_net_ids(vec![(1, position)]);
+    let Some(mut f) = Fixture::with_waypoints(waypoints) else {
+        return;
+    };
     let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
     let templates =
         sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
-    let items: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("world/items.json")).unwrap()).unwrap();
-    let medkit = items["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["item_type"].as_i64() == Some(i64::from(item::MEDKIT)))
-        .unwrap();
-    let asset = medkit["pickup"]["asset_id"].as_u64().unwrap() as u32;
-    let mass = medkit["fields"]["_weight"].as_f64().unwrap() as f32;
-    let torque = &medkit["throw_torque"];
-    for axis in ["x", "y", "z"] {
-        assert_eq!(
-            torque["RandomTorqueA"][axis].as_f64(),
-            Some(0.0),
-            "regenerate items.json"
-        );
-        assert_eq!(
-            torque["RandomTorqueB"][axis].as_f64(),
-            Some(0.0),
-            "regenerate items.json"
-        );
-    }
-    f.session
-        .add_pickup_template(item::MEDKIT, templates.prefabs[&asset].clone(), Some(mass));
+    let database = sl_world::ItemDatabase::load(
+        root.join("world/items.json"),
+        root.join("schema/schema.json"),
+    )
+    .unwrap();
+    let items = database.available(0);
     let data = ColliderFile::load(&colliders).unwrap();
+    assert!(f.session.teleport(OWNER, position, &mut f.server, 0.1));
+    let start = f.session.fpc_state(OWNER).unwrap().position;
+    assert_ne!(start.waypoint, 0);
+    // Give the pose history two distinct sideways samples, then stop at the latter pose.
+    // With no collision world during these frames there is no gravity or floor motion.
+    let dt = 1.0 / 120.0;
+    let mut now = 1.0;
+    for x in [start.x + 8, start.x + 16, start.x + 16] {
+        let mut w = NetworkWriter::new();
+        sl_game::fpc::SyncData {
+            movement_state: 0,
+            position: Some(sl_game::waypoints::RelativePosition { x, ..start }),
+            rotation: None,
+            custom: false,
+        }
+        .write(&mut w);
+        assert!(f.session.on_fpc_from_client(OWNER, w.as_bytes()));
+        f.session.update_with_simulation(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &[],
+            now,
+            now,
+            dt,
+        );
+        assert_eq!(f.session.fpc_state(OWNER).unwrap().position.x, x);
+        now += dt;
+    }
     f.session.set_physics(
         WorldBuilder::new(&data).build_with_dynamics().unwrap(),
         &f.world,
     );
-    let serial = f
-        .session
-        .inventories_mut()
-        .unwrap()
-        .give(
-            OWNER,
-            item::MEDKIT,
-            1,
-            &f.players,
-            &mut f.world,
-            &mut f.server,
-            0.0,
-        )
-        .unwrap();
-    let position = [20.0, 100.0, 30.0];
-    assert!(f.session.teleport(OWNER, position, &mut f.server, 0.1));
-    let camera = f.session.camera_of(OWNER).unwrap();
-    assert!(f.drop(serial, true, 1.0));
-    let id = f
-        .session
-        .pickup_views(&f.world)
-        .into_iter()
-        .find(|p| p.serial == serial)
-        .unwrap()
-        .net_id;
-    f.session
-        .update_with_simulation(&f.players, &mut f.world, &mut f.server, &[], 1.0, 1.0, 0.0);
-    let motion = f
-        .session
-        .physics()
-        .unwrap()
-        .dynamics()
-        .unwrap()
-        .motion(id)
-        .unwrap();
-    assert!(
-        sl_game::geometry::length(sl_game::geometry::sub(motion.position, camera.position)) < 1e-4
-    );
-    // `Inventory.CmdDropItem`: 6 * (InverseLerp(7, 0.1, mass) + 0.3).
-    let speed = 6.0 * (((7.0 - mass) / (7.0 - 0.1)).clamp(0.0, 1.0) + 0.3);
-    let expected = sl_game::geometry::scale(camera.forward(), speed);
-    assert!(
-        sl_game::geometry::length(sl_game::geometry::sub(motion.velocity, expected)) < 1e-4,
-        "{motion:?}, expected {expected:?}"
-    );
-    assert_eq!(motion.angular_velocity, [0.0; 3]);
+    for kind in [
+        item::KEYCARD_JANITOR,
+        item::GUN_COM15,
+        item::MEDKIT,
+        item::GRENADE_HE,
+    ] {
+        let entry = &items[&kind];
+        let asset = entry.pickup.as_ref().unwrap().asset_id.unwrap();
+        let template_mass = entry.weight.kg();
+        f.session
+            .add_pickup_template(kind, templates.prefabs[&asset].clone(), Some(template_mass));
+        for yaw in [0.0_f32, 90.0, 223.0] {
+            for requested_pitch in [-90.0_f32, -80.0, -45.0, -15.0, 0.0, 15.0, 45.0, 80.0, 90.0] {
+                // FpcMouseLook.ClampVertical clamps the native client before encoding SyncData.
+                let pitch = requested_pitch.clamp(-88.0, 88.0);
+                let h = (yaw / 360.0 * 65535.0).round() as u16;
+                let v = ((pitch + 88.0) / 176.0 * 65535.0).round() as u16;
+                let mut w = NetworkWriter::new();
+                sl_game::fpc::SyncData {
+                    movement_state: 0,
+                    position: None,
+                    rotation: Some((h, v)),
+                    custom: false,
+                }
+                .write(&mut w);
+                assert!(f.session.on_fpc_from_client(OWNER, w.as_bytes()));
+                let serial = f
+                    .session
+                    .inventories_mut()
+                    .unwrap()
+                    .give(OWNER, kind, 1, &f.players, &mut f.world, &mut f.server, now)
+                    .unwrap();
+                let mass = f
+                    .session
+                    .inventories()
+                    .unwrap()
+                    .pickup_weight(serial, Some(template_mass))
+                    .unwrap()
+                    .max(0.001);
+                let camera_pos = f.session.camera_of(OWNER).unwrap().position;
+                assert!(f.drop(serial, true, now));
+                let id = f
+                    .session
+                    .pickup_views(&f.world)
+                    .into_iter()
+                    .find(|p| p.serial == serial)
+                    .unwrap()
+                    .net_id;
+                // Flush the spawn without advancing the solver: measure launch, not contact.
+                f.session.update_with_simulation(
+                    &f.players,
+                    &mut f.world,
+                    &mut f.server,
+                    &[],
+                    now,
+                    now,
+                    0.0,
+                );
+                let motion = f
+                    .session
+                    .physics()
+                    .unwrap()
+                    .dynamics()
+                    .unwrap()
+                    .motion(id)
+                    .unwrap();
+                let (sin_pitch, cos_pitch) = pitch.to_radians().sin_cos();
+                let (sin_yaw, cos_yaw) = yaw.to_radians().sin_cos();
+                let speed = 6.0 * (((7.0 - mass) / (7.0 - 0.1)).clamp(0.0, 1.0) + 0.3);
+                let expected = sl_game::geometry::scale(
+                    [sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch],
+                    speed,
+                );
+                assert!(
+                    sl_game::geometry::length(sl_game::geometry::sub(motion.position, camera_pos))
+                        < 1e-4
+                );
+                // Includes the unavoidable wire quantization of pitch and yaw.
+                assert!(
+                    sl_game::geometry::length(sl_game::geometry::sub(motion.velocity, expected))
+                        < 0.001,
+                    "item {kind}, yaw {yaw}, pitch {requested_pitch}: {motion:?}, expected {expected:?}"
+                );
+                if kind == item::MEDKIT {
+                    assert_eq!(motion.angular_velocity, [0.0; 3]);
+                }
+                now += 0.01;
+            }
+        }
+    }
 }
 
 struct Fixture {
@@ -288,6 +351,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Option<Self> {
+        Self::with_waypoints(Waypoints::default())
+    }
+
+    fn with_waypoints(waypoints: Waypoints) -> Option<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let schema_path = root.join("schema/schema.json");
         let identities = root.join("world/identities.json");
@@ -317,7 +384,7 @@ impl Fixture {
             SessionConfig::default(),
             schema.clone(),
             RoleSpawnpoints::new(&roles, &facility, &mut rng),
-            Waypoints::from_net_ids(vec![]),
+            waypoints,
             None,
             20,
         );
