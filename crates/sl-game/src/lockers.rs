@@ -496,9 +496,7 @@ impl Lockers {
             for candidate in l.colliders.iter().filter(|c| c.chamber == chamber) {
                 if let Some((path, motion)) = motions
                     .iter()
-                    .filter(|(path, _)| {
-                        candidate.path == *path || candidate.path.starts_with(&format!("{path}/"))
-                    })
+                    .filter(|(path, _)| panel_matches_path(path, &candidate.path))
                     .max_by_key(|(path, _)| path.len())
                     && path.len() > best_len
                 {
@@ -511,9 +509,7 @@ impl Lockers {
             }
             let longest = motions
                 .iter()
-                .filter(|(path, _)| {
-                    collider.path == *path || collider.path.starts_with(&format!("{path}/"))
-                })
+                .filter(|(path, _)| panel_matches_path(path, &collider.path))
                 .max_by_key(|(path, _)| path.len());
             return Some(
                 longest.map_or(collider.point, |(_, motion)| motion.point(collider.point)),
@@ -992,6 +988,32 @@ impl LockerPanelSet {
     }
 }
 
+/// Whether a collider at `collider_path` rides the panel at `panel_path`: the collider is the
+/// panel or below it. Panel paths carry the room/instance prefix the collision world uses,
+/// while template colliders are prefab-relative, so a suffix of the panel path may name the
+/// same hierarchy (`HCZ_049/.../RegularMedkitStructure/Cube.001` vs
+/// `RegularMedkitStructure/Cube.001`).
+pub(crate) fn panel_matches_path(panel_path: &str, collider_path: &str) -> bool {
+    if collider_path == panel_path
+        || collider_path
+            .strip_prefix(panel_path)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return true;
+    }
+    for (i, _) in panel_path.match_indices('/') {
+        let suffix = &panel_path[i + 1..];
+        if suffix == collider_path
+            || collider_path
+                .strip_prefix(suffix)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// The animated panels a collider at `path` rides, outermost first, plus the `m_Center` shift of
 /// the collider itself. The innermost match names the collision group.
 pub(crate) fn matching_motions<'a>(
@@ -1002,10 +1024,7 @@ pub(crate) fn matching_motions<'a>(
     let mut motions: Vec<(usize, PanelMotion)> = Vec::new();
     let mut center = [0.0; 3];
     for panel in panels {
-        let below = path == panel.path
-            || path
-                .strip_prefix(&panel.path)
-                .is_some_and(|rest| rest.starts_with('/'));
+        let below = panel_matches_path(&panel.path, path);
         if !below {
             continue;
         }

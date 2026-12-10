@@ -334,12 +334,13 @@ fn lockers_pedestals_and_door_spawns() {
         "half-way progress {progress}"
     );
     let moving = session.lockers().chamber_point(pedestal, 0).unwrap();
+    // 15.0 pedestals: the interactable sits on the Door object at the hinge
+    // (`VerificationOffset` 0), so its point does not ride the swing the way the
+    // 14.2.9 Cube.001 point did; the flap's collision panel still advances with
+    // `progress` above. The riding case is asserted on the medkit below.
     assert!(
-        (0..3)
-            .map(|k| (moving[k] - closed_point[k]).powi(2))
-            .sum::<f32>()
-            > 1e-4,
-        "the interact point must ride the opening flap: {closed_point:?} -> {moving:?}"
+        (0..3).all(|k| (moving[k] - closed_point[k]).abs() < 1e-3),
+        "the pedestal hinge point stays put: {closed_point:?} -> {moving:?}"
     );
     session.lockers_mut().update(2.0);
     let progress = session
@@ -580,6 +581,15 @@ fn lockers_pedestals_and_door_spawns() {
     assert!(
         matches!(opened, LockerInteraction::Toggled { open: true, .. }),
         "{opened:?}"
+    );
+    // The medkit's interact point (`Cube.001`, offset from the hinge) rides the
+    // opening flap instead of staying at the authored closed pose.
+    session.lockers_mut().update(1.0 / 120.0);
+    session.lockers_mut().update(0.4);
+    let riding = session.lockers().chamber_point(medkit, chamber).unwrap();
+    assert!(
+        (0..3).map(|k| (riding[k] - at[k]).powi(2)).sum::<f32>() > 1e-4,
+        "the medkit interact point must ride the opening flap: {at:?} -> {riding:?}"
     );
 
     // Opening every named door spawns everything that waited for one.
