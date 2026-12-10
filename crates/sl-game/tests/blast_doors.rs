@@ -62,8 +62,11 @@ impl Fixture {
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
         let templates = Templates::load(&schema, &paths[1]).unwrap();
+        // 15.0: blast gates live in the Christmas surface variant (the normal
+        // surface is the ArtPass room without them).
         let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
             .unwrap()
+            .with_holiday(sl_mapgen::Holiday::Christmas)
             .generate(12345);
         let mut server = MirrorServer::new(ServerConfig::default());
         let mut world = World::new();

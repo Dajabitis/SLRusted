@@ -47,7 +47,11 @@ fn chopper_colliders_follow_the_animation_and_honour_activation() {
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
     let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
     let mapgen = MapGenData::load(&paths[2]).unwrap();
-    let facility = MapGenerator::new(&mapgen).unwrap().generate(12345);
+    // 15.0: the chopper flies only over the Christmas surface variant.
+    let facility = MapGenerator::new(&mapgen)
+        .unwrap()
+        .with_holiday(sl_mapgen::Holiday::Christmas)
+        .generate(12345);
     let (objects, _) = map_objects(&facility, &templates);
     let owners: HashMap<(usize, String), u32> = objects
         .iter()

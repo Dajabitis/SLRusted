@@ -1453,7 +1453,15 @@ fn build_round(
 
     // The facility: the client generates the same rooms from the seed; the server spawns their
     // networked objects and the room connectors.
-    let facility = MapGenerator::new(mapgen)?.generate(seed);
+    let holiday = match config.gameplay.active_holiday {
+        1 => sl_mapgen::Holiday::Christmas,
+        2 => sl_mapgen::Holiday::Halloween,
+        3 => sl_mapgen::Holiday::AprilFools,
+        _ => sl_mapgen::Holiday::None,
+    };
+    let facility = MapGenerator::new(mapgen)?
+        .with_holiday(holiday)
+        .generate(seed);
     for warning in &facility.warnings {
         log(format!("map generation: {warning}"));
     }
