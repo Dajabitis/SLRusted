@@ -256,6 +256,8 @@ pub fn apply_spawn_state(
 const STRUCTURE_POSITION_SYNC: &str = "MapGeneration.Distributors.StructurePositionSync";
 
 /// `StructurePositionSync.Start` on the server: the world pose, yaw in steps of 5.625°.
+ /// 15.0 removed `StructurePositionSync`; structures take their spawn transform
+/// directly, so a missing behaviour is a no-op rather than an error.
 pub fn set_structure_pose(
     schema: &Schema,
     template: &ObjectTemplate,
@@ -263,6 +265,9 @@ pub fn set_structure_pose(
     position: [f32; 3],
     rotation: [f32; 4],
 ) -> Result<(), ObjectError> {
+    if template.behaviour_index(STRUCTURE_POSITION_SYNC).is_none() {
+        return Ok(());
+    }
     let [x, y, z] = position;
     let yaw = (euler_y(rotation) / 5.625).round_ties_even() as i32 as i8;
     set_sync_var(

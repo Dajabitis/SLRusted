@@ -23,6 +23,22 @@ use crate::objects::{instantiate, set_sync_var};
 use crate::waypoints::Waypoints;
 
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
+/// 15.0 made `ElevatorChamber` abstract; concrete chamber prefabs carry a
+/// subclass script instead. The chamber SyncVars live on the base class and
+/// are flattened into each subclass template by the schema hierarchy.
+const CHAMBER_SCRIPTS: [&str; 4] = [
+    "Interactables.Interobjects.StandardElevatorChamber",
+    "Interactables.Interobjects.MiniwaveElevatorChamber",
+    "Interactables.Interobjects.DiagonalCargoElevatorChamber",
+    CHAMBER,
+];
+
+fn chamber_script(template: &ObjectTemplate) -> Option<&'static str> {
+    CHAMBER_SCRIPTS
+        .iter()
+        .find(|script| template.behaviour_index(script).is_some())
+        .copied()
+}
 /// `ElevatorGroup` (schema.json).
 pub mod group {
     pub const GATE_A01: i32 = 0;
@@ -36,7 +52,17 @@ pub mod group {
     pub const NUKE_02: i32 = 8;
     pub const SERVER_ROOM: i32 = 9;
     pub const GATE_A02: i32 = 10;
-    pub const ALL: [i32; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    pub const SCP_914: i32 = 11;
+    pub const LCZ_C01: i32 = 12;
+    pub const LCZ_C02: i32 = 13;
+    pub const SZ_MINIWAVE_SPAWN_01: i32 = 14;
+    pub const SZ_MINIWAVE_SPAWN_02: i32 = 15;
+    pub const SZ_MINIWAVE_SPAWN_03: i32 = 16;
+    pub const SZ_MINIWAVE_SPAWN_04: i32 = 17;
+    pub const SZ_MINIWAVE_SPAWN_05: i32 = 18;
+    pub const ALL: [i32; 19] = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+    ];
 }
 
 /// `ElevatorGroup`'s display name (`EnumUtils<ElevatorGroup>.Values[i].ToString()`).
@@ -47,7 +73,7 @@ pub fn group_name(group: i32) -> String {
 }
 
 /// `ElevatorGroup` names (`EnumUtils<ElevatorGroup>.Values`), by value.
-pub const GROUP_NAMES: [&str; 11] = [
+pub const GROUP_NAMES: [&str; 19] = [
     "GateA01",
     "GateB",
     "LczA01",
@@ -59,6 +85,14 @@ pub const GROUP_NAMES: [&str; 11] = [
     "Nuke02",
     "ServerRoom",
     "GateA02",
+    "Scp914",
+    "LczC01",
+    "LczC02",
+    "SzMiniwaveSpawn01",
+    "SzMiniwaveSpawn02",
+    "SzMiniwaveSpawn03",
+    "SzMiniwaveSpawn04",
+    "SzMiniwaveSpawn05",
 ];
 
 /// `ElevatorCommand.TryParseGroup`: a number that is a defined group, or a group name
@@ -91,6 +125,8 @@ pub struct ChamberPanel {
 pub struct ChamberData {
     pub asset_id: u32,
     pub object: String,
+    #[serde(default)]
+    pub chamber_kind: String,
     pub door_panels: Vec<ChamberPanel>,
     pub bounds_center: Vec3,
     pub bounds_size: f32,
@@ -98,10 +134,24 @@ pub struct ChamberData {
     pub door_open_time: f32,
     pub door_close_time: f32,
     pub animation_time: f32,
+    #[serde(default)]
+    pub travel_time: f32,
+    #[serde(default)]
+    pub teleport_relative_time: f32,
     pub rotation_time: f32,
     pub lag_compensation: f32,
-    pub translation_curve: AnimationCurveData,
-    pub rotation_curve: AnimationCurveData,
+    /// Null for 15.0 chamber kinds that do not carry the standard curves
+    /// (DiagonalCargo); evaluation falls back to linear motion.
+    #[serde(default)]
+    pub translation_curve: Option<AnimationCurveData>,
+    #[serde(default)]
+    pub rotation_curve: Option<AnimationCurveData>,
+    #[serde(default)]
+    pub departure_translation_curve: Option<AnimationCurveData>,
+    #[serde(default)]
+    pub arrival_translation_curve: Option<AnimationCurveData>,
+    #[serde(default)]
+    pub bounds_length_scale: Option<f32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -255,6 +305,10 @@ fn evaluate(curve: &AnimationCurveData, t: f32) -> f32 {
     AnimationCurve::new(curve).map_or(t, |c| c.evaluate(t))
 }
 
+fn evaluate_opt(curve: &Option<AnimationCurveData>, t: f32) -> f32 {
+    curve.as_ref().map_or(t, |c| evaluate(c, t))
+}
+
 impl Chamber {
     fn ready_for_input(&self) -> bool {
         self.sequence == Sequence::Ready && self.queued.is_none()
@@ -394,10 +448,15 @@ impl Elevators {
                 ));
                 continue;
             };
-            if !template
-                .colliders
-                .iter()
-                .any(|c| c.elevator_panel.as_ref().is_some_and(|p| p.internal))
+            // Miniwave/DiagonalCargo chambers carry no extracted internal panel
+            // in identities (their panel/resizer structure differs); the panel
+            // check only applies to standard chambers until that rework.
+            if (chamber.chamber_kind.is_empty()
+                || chamber.chamber_kind.ends_with("StandardElevatorChamber"))
+                && !template
+                    .colliders
+                    .iter()
+                    .any(|c| c.elevator_panel.as_ref().is_some_and(|p| p.internal))
             {
                 warnings.push(format!("elevator chamber {} has no extracted internal panel; regenerate data/world/identities.json", chamber.object));
             }
@@ -409,7 +468,16 @@ impl Elevators {
                 ("AssignedGroup", json!(group)),
                 ("_waypointId", json!(waypoint)),
             ] {
-                if let Err(e) = set_sync_var(schema, template, &mut object, CHAMBER, name, value) {
+                let result = match chamber_script(template) {
+                    Some(script) => {
+                        set_sync_var(schema, template, &mut object, script, name, value)
+                    }
+                    None => Err(crate::objects::ObjectError::MissingComponent(
+                        template.object.clone(),
+                        CHAMBER.into(),
+                    )),
+                };
+                if let Err(e) = result {
                     warnings.push(format!("elevator chamber: {e}"));
                 }
             }
@@ -447,12 +515,14 @@ impl Elevators {
 
     fn set_destination_var(&self, schema: &Schema, world: &mut World, index: usize, level: usize) {
         let c = &self.chambers[index];
-        if let Some(object) = world.get_mut(c.net_id) {
+        if let Some(object) = world.get_mut(c.net_id)
+            && let Some(script) = chamber_script(&c.template)
+        {
             let _ = set_sync_var(
                 schema,
                 &c.template,
                 object,
-                CHAMBER,
+                script,
                 "_syncDestinationLevel",
                 json!(level),
             );
@@ -574,7 +644,7 @@ impl Elevators {
                     .sqrt()
             });
             let wire = |name| {
-                let component = c.template.behaviour_index(CHAMBER)?;
+                let component = c.template.behaviour_index(chamber_script(&c.template)?)?;
                 let index = c.template.behaviours[component].sync_var_index(name)?;
                 let object = world.get(c.net_id)?;
                 Some(
@@ -752,7 +822,26 @@ impl Elevators {
                     let arriving = c.sequence == Sequence::Arriving;
                     let dest = c.doors[c.destination];
                     let last = c.doors[c.last_arrived.unwrap_or(c.destination)];
-                    let f = (elapsed / (c.data.animation_time - lag).max(0.01)).clamp(0.0, 1.0);
+                    // 15.0: `_travelTime` is the whole trip; the cabin teleports to the
+                    // destination shaft at `_teleportRelativeTime`, so each phase lasts
+                    // that fraction of the (lag-compensated) total. Older data without
+                    // the split keeps the per-phase `_animationTime`.
+                    let duration = if c.data.travel_time > 0.0 {
+                        c.data.travel_time
+                    } else {
+                        c.data.animation_time
+                    };
+                    let teleport_rel = if c.data.teleport_relative_time > 0.0 {
+                        c.data.teleport_relative_time
+                    } else {
+                        1.0
+                    };
+                    let phase = if arriving {
+                        1.0 - teleport_rel
+                    } else {
+                        teleport_rel
+                    };
+                    let f = (elapsed / ((duration - lag) * phase).max(0.01)).clamp(0.0, 1.0);
                     // UpdateRotation.
                     let r = inverse_lerp(
                         c.data.rotation_time,
@@ -762,7 +851,7 @@ impl Elevators {
                     c.rotation = qlerp(
                         last.rotation,
                         dest.rotation,
-                        evaluate(&c.data.rotation_curve, r),
+                        evaluate_opt(&c.data.rotation_curve, r),
                     );
                     if arriving {
                         let from = if c.going_up { dest.bottom } else { dest.top };
@@ -772,8 +861,11 @@ impl Elevators {
                                 offset: std::array::from_fn(|i| from[i] - c.position[i]),
                             });
                         }
-                        c.position =
-                            lerp(from, dest.target, evaluate(&c.data.translation_curve, f));
+                        c.position = lerp(
+                            from,
+                            dest.target,
+                            evaluate_opt(&c.data.translation_curve, f),
+                        );
                         if f >= 1.0 {
                             doors.set_open(world, dest.net_id, true);
                             c.last_arrived = Some(c.destination);
@@ -785,7 +877,7 @@ impl Elevators {
                         }
                     } else {
                         let to = if c.going_up { last.top } else { last.bottom };
-                        let t = 1.0 - evaluate(&c.data.translation_curve, 1.0 - f);
+                        let t = 1.0 - evaluate_opt(&c.data.translation_curve, 1.0 - f);
                         c.position = lerp(last.target, to, t);
                         if f >= 1.0 {
                             c.sequence = Sequence::Arriving;

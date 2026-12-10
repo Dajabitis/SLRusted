@@ -66,14 +66,21 @@ def _chamber(ex, owner, ref) -> dict:
         else []
     )
     bounds = tree.get("_bounds") or {}
+    # Unity Bounds serializes as center + extents (half-size).
+    extent = bounds.get("m_Extent") or {}
+    bounds_size_from = (
+        [2.0 * extent.get(k, 0.0) for k in "xyz"]
+        if extent
+        else _vec(bounds.get("m_Size", {"x": 0.0, "y": 0.0, "z": 0.0}))
+    )
     return {
         "asset_id": asset_id,
         "object": go.m_Name,
         "chamber_kind": script,
         "door_panels": panels,
         "bounds_center": _vec(tree["_boundsCenter"]) if "_boundsCenter" in tree else _vec(bounds.get("m_Center", {"x": 0.0, "y": 0.0, "z": 0.0})),
-        "bounds_size": tree.get("_boundsSize", _vec(bounds.get("m_Size", {"x": 0.0, "y": 0.0, "z": 0.0}))[0] if bounds else 0.0),
-        "bounds_height": tree.get("_boundsHeight", 0.0),
+        "bounds_size": tree.get("_boundsSize", bounds_size_from[0]),
+        "bounds_height": tree.get("_boundsHeight", bounds_size_from[1]),
         "door_open_time": tree.get("_doorOpenTime", 0.0),
         "door_close_time": tree.get("_doorCloseTime", 0.0),
         # 15.0 renamed _animationTime to _travelTime on the abstract base.

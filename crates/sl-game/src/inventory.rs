@@ -182,7 +182,7 @@ pub type Overflow = (ConnectionId, Vec<u16>, Vec<(i32, u16)>);
 /// `UserInventory` limit for non-ammo items.
 const MAX_ITEMS: usize = 8;
 /// `ItemTierFlags.Common` from the schema.
-const COMMON_TIER: u8 = 0;
+const COMMON_TIER: u32 = 0;
 
 /// `StartingInventories.DefinedInventories.ContainsKey`: the roles with a loadout.
 pub fn has_defined_loadout(r: i8) -> bool {
@@ -319,7 +319,7 @@ struct RawItem {
     script: String,
     category: i32,
     #[serde(default)]
-    tier_flags: u8,
+    tier_flags: u32,
     #[serde(default)]
     keycard_details: Option<Vec<RawDetail>>,
     #[serde(default)]
@@ -413,7 +413,9 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 /// Item facts the server needs: categories and keycard permissions (`items.json`).
 #[derive(Clone, Debug, Default)]
 pub struct ItemData {
-    tiers: HashMap<i32, u8>,
+    tiers: HashMap<i32, u32>,
+    /// `ItemBase.Rarity` (`ItemRarity` value) per item.
+    rarities: HashMap<i32, i32>,
     collision_sounds: HashMap<i32, Vec<CollisionSound>>,
     consumables: HashSet<i32>,
     /// Items whose prefab has a `UsableItem` component (`items.json` scripts).
@@ -539,6 +541,9 @@ impl ItemData {
         let mut data = ItemData::default();
         for i in raw.items {
             data.tiers.insert(i.item_type, i.tier_flags);
+            if let Some(rarity) = i.fields.get("Rarity").and_then(|v| v.as_i64()) {
+                data.rarities.insert(i.item_type, rarity as i32);
+            }
             if let Some(pickup) = &i.pickup {
                 if let Some(sounds) = &pickup.collision_sounds {
                     data.collision_sounds.insert(i.item_type, sounds.clone());
@@ -1014,13 +1019,19 @@ pub struct ConfigLimits {
 }
 
 impl Inventories {
-    /// `ItemBase.TierFlags` from the extracted item database (0 for unknown items).
-    pub fn tier_flags(&self, item_type: i32) -> u8 {
+    /// `ItemBase._itemFlags` (`ItemFlags` bits) from the extracted item database
+    /// (0 for unknown items). 15.0 replaced `ItemTierFlags` with `ItemFlags`.
+    pub fn tier_flags(&self, item_type: i32) -> u32 {
         self.data
             .tiers
             .get(&item_type)
             .copied()
             .unwrap_or(COMMON_TIER)
+    }
+
+    /// `ItemBase.Rarity` (`ItemRarity`: Common=0, Rare=1, Unique=2; 0 for unknown items).
+    pub fn rarity(&self, item_type: i32) -> i32 {
+        self.data.rarities.get(&item_type).copied().unwrap_or(0)
     }
 
     pub fn new(data: ItemData) -> Self {

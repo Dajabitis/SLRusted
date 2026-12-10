@@ -78,8 +78,13 @@ def extract_items(ex) -> dict:
             "armor_category_limits": _plain(tree.get("CategoryLimits")) if script.endswith(".BodyArmor") else None,
             "heal_curve": _curve(tree.get("_healProgress")),
             "deterioration": _deterioration(tree.get("_deterioration")),
-            # 15.0 renamed ItemBase.TierFlags to _itemFlags (ItemFlags enum).
-            "tier_flags": tree.get("TierFlags", tree.get("_itemFlags", 0)),
+            # 15.0 renamed ItemBase.TierFlags to _itemFlags (ItemFlags enum,
+            # serialized as {"NumericalValue": n}).
+            "tier_flags": (
+                (lambda v: v["NumericalValue"] if isinstance(v, dict) else v)(
+                    tree.get("TierFlags", tree.get("_itemFlags", 0))
+                )
+            ),
             "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
             "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
             "throw_torque": _plain(tree.get("ThrowSettings")),

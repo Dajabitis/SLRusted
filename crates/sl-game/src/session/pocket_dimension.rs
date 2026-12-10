@@ -74,18 +74,23 @@ impl Session {
             if !in_pocket(position) || self.pocket_dimension.tracks(net_id) {
                 continue;
             }
-            let flags = self
-                .inventories
-                .as_ref()
-                .map_or(0, |items| items.tier_flags(item_type));
+            // 15.0 `Scp106PocketItemManager.GetRarity`: +1 for the
+            // MilitaryEquipment flag, +1 Rare / +2 Unique from ItemRarity.
+            let (flags, rarity_value) = self.inventories.as_ref().map_or((0, 0), |items| {
+                (items.tier_flags(item_type), items.rarity(item_type))
+            });
             if let Some(return_position) = self.pocket_item_return_position() {
-                let rarity = [("Rare", 1), ("MilitaryGrade", 1), ("ExtraRare", 2)]
-                    .into_iter()
-                    .filter_map(|(name, weight)| {
-                        let mask = self.schema.enum_value("ItemTierFlags", name)?;
-                        (i64::from(flags) & mask != 0).then_some(weight)
+                let military = self
+                    .schema
+                    .enum_value("ItemFlags", "MilitaryEquipment")
+                    .is_some_and(|mask| i64::from(flags) & mask != 0);
+                let rarity = (military as i32
+                    + match rarity_value {
+                        1 => 1,
+                        2 => 2,
+                        _ => 0,
                     })
-                    .sum();
+                .max(0) as usize;
                 self.pocket_dimension
                     .add_item(net_id, rarity, return_position, now);
             }
