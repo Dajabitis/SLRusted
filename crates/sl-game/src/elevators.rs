@@ -140,8 +140,7 @@ pub struct ChamberData {
     pub teleport_relative_time: f32,
     pub rotation_time: f32,
     pub lag_compensation: f32,
-    /// Null for 15.0 chamber kinds that do not carry the standard curves
-    /// (DiagonalCargo); evaluation falls back to linear motion.
+    /// Standard and Miniwave use one translation curve; DiagonalCargo uses a curve per shaft.
     #[serde(default)]
     pub translation_curve: Option<AnimationCurveData>,
     #[serde(default)]
@@ -152,6 +151,8 @@ pub struct ChamberData {
     pub arrival_translation_curve: Option<AnimationCurveData>,
     #[serde(default)]
     pub bounds_length_scale: Option<f32>,
+    #[serde(default)]
+    pub spawnpoint_destination_level: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -252,6 +253,13 @@ struct FloorDoor {
     top: Vec3,
     bottom: Vec3,
     rotation: [f32; 4],
+    local_scale: Vec3,
+}
+
+impl FloorDoor {
+    fn shaft_end(&self, towards_top: bool) -> Vec3 {
+        if towards_top { self.top } else { self.bottom }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -261,6 +269,8 @@ struct Chamber {
     template: ObjectTemplate,
     waypoint: u8,
     data: ChamberData,
+    // Miniwave caches the spawnpoint floor's scale, not that of the current destination.
+    bounds_size: Vec3,
     doors: Vec<FloorDoor>,
     destination: usize,
     last_set: Option<usize>,
@@ -307,6 +317,85 @@ fn evaluate(curve: &AnimationCurveData, t: f32) -> f32 {
 
 fn evaluate_opt(curve: &Option<AnimationCurveData>, t: f32) -> f32 {
     curve.as_ref().map_or(t, |c| evaluate(c, t))
+}
+
+impl ChamberData {
+    fn phase_duration(&self, arriving: bool) -> f32 {
+        // 14.x stored a duration per half. 15.0 stores the whole trip and its split point.
+        if self.teleport_relative_time <= 0.0 || self.travel_time <= 0.0 {
+            return (self.animation_time - self.lag_compensation).max(0.01);
+        }
+        let fraction = if arriving {
+            1.0 - self.teleport_relative_time
+        } else {
+            self.teleport_relative_time
+        };
+        ((self.travel_time - self.lag_compensation) * fraction).max(0.01)
+    }
+
+    fn travel_pose(
+        &self,
+        last: FloorDoor,
+        dest: FloorDoor,
+        going_up: bool,
+        arriving: bool,
+        f: f32,
+    ) -> (Vec3, [f32; 4]) {
+        let door = if arriving { dest } else { last };
+        let shaft_end = door.shaft_end(going_up != arriving);
+        if self.chamber_kind == "Interactables.Interobjects.DiagonalCargoElevatorChamber" {
+            // DiagonalCargo.Path.Sample: both paths start at their floor door's target.
+            // The arrival curve itself goes from 1 to 0; never mirror it or blend door rotations.
+            let curve = if arriving {
+                &self.arrival_translation_curve
+            } else {
+                &self.departure_translation_curve
+            };
+            let t = curve
+                .as_ref()
+                .and_then(|c| AnimationCurve::new(c).ok())
+                .map_or(if arriving { 1.0 - f } else { f }, |c| c.evaluate(f));
+            return (lerp(door.target, shaft_end, t), door.rotation);
+        }
+        let position = if arriving {
+            lerp(
+                shaft_end,
+                door.target,
+                evaluate_opt(&self.translation_curve, f),
+            )
+        } else {
+            let t = 1.0 - evaluate_opt(&self.translation_curve, 1.0 - f);
+            lerp(door.target, shaft_end, t)
+        };
+        let r = inverse_lerp(
+            self.rotation_time,
+            2.0 - self.rotation_time,
+            if arriving { f + 1.0 } else { f },
+        );
+        (
+            position,
+            qlerp(
+                last.rotation,
+                dest.rotation,
+                evaluate_opt(&self.rotation_curve, r),
+            ),
+        )
+    }
+
+    fn waypoint_size(&self, doors: &[FloorDoor]) -> Vec3 {
+        let Some(length_scale) = self.bounds_length_scale else {
+            return [self.bounds_size, self.bounds_height, self.bounds_size];
+        };
+        // Miniwave caches localScale from the spawn handler's configured arrival floor.
+        // Existing 15.0 extracts omit the level; all five stock groups use the same level-1 prefab.
+        let level = self.spawnpoint_destination_level.unwrap_or(1);
+        let [x, y, z] = doors.get(level).map_or([0.0; 3], |d| d.local_scale);
+        [
+            self.bounds_size * (x * length_scale),
+            self.bounds_height * y,
+            self.bounds_size * z,
+        ]
+    }
 }
 
 impl Chamber {
@@ -404,6 +493,7 @@ impl Elevators {
                 top: at(e.top_position),
                 bottom: at(e.bottom_position),
                 rotation,
+                local_scale: template.local_scale,
             };
             // ElevatorDoor.Awake: inserted before the first door with a higher stop.
             let list = self.doors.entry(e.group).or_default();
@@ -489,6 +579,7 @@ impl Elevators {
                 net_id,
                 template: template.clone(),
                 waypoint,
+                bounds_size: chamber.waypoint_size(doors),
                 data: chamber,
                 doors: doors.clone(),
                 destination,
@@ -822,50 +913,17 @@ impl Elevators {
                     let arriving = c.sequence == Sequence::Arriving;
                     let dest = c.doors[c.destination];
                     let last = c.doors[c.last_arrived.unwrap_or(c.destination)];
-                    // 15.0: `_travelTime` is the whole trip; the cabin teleports to the
-                    // destination shaft at `_teleportRelativeTime`, so each phase lasts
-                    // that fraction of the (lag-compensated) total. Older data without
-                    // the split keeps the per-phase `_animationTime`.
-                    let duration = if c.data.travel_time > 0.0 {
-                        c.data.travel_time
-                    } else {
-                        c.data.animation_time
-                    };
-                    let teleport_rel = if c.data.teleport_relative_time > 0.0 {
-                        c.data.teleport_relative_time
-                    } else {
-                        1.0
-                    };
-                    let phase = if arriving {
-                        1.0 - teleport_rel
-                    } else {
-                        teleport_rel
-                    };
-                    let f = (elapsed / ((duration - lag) * phase).max(0.01)).clamp(0.0, 1.0);
-                    // UpdateRotation.
-                    let r = inverse_lerp(
-                        c.data.rotation_time,
-                        2.0 - c.data.rotation_time,
-                        if arriving { f + 1.0 } else { f },
-                    );
-                    c.rotation = qlerp(
-                        last.rotation,
-                        dest.rotation,
-                        evaluate_opt(&c.data.rotation_curve, r),
-                    );
+                    let f = (elapsed / c.data.phase_duration(arriving)).clamp(0.0, 1.0);
+                    let (position, rotation) =
+                        c.data.travel_pose(last, dest, c.going_up, arriving, f);
                     if arriving {
-                        let from = if c.going_up { dest.bottom } else { dest.top };
+                        let from = dest.shaft_end(!c.going_up);
                         if std::mem::take(&mut c.pending_relocation) {
                             self.relocations.push(ChamberRelocation {
                                 net_id: c.net_id,
                                 offset: std::array::from_fn(|i| from[i] - c.position[i]),
                             });
                         }
-                        c.position = lerp(
-                            from,
-                            dest.target,
-                            evaluate_opt(&c.data.translation_curve, f),
-                        );
                         if f >= 1.0 {
                             doors.set_open(world, dest.net_id, true);
                             c.last_arrived = Some(c.destination);
@@ -875,16 +933,13 @@ impl Elevators {
                             c.sequence = Sequence::DoorOpening;
                             c.started = now;
                         }
-                    } else {
-                        let to = if c.going_up { last.top } else { last.bottom };
-                        let t = 1.0 - evaluate_opt(&c.data.translation_curve, 1.0 - f);
-                        c.position = lerp(last.target, to, t);
-                        if f >= 1.0 {
-                            c.sequence = Sequence::Arriving;
-                            c.started = now;
-                            c.pending_relocation = true;
-                        }
+                    } else if f >= 1.0 {
+                        c.sequence = Sequence::Arriving;
+                        c.started = now;
+                        c.pending_relocation = true;
                     }
+                    c.position = position;
+                    c.rotation = rotation;
                 }
                 Sequence::DoorOpening if elapsed >= c.data.door_open_time + lag => {
                     c.sequence = Sequence::Ready;
@@ -893,13 +948,12 @@ impl Elevators {
             }
             c.door_progress = c.inner_door_progress((now - c.started) as f32);
             // RelativeBounds of the chamber for its waypoint.
-            let size = [c.data.bounds_size, c.data.bounds_height, c.data.bounds_size];
             waypoints.set_movable(
                 c.waypoint,
                 c.position,
                 c.rotation,
                 c.data.bounds_center,
-                size,
+                c.bounds_size,
             );
         }
     }
@@ -992,14 +1046,9 @@ impl Elevators {
     }
 
     pub(crate) fn chamber_waypoints(&self) -> impl Iterator<Item = (u32, u8, Vec3, Vec3)> + '_ {
-        self.chambers.iter().map(|c| {
-            (
-                c.net_id,
-                c.waypoint,
-                c.data.bounds_center,
-                [c.data.bounds_size, c.data.bounds_height, c.data.bounds_size],
-            )
-        })
+        self.chambers
+            .iter()
+            .map(|c| (c.net_id, c.waypoint, c.data.bounds_center, c.bounds_size))
     }
 
     /// The floor door a chamber is headed to (or stands at), and the chamber's position.
@@ -1041,6 +1090,113 @@ impl Elevators {
             .iter()
             .map(|c| (c.net_id, c.door_progress))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod chamber_motion_tests {
+    use super::*;
+    use sl_mapgen::data::KeyframeData;
+
+    fn chamber_data() -> ChamberData {
+        serde_json::from_value(json!({
+            "asset_id": 0, "object": "test", "door_panels": [],
+            "bounds_center": [0,1,0], "bounds_size": 4, "bounds_height": 3,
+            "door_open_time": 1, "door_close_time": 1, "animation_time": 5,
+            "rotation_time": 0.25, "lag_compensation": 1
+        }))
+        .unwrap()
+    }
+
+    fn floor_door(y: f32, rotation: [f32; 4], local_scale: Vec3) -> FloorDoor {
+        FloorDoor {
+            net_id: 0,
+            target: [0.0, y, 0.0],
+            top: [8.0, y + 8.0, 0.0],
+            bottom: [-8.0, y - 8.0, 0.0],
+            rotation,
+            local_scale,
+        }
+    }
+
+    fn curve(values: [f32; 3]) -> AnimationCurveData {
+        AnimationCurveData {
+            keys: values
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| KeyframeData {
+                    time: i as f32 * 0.5,
+                    value,
+                    in_slope: 0.0,
+                    out_slope: 0.0,
+                    weighted_mode: 0,
+                    in_weight: 0.0,
+                    out_weight: 0.0,
+                })
+                .collect(),
+            pre_infinity: 2,
+            post_infinity: 2,
+        }
+    }
+
+    #[test]
+    fn diagonal_cargo_uses_phase_curve_and_exact_door_rotation_in_both_directions() {
+        let mut d = chamber_data();
+        d.chamber_kind = "Interactables.Interobjects.DiagonalCargoElevatorChamber".into();
+        d.departure_translation_curve = Some(curve([0.0, 0.125, 1.0]));
+        d.arrival_translation_curve = Some(curve([1.0, 0.375, 0.0]));
+        let lower = floor_door(0.0, [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        let upper = floor_door(80.0, [0.0, 1.0, 0.0, 0.0], [1.0; 3]);
+        for (start, end, up, departure_end, arrival_start) in [
+            (lower, upper, true, lower.top, upper.bottom),
+            (upper, lower, false, upper.bottom, lower.top),
+        ] {
+            let pose = |arriving, f| d.travel_pose(start, end, up, arriving, f);
+            assert_eq!(
+                pose(false, 0.5),
+                (lerp(start.target, departure_end, 0.125), start.rotation)
+            );
+            assert_eq!(pose(false, 1.0), (departure_end, start.rotation));
+            assert_eq!(pose(true, 0.0), (arrival_start, end.rotation));
+            assert_eq!(
+                pose(true, 0.5),
+                (lerp(end.target, arrival_start, 0.375), end.rotation)
+            );
+            assert_eq!(pose(true, 1.0), (end.target, end.rotation));
+        }
+    }
+
+    #[test]
+    fn miniwave_carry_bounds_use_the_configured_arrival_floor_on_all_axes() {
+        let mut d = chamber_data();
+        let normal = floor_door(0.0, [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        let arrival = floor_door(20.0, normal.rotation, [0.75, 2.0, 0.5]);
+        let doors = [normal, arrival];
+        assert_eq!(d.waypoint_size(&doors), [4.0, 3.0, 4.0]); // Standard.
+        d.bounds_length_scale = Some(2.0);
+        let size = d.waypoint_size(&doors); // Old 15.0 extract: stock arrival level 1.
+        assert_eq!(size, [6.0, 6.0, 2.0]);
+        let mut wp = Waypoints::from_net_ids(Vec::new());
+        wp.set_movable(7, [0.0; 3], normal.rotation, d.bounds_center, size);
+        assert_eq!(wp.relative([2.9, 3.9, 0.9]).waypoint, 7);
+        assert_eq!(wp.relative([0.0, 1.0, 1.1]).waypoint, 0);
+        d.spawnpoint_destination_level = Some(0);
+        assert_eq!(d.waypoint_size(&doors), [8.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn legacy_per_half_time_and_15_total_time_do_not_collapse_arrival() {
+        let mut d = chamber_data();
+        assert_eq!(
+            (d.phase_duration(false), d.phase_duration(true)),
+            (4.0, 4.0)
+        );
+        d.travel_time = 9.0;
+        d.teleport_relative_time = 0.25;
+        assert_eq!(
+            (d.phase_duration(false), d.phase_duration(true)),
+            (2.0, 6.0)
+        );
     }
 }
 
