@@ -337,14 +337,14 @@ fn scp127_regenerates_after_the_post_fire_pause() {
         .unwrap();
     run(&mut fa, serial, &mut bank, 2.0, 2.2);
     let after_shot = fa.get(serial).unwrap().magazine_ammo();
-    // Tier 1: 5 s pause, then 2 bullets/s. After 5 s nothing yet; after 6 s two back.
-    run(&mut fa, serial, &mut bank, 2.2, 7.0);
+    // Tier 0 in 15.0: 2 s post-fire pause (was 5 s), then 2 bullets/s.
+    run(&mut fa, serial, &mut bank, 2.2, 3.9);
     let paused = fa.get(serial).unwrap().magazine_ammo();
     assert!(
         paused <= after_shot + 1,
         "pause holds regeneration: {paused}"
     );
-    run(&mut fa, serial, &mut bank, 7.0, 9.0);
+    run(&mut fa, serial, &mut bank, 3.9, 5.9);
     let regenerated = fa.get(serial).unwrap().magazine_ammo();
     assert!(regenerated > paused, "regeneration resumes: {regenerated}");
     assert!(regenerated <= capacity);
