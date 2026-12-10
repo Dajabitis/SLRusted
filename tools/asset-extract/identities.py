@@ -239,10 +239,12 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     }
                 if script == SCRIPT_DECONTAMINATION:
                     # DecontaminationPhase: TimeTrigger in minutes (Start scales it by 60).
+                    # 15.0 typetrees name the auto-property backing field directly.
+                    phases = tree.get("DecontaminationPhases") or tree.get("<DecontaminationPhases>k__BackingField")
                     entry["decontamination"] = [
                         {"time_trigger": p["TimeTrigger"], "function": p["Function"],
                          "announcement": bool(p["AnnouncementLine"]["m_PathID"])}
-                        for p in tree["DecontaminationPhases"]
+                        for p in phases or []
                     ]
                 if script == SCRIPT_EFFECTS:
                     entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
