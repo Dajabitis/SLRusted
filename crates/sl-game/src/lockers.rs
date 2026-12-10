@@ -990,9 +990,10 @@ impl LockerPanelSet {
 
 /// Whether a collider at `collider_path` rides the panel at `panel_path`: the collider is the
 /// panel or below it. Panel paths carry the room/instance prefix the collision world uses,
-/// while template colliders are prefab-relative, so a suffix of the panel path may name the
-/// same hierarchy (`HCZ_049/.../RegularMedkitStructure/Cube.001` vs
-/// `RegularMedkitStructure/Cube.001`).
+/// while template colliders are prefab-relative, so a multi-segment suffix of the panel path
+/// may name the same hierarchy (`HCZ_049/.../RegularMedkitStructure/Cube.001` vs
+/// `RegularMedkitStructure/Cube.001`). A bare node name (`Cube.001`) never matches: several
+/// lockers in one room share such names, and only the known instance prefix may be stripped.
 pub(crate) fn panel_matches_path(panel_path: &str, collider_path: &str) -> bool {
     if collider_path == panel_path
         || collider_path
@@ -1003,13 +1004,15 @@ pub(crate) fn panel_matches_path(panel_path: &str, collider_path: &str) -> bool 
     }
     for (i, _) in panel_path.match_indices('/') {
         let suffix = &panel_path[i + 1..];
-        if suffix == collider_path
-            || collider_path
-                .strip_prefix(suffix)
-                .is_some_and(|rest| rest.starts_with('/'))
+        if !suffix.contains('/')
+            || !(suffix == collider_path
+                || collider_path
+                    .strip_prefix(suffix)
+                    .is_some_and(|rest| rest.starts_with('/')))
         {
-            return true;
+            continue;
         }
+        return true;
     }
     false
 }
@@ -1051,6 +1054,36 @@ pub(crate) fn matching_motions<'a>(
 mod tests {
     use super::*;
     use sl_mapgen::{DotNetRandom, MapGenerator};
+
+    #[test]
+    fn panel_path_matching_strips_only_the_instance_prefix() {
+        let panel =
+            "HCZ_049/Spawnpoints/UpperLevel/RegularMedkitStructure/firstaidlocker (1)/Cube.001";
+        // Full collision-world path and its descendants match exactly.
+        assert!(panel_matches_path(panel, panel));
+        assert!(panel_matches_path(panel, &format!("{panel}/Collider")));
+        // The prefab-relative template path (instance prefix stripped) matches.
+        assert!(panel_matches_path(
+            panel,
+            "RegularMedkitStructure/firstaidlocker (1)/Cube.001"
+        ));
+        assert!(panel_matches_path(
+            panel,
+            "RegularMedkitStructure/firstaidlocker (1)/Cube.001/Child"
+        ));
+        // A bare node name must not match another locker's panel.
+        assert!(!panel_matches_path(panel, "Cube.001"));
+        // The neighboring same-named medkit in the same room must not match.
+        assert!(!panel_matches_path(
+            panel,
+            "RegularMedkitStructure (1)/firstaidlocker (1)/Cube.001"
+        ));
+        // A different prefab with the same inner hierarchy must not match.
+        assert!(!panel_matches_path(
+            panel,
+            "OtherMedkitStructure/firstaidlocker (1)/Cube.001"
+        ));
+    }
 
     #[test]
     fn flap_publishes_changes_through_completion_and_world_rebuild() {
