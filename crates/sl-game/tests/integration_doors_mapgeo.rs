@@ -298,9 +298,23 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
             stuck.push(id);
         }
     }
+    let stuck_names: Vec<String> = stuck
+        .iter()
+        .map(|id| {
+            f.by_name
+                .iter()
+                .find_map(|(name, entries)| {
+                    entries
+                        .iter()
+                        .find(|(net_id, _)| net_id == id)
+                        .map(|_| name.clone())
+                })
+                .unwrap_or_else(|| "?".into())
+        })
+        .collect();
     assert!(
         stuck.is_empty(),
-        "open doors still block their doorway (groups {stuck:?})"
+        "open doors still block their doorway (groups {stuck:?} {stuck_names:?})"
     );
     eprintln!(
         "{} animated doors clear their doorway when open",

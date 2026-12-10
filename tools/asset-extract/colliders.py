@@ -499,7 +499,10 @@ def extract_colliders(ex) -> dict:
         "dboyTargetPrefab",
         "binaryTargetPrefab",
     }
-    for sf, obj, _ in ex.monobehaviours(ex.load("sharedassets1.assets"), {"Mirror.NetworkIdentity"}):
+    # 15.0 moved the toy prefabs from sharedassets1.assets to resources.assets.
+    for sf, obj, _ in ex.monobehaviours(
+        ex.load("sharedassets1.assets", "resources.assets"), {"Mirror.NetworkIdentity"}
+    ):
         go = ex.game_object(obj)
         if go is None or go.m_Name not in toy_names:
             continue

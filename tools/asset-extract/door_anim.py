@@ -612,10 +612,29 @@ def door_animation(
     `with_authored` keeps each streamed binding's authored local pose and hierarchy chain, which
     a native evaluator needs to rebuild the world pose; the door schema omits it."""
     ref = tree.get(anim_field) or {}
-    if not ref.get("m_PathID"):
-        return None
     try:
-        anim = ex.pptr(owner, ref).deref()
+        if ref.get("m_PathID"):
+            anim = ex.pptr(owner, ref).deref()
+        elif tree.get("_mainDriver", {}).get("m_PathID"):
+            # 15.0: DoorVariant.MainAnimator is gone; the door's `_mainDriver`
+            # (AnimatorDoorDriver) finds its Animator with GetComponent on the
+            # same GameObject.
+            driver = ex.pptr(owner, tree["_mainDriver"]).deref()
+            if ex.script_name(driver) != "Interactables.Interobjects.DoorUtils.AnimatorDoorDriver":
+                return None
+            driver_go = ex.game_object(driver)
+            if driver_go is None:
+                return None
+            anim = None
+            for comp in driver_go.m_Component:
+                component = comp.component.deref()
+                if component.type.name == "Animator":
+                    anim = component
+                    break
+            if anim is None:
+                return None
+        else:
+            return None
         anim_tree = anim.read_typetree()
         ctrl_ref = anim_tree.get("m_Controller") or {}
         if not ctrl_ref.get("m_PathID"):
