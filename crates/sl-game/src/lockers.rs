@@ -489,6 +489,26 @@ impl Lockers {
             return Some(collider.point);
         };
         if let Some(motions) = anim.native_motions() {
+            // Prefer a collider that actually rides a motion (15.0 pedestals list the
+            // static keypad before the moving door); fall back to the first collider.
+            let mut best: Option<(&LockerCollider, &Affine)> = None;
+            let mut best_len = 0;
+            for candidate in l.colliders.iter().filter(|c| c.chamber == chamber) {
+                if let Some((path, motion)) = motions
+                    .iter()
+                    .filter(|(path, _)| {
+                        candidate.path == *path || candidate.path.starts_with(&format!("{path}/"))
+                    })
+                    .max_by_key(|(path, _)| path.len())
+                    && path.len() > best_len
+                {
+                    best_len = path.len();
+                    best = Some((candidate, motion));
+                }
+            }
+            if let Some((candidate, motion)) = best {
+                return Some(motion.point(candidate.point));
+            }
             let longest = motions
                 .iter()
                 .filter(|(path, _)| {
