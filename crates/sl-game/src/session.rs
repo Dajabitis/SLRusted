@@ -1161,6 +1161,9 @@ impl Session {
     /// Enables SCP-939's abilities.
     pub fn set_scp953(&mut self, params: crate::scp953::Scp953Params) {
         self.scp953_params = Some(params);
+        // Valid registry data: SCP-953 may enter the round-start pool. Without
+        // this call (missing/broken `disguises.json`) it stays excluded.
+        self.assigner.set_scp953_available(true);
     }
 
     pub fn set_scp939(&mut self, params: crate::scp939::Scp939Params) {

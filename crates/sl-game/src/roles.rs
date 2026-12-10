@@ -491,6 +491,12 @@ pub struct Assignment {
 }
 
 impl RoleAssigner {
+    /// Mirrors `Session::set_scp953`: without valid disguise data SCP-953 stays
+    /// out of the round-start pool instead of spawning uninitialized.
+    pub fn set_scp953_available(&mut self, available: bool) {
+        self.scps.set_scp953_available(available);
+    }
+
     /// `RoleAssigner.OnRoundStarted` for the eligible players (`CheckPlayer`): user ids and SCP
     /// preferences in `AllHubs` order. Returns indices into `players`.
     pub fn assign(
