@@ -145,7 +145,8 @@ impl Scp939Params {
             focus: index(".Scp939FocusAbility")?,
             focus_key: index(".Scp939FocusKeySync")?,
             lunge: index(".Scp939LungeAbility")?,
-            damaged: index(".Scp939DamagedEffect")?,
+            // 15.0 removed `Scp939DamagedEffect` from the role entirely; 0 disables its RPC.
+            damaged: index(".Scp939DamagedEffect").unwrap_or(0),
             cloud: index(".Scp939AmnesticCloudAbility")?,
             recorder: index(".MimicryRecorder"),
             transmitter: index(".MimicryTransmitter"),
@@ -1077,7 +1078,7 @@ impl Scp939 {
         let shield_broke = hume_dealt > 0.0 && me.hume_shield - hume_dealt <= 0.0;
         let high = now - self.damaged_last > DAMAGED_HIGH_COOLDOWN
             && self.damaged_total >= DAMAGED_HIGH_THRESHOLD;
-        if curve_match || shield_broke || high {
+        if p.damaged != 0 && (curve_match || shield_broke || high) {
             let mut w = NetworkWriter::new();
             // Random.Range(0, 255): 0..254 inclusive.
             w.write_u8(rand::thread_rng().gen_range(0..255));
