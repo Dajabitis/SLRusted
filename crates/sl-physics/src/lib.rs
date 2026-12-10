@@ -936,6 +936,75 @@ impl PhysicsWorld {
         best
     }
 
+    /// Contact normal for a sphere centre at `center` against one mesh
+    /// instance, computed in mesh-local space and rotated to world space.
+    /// PhysX generates mesh contacts in local space (PCM sphere-mesh and the
+    /// mesh sweep both transform the sphere into shape space); a world-space
+    /// cross product of transformed vertices loses the ~1e-6 normal components
+    /// that the native solver produces (f32 cancellation at world magnitudes
+    /// of tens of metres), which shows up as a missing lateral impulse.
+    pub fn mesh_contact_normal(&self, index: usize, center: Vec3) -> Option<Vec3> {
+        let inst = self.instance(index)?;
+        let Shape::Mesh(m) = inst.shape else {
+            return None;
+        };
+        let mesh = &self.meshes[m as usize];
+        let local_center = inst.inverse.point(center);
+        let mut best: Option<([Vec3; 3], Vec3, f32)> = None;
+        for tri in &mesh.triangles {
+            let verts = tri.map(|i| mesh.vertices[i as usize]);
+            let p = closest_on_triangle(local_center, verts[0], verts[1], verts[2]);
+            let d = sub(local_center, p);
+            let d2 = dot(d, d);
+            if best.is_none_or(|(_, _, bd)| d2 < bd) {
+                best = Some((verts, p, d2));
+            }
+        }
+        let (verts, p, _) = best?;
+        let [a, b, c] = verts;
+        // Barycentric coordinates of the closest point (f64: classification
+        // only, the normal itself is computed in f32 below).
+        let (a, b, c, p) = (
+            a.map(f64::from),
+            b.map(f64::from),
+            c.map(f64::from),
+            p.map(f64::from),
+        );
+        let sub64 = |x: [f64; 3], y: [f64; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
+        let dot64 = |x: [f64; 3], y: [f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+        let v0 = sub64(b, a);
+        let v1 = sub64(c, a);
+        let v2 = sub64(p, a);
+        let d00 = dot64(v0, v0);
+        let d01 = dot64(v0, v1);
+        let d11 = dot64(v1, v1);
+        let d20 = dot64(v2, v0);
+        let d21 = dot64(v2, v1);
+        let denom = d00 * d11 - d01 * d01;
+        let (bv, bw) = if denom != 0.0 {
+            (
+                (d11 * d20 - d01 * d21) / denom,
+                (d00 * d21 - d01 * d20) / denom,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let bu = 1.0 - bv - bw;
+        let local_normal = if bu > 1e-9 && bv > 1e-9 && bw > 1e-9 {
+            // Face interior: the (local) face normal.
+            let [a, b, c] = verts;
+            normalized(cross(sub(b, a), sub(c, a)))
+        } else {
+            normalized(sub(local_center, p.map(|x| x as f32)))
+        };
+        if local_normal == [0.0; 3] {
+            return None;
+        }
+        let world = inst.transform.vector(local_normal);
+        let normalized_world = normalized(world);
+        (normalized_world != [0.0; 3]).then_some(normalized_world)
+    }
+
     /// Static and dynamic friction combined from the authored materials.
     pub fn pickup_friction_at(&self, asset_id: u32, index: usize) -> Option<(f32, f32)> {
         self.dynamics()?

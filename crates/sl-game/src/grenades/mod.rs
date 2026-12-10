@@ -1059,51 +1059,135 @@ impl Projectile {
                         if let Some(world) = physics
                             && let Some(settings) =
                                 world.dynamics().and_then(|d| d.contact_settings())
-                            && let Some((point, normal)) = world.sphere_contact_at(
-                                hit.instance,
-                                from,
-                                p.radius + scp018::FRICTION_OFFSET_THRESHOLD,
-                            )
-                            && let Some(friction) =
-                                world.pickup_friction_at(config.template.asset_id, hit.instance)
                             && let Some(mass) = self
                                 .throw_mass
                                 .filter(|mass| mass.is_finite() && *mass > 0.0)
                         {
-                            let anchor = match world.instance(hit.instance).map(|i| i.shape) {
-                                Some(sl_physics::Shape::Box) => Some(scp018::FrictionAnchor::Box),
-                                Some(sl_physics::Shape::Mesh(_)) => {
-                                    Some(scp018::FrictionAnchor::Mesh)
+                            // PhysX generates a speculative contact for every pair within
+                            // this step's travel; the island solver resolves them in actor
+                            // order (facility generation order here). A single nearest-hit
+                            // reflection loses the second contact's normal/friction response
+                            // (e.g. the PrisonChamber mesh behind the poster: the native
+                            // outgoing velocity carries the chamber normal's tiny lateral
+                            // component, and its reflection pre-empts the poster's).
+                            let mut contacts = world.sphere_cast_all(
+                                from,
+                                p.radius,
+                                travel,
+                                distance,
+                                Filter::solid(mask),
+                            );
+                            contacts.sort_by_key(|h| h.instance);
+                            contacts.dedup_by_key(|h| h.instance);
+                            let mut velocity = incoming;
+                            let mut spin = self.angular;
+                            let mut positional = None;
+                            let mut applied = false;
+                            for contact in &contacts {
+                                let anchor = match world.instance(contact.instance).map(|i| i.shape)
+                                {
+                                    Some(sl_physics::Shape::Box) => {
+                                        Some(scp018::FrictionAnchor::Box)
+                                    }
+                                    Some(sl_physics::Shape::Mesh(_)) => {
+                                        Some(scp018::FrictionAnchor::Mesh)
+                                    }
+                                    _ => None,
+                                };
+                                let Some(anchor) = anchor else {
+                                    continue;
+                                };
+                                // Mesh contact normals are generated in local space by
+                                // PhysX; the world-space sweep normal loses the ~1e-6
+                                // lateral components that produce the native lateral
+                                // velocity at handoff.
+                                let contact_normal = if distance > 0.0 {
+                                    let impact_center =
+                                        add(from, scale(travel, contact.distance / distance));
+                                    world
+                                        .mesh_contact_normal(contact.instance, impact_center)
+                                        .unwrap_or(contact.normal)
+                                } else {
+                                    contact.normal
+                                };
+                                let closing = -dot(incoming, contact_normal);
+                                let restitution_c = world
+                                    .pickup_restitution_at(
+                                        config.template.asset_id,
+                                        contact.instance,
+                                        closing.max(0.0),
+                                    )
+                                    .unwrap_or(p.bounciness);
+                                let solved = world
+                                    .sphere_contact_at(
+                                        contact.instance,
+                                        from,
+                                        p.radius + scp018::FRICTION_OFFSET_THRESHOLD,
+                                    )
+                                    .and_then(|(point, normal)| {
+                                        world
+                                            .pickup_friction_at(
+                                                config.template.asset_id,
+                                                contact.instance,
+                                            )
+                                            .map(|friction| (point, normal, friction))
+                                    })
+                                    .and_then(|(point, normal, friction)| {
+                                        scp018::speculative_contact_friction(
+                                            velocity,
+                                            spin,
+                                            from,
+                                            point,
+                                            normal,
+                                            p.radius,
+                                            mass,
+                                            restitution_c,
+                                            dt,
+                                            friction,
+                                            settings,
+                                            anchor,
+                                        )
+                                    });
+                                if let Some([(pos_vel, pos_spin), (vel, spin2)]) = solved {
+                                    velocity = vel;
+                                    spin = spin2;
+                                    positional = Some((pos_vel, pos_spin));
+                                    applied = true;
+                                } else {
+                                    let vn = dot(velocity, contact_normal);
+                                    if vn < 0.0 {
+                                        velocity = sub(
+                                            velocity,
+                                            scale(contact_normal, (1.0 + restitution_c) * vn),
+                                        );
+                                        applied = true;
+                                    }
                                 }
-                                _ => None,
-                            };
-                            if let Some(anchor) = anchor
-                                && let Some(
-                                    [(positional_velocity, positional_spin), (velocity, spin)],
-                                ) = scp018::speculative_contact_friction(
-                                    incoming,
-                                    self.angular,
-                                    from,
-                                    point,
-                                    normal,
-                                    p.radius,
-                                    mass,
-                                    restitution,
-                                    dt,
-                                    friction,
-                                    settings,
-                                    anchor,
-                                )
-                            {
+                            }
+                            if applied {
                                 activation_velocity = velocity;
-                                spec_pos = add(from, scale(positional_velocity, dt));
-                                self.position = spec_pos;
                                 self.velocity = velocity;
                                 self.angular = spin;
-                                let half_step_spin = scale(positional_spin, dt / 2.0);
-                                let [x, y, z] = half_step_spin;
-                                self.rotation =
-                                    normalize_quaternion(multiply([x, y, z, 1.0], self.rotation));
+                                if let Some((pos_vel, pos_spin)) = positional {
+                                    spec_pos = add(from, scale(pos_vel, dt));
+                                    self.position = spec_pos;
+                                    let half_step_spin = scale(pos_spin, dt / 2.0);
+                                    let [x, y, z] = half_step_spin;
+                                    self.rotation = normalize_quaternion(multiply(
+                                        [x, y, z, 1.0],
+                                        self.rotation,
+                                    ));
+                                } else {
+                                    spec_pos = scp018::speculative_position(
+                                        from,
+                                        activation_velocity,
+                                        hit.point,
+                                        hit.normal,
+                                        p.radius,
+                                        dt,
+                                        restitution > 0.0,
+                                    );
+                                }
                             }
                         }
                         #[cfg(test)]
