@@ -583,6 +583,12 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
             if "_armorEfficacy" in tree:
                 entry["armor_efficacy"] = tree.get("_armorEfficacy")
             entry["hume_shield"] = _hume_shield(ex, obj, tree.get("<HumeShieldModule>k__BackingField"))
+            # Scp953Role: damage taken while disguised (`ProcessDamageHandler`).
+            if script.endswith("Scp953Role"):
+                entry["disguised_damage_scale"] = tree.get("<RegularDisguisedDamageScale>k__BackingField")
+                entry["round_start_disguised_damage_scale"] = tree.get(
+                    "<RoundStartDisguiseDamageScale>k__BackingField"
+                )
             entry["subroutines"] = _subroutines(ex, obj, tree.get("<SubroutineModule>k__BackingField"))
             fpc_ref = tree.get("<FpcModule>k__BackingField")
             if fpc_ref and fpc_ref.get("m_PathID"):

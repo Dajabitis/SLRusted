@@ -201,7 +201,7 @@ impl Scp939Params {
 pub struct Collisions<'a> {
     pub world: &'a sl_physics::PhysicsWorld,
     /// `PlayerRolesUtils.AttackMask` for the lunge's line of sight.
-    attack: u32,
+    pub attack: u32,
 }
 
 impl<'a> Collisions<'a> {

@@ -287,6 +287,12 @@ impl Stamina {
         }
     }
 
+    /// SCP-953's movement module runs the human stamina system (`Scp953MovementModule`
+    /// passes the baseline use rate even for an SCP role).
+    pub(crate) fn set_use_rate(&mut self, use_rate: f32) {
+        self.use_rate = use_rate;
+    }
+
     /// `StaminaStat.ToByte`, what is synced.
     pub fn synced(&self) -> u8 {
         (self.value.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8

@@ -18,7 +18,7 @@ const TARGET_RPC_RECEIVE_PULSE: &str = "System.Void PlayerEffectsController::Tar
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(clippy::enum_variant_names)]
-pub(crate) enum Effect {
+pub enum Effect {
     /// `Scp1853`: the SCP-1853 candy effect; its intensity is clamped by `MaxIntensity`.
     Scp1853,
     AmnesiaVision,

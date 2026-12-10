@@ -1895,6 +1895,22 @@ fn build_round(
         Some(p) => session.set_scp939(p),
         None => log("roles.json has no SCP-939 cloud instance: re-run tools/asset-extract (roles)"),
     }
+    // SCP-953 (15.0): disguise registry + role params. Missing disguises.json
+    // leaves the role unspawnable rather than guessing registry indices.
+    let scp953_disguises: Vec<sl_game::scp953::DisguiseData> = {
+        let path = config.world.data.join("world/disguises.json");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| serde_json::from_value(v.get("disguises")?.clone()).ok())
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    };
+    match sl_game::scp953::Scp953Params::from_roles(&roles, scp953_disguises) {
+        Some(p) => session.set_scp953(p),
+        None => log("roles.json/disguises.json have no SCP-953 data: re-run tools/asset-extract"),
+    }
     if let Some(t) = templates
         .prefabs
         .values()

@@ -69,6 +69,12 @@ pub struct HumanRoleData {
     /// `Scp096CharacterModel.Head` in the model root's space (the face point).
     #[serde(default)]
     pub head_point: Option<[f32; 3]>,
+    /// `Scp953Role.RegularDisguisedDamageScale`.
+    #[serde(default)]
+    pub disguised_damage_scale: Option<f32>,
+    /// `Scp953Role.RoundStartDisguiseDamageScale`.
+    #[serde(default)]
+    pub round_start_disguised_damage_scale: Option<f32>,
 }
 
 /// A `FirstPersonMovementModule` and its `CharacterControllerSettingsPreset`.

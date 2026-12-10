@@ -79,6 +79,7 @@ pub mod scp559;
 pub mod scp914;
 pub mod scp939;
 mod scp939_mimicry;
+pub mod scp953;
 pub mod scp956;
 pub mod scp_spawner;
 pub mod seasonal;

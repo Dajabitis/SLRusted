@@ -44,6 +44,8 @@ const SCP1509_DAMAGE_HANDLER: u8 = 20;
 /// `DamageHandlers.DefinedConstructors`: `GrayCandyDamageHandler` is index 21.
 const GRAY_CANDY_DAMAGE_HANDLER: u8 = 21;
 const MARSHMALLOW_DAMAGE_HANDLER: u8 = 22;
+/// `DamageHandlers.DefinedConstructors`: `Scp953DamageHandler` is index 23.
+const SCP953_DAMAGE_HANDLER: u8 = 23;
 /// `SpectatorSpawnReason.KilledByPlayer`.
 const KILLED_BY_PLAYER: u8 = 1;
 /// `SpectatorSpawnReason.Other`.
@@ -84,6 +86,14 @@ pub mod scp096_attack {
     pub const SLAP_LEFT: u8 = 1;
     pub const SLAP_RIGHT: u8 = 2;
     pub const CHARGE: u8 = 3;
+}
+
+/// `Scp953DamageType` (`Scp953DamageHandler`).
+pub mod scp953_damage {
+    pub const NONE: u8 = 0;
+    pub const SLASH: u8 = 1;
+    pub const POUNCE: u8 = 2;
+    pub const GRAPPLED: u8 = 3;
 }
 
 /// `Scp939DamageType`.
@@ -202,6 +212,12 @@ pub enum Kind {
     /// position the ragdoll velocity is measured from (`_hitPos`, a `RelativePosition` on the
     /// wire).
     Scp939 {
+        damage_type: u8,
+        hit_position: RelativePosition,
+    },
+    /// `Scp953DamageHandler` with its `Scp953DamageType` and, for `Pounce`, the hit
+    /// position (`_hitPos`, a `RelativePosition` on the wire).
+    Scp953 {
         damage_type: u8,
         hit_position: RelativePosition,
     },
@@ -355,6 +371,7 @@ impl DamageHandler {
                 | Kind::Snowball { .. }
                 | Kind::Scp1509 { .. }
                 | Kind::Scp939 { .. }
+                | Kind::Scp953 { .. }
                 | Kind::Scp1507
         )
     }
@@ -427,6 +444,24 @@ impl DamageHandler {
             attacker: Some(attacker),
             damage,
             kind: Kind::Scp939 {
+                damage_type,
+                hit_position,
+            },
+        }
+    }
+
+    /// `new Scp953DamageHandler(role, damage, type)`. The hit position is only carried by
+    /// `Pounce` (`_hitPos = new RelativePosition(scp953.FpcModule.Position)`).
+    pub fn scp953(
+        attacker: Attacker,
+        damage: f32,
+        damage_type: u8,
+        hit_position: RelativePosition,
+    ) -> Self {
+        Self {
+            attacker: Some(attacker),
+            damage,
+            kind: Kind::Scp953 {
                 damage_type,
                 hit_position,
             },
@@ -661,6 +696,7 @@ impl DamageHandler {
             Kind::Jailbird { .. } => JAILBIRD_DAMAGE_HANDLER,
             Kind::Snowball { .. } => SNOWBALL_DAMAGE_HANDLER,
             Kind::Scp939 { .. } => SCP939_DAMAGE_HANDLER,
+            Kind::Scp953 { .. } => SCP953_DAMAGE_HANDLER,
             Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
             Kind::GrayCandy => GRAY_CANDY_DAMAGE_HANDLER,
             Kind::Scp3114 { .. } => SCP3114_DAMAGE_HANDLER,
@@ -753,6 +789,17 @@ impl DamageHandler {
             // the attack type is not serialized.
             Kind::Scp096 { .. } => {
                 w.write_u8(0);
+            }
+            // Scp953DamageHandler.WriteAdditionalData: the damage type, and the hit
+            // position (a RelativePosition) for Pounce.
+            Kind::Scp953 {
+                damage_type,
+                hit_position,
+            } => {
+                w.write_u8(*damage_type);
+                if *damage_type == scp953_damage::POUNCE {
+                    hit_position.write(w);
+                }
             }
             // Scp939DamageHandler.WriteAdditionalData: the damage type, and the hit position
             // (a RelativePosition) for LungeSecondary.
@@ -1257,6 +1304,18 @@ pub fn apply_damage(
         let shielded = stats.hume_shield.clamp(0.0, handler.damage);
         let base = (handler.damage - shielded).max(0.0);
         handler.damage = armored(efficacy, base, 75) + shielded;
+    }
+
+    // Scp953DamageHandler.ProcessDamage: slash takes full human body armor (100%).
+    if let Kind::Scp953 {
+        damage_type: scp953_damage::SLASH,
+        ..
+    } = handler.kind
+        && is_human(victim.role)
+        && handler.damage > 0.0
+        && let Some(efficacy) = victim.armor_efficacy(Hitbox::Body)
+    {
+        handler.damage = armored(efficacy, handler.damage, 100);
     }
 
     // Scp1509DamageHandler.ApplyDamage: zombie/flamingo 2x before base.ApplyDamage.

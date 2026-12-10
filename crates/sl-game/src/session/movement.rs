@@ -138,6 +138,18 @@ pub(crate) struct Motor {
 }
 
 impl Motor {
+    pub(crate) fn set_received(&mut self, received: Option<RelativePosition>) {
+        self.received = received;
+    }
+
+    pub(crate) fn zero_vertical_velocity(&mut self) {
+        self.vertical.velocity = 0.0;
+    }
+
+    pub(crate) fn set_stamina_use_rate(&mut self, use_rate: f32) {
+        self.stamina.set_use_rate(use_rate);
+    }
+
     pub(super) fn new(role: i8, settings: &StaminaSettings, now: f64) -> Self {
         // Scp3114MovementModule builds its FpcStateProcessor with DefaultUseRate even though
         // it is an SCP: the skeleton drains stamina.
@@ -1003,6 +1015,8 @@ impl Session {
         // skeleton drains stamina (at 1.8x) like a human.
         let scp3114_speeds = self.scp3114_speeds(conn);
         let scp3114_stamina = self.scp3114_stamina_multiplier(conn);
+        let scp953_speeds = self.scp953_speeds(conn);
+        let scp953_stamina = self.scp953_stamina_multiplier(conn);
         let scp1507_boost = self.scp1507_speed_boost(conn);
         // FpcMotor movement locks: the strangle attacker and its victim cannot move.
         let strangle_locked = self.scp3114_state(conn).is_some_and(|s| s.target.is_some())
@@ -1055,6 +1069,44 @@ impl Session {
                 scp939_jump = Some(0.0);
             }
         }
+        // `Scp953Motor.UpdateGrounded`: jump input (or the shoot request) at full
+        // charge triggers the pounce; jump is suppressed while charging.
+        let mut scp953_jump = None;
+        let mut scp953_speed_gate = false;
+        if role == crate::roles::role::SCP_953 {
+            let wants_grounded_jump = self
+                .motors
+                .get(&conn)
+                .is_some_and(|motor| motor.vertical.grounded && motor.vertical.wants_jump);
+            let role_state = self.roles.get(&conn).copied();
+            let camera = role_state.map(|r| self.camera(conn, &r));
+            if let (Some(p), Some(state), Some(camera)) = (
+                self.scp953_params.as_ref(),
+                self.scp953.get_mut(&conn),
+                camera,
+            ) {
+                let mut actions = Vec::new();
+                let trigger = (wants_grounded_jump || state.pounce_requested_flag())
+                    && state.pounce_trigger_ready(p, now);
+                if trigger {
+                    if let Some(speed) =
+                        state.try_trigger_pounce(p, camera.pitch, now, &mut actions)
+                    {
+                        scp953_jump = Some(speed);
+                    }
+                } else if state.pounce_state == crate::scp953::pounce_state::CHARGING
+                    && state.pounce_held_time_value() > 0.0
+                {
+                    scp953_jump = Some(0.0);
+                }
+                scp953_speed_gate = state.is_pouncing();
+                for a in actions {
+                    if let crate::scp953::Action::Rpc { index, payload, to } = a {
+                        self.send_subroutine(conn, index, payload, &to, players, server, now);
+                    }
+                }
+            }
+        }
         // `Scp939Motor`: the focus/lunge/cloud speed multiplier (applied to the role speed).
         let scp939_speed = self
             .scp939_params
@@ -1062,10 +1114,15 @@ impl Session {
             .and_then(|p| self.scp939.get(&conn).map(|s| (p, s)));
         // `RagdollAbilityBase.LockMovement`: resurrecting locks SCP-049 in place, consuming
         // locks SCP-049-2 (`FpcMotor.DesiredMove`'s movementLocked branch).
-        let movement_locked = self
-            .scp049
-            .get(&conn)
-            .is_some_and(|s| s.resurrect_in_progress())
+        let grappled_locked = self
+            .scp953
+            .values()
+            .any(|s| s.grapple_victim() == Some(conn));
+        let movement_locked = grappled_locked
+            || self
+                .scp049
+                .get(&conn)
+                .is_some_and(|s| s.resurrect_in_progress())
             || self
                 .scp0492
                 .get(&conn)
@@ -1172,7 +1229,10 @@ impl Session {
             requested,
             dt,
             active_time,
-            inv_stamina_mod * status_mobility.stamina_usage_multiplier * scp3114_stamina,
+            inv_stamina_mod
+                * status_mobility.stamina_usage_multiplier
+                * scp3114_stamina
+                * scp953_stamina,
             status_mobility.stamina_regen_multiplier,
             stamina_sprinting_disabled,
             now,
@@ -1199,7 +1259,7 @@ impl Session {
             motor.free_at = now;
         }
         // `VelocityForState` applies the sprint modifier before blending into crouch speed.
-        let mut speeds = scp3114_speeds.unwrap_or(stats.speeds);
+        let mut speeds = scp3114_speeds.or(scp953_speeds).unwrap_or(stats.speeds);
         // Scp1507MovementModule: the swarm boost raises walk/sprint/crouch together.
         if scp1507_boost > 0.0 {
             speeds.walk += scp1507_boost;
@@ -1227,6 +1287,12 @@ impl Session {
             scp106_speed.unwrap_or(role_speed)
         } else if role == crate::roles::role::SCP_939 {
             scp939_speed.map_or(role_speed, |(p, s)| s.speed(p, role_speed, now))
+        } else if role == crate::roles::role::SCP_953 {
+            match (self.scp953_params.as_ref(), self.scp953.get(&conn)) {
+                (Some(p), Some(s)) if s.is_pouncing() => s.pounce_forward_speed(p),
+                (Some(p), Some(s)) => role_speed * s.speed_modifiers(p, now).0,
+                _ => role_speed,
+            }
         } else {
             role_speed
         };
@@ -1235,12 +1301,25 @@ impl Session {
             * status_mobility.movement_speed_multiplier
             * cold_speed
             * cola_speed;
+        let scp953_limit = if role == crate::roles::role::SCP_953 {
+            self.scp953_params
+                .as_ref()
+                .and_then(|p| self.scp953.get(&conn).map(|s| s.speed_modifiers(p, now).1))
+                .unwrap_or(f32::MAX)
+        } else {
+            f32::MAX
+        };
+        let _ = scp953_speed_gate;
         let max_horiz_speed = if lock_grace || strangle_locked {
             0.0
         } else {
-            role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit))
+            role_speed.min(
+                inv_speed_limit
+                    .min(status_mobility.movement_speed_limit)
+                    .min(scp953_limit),
+            )
         };
-        let jump_speed = scp939_jump.unwrap_or(jump_speed) * effect_jump;
+        let jump_speed = scp939_jump.or(scp953_jump).unwrap_or(jump_speed) * effect_jump;
         let mut contact: Option<(Vec3, u32, usize, String)> = None;
         let start = continuous_position.unwrap_or_else(|| self.waypoints.world(&fpc.position));
         let was_grounded = fpc.grounded;

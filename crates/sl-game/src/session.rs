@@ -302,6 +302,7 @@ mod scp3114;
 mod scp330;
 mod scp914;
 mod scp939;
+mod scp953;
 mod scp_throwables;
 mod seasonal_objects;
 pub mod spectating;
@@ -570,6 +571,12 @@ pub struct Session {
     /// The Amnestic Cloud Hazard prefab and the spawned cloud objects by owner.
     scp939_cloud_template: Option<ObjectTemplate>,
     scp939_cloud_ids: HashMap<ConnectionId, u32>,
+    scp953_params: Option<crate::scp953::Scp953Params>,
+    scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
+    scp953_serial_clock: u16,
+    /// Attackers who left/died mid-grapple: (victim, serial, footprint) to finish
+    /// on the next update (disconnect has no world/server in scope).
+    scp953_pending_gone: Vec<(ConnectionId, u16, crate::damage::Attacker)>,
     detached_scp939_clouds: Vec<(u32, crate::scp939::Cloud)>,
     /// The TantrumObj prefab and the spawned tantrums (`TantrumEnvironmentalHazard`).
     tantrum_template: Option<ObjectTemplate>,
@@ -843,6 +850,10 @@ impl Session {
             scp939_cloud_template: None,
             scp939_cloud_ids: HashMap::new(),
             detached_scp939_clouds: Vec::new(),
+            scp953_params: None,
+            scp953: HashMap::new(),
+            scp953_serial_clock: 0,
+            scp953_pending_gone: Vec::new(),
             tantrum_template: None,
             tantrums: Vec::new(),
             prismatic_cloud_template: None,
@@ -1148,6 +1159,10 @@ impl Session {
     }
 
     /// Enables SCP-939's abilities.
+    pub fn set_scp953(&mut self, params: crate::scp953::Scp953Params) {
+        self.scp953_params = Some(params);
+    }
+
     pub fn set_scp939(&mut self, params: crate::scp939::Scp939Params) {
         self.scp939_params = Some(params);
     }
@@ -1822,6 +1837,9 @@ impl Session {
 
     /// An `AutosyncMessage` from a client (its items' subcomponents).
     pub fn on_autosync(&mut self, conn: ConnectionId, payload: &[u8], now: f64) -> bool {
+        if self.scp953_grappled(conn) {
+            return crate::firearms::read_autosync(payload).is_ok();
+        }
         if self.has_severed_hands(conn) {
             return crate::firearms::read_autosync(payload).is_ok();
         }
@@ -2840,6 +2858,8 @@ impl Session {
 
     fn blocks_item_search(&self, conn: ConnectionId) -> bool {
         self.is_disarmed(conn)
+            || self.scp953_grappled(conn)
+            || self.scp953_inventory_blocked(conn)
             || self.has_severed_hands(conn)
             || self.scp3114_blocks_grab(conn)
             || self.scp3114_strangle_victim(conn)
@@ -3816,6 +3836,7 @@ impl Session {
             .roles
             .iter()
             .filter(|(_, r)| crate::roles::is_human(r.role))
+            .filter(|(c, _)| !self.scp953_grappled(**c))
             .filter_map(|(&c, _)| Some((c, self.inventories.as_ref()?.current(c)?)))
             .collect();
         // AhpStat.Update: processes decay (or wait out their sustain) every frame.
@@ -4430,6 +4451,8 @@ impl Session {
         self.scp096.remove(&conn);
         self.scp096_shield_blocked.remove(&conn);
         self.scp106.remove(&conn);
+        self.scp953_queue_gone_disconnect(conn, net_id);
+        self.scp953.remove(&conn);
         self.detach_scp939_cloud(conn);
         for state in self.scp939.values_mut() {
             state.mimicry.forget(conn);
@@ -4471,6 +4494,8 @@ impl Session {
         }
         self.scp3114.remove(&conn);
         self.scp3114_history.forget(conn);
+        self.scp953_queue_gone_disconnect(conn, net_id);
+        self.scp953.remove(&conn);
         self.scp1507.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
         self.pending_scp049_actions.retain(|(c, _)| *c != conn);
@@ -4561,6 +4586,7 @@ impl Session {
         now: f64,
     ) -> Option<Log> {
         self.send_locker_late_join(conn, server, now);
+        self.send_scp953_late_join(conn, players, server, now);
         // 15.0 `SendElapsedTime` on player added.
         if self.decontamination.is_some() {
             let elapsed = self
@@ -5691,6 +5717,7 @@ impl Session {
             logs.extend(self.update_scp096(players, world, server, now, dt));
             logs.extend(self.update_scp106(players, world, server, doors, now, dt));
             logs.extend(self.update_scp939(players, world, server, now, dt));
+            logs.extend(self.update_scp953(players, world, server, now, dt));
             logs.extend(self.update_tantrums(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
@@ -6142,7 +6169,27 @@ impl Session {
             unit_name_id: self.unit_names.current_id(),
             ..self.roles.get(&conn).copied().unwrap_or_default()
         };
-        if use_spawnpoint && let Some((position, yaw)) = self.spawnpoints.get(r as i32, rng) {
+        // `Scp953SpawnpointHandler`: spawn at a random default disguise role's
+        // spawnpoint, disguised as that role.
+        let scp953_spawn_disguise = if r == role::SCP_953 {
+            self.scp953_params.as_ref().and_then(|p| {
+                let defaults = p.default_disguises();
+                defaults.choose(rng).copied()
+            })
+        } else {
+            None
+        };
+        let spawn_role = scp953_spawn_disguise
+            .and_then(|i| {
+                self.scp953_params
+                    .as_ref()
+                    .and_then(|p| p.disguise(i))
+                    .map(|d| d.target_role as i8)
+            })
+            .unwrap_or(r);
+        if use_spawnpoint
+            && let Some((position, yaw)) = self.spawnpoints.get(spawn_role as i32, rng)
+        {
             state.position = position;
             state.yaw = yaw;
         }
@@ -6243,6 +6290,16 @@ impl Session {
                 now,
             );
         }
+        self.scp953_queue_gone(conn, players);
+        self.scp953.remove(&conn);
+        if r == role::SCP_953
+            && let Some(p) = &self.scp953_params
+        {
+            let mut state953 =
+                crate::scp953::Scp953::spawn(now, scp953_spawn_disguise.unwrap_or(p.reveal_index));
+            state953.init_unlocks(p);
+            self.scp953.insert(conn, state953);
+        }
         self.scp1507.remove(&conn);
         if crate::roles::is_flamingo(r) && self.scp1507_params.is_some() {
             let revived = state.spawn_reason == crate::roles::change_reason::REVIVED;
@@ -6309,6 +6366,9 @@ impl Session {
                     .sphere_cast(origin, stats.radius, [0.0, -1.0, 0.0], reach, solid)
                     .is_some();
                 motor.probe_ground(grounded);
+            }
+            if r == role::SCP_953 {
+                motor.set_stamina_use_rate(self.config.stamina.use_rate);
             }
             self.motors.insert(conn, motor);
         } else {
@@ -6378,6 +6438,30 @@ impl Session {
                     server,
                     now,
                 );
+            }
+        }
+        // SCP-953 spawns disguised: grant the disguise role's loadout on top of the
+        // (empty) SCP loadout and broadcast the disguise.
+        if r == role::SCP_953
+            && let Some(p) = self.scp953_params.clone()
+            && let Some(mut s) = self.scp953.remove(&conn)
+            && s.spawn_loadout_pending
+        {
+            s.spawn_loadout_pending = false;
+            let index = s.disguise;
+            let mut out = Vec::new();
+            s.apply_disguise_resolved(
+                &p,
+                index,
+                crate::scp953::disguise_request::NORMAL,
+                None,
+                true,
+                now,
+                &mut out,
+            );
+            self.scp953.insert(conn, s);
+            for a in out {
+                self.run_scp953_action(conn, a, players, world, server, now);
             }
         }
         // Without `RoleSpawnFlags.AssignInventory`, `InventoryItemProvider.RoleChanged` returns
@@ -6542,6 +6626,10 @@ impl Session {
         if msg.index == 0 || state.role != msg.role {
             return Ok(Vec::new());
         }
+        // `Grappled` blocks all interactions for the victim.
+        if self.scp953_grappled(conn) {
+            return Ok(Vec::new());
+        }
         if state.role == crate::scp3114::ROLE {
             return self.on_scp3114_subroutine(
                 conn,
@@ -6577,6 +6665,8 @@ impl Session {
             self.on_scp106_subroutine(conn, &msg, players, world, server, now)
         } else if state.role == role::SCP_939 {
             self.on_scp939_subroutine(conn, &msg, players, world, server, now)
+        } else if state.role == role::SCP_953 {
+            self.on_scp953_subroutine(conn, &msg, players, world, server, now)
         } else {
             let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn))
             else {
@@ -7013,6 +7103,7 @@ impl Session {
             | Kind::Snowball { .. }
             | Kind::Scp1509 { .. }
             | Kind::Scp939 { .. }
+            | Kind::Scp953 { .. }
             | Kind::Scp1507 => kill
                 .cassie_human_attacker()
                 .map(|(announcement, subtitle)| {
@@ -7790,6 +7881,19 @@ impl Session {
                 if role == role::SCP_096 && handler.attacker.is_some() {
                     self.on_scp096_damaged(victim, attacker, players, world, server, now);
                 }
+                if role == role::SCP_953 {
+                    let standard = !matches!(handler.kind, Kind::Universal { .. });
+                    self.on_scp953_damaged(
+                        victim,
+                        attacker,
+                        health_dealt + hume_dealt,
+                        standard,
+                        players,
+                        world,
+                        server,
+                        now,
+                    );
+                }
                 // `Scp939DamagedEffect.OnDamaged`.
                 if role == role::SCP_939 && handler.attacker.is_some() {
                     self.on_scp939_damaged(
@@ -7829,6 +7933,10 @@ impl Session {
                 self.send_health(victim, players, server, now);
             }
             Outcome::Death => {
+                self.on_scp953_victim_died(victim, attacker, players, world, server, now);
+                if role == role::SCP_953 {
+                    self.scp953_queue_gone(victim, players);
+                }
                 // `PlayerStats.DealDamage` raises `OnAnyPlayerDamaged` before `OnAnyPlayerDied`.
                 self.queue_friendly_fire_damage(victim, &handler, attacker, handler.damage);
                 self.health.insert(victim, stats);
