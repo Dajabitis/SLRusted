@@ -66,7 +66,7 @@ fn token_json(
         "PublicKey": client.public_key_hash(),
         "Challenge": "challenge-abc",
         "PlayerId": 7,
-        "GameVersion": "14.2.9",
+        "GameVersion": "15.0.0",
         "UserId": "76561198000000000@steam$salty",
         "Nickname": B64.encode("Zażółć"),
         "IssuanceTime": (now - Duration::minutes(1)).to_rfc3339(),
@@ -147,7 +147,7 @@ impl Setup {
         let mut ctx: AuthContext<'s> = AuthContext {
             challenge: "challenge-abc",
             player_id: 7,
-            server_version: (14, 2, 9),
+            server_version: (15, 0, 0),
             preauth_user_id: Some("76561198000000000@steam"),
             fast_reload: false,
             token_key: key,
@@ -254,7 +254,7 @@ fn token_validation() {
     let ctx = AuthContext {
         challenge: "challenge-abc",
         player_id: 7,
-        server_version: (14, 2, 9),
+        server_version: (15, 0, 0),
         preauth_user_id: Some("76561198000000000@steam"),
         fast_reload: false,
         token_key: &key,
@@ -325,10 +325,10 @@ fn response_checks() {
         AuthError::PlayerId { ours: 8, theirs: 7 }
     );
     assert!(matches!(
-        err(s.run(|t| t["GameVersion"] = "14.2.8".into(), |_| {})),
+        err(s.run(|t| t["GameVersion"] = "14.9.9".into(), |_| {})),
         AuthError::Version { .. }
     ));
-    assert!(s.run(|t| t["GameVersion"] = "14.3".into(), |_| {}).is_ok());
+    assert!(s.run(|t| t["GameVersion"] = "15.1".into(), |_| {}).is_ok());
     assert!(
         s.run(|t| t["GameVersion"] = serde_json::Value::Null, |_| {})
             .is_ok()
@@ -362,7 +362,7 @@ fn response_checks() {
     let ctx = AuthContext {
         challenge: "challenge-abc",
         player_id: 7,
-        server_version: (14, 2, 9),
+        server_version: (15, 0, 0),
         preauth_user_id: Some("76561198000000000@steam"),
         fast_reload: false,
         token_key: &key,

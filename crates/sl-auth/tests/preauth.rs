@@ -109,10 +109,10 @@ impl Token {
     }
 }
 
-/// A request from a 14.2.9 client: version, challenge part, token.
+/// A request from a 15.0.0 client: version, challenge part, token.
 fn request(challenge: Option<(i32, &[u8])>, token: Option<(&Token, &SigningKey)>) -> Vec<u8> {
     let mut w = DataWriter::new();
-    w.put_u8(0).put_u8(14).put_u8(2).put_u8(9).put_bool(false);
+    w.put_u8(0).put_u8(15).put_u8(0).put_u8(0).put_bool(false);
     match challenge {
         Some((id, response)) => {
             w.put_i32(id).put_bytes_with_length(response);
@@ -209,15 +209,21 @@ fn verifies_signatures_made_by_the_game() {
 #[test]
 fn encodes_requests_like_the_games_writer_and_accepts_them() {
     let Some(f) = fixture() else { return };
-    let game_request = hex(f["request_hex"].as_str().unwrap());
+    let mut game_request = hex(f["request_hex"].as_str().unwrap());
+    // Recorded with a 14.2.9 client (backward-compatible flag set with revision 7);
+    // the signature does not cover the version header. Rewrite it as a plain
+    // 15.0.0 request: version bytes, backward=false, and drop the revision byte.
+    game_request[1..4].copy_from_slice(&[15, 0, 0]);
+    assert_ne!(game_request[4], 0);
+    game_request[4] = 0;
+    game_request.remove(5);
     let signature = hex(f["request_signature_hex"].as_str().unwrap());
     let mut w = DataWriter::new();
     w.put_u8(0)
-        .put_u8(14)
-        .put_u8(2)
-        .put_u8(9)
-        .put_bool(true)
-        .put_u8(7)
+        .put_u8(15)
+        .put_u8(0)
+        .put_u8(0)
+        .put_bool(false)
         .put_i32(0);
     w.put_string("76561198000000000@steam")
         .put_i64(1_762_400_000)
@@ -244,7 +250,7 @@ fn encodes_requests_like_the_games_writer_and_accepts_them() {
         (a.user_id.as_str(), a.country.as_str(), a.expiration),
         ("76561198000000000@steam", "PL", 1_762_400_000)
     );
-    assert_eq!(a.data_position, 6 + 4); // after version (incl. backward revision) and challenge id
+    assert_eq!(a.data_position, 5 + 4); // after version (no backward revision) and challenge id
 }
 
 #[test]
@@ -290,22 +296,22 @@ fn malformed_and_version_rejections() {
         Some(R::InvalidToken as u8)
     );
     assert_eq!(
-        p.process(addr(1), &[0, 14, 2], 0, NOW, &s).reason(),
+        p.process(addr(1), &[0, 15, 0], 0, NOW, &s).reason(),
         Some(R::VersionMismatch as u8)
     );
     assert_eq!(
-        p.process(addr(1), &[0, 14, 3, 9, 0, 0, 0, 0, 0], 0, NOW, &s)
+        p.process(addr(1), &[0, 15, 1, 0, 0, 0, 0, 0, 0], 0, NOW, &s)
             .reason(),
         Some(R::VersionMismatch as u8)
     );
-    // Backward compatible clients: 14.2.10 that supports back to 14.2.8 may join 14.2.9.
+    // Backward compatible clients: 15.0.2 that supports back to 15.0.0 may join 15.0.0.
     let mut w = DataWriter::new();
     w.put_u8(0)
-        .put_u8(14)
+        .put_u8(15)
+        .put_u8(0)
         .put_u8(2)
-        .put_u8(10)
         .put_bool(true)
-        .put_u8(8);
+        .put_u8(0);
     let mut ok = w.clone();
     ok.put_i32(0);
     assert_ne!(
@@ -692,9 +698,9 @@ fn truncated_or_invalid_tokens() {
     });
     let mut w = DataWriter::new();
     w.put_u8(0)
-        .put_u8(14)
-        .put_u8(2)
-        .put_u8(9)
+        .put_u8(15)
+        .put_u8(0)
+        .put_u8(0)
         .put_bool(false)
         .put_i32(0);
     assert_eq!(
@@ -709,9 +715,9 @@ fn truncated_or_invalid_tokens() {
     let mut bad_utf8 = DataWriter::new();
     bad_utf8
         .put_u8(0)
-        .put_u8(14)
-        .put_u8(2)
-        .put_u8(9)
+        .put_u8(15)
+        .put_u8(0)
+        .put_u8(0)
         .put_bool(false)
         .put_i32(0)
         .put_u16(3)
