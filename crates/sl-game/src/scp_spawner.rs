@@ -8,11 +8,12 @@ use std::collections::HashMap;
 use rand::Rng;
 use rand::seq::SliceRandom;
 
-/// SCP roles in `PlayerRoleLoader.AllRoles` order (by `RoleTypeId`): 173, 106, 049, 079, 096, 939, 3114.
-pub const SPAWNABLE_SCPS: [i8; 7] = [0, 3, 5, 7, 9, 16, 23];
+/// SCP roles in `PlayerRoleLoader.AllRoles` order (by `RoleTypeId`): 173, 106, 049, 079, 096, 939, 3114, 953.
+pub const SPAWNABLE_SCPS: [i8; 8] = [0, 3, 5, 7, 9, 16, 23, 30];
 const SCP_079: i8 = 7;
 const SCP_096: i8 = 9;
 const SCP_3114: i8 = 23;
+const SCP_953: i8 = 30;
 
 /// `ScpPlayerPicker.DefaultTickets` / `HumanTicketBonus`.
 const DEFAULT_TICKETS: i64 = 10;
@@ -63,6 +64,14 @@ fn spawn_chance(scp: i8, already: &[i8], active_holiday: i32) -> f32 {
         }
         SCP_3114 => {
             if crate::seasonal::scp3114_spawns(active_holiday) {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        // `Scp953Role.GetSpawnChance`: only after another SCP, never with 079.
+        SCP_953 => {
+            if !already.is_empty() && !already.contains(&SCP_079) {
                 1.0
             } else {
                 0.0

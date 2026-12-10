@@ -390,7 +390,7 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
-    targets = ([], ["identities"], ["colliders"], ["chopper"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"])
+    targets = ([], ["identities"], ["colliders"], ["chopper"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"], ["disguises"])
     if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
@@ -423,6 +423,13 @@ def main() -> int:
         roles = extract_roles(ex, identity_files)
         (out_dir / "roles.json").write_text(json.dumps(roles, indent=1), encoding="utf-8")
         print(f"roles.json         {len(roles)} human roles")
+        return 0
+    if sys.argv[3:] == ["disguises"]:
+        from disguises import extract_disguises
+
+        disguises = extract_disguises(ex)
+        (out_dir / "disguises.json").write_text(json.dumps(disguises, indent=1), encoding="utf-8")
+        print(f"disguises.json     {len(disguises['disguises'])} SCP-953 disguises")
         return 0
     scenes = ex.build_scenes()
     facility_level = f"level{scenes.index(FACILITY_SCENE)}"
@@ -473,6 +480,11 @@ def main() -> int:
     write_server_roles(ex, out_dir, identity_files)
     items = extract_items(ex)
     (out_dir / "items.json").write_text(json.dumps(items, indent=1), encoding="utf-8")
+    from disguises import extract_disguises
+
+    disguises = extract_disguises(ex)
+    (out_dir / "disguises.json").write_text(json.dumps(disguises, indent=1), encoding="utf-8")
+    print(f"disguises.json     {len(disguises['disguises'])} SCP-953 disguises")
 
     manifest = {
         "unity_version": ex.unity_version,

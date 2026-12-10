@@ -46,6 +46,8 @@ pub mod role {
     pub const ZOMBIE_FLAMINGO: i8 = 27;
     pub const NTF_FLAMINGO: i8 = 28;
     pub const CHAOS_FLAMINGO: i8 = 29;
+    pub const SCP_953: i8 = 30;
+    pub const DRIVABLE_CHAOS_CAR: i8 = 31;
 }
 
 /// `PlayerRoles.Team`.
@@ -61,7 +63,7 @@ pub mod team {
 }
 
 /// `RoleTypeId` names, by value from -1 (None) on.
-const ROLE_NAMES: [&str; 31] = [
+const ROLE_NAMES: [&str; 33] = [
     "None",
     "Scp173",
     "ClassD",
@@ -93,6 +95,8 @@ const ROLE_NAMES: [&str; 31] = [
     "ZombieFlamingo",
     "NtfFlamingo",
     "ChaosFlamingo",
+    "Scp953",
+    "DrivableChaosCar",
 ];
 
 /// The `RoleTypeId` name of a role.
@@ -125,6 +129,7 @@ pub fn cassie_scp_number(r: i8) -> (&'static str, &'static str) {
         role::SCP_096 => ("096", "0 9 6 "),
         role::SCP_079 => ("079", "0 7 9 "),
         role::SCP_939 => ("939", "9 3 9 "),
+        role::SCP_953 => ("953", "9 5 3 "),
         role::SCP_3114 => ("3114", "3 1 1 4 "),
         // `ConvertSCP` logs the missing translation and falls back to 404.
         _ => ("404", "4 0 4 "),
@@ -189,6 +194,7 @@ pub fn is_scp(r: i8) -> bool {
             | role::SCP_096
             | role::SCP_939
             | role::SCP_3114
+            | role::SCP_953
     )
 }
 
