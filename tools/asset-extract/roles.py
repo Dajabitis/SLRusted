@@ -159,15 +159,58 @@ def _movement(ex, obj, ref) -> dict | None:
         center = cc_tree.get("Center")
         if center is not None:
             out["controller_center"] = _vec(center)
-    out["hitboxes"] = _hitboxes(ex, reader, tree.get("CharacterModelTemplate"))
-    out["model"] = _hitbox_colliders(ex, reader, tree.get("CharacterModelTemplate"))
-    footsteps = _footsteps(ex, reader, tree.get("CharacterModelTemplate"))
+    model_owner, model_ref = reader, tree.get("CharacterModelTemplate")
+    if script.endswith("Scp953MovementModule"):
+        # SCP-953's module references an empty placeholder model; the real
+        # reveal model is the RevealForm disguise asset's `_modelTemplate`.
+        reveal = _scp953_reveal_model(ex)
+        if reveal is not None:
+            model_owner, model_ref = reveal
+    out["hitboxes"] = _hitboxes(ex, model_owner, model_ref)
+    out["model"] = _hitbox_colliders(ex, model_owner, model_ref)
+    footsteps = _footsteps(ex, model_owner, model_ref)
     if footsteps is not None:
         out["footsteps"] = footsteps
     relocation = _flamingo_relocation(ex, reader, tree.get("CharacterModelTemplate"))
     if relocation is not None:
         out["flamingo_relocation"] = relocation
     return out
+
+
+def _scp953_reveal_model(ex):
+    """(owner reader, `_modelTemplate` ref) of the SCP-953 RevealForm asset."""
+    cached = getattr(ex, "_scp953_reveal_model_cache", None)
+    if cached is not None:
+        return cached or None
+    result = None
+    try:
+        from disguises import DISGUISE_BASE_TYPE, SCRIPT_FAST_RESOURCES
+
+        env = ex.load("resources.assets")
+        found = [
+            (obj, ex.typetree(obj, script))
+            for _, obj, script in ex.monobehaviours(env, {SCRIPT_FAST_RESOURCES})
+        ]
+        if len(found) == 1:
+            db_obj, db = found[0]
+            pair = next(
+                p
+                for p in db["_resources"]
+                if p["TypeName"].split(",")[0].strip() == DISGUISE_BASE_TYPE
+            )
+            for ref in pair["Resources"]:
+                asset = ex.pptr(db_obj, ref).deref()
+                if not ex.script_name(asset).endswith("Scp953RevealForm"):
+                    continue
+                tree = ex.typetree(asset, ex.script_name(asset)) or {}
+                model_ref = tree.get("_modelTemplate")
+                if model_ref and model_ref.get("m_PathID"):
+                    result = (asset, model_ref)
+                break
+    except Exception:  # noqa: BLE001 - reveal model is optional data
+        result = None
+    ex._scp953_reveal_model_cache = result or False
+    return result
 
 
 def _flamingo_relocation(ex, owner, ref):
