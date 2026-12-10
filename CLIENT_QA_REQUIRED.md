@@ -2,6 +2,19 @@
 
 This is the active checklist, not a requirement to repeat every earlier successful scenario. Use an isolated 14.2.9 client/server on loopback; the owner operates the client. Record SHA, OS, game version, seed, TPS, exact steps and result (PASS / FAIL / NOT TESTED). The release commit is `7e1afb4`; previous builds and accepted scenarios are recorded in [Alpha 3 validation](docs/alpha3-validation.md).
 
+## Alpha 5 (15.0) — CLIENT_QA_REQUIRED
+
+Server-side Phase 2 is complete on `feature/scpsl-15.0-migration`; the following need an original 15.0 client and are **NOT TESTED** until the owner runs them:
+
+- [ ] SCP-953 grapple camera: transition into the grapple camera, decision camera, and the return animation on normal completion; interruptions by attacker/victim death, role change and disconnect.
+- [ ] Role intro/start screen with `ShowIntroScreen` set (default spawns) and cleared (RA `forcerole` flags byte without bit 4); confirm position/inventory independence on the client.
+- [ ] SCP-953 grapple drag rendering (victim ragdoll carried by the client-side simulator), disguise transitions, bewitch jumpscare, fox-hunt camera offset, chase-theme/shake audio.
+- [ ] DrivableChaosCar driving: first-person/third-person models, steering/braking visuals, position overrides after teleport-style events.
+- [ ] Surface/Elevator visuals on ArtPass (and the Christmas variant): SZ doors, Gate A cabin inner doors, blast gates and chopper flyby.
+- [ ] Late joiners receiving SCP-953 disguise/grapple state and ChaosCar frames.
+
+Do not mark any of these PASS from server tests alone.
+
 ## Immediate: shotgun on the released build
 
 At 120 TPS, seed 409001262, using fresh Alpha 3 item data:

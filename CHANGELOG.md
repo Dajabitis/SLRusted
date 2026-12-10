@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0-alpha.5 — не опубликована (15.0, ветка миграции)
+
+- Полный перенос на SCP:SL 15.0: данные, версии, wire-форматы, интероп с оригинальными библиотеками 15.0 на loopback.
+- SCP-953: slash, fox hunt, pounce, bewitch, grapple с решениями kill/disguise, essence-экономика, полиморфные маскировки.
+- Surface 15.0: ArtPass, Christmas-вариант с blast-gates и chopper, новые лифты (кривые движения кабин, Gate A внутренние двери), SZ-двери.
+- Общий путь `RoleSpawnFlags` для всех ролей, включая новый бит `ShowIntroScreen` и RA `forcerole` с байтом флагов; сохранение yaw/pitch без `UseSpawnpoint`.
+- DrivableChaosCar: серверный релей кадров и position override.
+- Физика: сон тел внутри waypoint лифта, sweep капсулы при стартовом перекрытии, анимация внутренних дверей Gate A (AnimatorOverrideController в экстракторе).
+- Экстрактор: SerializeReference typetree fallback (сценарии вархеда и данные SCP-953 снова извлекаются).
+
+Ограничения: клиентская приёмка 15.0 ещё не выполнена — см. `CLIENT_QA_REQUIRED.md`; Alpha 4 (14.2.9) и `alpha3-pre` не изменены. Детали: `docs/alpha5-release-notes.md`.
+
 ## 0.1.0-alpha.3 — 2026-12-05 (Pre-release)
 
 - Correct SCP-127 locker greeting order, first draw and regenerated ammunition handling.
