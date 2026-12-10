@@ -265,7 +265,7 @@ impl Fixture {
             NetworkReader::new(payload).read_u32().is_ok_and(|net_id| {
                 let mut r = NetworkReader::new(payload);
                 r.read_u32().unwrap();
-                net_id != 0 && r.read_u8().map_or(false, |sync_id| sync_id == 6)
+                net_id != 0 && r.read_u8() == Ok(6)
             })
         })
     }
@@ -543,8 +543,8 @@ fn spawn_without_assign_inventory_preserves_items_and_reserve() {
     f.session.set_role_with_flags(
         1,
         role::SCP_953,
-        true,
-        false,
+        sl_game::roles::spawn_flags::USE_SPAWNPOINT
+            | sl_game::roles::spawn_flags::SHOW_INTRO_SCREEN,
         &f.players,
         &mut f.world,
         &mut f.server,
@@ -552,6 +552,11 @@ fn spawn_without_assign_inventory_preserves_items_and_reserve() {
         &mut f.rng,
     );
     assert_eq!(f.session.role(1).unwrap().role, role::SCP_953);
+    assert_eq!(
+        f.session.role(1).unwrap().spawn_flags,
+        sl_game::roles::spawn_flags::USE_SPAWNPOINT
+            | sl_game::roles::spawn_flags::SHOW_INTRO_SCREEN
+    );
     let position = f.session.role(1).unwrap().position;
     assert_ne!(
         position,
@@ -577,13 +582,14 @@ fn spawn_without_use_spawnpoint_preserves_position() {
         return;
     };
     arm_class_d(&mut f);
+    let yaw_before = f.session.role(1).unwrap().yaw;
     // AssignInventory only: no spawnpoint handler, so the start disguise is the
     // reveal form and the SCP-953 (empty) loadout replaces the Class-D's items.
     f.session.set_role_with_flags(
         1,
         role::SCP_953,
-        false,
-        true,
+        sl_game::roles::spawn_flags::ASSIGN_INVENTORY
+            | sl_game::roles::spawn_flags::SHOW_INTRO_SCREEN,
         &f.players,
         &mut f.world,
         &mut f.server,
@@ -595,6 +601,16 @@ fn spawn_without_use_spawnpoint_preserves_position() {
         f.session.role(1).unwrap().position,
         [500.0, 0.0, 500.0],
         "position must survive a spawn without UseSpawnpoint"
+    );
+    assert_eq!(
+        f.session.role(1).unwrap().yaw,
+        yaw_before,
+        "view direction must survive a spawn without UseSpawnpoint"
+    );
+    assert_eq!(
+        f.session.role(1).unwrap().spawn_flags,
+        sl_game::roles::spawn_flags::ASSIGN_INVENTORY
+            | sl_game::roles::spawn_flags::SHOW_INTRO_SCREEN
     );
     assert!(
         f.session.inventories().unwrap().items(1).is_empty(),

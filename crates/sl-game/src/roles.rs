@@ -13,6 +13,18 @@ use crate::waypoints::Waypoints;
 pub const ROLE_SYNC_INFO: &str = "PlayerRoles.RoleSyncInfo";
 pub const ROLE_SYNC_INFO_PACK: &str = "PlayerRoles.RoleSyncInfoPack";
 
+/// `PlayerRoles.RoleSpawnFlags` (15.0): bit flags of `ServerSetRole`, serialized to the
+/// owner as one byte (`PlayerRoleBase.Serialize`) ahead of the public spawn data.
+pub mod spawn_flags {
+    pub const NONE: u8 = 0;
+    pub const ASSIGN_INVENTORY: u8 = 1;
+    pub const USE_SPAWNPOINT: u8 = 2;
+    /// 15.0 added this bit: the client shows the role intro/start screen only when set.
+    pub const SHOW_INTRO_SCREEN: u8 = 4;
+    /// `RoleSpawnFlags.All` is `-1` in C#; as a byte that is `0xFF`.
+    pub const ALL: u8 = u8::MAX;
+}
+
 /// `PlayerRoles.RoleTypeId`.
 pub mod role {
     pub const NONE: i8 = -1;
@@ -329,6 +341,9 @@ pub struct PlayerRole {
     /// `PlayerRoleManager.ServerSetRole`'s `RoleChangeReason`, synced by `Scp1507Role`
     /// (`WritePublicSpawnData` prepends it). Defaults to `RoundStart`.
     pub spawn_reason: u8,
+    /// `PlayerRoleBase.ServerSpawnFlags` (`(byte)RoleSpawnFlags`): sent to the owner ahead
+    /// of the public spawn data; the client gates the intro screen on `ShowIntroScreen`.
+    pub spawn_flags: u8,
 }
 
 impl Default for PlayerRole {
@@ -339,6 +354,7 @@ impl Default for PlayerRole {
             yaw: 0.0,
             unit_name_id: 0,
             spawn_reason: crate::roles::change_reason::ROUND_START,
+            spawn_flags: spawn_flags::ALL,
         }
     }
 }
@@ -396,6 +412,11 @@ pub fn write_role_sync(
         receiver_is_target,
         receiver_has_gameplay_data,
     ));
+    // `PlayerRoleBase.Serialize(writer, isReceiverOwner)`: the spawn flags byte goes
+    // to the owner only, ahead of the public (and private) spawn data.
+    if receiver_is_target {
+        w.write_u8(r.spawn_flags);
+    }
     match r.role {
         x if is_flamingo(x) => {
             // Scp1507Role.WritePublicSpawnData: the spawn reason byte, then the base data.
@@ -599,7 +620,10 @@ mod tests {
         assert_eq!(parse_role("FacilityGuard"), Some(role::FACILITY_GUARD));
         assert_eq!(parse_role("-1"), Some(role::NONE));
         assert_eq!(parse_role("29"), Some(29));
-        assert_eq!(parse_role("30"), None);
+        assert_eq!(parse_role("30"), Some(role::SCP_953));
+        assert_eq!(parse_role("31"), Some(role::DRIVABLE_CHAOS_CAR));
+        assert_eq!(parse_role("32"), None);
+        assert_eq!(parse_role("scp953"), Some(role::SCP_953));
         assert_eq!(parse_role("Janitor"), None);
         assert_eq!(role_name(role::CLASS_D), "ClassD");
     }
@@ -717,7 +741,29 @@ mod tests {
             &w,
             None,
         );
-        assert_eq!(spectator.as_bytes(), &[7, 0, 0, 0, 2, 0]);
+        assert_eq!(spectator.as_bytes(), &[7, 0, 0, 0, 2, 0xFF, 0]);
+        // The owner also gets the spawn flags byte (`PlayerRoleBase.Serialize`)
+        // ahead of the unit id and the FPC spawn data; other receivers do not.
+        let mut owner = NetworkWriter::new();
+        write_role_sync(
+            &mut owner,
+            7,
+            &PlayerRole {
+                role: role::CLASS_D,
+                position: [1.0, 0.0, 0.0],
+                yaw: 180.0,
+                spawn_flags: spawn_flags::ASSIGN_INVENTORY | spawn_flags::USE_SPAWNPOINT,
+                ..Default::default()
+            },
+            true,
+            false,
+            &w,
+            None,
+        );
+        assert_eq!(
+            owner.as_bytes(),
+            &[7, 0, 0, 0, 1, 3, 32, 0, 1, 0, 0, 0, 0, 0x00, 0x80]
+        );
     }
 
     #[test]
@@ -757,10 +803,11 @@ mod tests {
         let mut to_privileged = NetworkWriter::new();
         write_role_sync(&mut to_privileged, 9, &overwatch, false, true, &w, None);
         assert_eq!(to_privileged.as_bytes(), &[9, 0, 0, 0, 21]);
-        // The owner is told its role and gets the private spawn data (no death screen).
+        // The owner is told its role and gets the flags byte plus the private
+        // spawn data (no death screen).
         let mut to_owner = NetworkWriter::new();
         write_role_sync(&mut to_owner, 9, &overwatch, true, false, &w, None);
-        assert_eq!(to_owner.as_bytes(), &[9, 0, 0, 0, 21, 0]);
+        assert_eq!(to_owner.as_bytes(), &[9, 0, 0, 0, 21, 0xFF, 0]);
 
         let mut pack = NetworkWriter::new();
         write_role_pack(

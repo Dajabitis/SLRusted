@@ -489,8 +489,7 @@ impl Session {
                 self.set_role_with_flags_and_context(
                     target,
                     role::SCP_049_2,
-                    false,
-                    true,
+                    crate::roles::spawn_flags::ALL & !crate::roles::spawn_flags::USE_SPAWNPOINT,
                     players,
                     world,
                     server,
@@ -517,8 +516,7 @@ impl Session {
                     self.set_role_with_flags_and_context(
                         target,
                         new_role,
-                        false,
-                        true,
+                        crate::roles::spawn_flags::ALL & !crate::roles::spawn_flags::USE_SPAWNPOINT,
                         players,
                         world,
                         server,

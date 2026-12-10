@@ -437,8 +437,7 @@ impl Session {
         self.set_role_with_flags_and_context(
             revived,
             respawn_role,
-            false,
-            false,
+            crate::roles::spawn_flags::NONE,
             players,
             world,
             server,

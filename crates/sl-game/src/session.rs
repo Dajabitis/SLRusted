@@ -5963,12 +5963,22 @@ impl Session {
         reason: &'static str,
     ) {
         self.change_role_inner(
-            conn, r, players, world, server, now, rng, false, true, true, source, reason,
+            conn,
+            r,
+            players,
+            world,
+            server,
+            now,
+            rng,
+            false,
+            crate::roles::spawn_flags::ALL,
+            source,
+            reason,
         );
     }
 
-    /// `ServerSetRole` with explicit `RoleSpawnFlags` (`use_spawnpoint`, `assign_inventory`), e.g.
-    /// `RoleSpawnFlags.None` (`false, false`) for `Scp1509Item` resurrection.
+    /// `ServerSetRole` with explicit `RoleSpawnFlags` (the `(byte)RoleSpawnFlags` value,
+    /// e.g. `RoleSpawnFlags.None` for `Scp1509Item` resurrection).
     ///
     /// Compatibility wrapper for tests; production call sites pass a `role_trace` context.
     #[doc(hidden)]
@@ -5977,8 +5987,7 @@ impl Session {
         &mut self,
         conn: ConnectionId,
         r: i8,
-        use_spawnpoint: bool,
-        assign_inventory: bool,
+        spawn_flags: u8,
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
@@ -5988,8 +5997,7 @@ impl Session {
         self.set_role_with_flags_and_context(
             conn,
             r,
-            use_spawnpoint,
-            assign_inventory,
+            spawn_flags,
             players,
             world,
             server,
@@ -6006,8 +6014,7 @@ impl Session {
         &mut self,
         conn: ConnectionId,
         r: i8,
-        use_spawnpoint: bool,
-        assign_inventory: bool,
+        spawn_flags: u8,
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
@@ -6025,8 +6032,7 @@ impl Session {
             now,
             rng,
             false,
-            use_spawnpoint,
-            assign_inventory,
+            spawn_flags,
             source,
             reason,
         );
@@ -6053,8 +6059,7 @@ impl Session {
             now,
             rng,
             keep_escaped_items,
-            true,
-            true,
+            crate::roles::spawn_flags::ALL,
             "escape",
             "scenario",
         );
@@ -6071,11 +6076,14 @@ impl Session {
         now: f64,
         rng: &mut impl Rng,
         keep_escaped_items: bool,
-        use_spawnpoint: bool,
-        assign_inventory: bool,
+        spawn_flags: u8,
         source: &'static str,
         reason: &'static str,
     ) {
+        // `RoleSpawnpointManager.SetPosition` / `InventoryItemProvider.RoleChanged`:
+        // each named bit gates exactly one effect, independently of the others.
+        let use_spawnpoint = spawn_flags & crate::roles::spawn_flags::USE_SPAWNPOINT != 0;
+        let assign_inventory = spawn_flags & crate::roles::spawn_flags::ASSIGN_INVENTORY != 0;
         self.lifecycle
             .record(crate::resources::LifecycleEvent::RoleChanged);
         // A role change replaces the player's authoritative state; work prepared
@@ -6171,6 +6179,7 @@ impl Session {
         let mut state = PlayerRole {
             role: r,
             unit_name_id: self.unit_names.current_id(),
+            spawn_flags,
             ..self.roles.get(&conn).copied().unwrap_or_default()
         };
         // `Scp953SpawnpointHandler`: spawn at a random default disguise role's

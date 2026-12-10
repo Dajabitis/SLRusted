@@ -28,6 +28,8 @@ use sl_net::{ConnectionId, MirrorServer, ServerConfig};
 const SPAWN_NONE: u8 = 0;
 const SPAWN_ASSIGN_INVENTORY: u8 = 1;
 const SPAWN_USE_SPAWNPOINT: u8 = 2;
+/// 15.0 `RoleSpawnFlags.ShowIntroScreen`: gates only the client's intro screen.
+const SPAWN_SHOW_INTRO_SCREEN: u8 = 4;
 
 struct Fixture {
     handlers: Handlers,
@@ -968,4 +970,122 @@ fn scp1509_console_command_dumps_real_resurrect_statuses() {
         vec!["[1509] Start\n4:False\n9:True\n[1509] End\n"],
         "the command must read the actual serials and bool values"
     );
+}
+
+/// Drains RoleSyncInfo packets for `(net_id, role)`; returns `(receiver, payload)` pairs.
+fn drain_role_syncs(f: &mut Fixture, net_id: u32, r: i8, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
+    f.server.flush(now);
+    let sync_id = mirror_proto::message_id("PlayerRoles.RoleSyncInfo");
+    let mut out = Vec::new();
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id != sync_id {
+                continue;
+            }
+            let mut reader = NetworkReader::new(payload);
+            if reader.read_u32().ok() == Some(net_id) && reader.read_i8().ok() == Some(r) {
+                out.push((tx.conn, payload.to_vec()));
+            }
+        }
+    }
+    out
+}
+
+/// The 15.0 `ShowIntroScreen` bit travels in the owner's spawn flags byte
+/// (`PlayerRoleBase.Serialize`), independently of spawnpoint and inventory:
+/// bit-only must preserve position, yaw and items of a regular SCP, while
+/// observers never receive the byte.
+#[test]
+fn ra_forcerole_intro_screen_bit_is_independent() {
+    let Some(mut f) = fixture(true) else { return };
+    let target_pid = f.pid(2);
+    let target_net = f.players.get(2).unwrap().net_id;
+    let far = [800.0, 2.0, -800.0];
+
+    for (flags, expect_moved) in [
+        (SPAWN_SHOW_INTRO_SCREEN, false),
+        (SPAWN_SHOW_INTRO_SCREEN | SPAWN_USE_SPAWNPOINT, true),
+    ] {
+        f.session.set_role(
+            2,
+            role::FACILITY_GUARD,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.0,
+            &mut rand::thread_rng(),
+        );
+        assert!(f.session.teleport(2, far, &mut f.server, 2.1));
+        let yaw_before = f.session.role(2).unwrap().yaw;
+        let guard_items = f.items(2);
+        let _ = drain_role_syncs(&mut f, target_net, role::FACILITY_GUARD, 2.2);
+
+        let query = format!("forcerole {target_pid}. SCP173 {flags}");
+        assert!(
+            f.run(&Sender::Console, &query, 3.0)
+                .unwrap()
+                .starts_with("Done!"),
+            "flags {flags}"
+        );
+        let syncs = drain_role_syncs(&mut f, target_net, role::SCP_173, 3.1);
+        let owner = syncs.iter().find(|(c, _)| *c == 2).expect("owner sync");
+        let observer = syncs.iter().find(|(c, _)| *c == 1).expect("observer sync");
+        // Net id (4) + role (1), then the owner's flags byte; observers have none.
+        assert_eq!(owner.1[5], flags, "flags {flags} owner byte");
+        assert_eq!(
+            owner.1.len(),
+            observer.1.len() + 1,
+            "flags {flags}: only the owner carries the spawn flags byte"
+        );
+        assert_eq!(f.session.role(2).unwrap().spawn_flags, flags);
+
+        let position = f.session.role(2).unwrap().position;
+        if expect_moved {
+            let distance = position
+                .iter()
+                .zip(far)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            assert!(distance > 100.0, "flags {flags} ignored Use Spawnpoint");
+        } else {
+            assert_eq!(position, far, "flags {flags} moved the player anyway");
+            assert_eq!(
+                f.session.role(2).unwrap().yaw,
+                yaw_before,
+                "flags {flags} rotated the view anyway"
+            );
+        }
+        assert_eq!(
+            f.items(2),
+            guard_items,
+            "flags {flags} touched the inventory without AssignInventory"
+        );
+    }
+
+    // No byte argument: `ProvideRoleFlag` defaults to `All` (0xFF on the wire).
+    f.session.set_role(
+        2,
+        role::FACILITY_GUARD,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.0,
+        &mut rand::thread_rng(),
+    );
+    let _ = drain_role_syncs(&mut f, target_net, role::FACILITY_GUARD, 4.1);
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("forcerole {target_pid}. SCP173"),
+            5.0
+        )
+        .unwrap()
+        .starts_with("Done!")
+    );
+    let syncs = drain_role_syncs(&mut f, target_net, role::SCP_173, 5.1);
+    let owner = syncs.iter().find(|(c, _)| *c == 2).expect("owner sync");
+    assert_eq!(owner.1[5], u8::MAX, "default flags byte must be All");
+    assert_eq!(f.session.role(2).unwrap().spawn_flags, u8::MAX);
 }

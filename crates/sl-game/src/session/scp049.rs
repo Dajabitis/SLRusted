@@ -378,8 +378,8 @@ impl Session {
         self.set_role_with_flags_and_context(
             target,
             role::SCP_049_2,
-            false,
-            true,
+            crate::roles::spawn_flags::ASSIGN_INVENTORY
+                | crate::roles::spawn_flags::SHOW_INTRO_SCREEN,
             players,
             world,
             server,

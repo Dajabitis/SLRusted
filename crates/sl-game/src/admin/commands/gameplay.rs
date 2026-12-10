@@ -785,24 +785,17 @@ fn set_role(ctx: &mut Ctx, conn: ConnectionId, r: i8, reason: &'static str) {
 }
 
 /// `RoleSpawnFlags.AssignInventory`.
-const SPAWN_ASSIGN_INVENTORY: u8 = 1;
-/// `RoleSpawnFlags.UseSpawnpoint`.
-const SPAWN_USE_SPAWNPOINT: u8 = 2;
-
 /// `ForceRoleCommand.ProvideRoleFlag` and `GiveLoadoutCommand.ProvideRoleFlag`: the argument
-/// after the role is a `byte` of `RoleSpawnFlags`. An absent or invalid value is `All`.
-fn role_spawn_flags(rest: Option<&[String]>) -> (bool, bool) {
+/// after the role is a `byte` of `RoleSpawnFlags`, passed through unchanged (15.0 added the
+/// `ShowIntroScreen` bit). An absent or invalid value is `All`.
+fn role_spawn_flags(rest: Option<&[String]>) -> u8 {
     let Some(text) = rest.and_then(|args| args.get(1)) else {
-        return (true, true);
+        return crate::roles::spawn_flags::ALL;
     };
     // `byte.TryParse` ignores surrounding whitespace and rejects values outside 0..=255.
-    match text.trim().parse::<u8>() {
-        Ok(flags) => (
-            flags & SPAWN_USE_SPAWNPOINT != 0,
-            flags & SPAWN_ASSIGN_INVENTORY != 0,
-        ),
-        Err(_) => (true, true),
-    }
+    text.trim()
+        .parse::<u8>()
+        .unwrap_or(crate::roles::spawn_flags::ALL)
 }
 
 /// `PlayerRoleManager.ServerSetRole(role, RemoteAdmin, spawnFlags)`.
@@ -810,16 +803,14 @@ fn set_role_with_flags(
     ctx: &mut Ctx,
     conn: ConnectionId,
     r: i8,
-    use_spawnpoint: bool,
-    assign_inventory: bool,
+    spawn_flags: u8,
     reason: &'static str,
 ) {
     let mut rng = rand::thread_rng();
     ctx.session.set_role_with_flags_and_context(
         conn,
         r,
-        use_spawnpoint,
-        assign_inventory,
+        spawn_flags,
         ctx.players,
         ctx.world,
         ctx.server,
@@ -859,7 +850,7 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         .players
         .iter()
         .any(|c| ctx.session.role(*c).map_or(role::NONE, |s| s.role) != role::OVERWATCH);
-    let (use_spawnpoint, assign_inventory) = role_spawn_flags(t.rest.as_deref());
+    let spawn_flags = role_spawn_flags(t.rest.as_deref());
     // Record how RA resolved the target: numeric ids are player ids, not connection ids.
     let target_note = match args[0].chars().next() {
         Some(c) if c.is_numeric() => "ra_target_by_player_id",
@@ -873,14 +864,7 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             continue;
         }
         ctx.session.note_next_role_change(target_note);
-        set_role_with_flags(
-            ctx,
-            target,
-            r,
-            use_spawnpoint,
-            assign_inventory,
-            "forcerole",
-        );
+        set_role_with_flags(ctx, target, r, spawn_flags, "forcerole");
         let text = format!(
             "{} changed role of player {} to {}.",
             ctx.log_name(sender),
@@ -1022,7 +1006,8 @@ fn give_loadout(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         );
     }
     // `ProvideRoleFlag`: only `AssignInventory` matters for this command.
-    let reset_inventory = role_spawn_flags(t.rest.as_deref()).1;
+    let reset_inventory =
+        role_spawn_flags(t.rest.as_deref()) & crate::roles::spawn_flags::ASSIGN_INVENTORY != 0;
     let mut count = 0;
     for target in t.players {
         if let Some(inv) = ctx.session.inventories_mut() {
@@ -3042,32 +3027,31 @@ mod tests {
             let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
             role_spawn_flags(Some(&owned))
         };
-        assert_eq!(role_spawn_flags(None), (true, true));
-        assert_eq!(flags(&["ClassD"]), (true, true));
-        assert_eq!(flags(&["ClassD", "0"]), (false, false));
-        assert_eq!(flags(&["ClassD", "1"]), (false, true));
-        assert_eq!(flags(&["ClassD", "2"]), (true, false));
-        assert_eq!(flags(&["ClassD", "3"]), (true, true));
-        assert_eq!(flags(&["ClassD", "255"]), (true, true));
-        assert_eq!(flags(&["ClassD", " 2 "]), (true, false));
+        assert_eq!(role_spawn_flags(None), crate::roles::spawn_flags::ALL);
+        assert_eq!(flags(&["ClassD"]), crate::roles::spawn_flags::ALL);
+        assert_eq!(flags(&["ClassD", "0"]), 0);
+        assert_eq!(flags(&["ClassD", "1"]), 1);
+        assert_eq!(flags(&["ClassD", "2"]), 2);
+        assert_eq!(flags(&["ClassD", "3"]), 3);
+        // 15.0 `ShowIntroScreen` (bit 2) passes through unchanged.
+        assert_eq!(flags(&["ClassD", "4"]), 4);
+        assert_eq!(flags(&["ClassD", "7"]), 7);
+        assert_eq!(flags(&["ClassD", "255"]), 255);
+        assert_eq!(flags(&["ClassD", " 2 "]), 2);
         // `byte.TryParse` rejects negative and overflowing values: both fall back to `All`.
-        assert_eq!(flags(&["ClassD", "-1"]), (true, true));
-        assert_eq!(flags(&["ClassD", "256"]), (true, true));
-        assert_eq!(flags(&["ClassD", "x"]), (true, true));
+        assert_eq!(flags(&["ClassD", "-1"]), crate::roles::spawn_flags::ALL);
+        assert_eq!(flags(&["ClassD", "256"]), crate::roles::spawn_flags::ALL);
+        assert_eq!(flags(&["ClassD", "x"]), crate::roles::spawn_flags::ALL);
     }
 
     #[test]
     fn ra_role_management_toggles_round_trip_through_the_flags_byte() {
         // `RoleManagementMenu.BuildCommand`: ResetInventory | UseSpawnpoint, both default on.
         for (reset, spawn) in [(true, true), (true, false), (false, true), (false, false)] {
-            let flags =
-                u8::from(reset) * SPAWN_ASSIGN_INVENTORY + u8::from(spawn) * SPAWN_USE_SPAWNPOINT;
+            let flags = u8::from(reset) * crate::roles::spawn_flags::ASSIGN_INVENTORY
+                + u8::from(spawn) * crate::roles::spawn_flags::USE_SPAWNPOINT;
             let args = vec!["ClassD".to_owned(), flags.to_string()];
-            assert_eq!(
-                role_spawn_flags(Some(&args)),
-                (spawn, reset),
-                "byte {flags}"
-            );
+            assert_eq!(role_spawn_flags(Some(&args)), flags, "byte {flags}");
         }
     }
 
