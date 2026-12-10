@@ -4,6 +4,8 @@ An experimental independent dedicated server written in Rust for **SCP: Secret L
 
 **Local client-QA candidate:** `0.1.0-alpha.4` (Windows, 120 TPS; unpublished). See [Alpha 4 release notes](docs/alpha4-release-notes.md). The published pre-release remains `alpha3-pre`.
 
+**SCP:SL 15.0 Public Beta migration (Phase 1, branch `feature/scpsl-15.0-migration`):** extractors, data, version gates and the measured wire changes are ported, and the server boots on 15.0 data; see [the migration map](docs/15.0-migration-map.md) for outcomes and known gaps (warhead scenarios and SCP-953 await typetree support; surface/elevator rework is the next phase). The Alpha 4 candidate above stays on 14.2.9.
+
 [Alpha 3 pre-release](https://github.com/klo344343/SLRusted/releases/tag/alpha3-pre) (private repository; access required). Windows and Linux x86_64 archives are available to authorized repository users. Not for production use; not an official Northwood Studios product or supported deployment. Public Central Server interoperability has not been established.
 
 ## What works today
