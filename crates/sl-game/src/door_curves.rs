@@ -48,16 +48,29 @@ pub fn position(clip: &DoorCompiledClip, path: &str, normalized: f32) -> Option<
     ])
 }
 
-/// Local rotation from a three-axis streamed Euler binding.
+/// Local rotation from a streamed Euler (attribute 4, three curves) or
+/// quaternion (attribute 2, four curves) binding.
 pub fn rotation(clip: &DoorCompiledClip, path: &str, normalized: f32) -> Option<[f32; 4]> {
     if !normalized.is_finite() || !clip.clip_duration.is_finite() || clip.clip_duration <= 0.0 {
         return None;
+    }
+    let time = normalized.clamp(0.0, 1.0) * clip.clip_duration;
+    if let Some(binding) = clip
+        .bindings
+        .iter()
+        .find(|b| b.path == path && b.attribute == 2 && b.curves.len() == 4)
+    {
+        return Some(crate::geometry::normalize_quaternion([
+            sample(&binding.curves[0], time)?,
+            sample(&binding.curves[1], time)?,
+            sample(&binding.curves[2], time)?,
+            sample(&binding.curves[3], time)?,
+        ]));
     }
     let binding = clip
         .bindings
         .iter()
         .find(|b| b.path == path && b.attribute == 4 && b.curves.len() == 3)?;
-    let time = normalized.clamp(0.0, 1.0) * clip.clip_duration;
     Some(crate::geometry::euler(
         sample(&binding.curves[0], time)?,
         sample(&binding.curves[1], time)?,

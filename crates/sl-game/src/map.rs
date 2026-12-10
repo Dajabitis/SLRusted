@@ -256,7 +256,7 @@ pub fn apply_spawn_state(
 const STRUCTURE_POSITION_SYNC: &str = "MapGeneration.Distributors.StructurePositionSync";
 
 /// `StructurePositionSync.Start` on the server: the world pose, yaw in steps of 5.625°.
- /// 15.0 removed `StructurePositionSync`; structures take their spawn transform
+/// 15.0 removed `StructurePositionSync`; structures take their spawn transform
 /// directly, so a missing behaviour is a no-op rather than an error.
 pub fn set_structure_pose(
     schema: &Schema,

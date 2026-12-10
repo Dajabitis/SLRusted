@@ -226,6 +226,8 @@ impl ChamberCurves {
 fn into_channel(binding: &sl_proto::templates::DoorCurveBinding) -> Option<(bool, bool)> {
     match (binding.attribute, binding.custom_type) {
         (1, 0) if binding.curves.len() == 3 => Some((true, false)),
+        // Quaternion binding (15.0 pedestal clips): four component curves.
+        (2, 0) if binding.curves.len() == 4 => Some((false, true)),
         // `localEulerAnglesRaw` with all three axes; a single-axis hint cannot rebuild a pose.
         (4, 4) if binding.curves.len() == 3 => Some((false, true)),
         _ => None,
@@ -370,12 +372,17 @@ mod tests {
     }
 
     #[test]
-    fn quaternion_and_single_axis_euler_bindings_are_rejected() {
+    fn quaternion_bindings_are_supported_and_single_axis_euler_is_rejected() {
+        // 15.0 pedestal clips bind the flap with a quaternion (attribute 2,
+        // four component curves); the constant identity quaternion must pass.
+        let constant = |v: f32| vec![[0.0, 0.0, 0.0, 0.0, v], [1.0, 0.0, 0.0, 0.0, v]];
+        let mut quat_binding = binding("a", 2, 0, [[0.0; 5]; 3]);
+        quat_binding.curves = vec![constant(0.0), constant(0.0), constant(0.0), constant(1.0)];
         let quaternion = DoorCompiledCurves {
-            open: clip(vec![binding("a", 2, 0, [[0.0; 5]; 3])], 1.0),
-            close: clip(vec![binding("a", 2, 0, [[0.0; 5]; 3])], 1.0),
+            open: clip(vec![quat_binding.clone()], 1.0),
+            close: clip(vec![quat_binding], 1.0),
         };
-        assert!(ChamberCurves::new(&quaternion, &["a"]).is_none());
+        assert!(ChamberCurves::new(&quaternion, &["a"]).is_some());
         let single = DoorCompiledCurves {
             open: clip(vec![binding("a", 4, 1, [[0.0; 5]; 3])], 1.0),
             close: clip(vec![binding("a", 4, 1, [[0.0; 5]; 3])], 1.0),
