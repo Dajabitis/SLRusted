@@ -393,7 +393,24 @@ impl Session {
             vstate.position = attacker_pos;
         }
         let relative = self.waypoints.relative(attacker_pos);
+        let previous_frame = self
+            .motors
+            .get(&victim)
+            .and_then(|motor| motor.received())
+            .map(|received| received.waypoint)
+            .or_else(|| self.fpc.get(&victim).map(|state| state.position.waypoint));
         if let Some(fpc) = self.fpc.get_mut(&victim) {
+            // `rot_h` is waypoint-relative (`FpcMouseLook.GetSyncValues`): crossing into a
+            // rotated frame must re-encode the same world yaw, as `teleport` does,
+            // or `view_yaw` resolves the stale value in the new frame.
+            if let Some(previous_frame) = previous_frame.filter(|&id| id != relative.waypoint) {
+                let yaw = self
+                    .waypoints
+                    .world_yaw(previous_frame, fpc.rot_h as f32 / 65535.0 * 360.0);
+                fpc.rot_h = crate::roles::sync_horizontal(
+                    self.waypoints.relative_yaw(relative.waypoint, yaw),
+                );
+            }
             fpc.position = relative;
         }
         if let Some(motor) = self.motors.get_mut(&victim) {

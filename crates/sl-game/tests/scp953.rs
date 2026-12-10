@@ -418,6 +418,16 @@ fn check_grapple_decision(choice: u8, final_fate: u8) {
         .set_physics(builder.build_with_dynamics().unwrap(), &f.world);
 
     let mut t = f.reveal(1.0);
+    // A rotated movable waypoint over the arena: the grapple starts inside its
+    // frame, and the yaw check below drags the victim out of it.
+    const ROTATED_FRAME: u8 = 7;
+    f.session.waypoints.set_movable(
+        ROTATED_FRAME,
+        [0.0, 0.0, 0.0],
+        sl_game::geometry::yaw_rotation(90.0),
+        [0.0, 0.0, 0.0],
+        [20.0, 20.0, 20.0],
+    );
     place(&mut f.session, 1, 0.0, 0);
     assert!(f.session.teleport(2, [0.0, 0.9, 2.0], &mut f.server, t));
     let y = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_953))
@@ -487,6 +497,47 @@ fn check_grapple_decision(choice: u8, final_fate: u8) {
         f.session.role(2).unwrap().yaw,
         victim_spawn_yaw,
         "drag must not overwrite look"
+    );
+    // Live look (`FpcState.rot_h` via `view_yaw`), not the role snapshot above:
+    // drag the victim out of the rotated movable waypoint into a static frame
+    // and require the same world yaw afterwards.
+    assert_eq!(
+        f.session
+            .waypoints
+            .relative(f.session.role(2).unwrap().position)
+            .waypoint,
+        ROTATED_FRAME,
+        "yaw regression must begin inside the rotated waypoint"
+    );
+    let yaw_before = f.session.view_yaw(2, f32::NAN);
+    // Outside the 20 m waypoint but still over the 30 m test floor.
+    assert!(f.session.teleport(1, [0.0, y, 12.0], &mut f.server, t));
+    for _ in 0..90 {
+        t += 1.0 / 60.0;
+        f.update(t);
+        let _ = f.messages(t);
+        if f.session.role(2).unwrap().position == f.session.role(1).unwrap().position {
+            break;
+        }
+    }
+    assert_eq!(
+        f.session.role(2).unwrap().position,
+        f.session.role(1).unwrap().position,
+        "drag must follow the attacker out of the rotated waypoint"
+    );
+    assert_ne!(
+        f.session
+            .waypoints
+            .relative(f.session.role(2).unwrap().position)
+            .waypoint,
+        ROTATED_FRAME,
+        "yaw regression must actually cross into a different waypoint"
+    );
+    let yaw_after = f.session.view_yaw(2, f32::NAN);
+    let diff = (yaw_after - yaw_before).rem_euclid(360.0);
+    assert!(
+        diff < 0.5 || diff > 359.5,
+        "world yaw changed across rotated waypoints: {yaw_before} -> {yaw_after}"
     );
     // Both choices kill the victim after the decision animation.
     let mut decision = NetworkWriter::new();

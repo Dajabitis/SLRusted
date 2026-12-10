@@ -1053,10 +1053,75 @@ fn passenger_enters_after_the_door_opens_and_exits_at_surface() {
         local[2] > 1.95,
         "the closed floor door let the passenger through: {local:?}"
     );
-    f.doors.set_open(&mut f.world, door, true);
-    for _ in 0..180 {
+    // The same closed door from inside, with the inner door open: the passenger must
+    // travel from the cabin centre to the floor panel and stop there. A follow/waypoint
+    // rejection would leave him at the start and override him instead; getting through
+    // would leave the cabin waypoint.
+    assert!(
+        !f.inner_door_blocks(),
+        "the inner door must be open so only the floor door can block"
+    );
+    assert!(f.session.teleport(
+        THROWER,
+        f.chamber_point([0.0, 1.0, 0.0]),
+        &mut f.server,
+        f.t
+    ));
+    for _ in 0..30 {
         f.passenger_step(dt, &[]);
     }
+    let start = f.session.role(THROWER).unwrap().position;
+    let start_local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(start, f.chamber()),
+    );
+    assert!(
+        start_local[2].abs() < 0.35
+            && f.session.waypoints.relative(start).waypoint == f.chamber_waypoint,
+        "passenger did not start at the cabin centre: {start_local:?} at {start:?}"
+    );
+    let outside_target = f
+        .session
+        .waypoints
+        .relative(f.chamber_point([0.0, 1.0, 2.7]));
+    let mut overrides = 0;
+    for _ in 0..90 {
+        let messages = f.passenger_step(dt, &[(THROWER, outside_target, false)]);
+        overrides += messages
+            .iter()
+            .filter(|&&(conn, id)| {
+                conn == THROWER
+                    && id == message_id(
+                        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage",
+                    )
+            })
+            .count();
+    }
+    let pressed = f.session.role(THROWER).unwrap().position;
+    let local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(pressed, f.chamber()),
+    );
+    assert!(
+        (1.0..2.2).contains(&local[2])
+            && f.session.waypoints.relative(pressed).waypoint == f.chamber_waypoint
+            && overrides == 0,
+        "not blocked at the closed floor door from inside: start={start_local:?} local={local:?} overrides={overrides}"
+    );
+    // Same input from the same pressed pose, only the door state changes.
+    f.doors.set_open(&mut f.world, door, true);
+    for _ in 0..180 {
+        f.passenger_step(dt, &[(THROWER, outside_target, false)]);
+    }
+    let exited = f.session.role(THROWER).unwrap().position;
+    let local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(exited, f.chamber()),
+    );
+    assert!(
+        local[2] > 2.2 && f.session.waypoints.relative(exited).waypoint != f.chamber_waypoint,
+        "the same input did not exit once the floor door opened: {local:?} at {exited:?}"
+    );
     for _ in 0..90 {
         f.passenger_step(dt, &[(THROWER, inside, false)]);
     }
