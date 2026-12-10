@@ -253,6 +253,8 @@ pub struct Params {
     pub lock_cooldown_per_time: f32,
     pub lock_cost_per_sec: f32,
     pub lock_cost_pow: f32,
+    /// `Scp079DoorLockChanger._baseLockCostDrain` (15.0; 0 in 14.2.9 data).
+    pub lock_base_drain: f32,
     /// `Scp079LockdownRoomAbility`.
     pub lockdown_min_tier: i32,
     pub lockdown_regen: Vec<f32>,
@@ -373,6 +375,7 @@ impl Params {
             lock_cooldown_per_time: float(&lock["_cooldownPerTimeLocked"])?,
             lock_cost_per_sec: float(&lock["_lockCostPerSec"])?,
             lock_cost_pow: float(&lock["_lockCostPow"])?,
+            lock_base_drain: float(&lock["_baseLockCostDrain"]).unwrap_or(0.0),
             lockdown_min_tier: int(&lockdown["_minimalTierIndex"])?,
             lockdown_regen: floats(&lockdown["_regenerationPerTier"])?,
             lockdown_duration: float(&lockdown["_lockdownDuration"])?,
@@ -1117,7 +1120,8 @@ impl Scp079 {
                 self.lock_time = now;
             } else {
                 let closed = (now - self.lock_time) as f32;
-                let drain = (closed * p.lock_cost_per_sec).powf(p.lock_cost_pow) * dt;
+                let drain =
+                    ((closed * p.lock_cost_per_sec).powf(p.lock_cost_pow) + p.lock_base_drain) * dt;
                 self.set_aux(p, self.aux - drain);
             }
             let valid = validate_door(DoorAction::Locked, view.view_in(ctx.camera_room));
@@ -2145,6 +2149,7 @@ mod tests {
             lock_cooldown_per_time: 0.5,
             lock_cost_per_sec: 1.0,
             lock_cost_pow: 1.6,
+            lock_base_drain: 0.0,
             lockdown_min_tier: 3,
             lockdown_regen: vec![0.0, 0.0, 0.0, 0.0, 0.5],
             lockdown_duration: 7.0,

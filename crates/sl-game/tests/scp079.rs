@@ -376,7 +376,7 @@ fn targeted_lock_changes_only_one_component_of_a_multi_leaf_door() {
     f.rpcs(1.0);
     let p = f.params.clone();
     f.session
-        .scp079_set_experience(1, 210, true, &f.players, &mut f.world, &mut f.server, 1.5);
+        .scp079_set_experience(1, 300, true, &f.players, &mut f.world, &mut f.server, 1.5);
     f.step(1.6);
 
     let entries = {
@@ -440,7 +440,7 @@ fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
     f.rpcs(1.0);
     let p = f.params.clone();
     f.session
-        .scp079_set_experience(1, 210, true, &f.players, &mut f.world, &mut f.server, 1.5);
+        .scp079_set_experience(1, 300, true, &f.players, &mut f.world, &mut f.server, 1.5);
     f.step(1.6);
 
     // A room with three lockable doors and a camera in it.
@@ -694,7 +694,7 @@ fn door_toggle_lock_and_blackout_act_on_the_facility() {
     assert_eq!(f.door_locks(door) & lock::REGULAR_079, 0, "tier too low");
     assert!(f.session.scp079_set_experience(
         1,
-        210,
+        300,
         true,
         &f.players,
         &mut f.world,
@@ -751,9 +751,9 @@ fn lockdown_closes_and_locks_the_room_then_releases() {
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
     let p = f.params.clone();
-    // Tier 3 (index 3) unlocks the lockdown; 460 exp passes 80+130+250.
+    // Tier 3 (index 3) unlocks the lockdown; 600 exp passes 100+170+250.
     f.session
-        .scp079_set_experience(1, 460, true, &f.players, &mut f.world, &mut f.server, 1.5);
+        .scp079_set_experience(1, 600, true, &f.players, &mut f.world, &mut f.server, 1.5);
     f.step(1.6);
     // Move to the HCZ_079 camera (the door's room).
     let door_rooms = f.door_rooms(f.door);
@@ -776,21 +776,22 @@ fn lockdown_closes_and_locks_the_room_then_releases() {
         f.step(2.0);
     }
     f.command(1, p.lockdown, Vec::new(), 2.5);
-    // The lockdown needs 100 aux; let it regenerate after the door open (the tier-3 regen is
-    // 5.1/s, but the test steps advance 1/60 s of regen each, so wait enough frames).
-    for t in 0..200 {
+    // The lockdown needs 120 aux (15.0); let it regenerate after the door open (the
+    // tier-3 regen is 4/s, but the test steps advance 1/60 s of regen each, so wait
+    // enough frames to cover the 30 aux deficit).
+    for t in 0..600 {
         f.step(2.6 + t as f64 * 0.1);
     }
-    f.command(1, p.lockdown, Vec::new(), 22.6);
+    f.command(1, p.lockdown, Vec::new(), 62.6);
     // The lockdown closes the door as its animation settles, then locks it.
     for t in 0..40 {
-        f.step(22.7 + t as f64 * 0.1);
+        f.step(62.7 + t as f64 * 0.1);
     }
     assert!(!f.door_open(f.door), "the lockdown closed the door");
     assert_ne!(f.door_locks(f.door) & lock::LOCKDOWN_079, 0, "locked down");
     // After the duration (7 s) the lockdown releases; the cooldown (10 s) continues.
     for t in 0..200 {
-        f.step(26.7 + t as f64 * 0.1);
+        f.step(66.7 + t as f64 * 0.1);
     }
     assert_eq!(f.door_locks(f.door) & lock::LOCKDOWN_079, 0, "released");
 }
@@ -836,7 +837,11 @@ fn tesla_burst_fires_from_the_gates_camera() {
                 let _net = r.read_u32().unwrap();
                 let _comp = r.read_u8().unwrap();
                 let hash = r.read_u16().unwrap();
-                if hash == mirror_proto::function_hash("System.Void TeslaGate::RpcInstantBurst()") {
+                if hash
+                    == mirror_proto::function_hash(
+                        "System.Void TeslaGate::RpcInstantBurst(TeslaGate/TriggerReason)",
+                    )
+                {
                     burst = true;
                 }
             }
@@ -869,7 +874,9 @@ fn tesla_burst_fires_from_the_gates_camera() {
                 let _ = reader.read_u8().unwrap();
                 assert_ne!(
                     reader.read_u16().unwrap(),
-                    mirror_proto::function_hash("System.Void TeslaGate::RpcInstantBurst()")
+                    mirror_proto::function_hash(
+                        "System.Void TeslaGate::RpcInstantBurst(TeslaGate/TriggerReason)"
+                    )
                 );
             }
             if id == message_id(SUBROUTINE_MESSAGE)
@@ -1166,7 +1173,7 @@ fn late_join_gets_the_current_state_and_role_change_cleans_up() {
     assert_eq!(r.read_u16().unwrap(), target);
     // Role change releases the locks and removes the state.
     f.session
-        .scp079_set_experience(1, 210, true, &f.players, &mut f.world, &mut f.server, 2.5);
+        .scp079_set_experience(1, 300, true, &f.players, &mut f.world, &mut f.server, 2.5);
     f.step(2.6);
     let door_rooms = f.door_rooms(f.door);
     let camera = f
@@ -1182,11 +1189,16 @@ fn late_join_gets_the_current_state_and_role_change_cleans_up() {
     f.step(2.8);
     let mut payload = NetworkWriter::new();
     payload.write_u32(f.door);
-    f.command(1, p.door_lock, payload.into_bytes(), 2.9);
-    f.step(3.0);
+    // Aux is just under the 31-point closed-door lock cost at 2.9 (tier-2 regen
+    // is 3.5/s in 15.0, applied per 1/60 s step); step until it crosses.
+    for t in 0..30 {
+        f.step(2.9 + t as f64 * 0.1);
+    }
+    f.command(1, p.door_lock, payload.into_bytes(), 6.0);
+    f.step(6.1);
     assert_ne!(f.door_locks(f.door) & lock::REGULAR_079, 0);
-    f.set_role(1, role::SPECTATOR, 3.1);
-    f.step(3.2);
+    f.set_role(1, role::SPECTATOR, 6.2);
+    f.step(6.3);
     assert_eq!(
         f.door_locks(f.door) & lock::REGULAR_079,
         0,
