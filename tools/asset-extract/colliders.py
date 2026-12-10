@@ -233,11 +233,12 @@ class _Collector:
 
     def prefab(self, root_go, enabled_colliders=(), attachments=None, excluded=(), forced=None) -> list[dict]:
         out = []
+        inactive_out = []
         attachments = attachments or {}
         excluded = set(excluded)
         forced = forced or {}
 
-        def walk(go, key, path: str, matrix, active: bool, identity: tuple[str, str] | None, conditions=(), force_tag=None):
+        def walk(go, key, path: str, matrix, active: bool, identity: tuple[str, str] | None, conditions=(), force_tag=None, inactive: bool = False):
             if key in excluded:
                 return
             mask = attachments.get(key)
@@ -245,6 +246,9 @@ class _Collector:
                 conditions = (*conditions, mask)
             if key in forced:
                 force_tag = forced[key]
+            inactive = inactive or not bool(go.m_IsActive)
+            if mask is not None or force_tag is not None:
+                inactive = False
             active = active and (mask is not None or force_tag is not None or bool(go.m_IsActive))
             transform = None
             probuilder = None
@@ -265,7 +269,7 @@ class _Collector:
             for comp in go.m_Component:
                 reader = comp.component.deref()
                 kind = reader.type.name
-                if kind not in SHAPES or not active:
+                if kind not in SHAPES or (not active and not inactive):
                     continue
                 c = reader.read()
                 if not getattr(c, "m_Enabled", True) and (reader.assets_file.name, reader.path_id) not in enabled_colliders:
@@ -312,7 +316,7 @@ class _Collector:
                     if terrain is None:
                         continue
                     entry.update(shape="terrain", terrain=terrain)
-                out.append(entry)
+                (inactive_out if inactive else out).append(entry)
             if transform is None:
                 return
             for child_ptr in transform.m_Children:
@@ -320,7 +324,7 @@ class _Collector:
                 child_go = child.m_GameObject.read()
                 key = child.m_GameObject.deref()
                 walk(child_go, (key.assets_file.name, key.path_id), f"{path}/{child_go.m_Name}",
-                     _mul(matrix, _trs(child)), active, identity, conditions, force_tag)
+                     _mul(matrix, _trs(child)), active, identity, conditions, force_tag, inactive)
 
         root_transform = next(
             c.component.read() for c in root_go.m_Component
@@ -330,6 +334,34 @@ class _Collector:
         root = root_transform.m_GameObject.deref()
         walk(root_go, (root.assets_file.name, root.path_id), root_go.m_Name,
              [[s.x, 0, 0, 0], [0, s.y, 0, 0], [0, 0, s.z, 0], [0, 0, 0, 1]], True, None)
+        # Some room variants carry a static duplicate of an animator-driven leaf under the
+        # frame while the animated group itself is authored inactive (HCZ_096's left door
+        # leaf): the colliders are identical, so keep the animated copy's path (which the
+        # door panels match) and drop the inactive duplicate.
+        def _dedupe_key(e):
+            def rounded(values, digits=4):
+                return tuple(round(float(x), digits) for x in values) if values is not None else None
+            return (
+                e.get("shape"), e["layer"], e["trigger"],
+                # The two copies accumulate their world matrix through different
+                # hierarchies; agree to 3 decimals, not bit-exactly.
+                rounded(e["matrix"], 3), rounded(e.get("center")), rounded(e.get("size")),
+                e.get("mesh"), e.get("radius"), e.get("convex"),
+            )
+
+        active_index = {}
+        for i, e in enumerate(out):
+            active_index.setdefault(_dedupe_key(e), []).append(i)
+        for e in inactive_out:
+            idxs = active_index.get(_dedupe_key(e))
+            if not idxs:
+                continue
+            twin = out[idxs.pop(0)]
+            twin["path"] = e["path"]
+            if "identity" in e:
+                twin["identity"] = e["identity"]
+            if "identity_source" in e:
+                twin["identity_source"] = e["identity_source"]
         return out
 
 
