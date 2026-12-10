@@ -7721,6 +7721,7 @@ impl Session {
         }
         // IDamageHandlerProcessingRole (Scp3114DamageProcessor) runs before ApplyDamage.
         self.scp3114_process_damage(victim, &mut handler);
+        self.scp953_process_damage(victim, &mut handler, now);
         let grenade = matches!(handler.kind, Kind::Explosion { .. });
         // `StandardDamageHandler.ProcessDamage` runs after the firearm's hitbox choice and
         // armor, multiplying by every enabled `IDamageModifierEffect`.

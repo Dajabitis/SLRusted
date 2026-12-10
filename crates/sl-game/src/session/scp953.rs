@@ -7,7 +7,7 @@ use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
 use super::{Log, Session};
-use crate::damage::{DamageHandler, Outcome};
+use crate::damage::{DamageHandler, Kind, Outcome};
 use crate::effects::Effect;
 use crate::geometry::{Vec3, add, normalized, rotate, scale, sqr_distance, sub};
 use crate::motor::Speeds;
@@ -822,6 +822,38 @@ impl Session {
                     now,
                 );
             }
+        }
+    }
+
+    /// `Scp953Role.ProcessDamageHandler`: while not fully revealed, standard
+    /// damage is scaled and the hitbox is forced to Body.
+    pub(crate) fn scp953_process_damage(
+        &self,
+        victim: ConnectionId,
+        handler: &mut DamageHandler,
+        now: f64,
+    ) {
+        if handler.damage <= 0.0 || matches!(handler.kind, Kind::Universal { .. }) {
+            return;
+        }
+        let (Some(p), Some(s)) = (&self.scp953_params, self.scp953.get(&victim)) else {
+            return;
+        };
+        if s.fully_revealed(p, now) {
+            return;
+        }
+        let round_elapsed = self.started_at.map_or(0.0, |t| now - t);
+        let scale = if s.regen_allowed(p, now, round_elapsed) {
+            p.disguised_damage_scale
+        } else {
+            p.round_start_disguised_damage_scale
+        };
+        handler.damage *= scale;
+        match &mut handler.kind {
+            Kind::Firearm { hitbox, .. } | Kind::CustomReasonFirearm { hitbox, .. } => {
+                *hitbox = crate::damage::Hitbox::Body;
+            }
+            _ => {}
         }
     }
 
