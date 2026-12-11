@@ -1,6 +1,8 @@
 # Alpha 5 release notes (15.0 migration, unpublished)
 
-Branch `feature/scpsl-15.0-migration`. Server-side Phase 2 is complete; original-client
+Isolated server candidate on `night/alpha5-phase2-server-20261211`, based on
+`feature/scpsl-15.0-migration`. Server Phase 2 is not signed off; see the
+[verified results and exact open gates](alpha5-phase2-server-handoff.md). Original-client
 acceptance on 15.0 is pending (see CLIENT_QA_REQUIRED.md). Alpha 4 (`0.1.0-alpha.4`,
 14.2.9) and the published `alpha3-pre` are untouched. Nothing here is published or pushed.
 
@@ -11,7 +13,7 @@ acceptance on 15.0 is pending (see CLIENT_QA_REQUIRED.md). Alpha 4 (`0.1.0-alpha
   role data), the SCP-953 disguise registry, Gate A chamber inner-door panels
   (AnimatorOverrideController resolution), and door-collider dedup against static
   scene duplicates. Regenerate `data/` locally before testing.
-- SCP-953 implemented end to end: spawn disguise and loadout, slash (hex bonus,
+- SCP-953 server gameplay: spawn disguise and loadout, slash (hex bonus,
   essence), fox hunt, pounce (charge/motor/overlap), bewitch, grapple with
   kill/disguise decisions and simulator fate replication, essence economy, kill
   assist, polymorphic/quick disguises with stolen identity, disguise expiration,
@@ -41,8 +43,9 @@ acceptance on 15.0 is pending (see CLIENT_QA_REQUIRED.md). Alpha 4 (`0.1.0-alpha
 - Client visuals unverified without an original 15.0 client: SCP-953 grapple
   camera return, intro-screen display, grapple drag rendering, ChaosCar driving
   visuals. See CLIENT_QA_REQUIRED.
-- SCP-953 grapple drag is a kinematic server follow; the ragdoll joint
-  simulation remains client-side. A few audio/subtitle RPCs (chase themes,
+- SCP-953 grapple drag is a kinematic follow on this server. Native 15.0 also
+  retains the grapple simulator root pose for a new client after abandonment;
+  this server does not yet reproduce that terminal snapshot. A few audio/subtitle RPCs (chase themes,
   camera shake) are not replicated server-side beyond their state inputs.
 - ChaosCar spawns at the player's current position (the AnimPlayer spawnpoint is
   not extracted); its health uses the generic pool.

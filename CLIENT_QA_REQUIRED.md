@@ -1,17 +1,17 @@
-# Original-client QA — after Alpha 3
+# Original-client QA
 
-This is the active checklist, not a requirement to repeat every earlier successful scenario. Use an isolated 14.2.9 client/server on loopback; the owner operates the client. Record SHA, OS, game version, seed, TPS, exact steps and result (PASS / FAIL / NOT TESTED). The release commit is `7e1afb4`; previous builds and accepted scenarios are recorded in [Alpha 3 validation](docs/alpha3-validation.md).
+Use the client version named in each section and an isolated local server. Record SHA, OS, game version, seed, TPS, exact steps, and PASS / FAIL / NOT TESTED. The historical Alpha 3 sections below apply to 14.2.9 at `7e1afb4`; previously accepted scenarios are listed in [Alpha 3 validation](docs/alpha3-validation.md).
 
 ## Alpha 5 (15.0) — CLIENT_QA_REQUIRED
 
-Server-side Phase 2 is complete on `feature/scpsl-15.0-migration`; the following need an original 15.0 client and are **NOT TESTED** until the owner runs them:
+Target: original 15.0 client on **2026-12-13**, against the exact Windows candidate SHA in [the server handoff](docs/alpha5-phase2-server-handoff.md). The following are **NOT TESTED**. Server-side tests do not establish camera, intro or rendering parity, and a client session does not close missing server fixtures:
 
 - [ ] SCP-953 grapple camera: transition into the grapple camera, decision camera, and the return animation on normal completion; interruptions by attacker/victim death, role change and disconnect.
 - [ ] Role intro/start screen with `ShowIntroScreen` set (default spawns) and cleared (RA `forcerole` flags byte without bit 4); confirm position/inventory independence on the client.
 - [ ] SCP-953 grapple drag rendering (victim ragdoll carried by the client-side simulator), disguise transitions, bewitch jumpscare, fox-hunt camera offset, chase-theme/shake audio.
 - [ ] DrivableChaosCar driving: first-person/third-person models, steering/braking visuals, position overrides after teleport-style events.
 - [ ] Surface/Elevator visuals on ArtPass (and the Christmas variant): SZ doors, Gate A cabin inner doors, blast gates and chopper flyby.
-- [ ] Late joiners receiving SCP-953 disguise/grapple state and ChaosCar frames.
+- [ ] Join from a second stock client while a grapple or car is active, then from a fresh client after the grapple was abandoned and its owner left. Record the sequence and the terminal body pose separately. Existing-recipient traffic is not proof of late-join rendering.
 
 Do not mark any of these PASS from server tests alone.
 
