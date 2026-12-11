@@ -760,3 +760,419 @@ fn direct_assignment_without_params_is_inert() {
     f.update(1.7);
     assert_eq!(f.session.role(1).unwrap().role, role::SCP_953);
 }
+
+/// Lands a pounce grapple on the hexed Class-D (the setup tail of
+/// `check_grapple_decision`, without its decision): physics floor, reveal, fox
+/// hunt, charged pounce. Returns the time the grapple landed, or `None` when the
+/// collider fixture is absent.
+fn grapple_hexed_victim(f: &mut Fixture, start: f64) -> Option<f64> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/colliders.json");
+    if !path.exists() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing colliders.json for the SCP-953 motor test"
+        );
+        return None;
+    }
+    let mut colliders = sl_physics::data::ColliderFile::load(&path).unwrap();
+    let layer = colliders
+        .layers
+        .iter()
+        .position(|name| name == "Default")
+        .unwrap();
+    colliders.prefabs.insert(
+        "test:scp953-floor".into(),
+        vec![
+            serde_json::from_value(serde_json::json!({
+                "layer": layer, "matrix": [1,0,0,0,0,1,0,0,0,0,1,0], "path": "floor",
+                "shape": "box", "center": [0.0, -0.5, 0.0], "size": [30.0, 1.0, 30.0]
+            }))
+            .unwrap(),
+        ],
+    );
+    let mut builder = sl_physics::data::WorldBuilder::new(&colliders);
+    assert!(
+        builder
+            .add_prefab(
+                "test:scp953-floor",
+                [0.0; 3],
+                sl_game::geometry::yaw_rotation(0.0),
+                0,
+                |_| 0
+            )
+            .unwrap()
+    );
+    f.session
+        .set_physics(builder.build_with_dynamics().unwrap(), &f.world);
+
+    let mut t = f.reveal(start);
+    place(&mut f.session, 1, 0.0, 0);
+    assert!(f.session.teleport(2, [0.0, 0.9, 2.0], &mut f.server, t));
+    let y = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_953))
+        .unwrap()
+        .movement
+        .as_ref()
+        .unwrap()
+        .height
+        * 0.5;
+    assert!(f.session.teleport(1, [0.0, y, 0.0], &mut f.server, t));
+    t += 0.1;
+    f.update(t);
+    // Fox hunt on: hexes the victim within 15 m on transition end (1 s).
+    f.command(1, f.params.fox_hunt, &[], t);
+    f.step_frames(t, 90);
+    t += 1.5;
+    assert!(
+        f.session
+            .effect_intensity_for_test(2, "CustomPlayerEffects.Hexed")
+            > 0,
+        "fox hunt must hex the victim in range"
+    );
+    // Fox hunt off (manual exit cooldown applies, transition 0.5 s).
+    f.command(1, f.params.fox_hunt, &[], t);
+    f.step_frames(t, 45);
+    t += 0.75;
+    // Charge the pounce (Zoom held) for the full 1.5 s.
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true).write_bool(false);
+    f.command(1, f.params.pounce, hold.as_bytes(), t);
+    f.step_frames(t, 110);
+    t += 110.0 / 60.0;
+    // Request the trigger (Shoot) while still holding.
+    let mut req = NetworkWriter::new();
+    req.write_bool(true).write_bool(true);
+    f.command(1, f.params.pounce, req.as_bytes(), t);
+    // Drive forward in 60 Hz frames claiming pounce motion until the grapple lands.
+    let mut grappled = false;
+    for _ in 0..90 {
+        t += 1.0 / 60.0;
+        let cur = f.session.role(1).unwrap().position;
+        let next = [cur[0], cur[1], cur[2] + 0.25];
+        let mut packet = NetworkWriter::new();
+        SyncData {
+            movement_state: 1,
+            position: Some(f.session.waypoints.relative(next)),
+            rotation: None,
+            custom: false,
+        }
+        .write(&mut packet);
+        assert!(f.session.on_fpc_from_client(1, packet.as_bytes()));
+        f.update(t);
+        let _ = f.messages(t);
+        if f.session
+            .effect_intensity_for_test(2, "CustomPlayerEffects.Grappled")
+            > 0
+        {
+            grappled = true;
+            break;
+        }
+    }
+    assert!(grappled, "pounce must grapple the hexed victim");
+    Some(t)
+}
+
+/// Kills the Class-D once so a prior-life corpse stays spawned under its
+/// (recyclable) player id, then respawns it; returns the prior corpse serial.
+fn seed_prior_corpse(f: &mut Fixture) -> u16 {
+    let victim_player_id = f.players.get(2).unwrap().player_id;
+    let fox = Attacker {
+        net_id: f.players.get(1).unwrap().net_id,
+        player_id: f.players.get(1).unwrap().player_id,
+        nickname: "Fox".into(),
+        role: role::SCP_953,
+        unit_name_id: 0,
+    };
+    let handler = DamageHandler::scp953(
+        fox,
+        -1.0,
+        sl_game::damage::scp953_damage::POUNCE,
+        sl_game::waypoints::RelativePosition::NONE,
+    );
+    f.session.deal_damage(
+        2,
+        handler,
+        Some(1),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    let prior = f
+        .session
+        .ragdoll_infos()
+        .find(|(_, info)| info.owner_player_id == victim_player_id)
+        .expect("prior corpse")
+        .1
+        .serial;
+    assert_ne!(prior, 0);
+    f.session.set_role(
+        2,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+        &mut f.rng,
+    );
+    prior
+}
+
+fn lethal_hit(f: &mut Fixture, victim: ConnectionId, attacker_conn: ConnectionId, t: f64) {
+    let a = f.players.get(attacker_conn).unwrap();
+    let role_i8 = f.session.role(attacker_conn).unwrap().role;
+    let attacker = Attacker {
+        net_id: a.net_id,
+        player_id: a.player_id,
+        nickname: match attacker_conn {
+            1 => "Fox".into(),
+            _ => "Victim".into(),
+        },
+        role: role_i8,
+        unit_name_id: 0,
+    };
+    let handler = DamageHandler::scp953(
+        attacker,
+        -1.0,
+        sl_game::damage::scp953_damage::POUNCE,
+        sl_game::waypoints::RelativePosition::NONE,
+    );
+    f.session.deal_damage(
+        victim,
+        handler,
+        Some(attacker_conn),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        t,
+    );
+}
+
+/// Drains updates until an Abandoned fate arrives; returns (sim, fate, serial)s
+/// seen since the last drain point.
+fn drain_until_abandoned(f: &mut Fixture, t: &mut f64) -> Vec<(u16, u8, u16)> {
+    let mut by_peer = [Vec::new(), Vec::new(), Vec::new()];
+    let peers = if f.players.get(3).is_some() { 3 } else { 2 };
+    for _ in 0..90 {
+        *t += 1.0 / 60.0;
+        f.update(*t);
+        for (conn, m) in f.messages(*t) {
+            let (id, payload) = unpack(&m).unwrap();
+            if id
+                == message_id(
+                    "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+FateChangedMessage",
+                )
+            {
+                let mut r = NetworkReader::new(payload);
+                let sim = r.read_u16().unwrap();
+                let fate = r.read_u8().unwrap();
+                let serial = match fate {
+                    sl_game::scp953::fate::DRAGGED_DEAD
+                    | sl_game::scp953::fate::DISGUISED
+                    | sl_game::scp953::fate::ABANDONED => r.read_u16().unwrap(),
+                    _ => 0,
+                };
+                by_peer[conn as usize - 1].push((sim, fate, serial));
+            }
+        }
+        if by_peer[..peers].iter().all(|fates| {
+            fates
+                .iter()
+                .any(|&(_, fate, _)| fate == sl_game::scp953::fate::ABANDONED)
+        }) {
+            break;
+        }
+    }
+    for list in &by_peer[1..peers] {
+        assert_eq!(
+            &by_peer[0], list,
+            "each recipient must receive the same ordered transitions"
+        );
+    }
+    std::mem::take(&mut by_peer[0])
+}
+
+#[test]
+fn abandoned_ragdoll_serial_never_falls_back_to_a_prior_corpse() {
+    let Some(mut f) = require(fixture()) else {
+        return;
+    };
+    let prior = seed_prior_corpse(&mut f);
+    let Some(mut t) = grapple_hexed_victim(&mut f, 3.0) else {
+        return;
+    };
+    // God-mode victim: the finish damage creates no new corpse for this grapple,
+    // so the native serial is the default 0 — never the prior life's corpse.
+    f.session.set_admin_flag(
+        2,
+        sl_game::session::admin::admin_flag::GOD_MODE,
+        true,
+        &f.players,
+        &mut f.server,
+        t,
+    );
+    let _ = f.messages(t);
+    lethal_hit(&mut f, 1, 2, t);
+    assert_eq!(f.session.role(1).unwrap().role, role::SPECTATOR);
+    let _ = f.messages(t);
+    let fates = drain_until_abandoned(&mut f, &mut t);
+    assert!(
+        fates
+            .iter()
+            .any(|&(_, fate, serial)| { fate == sl_game::scp953::fate::ABANDONED && serial == 0 }),
+        "Abandoned must carry 0 when this grapple created no corpse, got {fates:?} (prior corpse serial {prior})"
+    );
+    assert!(
+        fates.iter().all(|&(_, _, serial)| serial != prior),
+        "no fate may carry the prior corpse serial {prior}, got {fates:?}"
+    );
+}
+
+#[test]
+fn abandoned_keeps_the_linked_serial_after_the_corpse_is_removed() {
+    let Some(mut f) = require(fixture()) else {
+        return;
+    };
+    let prior = seed_prior_corpse(&mut f);
+    let Some(mut t) = grapple_hexed_victim(&mut f, 3.0) else {
+        return;
+    };
+    let _ = f.messages(t);
+    // External lethal hit on the dragged victim: the creation event links S_new
+    // and the fate becomes DraggedDead before the attacker ever goes away.
+    lethal_hit(&mut f, 2, 1, t);
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    // A prior same-timestamp drain consumed this send tick; flush the synchronous death event.
+    f.server.flush(t);
+    let linked = f
+        .messages(t)
+        .iter()
+        .find_map(|(_, m)| {
+            let (id, payload) = unpack(m).ok()?;
+            if id
+                != message_id(
+                    "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+FateChangedMessage",
+                )
+            {
+                return None;
+            }
+            let mut r = NetworkReader::new(payload);
+            let _sim = r.read_u16().ok()?;
+            let fate = r.read_u8().ok()?;
+            (fate == sl_game::scp953::fate::DRAGGED_DEAD)
+                .then(|| r.read_u16().unwrap_or(0))
+        })
+        .expect("DraggedDead fate linked at the victim's death");
+    assert_ne!(linked, 0);
+    assert_ne!(linked, prior);
+    // Remove the linked corpse: a scan-based finish can no longer find S_new and
+    // would fall back to the prior corpse; the stored serial must survive.
+    assert_eq!(
+        f.session
+            .cleanup_ragdolls(1, &mut f.world, &mut f.server, t),
+        1
+    );
+    assert!(
+        f.session
+            .ragdoll_infos()
+            .all(|(_, info)| info.serial != linked),
+        "linked corpse must be gone before the Abandoned drain"
+    );
+    // Kill the attacker: already-DraggedDead takes no finish damage and keeps S_new.
+    lethal_hit(&mut f, 1, 2, t);
+    assert_eq!(f.session.role(1).unwrap().role, role::SPECTATOR);
+    let _ = f.messages(t);
+    let fates = drain_until_abandoned(&mut f, &mut t);
+    assert!(
+        fates.iter().any(|&(_, fate, serial)| {
+            fate == sl_game::scp953::fate::ABANDONED && serial == linked
+        }),
+        "Abandoned must keep the serial linked at creation ({linked}), got {fates:?} (prior corpse serial {prior})"
+    );
+    assert!(
+        fates.iter().all(|&(_, _, serial)| serial != prior),
+        "no fate may carry the prior corpse serial {prior}, got {fates:?}"
+    );
+}
+
+/// Exact RagdollId ownership in the pending normal-death path: the kill the
+/// drain itself causes links one corpse, and both fates of this grapple must
+/// carry that corpse's serial — DraggedDead first, then exactly one Abandoned
+/// (the attacker death queues the grapple twice: death + role change).
+#[test]
+fn abandoned_carries_the_serial_from_its_own_death_event() {
+    let Some(mut f) = require(fixture()) else {
+        return;
+    };
+    let prior = seed_prior_corpse(&mut f);
+    let victim_player_id = f.players.get(2).unwrap().player_id;
+    let Some(mut t) = grapple_hexed_victim(&mut f, 3.0) else {
+        return;
+    };
+    let _ = f.messages(t);
+    // Third client joins during the live grapple. Only this recipient gets the
+    // initial simulator snapshot; all three then get the ordered terminal events.
+    f.server.on_connected(3, t);
+    f.world.on_ready(&mut f.server, 3, t);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, t)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(3);
+    f.session
+        .on_ready_client(3, &f.players, &mut f.world, &mut f.server, t);
+    let id = message_id(
+        "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+NewConnectionSpawnMessage",
+    );
+    f.server.flush(t);
+    let snapshots: Vec<_> = f
+        .messages(t)
+        .into_iter()
+        .filter_map(|(receiver, m)| {
+            let (kind, bytes) = unpack(&m).unwrap();
+            (kind == id).then(|| (receiver, bytes.to_vec()))
+        })
+        .collect();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].0, 3);
+    let mut snapshot = NetworkReader::new(&snapshots[0].1);
+    assert_eq!(snapshot.read_u16().unwrap(), 1);
+    let late_sim = snapshot.read_u16().unwrap();
+    assert_eq!(
+        snapshot.read_u8().unwrap(),
+        sl_game::scp953::fate::DRAGGED_ALIVE
+    );
+    assert_eq!(
+        snapshot.read_u32().unwrap(),
+        f.players.get(1).unwrap().net_id
+    );
+    assert_eq!(
+        snapshot.read_u32().unwrap(),
+        f.players.get(2).unwrap().net_id
+    );
+    assert_eq!(snapshot.remaining(), 0);
+    lethal_hit(&mut f, 1, 2, t);
+    assert_eq!(f.session.role(1).unwrap().role, role::SPECTATOR);
+    let _ = f.messages(t);
+    let fates = drain_until_abandoned(&mut f, &mut t);
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    let body = f
+        .session
+        .ragdoll_infos()
+        .filter(|(_, info)| info.owner_player_id == victim_player_id)
+        .max_by(|a, b| a.1.creation_time.total_cmp(&b.1.creation_time))
+        .expect("corpse created by the finish damage")
+        .1
+        .serial;
+    assert_ne!(body, 0);
+    assert_ne!(body, prior);
+    assert_eq!(
+        fates,
+        [
+            (late_sim, sl_game::scp953::fate::DRAGGED_DEAD, body),
+            (late_sim, sl_game::scp953::fate::ABANDONED, body),
+        ],
+        "one death event, one linked RagdollId, DraggedDead before Abandoned"
+    );
+}

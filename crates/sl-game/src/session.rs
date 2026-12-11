@@ -575,9 +575,8 @@ pub struct Session {
     chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
     scp953_serial_clock: u16,
-    /// Attackers who left/died mid-grapple: (victim, serial, footprint) to finish
-    /// on the next update (disconnect has no world/server in scope).
-    scp953_pending_gone: Vec<(ConnectionId, u16, crate::damage::Attacker)>,
+    /// Moved, not copied: an attacker death and its role change cannot enqueue twice.
+    scp953_pending_gone: VecDeque<scp953::DepartedGrapple>,
     detached_scp939_clouds: Vec<(u32, crate::scp939::Cloud)>,
     /// The TantrumObj prefab and the spawned tantrums (`TantrumEnvironmentalHazard`).
     tantrum_template: Option<ObjectTemplate>,
@@ -855,7 +854,7 @@ impl Session {
             chaoscar_params: None,
             scp953: HashMap::new(),
             scp953_serial_clock: 0,
-            scp953_pending_gone: Vec::new(),
+            scp953_pending_gone: VecDeque::new(),
             tantrum_template: None,
             tantrums: Vec::new(),
             prismatic_cloud_template: None,
@@ -7420,7 +7419,7 @@ impl Session {
                 disguise_role,
             ) {
                 self.ragdolls_alive.push((net_id, now));
-                self.scp953_grapple_ragdoll_created(victim, net_id, server, now);
+                self.scp953_grapple_ragdoll_created(victim, handle.net_id, net_id, server, now);
                 // `RagdollManager.AllRagdolls` with the data the corpse abilities read.
                 self.ragdoll_records.insert(
                     net_id,

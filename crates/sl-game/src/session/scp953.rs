@@ -36,6 +36,13 @@ const FATE_CHANGED_MESSAGE: &str =
 const NEW_CONNECTION_SPAWN_MESSAGE: &str =
     "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+NewConnectionSpawnMessage";
 
+#[derive(Debug)]
+pub(super) struct DepartedGrapple {
+    grapple: scp953::GrappleState,
+    victim_net_id: Option<u32>,
+    attacker: crate::damage::Attacker,
+}
+
 impl Session {
     fn scp953_context(&self, now: f64) -> Context<'_> {
         Context {
@@ -856,17 +863,11 @@ impl Session {
     pub(super) fn scp953_grapple_ragdoll_created(
         &mut self,
         victim: ConnectionId,
+        victim_net_id: u32,
         net_id: u32,
         server: &mut MirrorServer,
         now: f64,
     ) {
-        let Some(g) = self.scp953.values_mut().find_map(|s| {
-            s.grapple
-                .as_mut()
-                .filter(|g| g.victim == victim && g.fate_sent == scp953::fate::DRAGGED_ALIVE)
-        }) else {
-            return;
-        };
         let Some(info) = self.ragdolls.info(net_id) else {
             return;
         };
@@ -877,6 +878,23 @@ impl Session {
         {
             return;
         }
+        // The simulator survives the attacker's departure through this callback.
+        // Match the incarnation that actually died; a recycled connection or an old
+        // corpse with the same player id must never receive this fate.
+        let pending = self
+            .scp953_pending_gone
+            .iter_mut()
+            .filter(|p| p.victim_net_id == Some(victim_net_id))
+            .map(|p| &mut p.grapple);
+        let Some(g) = self
+            .scp953
+            .values_mut()
+            .filter_map(|s| s.grapple.as_mut())
+            .chain(pending)
+            .find(|g| g.victim == victim && g.fate_sent == scp953::fate::DRAGGED_ALIVE)
+        else {
+            return;
+        };
         let (serial, ragdoll_serial) = (g.serial, info.serial);
         g.fate_sent = scp953::fate::DRAGGED_DEAD;
         g.ragdoll_serial = ragdoll_serial;
@@ -892,18 +910,26 @@ impl Session {
     /// Captures a grapple whose attacker died/left for the next update to finish
     /// (disconnect and role-change paths have no server/world in scope).
     pub(crate) fn scp953_queue_gone(&mut self, owner: ConnectionId, players: &Players) {
-        let Some((victim, serial)) = self
+        if self
             .scp953
             .get(&owner)
             .and_then(|s| s.grapple.as_ref())
-            .map(|g| (g.victim, g.serial))
-        else {
+            .is_none()
+        {
+            return;
+        }
+        let Some(attacker) = self.attacker(owner, players) else {
             return;
         };
-        let Some(footprint) = self.attacker(owner, players) else {
+        let Some(grapple) = self.scp953.get_mut(&owner).and_then(|s| s.grapple.take()) else {
             return;
         };
-        self.scp953_pending_gone.push((victim, serial, footprint));
+        let victim_net_id = players.get(grapple.victim).map(|p| p.net_id);
+        self.scp953_pending_gone.push_back(DepartedGrapple {
+            grapple,
+            victim_net_id,
+            attacker,
+        });
     }
 
     /// Disconnect variant: builds the footprint from the session's id maps
@@ -913,14 +939,10 @@ impl Session {
         owner: ConnectionId,
         net_id: Option<u32>,
     ) {
-        let Some((victim, serial)) = self
-            .scp953
-            .get(&owner)
-            .and_then(|s| s.grapple.as_ref())
-            .map(|g| (g.victim, g.serial))
-        else {
+        let Some(grapple) = self.scp953.get_mut(&owner).and_then(|s| s.grapple.take()) else {
             return;
         };
+        let victim_net_id = self.scp079_net_ids.get(&grapple.victim).copied();
         let state = self.roles.get(&owner).copied().unwrap_or_default();
         let footprint = crate::damage::Attacker {
             net_id: net_id
@@ -931,7 +953,11 @@ impl Session {
             role: state.role,
             unit_name_id: state.unit_name_id,
         };
-        self.scp953_pending_gone.push((victim, serial, footprint));
+        self.scp953_pending_gone.push_back(DepartedGrapple {
+            grapple,
+            victim_net_id,
+            attacker: footprint,
+        });
     }
 
     /// Drains queued attacker-gone grapples (`ServerHandleScp953Death`): the victim
@@ -943,30 +969,41 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        for (victim, serial, footprint) in std::mem::take(&mut self.scp953_pending_gone) {
-            self.effects
-                .disable(victim, Effect::Grappled, players, world);
-            let handler = DamageHandler::scp953(
-                footprint,
-                -1.0,
-                crate::damage::scp953_damage::POUNCE,
-                RelativePosition::NONE,
+        // Keep the front simulator accessible through synchronous damage: its actual
+        // ragdoll creation event sets the serial and sends DraggedDead first. Only the
+        // entries present at this tick's start are drained; fresh departures wait.
+        for _ in 0..self.scp953_pending_gone.len() {
+            let Some(p) = self.scp953_pending_gone.front() else {
+                break;
+            };
+            let victim = p.grapple.victim;
+            let same_victim = p.victim_net_id.is_some()
+                && p.victim_net_id == players.get(victim).map(|h| h.net_id);
+            if same_victim {
+                self.effects
+                    .disable(victim, Effect::Grappled, players, world);
+                if p.grapple.fate_sent == scp953::fate::DRAGGED_ALIVE {
+                    let handler = DamageHandler::scp953(
+                        p.attacker.clone(),
+                        -1.0,
+                        crate::damage::scp953_damage::POUNCE,
+                        RelativePosition::NONE,
+                    );
+                    self.deal_damage(victim, handler, None, players, world, server, now);
+                }
+            }
+            let p = self
+                .scp953_pending_gone
+                .pop_front()
+                .expect("front simulator still pending");
+            self.scp953_send_fate(
+                p.grapple.serial,
+                scp953::fate::ABANDONED,
+                p.grapple.ragdoll_serial,
+                server,
+                now,
             );
-            self.deal_damage(victim, handler, None, players, world, server, now);
-            let ragdoll_serial = self.scp953_ragdoll_serial(victim, players);
-            self.scp953_send_fate(serial, scp953::fate::ABANDONED, ragdoll_serial, server, now);
         }
-    }
-
-    fn scp953_ragdoll_serial(&self, victim: ConnectionId, players: &Players) -> u16 {
-        let Some(player_id) = players.get(victim).map(|h| h.player_id) else {
-            return 0;
-        };
-        self.ragdolls
-            .infos()
-            .filter(|(_, info)| info.owner_player_id == player_id)
-            .max_by(|a, b| a.1.creation_time.total_cmp(&b.1.creation_time))
-            .map_or(0, |(_, info)| info.serial)
     }
 
     fn scp953_send_fate(
