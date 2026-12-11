@@ -474,6 +474,7 @@ fn solve_motor(
     };
     let mut body = position;
     body[1] -= center;
+    let was_grounded = vertical.grounded;
     let step = vertical.step(
         body,
         &capsule,
@@ -482,9 +483,31 @@ fn solve_motor(
         gravity,
         dt,
         |origin, dir, max| {
-            physics
-                .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
-                .map(|hit| hit.distance)
+            let direction = [0.0, dir, 0.0];
+            let hit = physics.sphere_cast(origin, capsule.radius, direction, max, solid)?;
+            let flat_distance = step + capsule.skin_width;
+            if was_grounded
+                && dir < 0.0
+                && hit.normal[1] < walkable
+                && hit.distance + 1e-4 < flat_distance
+            {
+                // A steep lip alongside the player is a wall, not a rising step.
+                // Keep the real walkable support instead of climbing an elevator leaf
+                // moving down past the floor. When there is only a wall, do not gain height.
+                return Some(
+                    physics
+                        .sphere_cast_with_normal(
+                            origin,
+                            capsule.radius,
+                            direction,
+                            max,
+                            solid,
+                            |normal| normal[1] >= walkable,
+                        )
+                        .map_or(flat_distance, |h| h.distance),
+                );
+            }
+            Some(hit.distance)
         },
     );
     position[1] = step.y + center;
@@ -1506,9 +1529,20 @@ impl Session {
         let grounded = fpc.grounded;
         let moved = position != start;
         motor.record_frame_velocity(start, position, dt);
-        if moved {
+        // A stopped player outside their old cabin is no longer a passenger.
+        if moved
+            || self
+                .waypoints
+                .cabin_contains(fpc.position.waypoint, position)
+                == Some(false)
+        {
             fpc.position = match motor.received {
-                Some(r) if self.waypoints.world(&r) == position => r,
+                Some(r)
+                    if self.waypoints.world(&r) == position
+                        && self.waypoints.cabin_contains(r.waypoint, position) != Some(false) =>
+                {
+                    r
+                }
                 _ => self.waypoints.relative(position),
             };
         }

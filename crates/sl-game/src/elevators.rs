@@ -367,11 +367,30 @@ impl ChamberData {
             let t = 1.0 - evaluate_opt(&self.translation_curve, 1.0 - f);
             lerp(door.target, shaft_end, t)
         };
-        let r = inverse_lerp(
-            self.rotation_time,
-            2.0 - self.rotation_time,
-            if arriving { f + 1.0 } else { f },
-        );
+        // 15.0 `StandardElevatorChamber.GetTargetRotation`: one window over the
+        // whole trip by AbsoluteProgress (elapsed since MovingAway / _travelTime),
+        // not the 14.x per-half mapping. Legacy extracts keep the old mapping.
+        let r = if self.travel_time > 0.0 && self.rotation_time < 0.5 {
+            let trip = (self.travel_time - self.lag_compensation).max(0.01);
+            let split = self.teleport_relative_time.clamp(0.0, 1.0);
+            let elapsed = trip
+                * if arriving {
+                    split + f * (1.0 - split)
+                } else {
+                    f * split
+                };
+            inverse_lerp(
+                self.rotation_time,
+                1.0 - self.rotation_time,
+                elapsed / self.travel_time,
+            )
+        } else {
+            inverse_lerp(
+                self.rotation_time,
+                2.0 - self.rotation_time,
+                if arriving { f + 1.0 } else { f },
+            )
+        };
         (
             position,
             qlerp(
@@ -1185,6 +1204,28 @@ mod chamber_motion_tests {
     }
 
     #[test]
+    fn lagged_standard_rotation_uses_absolute_progress_at_phase_split() {
+        // Nonzero lag: at the phase split the whole-trip progress is
+        // (travel-lag)*split/travel = 0.375, not the split-relative 0.5, and it
+        // is exactly the rotation window start, so both sides of the split still
+        // carry the departure rotation.
+        let mut d = chamber_data();
+        d.travel_time = 8.0;
+        d.teleport_relative_time = 0.5;
+        d.lag_compensation = 2.0;
+        d.rotation_time = 0.375;
+        d.rotation_curve = None;
+        let last = floor_door(0.0, [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        let dest = floor_door(80.0, [0.0, 1.0, 0.0, 0.0], [1.0; 3]);
+        let (_, rotation) = d.travel_pose(last, dest, true, false, 1.0);
+        assert_eq!(rotation, last.rotation);
+        let (_, rotation) = d.travel_pose(last, dest, true, true, 0.0);
+        assert_eq!(rotation, last.rotation);
+        let (_, rotation) = d.travel_pose(last, dest, true, true, 0.5);
+        assert_eq!(rotation, qlerp(last.rotation, dest.rotation, 0.75));
+    }
+
+    #[test]
     fn legacy_per_half_time_and_15_total_time_do_not_collapse_arrival() {
         let mut d = chamber_data();
         assert_eq!(
@@ -1197,6 +1238,27 @@ mod chamber_motion_tests {
             (d.phase_duration(false), d.phase_duration(true)),
             (2.0, 6.0)
         );
+    }
+
+    #[test]
+    fn standard_rotation_uses_one_window_over_the_whole_trip() {
+        // 15.0 `StandardElevatorChamber.GetTargetRotation` with the Gate A custom
+        // parameters (travel 4, split 0.5, rotation_time 0.45): rotation happens
+        // only inside [rotation_time, 1 - rotation_time] of the whole-trip
+        // progress, so at 0.45 the cabin still has the departure rotation and
+        // at 0.55 it already has the destination rotation; 14.x blended both.
+        let mut d = chamber_data();
+        d.travel_time = 4.0;
+        d.teleport_relative_time = 0.5;
+        d.lag_compensation = 0.0;
+        d.rotation_time = 0.45;
+        d.rotation_curve = Some(curve([0.0, 0.5, 1.0]));
+        let last = floor_door(0.0, [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        let dest = floor_door(80.0, [0.0, 1.0, 0.0, 0.0], [1.0; 3]);
+        let (_, rotation) = d.travel_pose(last, dest, true, false, 0.9);
+        assert_eq!(rotation, last.rotation);
+        let (_, rotation) = d.travel_pose(last, dest, true, true, 0.1);
+        assert_eq!(rotation, dest.rotation);
     }
 }
 

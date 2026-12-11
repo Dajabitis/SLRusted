@@ -384,6 +384,14 @@ impl Waypoints {
         self.movable.iter().any(|m| m.contains(position))
     }
 
+    /// None for a non-cabin frame; a cabin's membership is determined by its actual bounds.
+    pub(crate) fn cabin_contains(&self, waypoint: u8, position: Vec3) -> Option<bool> {
+        self.movable
+            .iter()
+            .find(|m| m.id == waypoint)
+            .map(|m| m.contains(position))
+    }
+
     /// Places a movable waypoint (an elevator chamber).
     pub fn set_movable(
         &mut self,

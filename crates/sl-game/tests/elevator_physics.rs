@@ -82,6 +82,11 @@ impl Fixture {
             root.join("world/roles.json"),
         ];
         if paths.iter().any(|p| !p.exists()) {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing elevator fixtures"
+            );
             eprintln!("skipped: extracted data missing");
             return None;
         }
@@ -1166,6 +1171,74 @@ fn passenger_enters_after_the_door_opens_and_exits_at_surface() {
     assert_ne!(
         f.session.waypoints.relative(passenger).waypoint,
         f.chamber_waypoint
+    );
+
+    // The last update leaving the rotated chamber can still name the old frame.
+    // Send it once, stop sending positions, and call the lift back to the other
+    // floor. Do not teleport the passenger or feed corrective updates afterwards.
+    let cabin_angle = f.session.waypoints.world_yaw(f.chamber_waypoint, 0.0);
+    let backwards = cabin_angle.to_radians().cos();
+    assert!(
+        backwards < 0.99,
+        "test requires a rotated destination: {cabin_angle}"
+    );
+    let out_local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(passenger, f.chamber()),
+    );
+    let old_frame = RelativePosition {
+        waypoint: f.chamber_waypoint,
+        x: (out_local[0] * 256.0).round() as i16,
+        y: (out_local[1] * 256.0).round() as i16,
+        z: (out_local[2] * 256.0).round() as i16,
+        out_of_range: false,
+    };
+    let mut packet = NetworkWriter::new();
+    SyncData {
+        movement_state: state::WALKING,
+        position: Some(old_frame),
+        rotation: Some((8192, 32768)),
+        custom: false,
+    }
+    .write(&mut packet);
+    let expected_yaw = f
+        .session
+        .waypoints
+        .world_yaw(f.chamber_waypoint, 8192.0 / 65535.0 * 360.0);
+    assert!(f.session.on_fpc_from_client(THROWER, packet.as_bytes()));
+    for _ in 0..15 {
+        f.passenger_step(dt, &[]);
+    }
+    let stopped = f.session.role(THROWER).unwrap().position;
+    let target_level = 1 - f.level();
+    let at_surface = f.chamber();
+    f.session
+        .set_elevator_destination(group::GATE_A01, target_level, false, &mut f.world);
+    let mut changed_shaft = false;
+    let mut returned = false;
+    for _ in 0..1200 {
+        f.passenger_step(dt, &[]);
+        let pos = f.session.role(THROWER).unwrap().position;
+        let delta = length(sub(pos, stopped));
+        assert!(
+            delta < 0.06,
+            "stationary passenger moved with the departing cabin: drift={delta} stopped={stopped:?} now={pos:?}"
+        );
+        let yaw = f.session.view_yaw(THROWER, f32::NAN);
+        let turn = (yaw - expected_yaw + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(
+            turn.abs() < 0.02,
+            "stationary passenger's world yaw changed: {expected_yaw} -> {yaw}"
+        );
+        changed_shaft |= length(sub(f.chamber(), at_surface)) > 20.0;
+        if changed_shaft && f.sequence() == Sequence::Ready && f.level() == target_level {
+            returned = true;
+            break;
+        }
+    }
+    assert!(
+        returned,
+        "the cabin must actually leave and finish the return trip"
     );
 }
 

@@ -4314,10 +4314,43 @@ impl Session {
         let Some(state) = self.fpc.get_mut(&conn) else {
             return true;
         };
-        let Ok(data) = SyncData::read(&mut NetworkReader::new(payload)) else {
+        let Ok(mut data) = SyncData::read(&mut NetworkReader::new(payload)) else {
             return false;
         };
         if let Some(motor) = self.motors.get_mut(&conn) {
+            if let Some(raw) = data.position {
+                let previous = motor.received().unwrap_or(state.position).waypoint;
+                let mut next = raw;
+                if self.waypoints.is_movable(raw.waypoint) {
+                    let pos = self.waypoints.world(&raw);
+                    if self.waypoints.cabin_contains(raw.waypoint, pos) == Some(false) {
+                        // This last step is on the floor, not attached to the lift.
+                        // Store its world point in its actual frame before the lift leaves.
+                        next = self.waypoints.relative(pos);
+                        data.position = Some(next);
+                    }
+                }
+                let basis = if data.rotation.is_some() {
+                    raw.waypoint
+                } else {
+                    previous
+                };
+                if basis != next.waypoint
+                    && (self.waypoints.is_movable(basis)
+                        || self.waypoints.is_movable(next.waypoint))
+                {
+                    let (h, v) = data.rotation.unwrap_or((state.rot_h, state.rot_v));
+                    let yaw = self
+                        .waypoints
+                        .world_yaw(basis, f32::from(h) / 65535.0 * 360.0);
+                    data.rotation = Some((
+                        crate::roles::sync_horizontal(
+                            self.waypoints.relative_yaw(next.waypoint, yaw),
+                        ),
+                        v,
+                    ));
+                }
+            }
             if movement::motor_packet_trace(conn) {
                 let ordinal = motor.next_trace_packet();
                 eprintln!(
