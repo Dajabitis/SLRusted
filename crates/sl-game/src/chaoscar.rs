@@ -18,6 +18,7 @@ pub const FRAME_LEN: usize = 33;
 pub struct ChaosCarParams {
     pub synchronizer: u8,
     pub position_override: u8,
+    pub settings: u8,
 }
 
 impl ChaosCarParams {
@@ -32,6 +33,7 @@ impl ChaosCarParams {
         Some(Self {
             synchronizer: index(".ChaosCarSynchronizer")?,
             position_override: index(".ChaosCarPositionOverrideReceiver")?,
+            settings: index(".ChaosCarSettings")?,
         })
     }
 }
@@ -61,6 +63,25 @@ pub fn validate_frame(payload: &[u8]) -> Result<(), ReadError> {
         });
     }
     Ok(())
+}
+
+/// The role's HUD command and RPC have the same layout: one bool and three
+/// little-endian Singles (13 bytes), without a fourth float or padding.
+pub(crate) fn settings_rpc(payload: &[u8]) -> Result<Vec<u8>, ReadError> {
+    if payload.len() != 13 {
+        return Err(ReadError::InvalidData("expected 13-byte ChaosCar settings"));
+    }
+    let mut r = NetworkReader::new(payload);
+    let mut w = mirror_proto::NetworkWriter::new();
+    w.write_bool(r.read_bool()?);
+    for (lo, hi) in [(0.2, 2.0), (0.0, 10000.0), (0.0, 10000.0)] {
+        let v = r.read_f32()?;
+        if !v.is_finite() {
+            return Err(ReadError::InvalidData("non-finite ChaosCar setting"));
+        }
+        w.write_f32(v.clamp(lo, hi));
+    }
+    Ok(w.into_bytes())
 }
 
 #[cfg(test)]

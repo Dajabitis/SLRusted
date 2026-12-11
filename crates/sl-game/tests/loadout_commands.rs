@@ -59,6 +59,11 @@ fn fixture(start_round: bool) -> Option<Fixture> {
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
     if paths.iter().any(|p| !p.exists()) {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing loadout fixtures"
+        );
         eprintln!("skipped: extracted data missing");
         return None;
     }
@@ -1271,6 +1276,126 @@ fn ra_forcerole_chaoscar_requires_data_and_relays_frames() {
         }
     }
     assert!(overridden, "the owner must receive the position override");
+}
+
+/// Exercises the owner's real subroutine command and the explicit Ready handoff.
+#[test]
+fn chaoscar_settings_reach_each_ready_peer_but_do_not_replay_after_exit() {
+    use mirror_proto::NetworkWriter;
+    use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
+
+    let Some(mut f) = fixture(true) else { return };
+    let params = sl_game::chaoscar::ChaosCarParams::from_roles(&f.roles_data).unwrap();
+    f.session.set_chaoscar(params);
+    let driver = f.pid(2);
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("forcerole {driver}. DrivableChaosCar"),
+            2.0
+        )
+        .unwrap()
+        .starts_with("Done!")
+    );
+    let send = |f: &mut Fixture, payload: Vec<u8>, now| {
+        let mut w = NetworkWriter::new();
+        SubroutineMessage {
+            index: params.settings,
+            target: driver,
+            role: role::DRIVABLE_CHAOS_CAR,
+            payload,
+        }
+        .write(&mut w);
+        f.session.on_subroutine(
+            2,
+            w.as_bytes(),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            now,
+        )
+    };
+    let read = |f: &mut Fixture, now| {
+        let mut cars = Vec::new();
+        let mut delivered = Vec::new();
+        f.server.flush(now);
+        while let Some(tx) = f.server.poll_transmit() {
+            for packet in unbatch(&tx.data).unwrap().1 {
+                delivered.push(tx.conn);
+                let (id, payload) = unpack(packet).unwrap();
+                if id == mirror_proto::message_id(SUBROUTINE_MESSAGE) {
+                    let msg = SubroutineMessage::read(&mut NetworkReader::new(payload)).unwrap();
+                    if msg.role == role::DRIVABLE_CHAOS_CAR && msg.target == driver {
+                        cars.push((tx.conn, msg.index, msg.payload));
+                    }
+                }
+            }
+        }
+        (cars, delivered)
+    };
+    read(&mut f, 2.0);
+    for len in [12, 17] {
+        assert!(send(&mut f, vec![0; len], 2.1).is_err());
+    }
+    assert!(read(&mut f, 2.1).0.is_empty());
+    let mut input = NetworkWriter::new();
+    input
+        .write_bool(true)
+        .write_f32(9.0)
+        .write_f32(-1.0)
+        .write_f32(14000.0);
+    assert_eq!(input.as_bytes().len(), 13);
+    send(&mut f, input.into_bytes(), 2.2).unwrap();
+    let mut expected = NetworkWriter::new();
+    expected
+        .write_bool(true)
+        .write_f32(2.0)
+        .write_f32(0.0)
+        .write_f32(10000.0);
+    let (mut cars, _) = read(&mut f, 2.2);
+    cars.sort_by_key(|r| r.0);
+    assert_eq!(
+        cars,
+        vec![
+            (1, params.settings, expected.as_bytes().to_vec()),
+            (2, params.settings, expected.into_bytes())
+        ]
+    );
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("forcerole {driver}. ClassD"),
+            3.0
+        )
+        .unwrap()
+        .starts_with("Done!")
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+    read(&mut f, 3.0);
+    let late = 3;
+    f.server.on_connected(late, 3.1);
+    f.world.on_ready(&mut f.server, late, 3.1);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, late, 3.1)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(late);
+    f.roles.on_player_added(late);
+    f.join_order.push(late);
+    f.session
+        .on_ready_client(late, &f.players, &mut f.world, &mut f.server, 3.1);
+    let ready = f.ready();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 3.2);
+    let (cars, delivered) = read(&mut f, 3.2);
+    assert!(
+        delivered.contains(&late),
+        "new client never received initialization"
+    );
+    assert!(
+        cars.iter().all(|(receiver, _, _)| *receiver != late),
+        "stale car relay: {cars:?}"
+    );
 }
 
 /// Without `UseSpawnpoint` the player's view direction (yaw and pitch) survives

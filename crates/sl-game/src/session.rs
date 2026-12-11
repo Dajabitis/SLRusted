@@ -6832,18 +6832,23 @@ impl Session {
         let Some(p) = self.chaoscar_params else {
             return Ok(Vec::new());
         };
-        if msg.index == p.synchronizer {
+        let payload = if msg.index == p.synchronizer {
             crate::chaoscar::validate_frame(&msg.payload)?;
-            self.send_subroutine(
-                conn,
-                msg.index,
-                msg.payload.clone(),
-                &Recipients::All,
-                players,
-                server,
-                now,
-            );
-        }
+            msg.payload.clone()
+        } else if msg.index == p.settings {
+            crate::chaoscar::settings_rpc(&msg.payload)?
+        } else {
+            return Ok(Vec::new());
+        };
+        self.send_subroutine(
+            conn,
+            msg.index,
+            payload,
+            &Recipients::All,
+            players,
+            server,
+            now,
+        );
         Ok(Vec::new())
     }
 
