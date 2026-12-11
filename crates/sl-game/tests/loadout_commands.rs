@@ -1297,10 +1297,10 @@ fn chaoscar_settings_reach_each_ready_peer_but_do_not_replay_after_exit() {
         .unwrap()
         .starts_with("Done!")
     );
-    let send = |f: &mut Fixture, payload: Vec<u8>, now| {
+    let send = |f: &mut Fixture, index, payload: Vec<u8>, now| {
         let mut w = NetworkWriter::new();
         SubroutineMessage {
-            index: params.settings,
+            index,
             target: driver,
             role: role::DRIVABLE_CHAOS_CAR,
             payload,
@@ -1333,9 +1333,22 @@ fn chaoscar_settings_reach_each_ready_peer_but_do_not_replay_after_exit() {
         }
         (cars, delivered)
     };
+    let join = |f: &mut Fixture, peer, now| {
+        f.server.on_connected(peer, now);
+        f.world.on_ready(&mut f.server, peer, now);
+        f.players
+            .on_add_player(&mut f.world, &mut f.server, peer, now)
+            .unwrap()
+            .unwrap();
+        f.session.on_player_added(peer);
+        f.roles.on_player_added(peer);
+        f.join_order.push(peer);
+        f.session
+            .on_ready_client(peer, &f.players, &mut f.world, &mut f.server, now);
+    };
     read(&mut f, 2.0);
     for len in [12, 17] {
-        assert!(send(&mut f, vec![0; len], 2.1).is_err());
+        assert!(send(&mut f, params.settings, vec![0; len], 2.1).is_err());
     }
     assert!(read(&mut f, 2.1).0.is_empty());
     let mut input = NetworkWriter::new();
@@ -1345,7 +1358,7 @@ fn chaoscar_settings_reach_each_ready_peer_but_do_not_replay_after_exit() {
         .write_f32(-1.0)
         .write_f32(14000.0);
     assert_eq!(input.as_bytes().len(), 13);
-    send(&mut f, input.into_bytes(), 2.2).unwrap();
+    send(&mut f, params.settings, input.into_bytes(), 2.2).unwrap();
     let mut expected = NetworkWriter::new();
     expected
         .write_bool(true)
@@ -1361,6 +1374,48 @@ fn chaoscar_settings_reach_each_ready_peer_but_do_not_replay_after_exit() {
             (2, params.settings, expected.into_bytes())
         ]
     );
+    // Vanilla settings and frames send an RPC on the next owner command, not on Ready.
+    // Prove the new spectator really joined a live car and gets both subsequent relays.
+    join(&mut f, 3, 2.4);
+    let (replay, init) = read(&mut f, 2.4);
+    assert!(
+        init.contains(&3),
+        "new client never entered the live-car session"
+    );
+    assert!(replay.is_empty(), "unexpected replay on Ready: {replay:?}");
+    let mut settings = NetworkWriter::new();
+    settings
+        .write_bool(false)
+        .write_f32(0.75)
+        .write_f32(500.0)
+        .write_f32(250.0);
+    let mut frame = NetworkWriter::new();
+    frame
+        .write_f32(5.0)
+        .write_f32(2.0)
+        .write_f32(-8.0)
+        .write_f32(0.0)
+        .write_f32(0.0)
+        .write_f32(0.0)
+        .write_f32(1.0)
+        .write_bool(true)
+        .write_f32(-0.25);
+    for (index, bytes, now) in [
+        (params.settings, settings.into_bytes(), 2.5),
+        (params.synchronizer, frame.into_bytes(), 2.6),
+    ] {
+        send(&mut f, index, bytes.clone(), now).unwrap();
+        let (mut current, _) = read(&mut f, now);
+        current.sort_by_key(|r| r.0);
+        assert_eq!(
+            current,
+            vec![
+                (1, index, bytes.clone()),
+                (2, index, bytes.clone()),
+                (3, index, bytes)
+            ]
+        );
+    }
     assert!(
         f.run(
             &Sender::Console,
@@ -1372,18 +1427,8 @@ fn chaoscar_settings_reach_each_ready_peer_but_do_not_replay_after_exit() {
     );
     assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
     read(&mut f, 3.0);
-    let late = 3;
-    f.server.on_connected(late, 3.1);
-    f.world.on_ready(&mut f.server, late, 3.1);
-    f.players
-        .on_add_player(&mut f.world, &mut f.server, late, 3.1)
-        .unwrap()
-        .unwrap();
-    f.session.on_player_added(late);
-    f.roles.on_player_added(late);
-    f.join_order.push(late);
-    f.session
-        .on_ready_client(late, &f.players, &mut f.world, &mut f.server, 3.1);
+    let late = 4;
+    join(&mut f, late, 3.1);
     let ready = f.ready();
     f.session
         .update(&f.players, &mut f.world, &mut f.server, &ready, 3.2);
