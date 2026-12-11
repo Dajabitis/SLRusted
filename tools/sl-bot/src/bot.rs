@@ -7,6 +7,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+#[path = "local_schema_version.rs"]
+mod local_schema_version;
+use local_schema_version::schema_version;
+
 use litenet::{Config, DataReader, DataWriter, DeliveryMethod, Event, UdpHost};
 use mirror_proto::{
     Batcher, Message, NetworkReader, NetworkWriter, RemoteCall, Spawn, function_hash, message_id,
@@ -273,9 +277,13 @@ pub struct Bot {
 }
 
 /// `CustomLiteNetLib4MirrorTransport`'s connection request.
-fn request(challenge: Option<(i32, &[u8])>) -> Vec<u8> {
+fn request([major, minor, patch]: [u8; 3], challenge: Option<(i32, &[u8])>) -> Vec<u8> {
     let mut w = DataWriter::new();
-    w.put_u8(0).put_u8(14).put_u8(2).put_u8(9).put_bool(false);
+    w.put_u8(0)
+        .put_u8(major)
+        .put_u8(minor)
+        .put_u8(patch)
+        .put_bool(false);
     match challenge {
         None => {
             w.put_i32(0);
@@ -328,13 +336,14 @@ impl Bot {
         if !server_addr.ip().is_loopback() || !local_addr.ip().is_loopback() {
             return Err("sl-bot only connects to loopback test servers".into());
         }
+        let version = schema_version(schema.game_version.as_deref())?;
         let mut host = UdpHost::bind(local_addr, Config::default()).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + timeout;
         let mut challenge = None;
         let mut preauth_reasons = BTreeMap::new();
         while challenge.is_none() && Instant::now() < deadline {
             service_others()?;
-            host.host.connect(server_addr, &request(None));
+            host.host.connect(server_addr, &request(version, None));
             challenge = host
                 .run_until(
                     Duration::from_millis(500),
@@ -361,7 +370,7 @@ impl Bot {
         let (id, bytes) = challenge.ok_or("no preauth challenge (server down or not offline)")?;
         let peer = host
             .host
-            .connect(server_addr, &request(Some((id, &bytes))))
+            .connect(server_addr, &request(version, Some((id, &bytes))))
             .ok_or("connect failed")?;
         Ok(Self {
             host,
@@ -1171,6 +1180,26 @@ impl Bot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_bot_advertises_the_loaded_game_schema_version() {
+        for (text, expected) in [("14.2.9", [14, 2, 9]), ("15.0.0", [15, 0, 0])] {
+            let version = schema_version(Some(text)).unwrap();
+            assert_eq!(version, expected);
+            for payload in [request(version, None), request(version, Some((12, &[7])))] {
+                assert_eq!(&payload[1..4], &expected);
+            }
+        }
+        for invalid in [
+            None,
+            Some("15"),
+            Some("15.0.beta"),
+            Some("15.0.0.1"),
+            Some("256.0.0"),
+        ] {
+            assert!(schema_version(invalid).is_err());
+        }
+    }
 
     #[test]
     fn synthetic_voice_requires_exact_channel_payload_and_sequence() {
