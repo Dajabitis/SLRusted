@@ -66,21 +66,40 @@ public static unsafe partial class SlForgeGame
         throw new GameApiCallException(4);
     }
 
+    /// <summary>Count-only probe of the list protocol (no buffer, no entries built).</summary>
+    internal static int ReadPlayerHandleCount()
+    {
+        EnsurePlayerApi();
+        int count = 0;
+        Check(playerApi.List(Api.Ctx, null, 0, &count));
+        if (count < 0 || count > MaxPlayerEntries) throw new GameApiCallException(3);
+        return count;
+    }
+
     internal static EntityHandle[] ReadPlayerHandles()
     {
         EnsurePlayerApi();
         return ReadBuffer<EntityHandle>((p, n, c) => playerApi.List(Api.Ctx, p, n, c), MaxPlayerEntries);
     }
 
-    internal static PlayerStateNativeV1 ReadPlayerState(EntityHandle handle)
+    /// <summary>False when the player generation is gone; context/thread errors still throw.</summary>
+    internal static bool TryReadPlayerState(EntityHandle handle, out PlayerStateNativeV1 value)
     {
         EnsurePlayerApi();
-        PlayerStateNativeV1 value = default;
-        Check(playerApi.State(Api.Ctx, handle, &value));
-        if (value.Alive is not (0 or 1) || value.HasHealth is not (0 or 1) ||
-            value.CurrentSerial > ushort.MaxValue) throw new GameApiCallException(3);
-        return value;
+        value = default;
+        var result = default(PlayerStateNativeV1);
+        int status = playerApi.State(Api.Ctx, handle, &result);
+        if (status == 2) return false;
+        Check(status);
+        if (result.Alive is not (0 or 1) || result.HasHealth is not (0 or 1) ||
+            result.CurrentSerial > ushort.MaxValue) throw new GameApiCallException(3);
+        value = result;
+        return true;
     }
+
+    internal static PlayerStateNativeV1 ReadPlayerState(EntityHandle handle) =>
+        TryReadPlayerState(handle, out var value) ? value
+        : throw new GameEntityUnavailableException($"Player handle {handle} is unavailable");
 
     internal static string ReadNickname(EntityHandle handle)
     {

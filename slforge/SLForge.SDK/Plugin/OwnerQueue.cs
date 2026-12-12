@@ -24,22 +24,32 @@ internal sealed class OwnerQueue
         return completion.Task;
     }
 
-    internal bool DrainOne()
+    /// <summary>Executes the next runnable item. Pre-cancelled entries are discarded
+    /// without counting as executed work. Returns true when an action ran; its
+    /// exception (if any) is reported via <paramref name="error"/> and the task.</summary>
+    internal bool DrainOne(out Exception? error)
     {
-        Work work;
-        lock(gate)
+        error = null;
+        while(true)
         {
-            if(stopped || pending.Count==0) return false;
-            work=pending.Dequeue();
-        }
-        if(work.Cancellation.IsCancellationRequested) work.Completion.TrySetCanceled(work.Cancellation);
-        else
-        {
+            Work work;
+            lock(gate)
+            {
+                if(stopped || pending.Count==0) return false;
+                work=pending.Dequeue();
+            }
+            if(work.Cancellation.IsCancellationRequested)
+            {
+                work.Completion.TrySetCanceled(work.Cancellation);
+                continue;
+            }
             try { work.Action(); work.Completion.TrySetResult(); }
-            catch(Exception error) { work.Completion.TrySetException(error); }
+            catch(Exception ex) { error = ex; work.Completion.TrySetException(ex); }
+            return true;
         }
-        return true;
     }
+
+    internal bool DrainOne() => DrainOne(out _);
 
     // Owner-thread only. No plugin delegate is invoked by stopping; pending work is discarded.
     internal void Stop()

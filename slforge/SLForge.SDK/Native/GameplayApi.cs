@@ -86,23 +86,23 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         var raw = ReadBuffer<PickupStateNativeV1>((p,n,c) => gameplayApi.Pickups(Api.Ctx,p,n,c), MaxPlayerEntries);
-        return Array.AsReadOnly(Array.ConvertAll(raw, Pickup.From));
+        return Array.AsReadOnly(Array.ConvertAll(raw, s => new Pickup(PickupSnapshot.From(s))));
     }
     internal static IReadOnlyList<Room> ReadRooms()
     {
         EnsureGameplayApi();
         var raw = ReadBuffer<RoomStateNativeV1>((p,n,c) => gameplayApi.Rooms(Api.Ctx,p,n,c), MaxPlayerEntries);
-        return Array.AsReadOnly(Array.ConvertAll(raw, Room.From));
+        return Array.AsReadOnly(Array.ConvertAll(raw, s => new Room(RoomSnapshot.From(s))));
     }
     internal static bool TryCurrentRoom(EntityHandle h, out Room state)
     {
         EnsureGameplayApi();
         RoomStateNativeV1 raw = default;
         bool ok = Accepted(gameplayApi.CurrentRoom(Api.Ctx, h, &raw));
-        state = ok ? Room.From(raw) : default;
+        state = ok ? new Room(RoomSnapshot.From(raw)) : default;
         return ok;
     }
-    internal static bool Blackout(Room room, float seconds, out uint lights)
+    internal static bool Blackout(RoomSnapshot room, float seconds, out uint lights)
     {
         EnsureGameplayApi();
         if (!float.IsFinite(seconds) || seconds < 0) throw new ArgumentOutOfRangeException(nameof(seconds));
@@ -115,7 +115,7 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         var raw = ReadBuffer<DoorStateNativeV1>((p,n,c) => gameplayApi.Doors(Api.Ctx,p,n,c), MaxPlayerEntries);
-        return Array.AsReadOnly(Array.ConvertAll(raw, Door.From));
+        return Array.AsReadOnly(Array.ConvertAll(raw, s => new Door(DoorSnapshot.From(s))));
     }
     internal static bool SetDoorOpen(EntityHandle h, uint component, bool open)
     { EnsureGameplayApi(); return Accepted(gameplayApi.SetDoorOpen(Api.Ctx, h, component, open ? 1 : 0)); }
@@ -142,7 +142,7 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         var raw = ReadBuffer<ToyStateNativeV1>((p,n,c) => gameplayApi.Toys(Api.Ctx,p,n,c), MaxPlayerEntries);
-        return Array.AsReadOnly(Array.ConvertAll(raw, AdminToy.From));
+        return Array.AsReadOnly(Array.ConvertAll(raw, s => new AdminToy(AdminToySnapshot.From(s))));
     }
     internal static bool TryCombatStats(EntityHandle h, out CombatStatsSnapshot state)
     {
@@ -152,6 +152,40 @@ public static unsafe partial class SlForgeGame
         state = ok ? new(raw.Health, raw.MaxHealth, raw.HumeShield, raw.ArtificialHealth) : default;
         return ok;
     }
+    internal static byte[] BroadcastText(string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        if (text.Contains('\0')) throw new ArgumentException("Broadcast text must not contain NUL", nameof(text));
+        var bytes = new UTF8Encoding(false, true).GetBytes(text);
+        if (bytes.Length > 16384) throw new ArgumentOutOfRangeException(nameof(text));
+        return bytes;
+    }
+
+    internal static ushort BroadcastDuration(float seconds)
+    {
+        if (!float.IsFinite(seconds) || seconds < 0 || seconds > 3600)
+            throw new ArgumentOutOfRangeException(nameof(seconds));
+        return (ushort)Math.Ceiling(seconds);
+    }
+
+    internal static bool Broadcast(string text, float seconds, BroadcastFlags flags)
+    {
+        EnsureGameplayApi();
+        ushort duration = BroadcastDuration(seconds);
+        byte[] bytes = BroadcastText(text);
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.Broadcast(Api.Ctx, p, bytes.Length, duration, (uint)flags));
+    }
+
+    internal static bool TargetBroadcast(EntityHandle h, string text, float seconds, BroadcastFlags flags)
+    {
+        EnsureGameplayApi();
+        ushort duration = BroadcastDuration(seconds);
+        byte[] bytes = BroadcastText(text);
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.TargetBroadcast(Api.Ctx, h, p, bytes.Length, duration, (uint)flags));
+    }
+
     internal static bool TryWarhead(out WarheadSnapshot state)
     {
         EnsureGameplayApi();

@@ -1643,3 +1643,54 @@ fn plugin_command_attempt_dispatches_on_miss_only() {
         && conn.is_none()));
     assert!(seen.iter().any(|(name, _, _)| name == "hellotest"));
 }
+
+/// Plugin broadcasts use the host player's Broadcast component like RA `broadcast`.
+#[test]
+fn plugin_broadcast_and_target_broadcast_send() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    assert!(f.session.plugin_broadcast(
+        "hello all",
+        5,
+        sl_game::admin::broadcast::flags::NORMAL,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.0,
+    ));
+    assert!(f.session.plugin_target_broadcast(
+        1,
+        "only you",
+        3,
+        sl_game::admin::broadcast::flags::TRUNCATED,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.1,
+    ));
+    assert!(!f.session.plugin_broadcast(
+        "",
+        5,
+        sl_game::admin::broadcast::flags::NORMAL,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.2,
+    ));
+    assert!(!f.session.plugin_target_broadcast(
+        999,
+        "ghost",
+        5,
+        sl_game::admin::broadcast::flags::NORMAL,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.3,
+    ));
+}

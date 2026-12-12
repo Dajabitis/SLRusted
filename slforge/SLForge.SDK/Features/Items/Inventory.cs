@@ -81,13 +81,19 @@ public readonly struct Item : IEquatable<Item>
 }
 
 /// <summary>Handle-backed view of one player's inventory.</summary>
-public readonly struct Inventory
+public readonly struct Inventory : IEquatable<Inventory>
 {
+    readonly Player? carriedOwner;
     public EntityHandle Handle { get; }
     internal Inventory(EntityHandle handle) => Handle = handle;
+    internal Inventory(Player owner)
+    {
+        carriedOwner = owner;
+        Handle = owner.Handle;
+    }
 
-    private Player Owner => Players.TryGet(Handle, out var player)
-        ? player : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable");
+    private Player Owner => carriedOwner ?? (Players.TryGet(Handle, out var player)
+        ? player : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable"));
 
     /// <summary>Live item facades for the copied entries. Serials are captured now; re-read to refresh.</summary>
     public IReadOnlyList<Item> Items
@@ -185,6 +191,29 @@ public readonly struct Inventory
         return SlForgeGame.GiveItem(Handle, type, amount, out _);
     }
 
+    public void GiveAmmo(ItemTypeId type, ushort amount)
+    {
+        if (!TryGiveAmmo(type, amount))
+            throw new GameEntityUnavailableException($"Reserve ammo {(int)type} cannot be given to this player");
+    }
+
+    /// <summary>Reserve amount for an ammo type (0 when none is reported).</summary>
+    public bool TryGetAmmo(ItemTypeId type, out uint amount)
+    {
+        foreach (var entry in Ammo)
+        {
+            if (entry.Type == type)
+            {
+                amount = entry.Amount;
+                return true;
+            }
+        }
+        amount = 0;
+        return false;
+    }
+
+    public uint GetAmmo(ItemTypeId type) => TryGetAmmo(type, out var amount) ? amount : 0;
+
     /// <summary>Serial zero requests holstering. Native selection restrictions still apply.</summary>
     public bool TrySelect(ushort serial) => SlForgeGame.SelectItem(Handle, serial);
 
@@ -220,4 +249,13 @@ public readonly struct Inventory
 
     public Firearm GetFirearm(ushort serial) => TryGetFirearm(serial, out var firearm) ? firearm
         : throw new GameEntityUnavailableException($"Item serial {serial} is not a firearm held by this player");
+
+    public Item GetItem(ItemTypeId type) => TryGetItem(type, out var item) ? item
+        : throw new GameEntityUnavailableException($"Player {Handle} holds no item of type {(int)type}");
+
+    public bool Equals(Inventory other) => Handle == other.Handle;
+    public override bool Equals(object? obj) => obj is Inventory other && Equals(other);
+    public override int GetHashCode() => Handle.GetHashCode();
+    public static bool operator ==(Inventory left, Inventory right) => left.Handle == right.Handle;
+    public static bool operator !=(Inventory left, Inventory right) => left.Handle != right.Handle;
 }

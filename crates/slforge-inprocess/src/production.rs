@@ -33,8 +33,8 @@ type Start = unsafe extern "C" fn() -> i32;
 type ManagedStart = unsafe extern "system" fn() -> i32;
 type Command = unsafe extern "C" fn(i32, *const u8, i32) -> i32;
 type ManagedCommand = unsafe extern "system" fn(i32, *const u8, i32) -> i32;
-type Player = unsafe extern "C" fn(i32, i32, u32, i32) -> i32;
-type ManagedPlayer = unsafe extern "system" fn(i32, i32, u32, i32) -> i32;
+type Player = unsafe extern "C" fn(i32, i32, u32, i32, u64) -> i32;
+type ManagedPlayer = unsafe extern "system" fn(i32, i32, u32, i32, u64) -> i32;
 /// Copied role-change values passed by pointer: the managed-function trait used by the
 /// host loader supports at most six arguments, and a struct keeps the call borrow-scoped.
 #[repr(C)]
@@ -499,10 +499,11 @@ impl Host {
         connection: i32,
         net_id: u32,
         player_id: i32,
+        player_incarnation: u64,
     ) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: all fields are plain values and the signature matches the managed entry.
-        let status = unsafe { (self.player)(kind, connection, net_id, player_id) };
+        let status = unsafe { (self.player)(kind, connection, net_id, player_id, player_incarnation) };
         if status != 0 {
             return Err(format!("managed player event failed: {status}"));
         }
@@ -803,19 +804,22 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         1,
         e.connection_id,
         e.net_id,
-        e.player_id
+        e.player_id,
+        e.player_incarnation
     ));
     subscribe!(PlayerJoined, |h: &Host, e: &mut PlayerJoined| h.player(
         2,
         e.connection_id,
         e.net_id,
-        e.player_id
+        e.player_id,
+        e.player_incarnation
     ));
     subscribe!(PlayerLeaving, |h: &Host, e: &mut PlayerLeaving| h.player(
         3,
         e.connection_id,
         e.net_id,
-        e.player_id
+        e.player_id,
+        e.player_incarnation
     ));
     subscribe!(BeforeDamage, |h: &Host, e: &mut BeforeDamage| h.damage(e));
     if host.role_changed.is_some() {
@@ -945,12 +949,12 @@ mod tests {
         bus.dispatch(&mut PlayerAdded {
             connection_id: 7,
             net_id: 12,
-            player_id: 3,
+            player_id: 3, player_incarnation: 0,
         });
         bus.dispatch(&mut PlayerJoined {
             connection_id: 7,
             net_id: 12,
-            player_id: 3,
+            player_id: 3, player_incarnation: 0,
         });
         // A later plugin that writes an invalid value must not erase an earlier valid mutation.
         let corrupt_dir =
@@ -984,7 +988,7 @@ mod tests {
         bus.dispatch(&mut PlayerLeaving {
             connection_id: 7,
             net_id: 12,
-            player_id: 3,
+            player_id: 3, player_incarnation: 0,
         });
         let other = Arc::clone(&host);
         assert!(
@@ -1020,7 +1024,7 @@ mod tests {
         bus.dispatch(&mut PlayerAdded {
             connection_id: 9,
             net_id: 14,
-            player_id: 5,
+            player_id: 5, player_incarnation: 0,
         });
         let after_probe = host
             .cost_snapshot()

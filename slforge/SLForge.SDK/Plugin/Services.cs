@@ -65,7 +65,32 @@ public static unsafe class SlForgeNative
         return id != 0 ? id : throw new InvalidOperationException("Native request IDs exhausted");
     }
     static readonly object EventGate = new();
-    static readonly List<(string Service, uint Version, string Name, Action<byte[]> Handler)> EventHandlers = new();
+    static readonly List<EventEntry> EventHandlers = new();
+
+    sealed class EventEntry(string service, uint version, string name, Action<byte[]> handler, object? tag)
+    {
+        public string Service => service;
+        public uint Version => version;
+        public string Name => name;
+        public Action<byte[]> Handler => handler;
+        public object? Tag => tag;
+    }
+
+    /// <summary>Generation tag stamped on subscriptions made during host dispatch.
+    /// Set by PluginManager around plugin callbacks; subscriptions made here inherit
+    /// it and are removed when that generation unloads, even if the token is dropped.</summary>
+    [System.ThreadStatic]
+    internal static object? SubscriptionTag;
+
+    internal static void RemoveHandlersTagged(object tag)
+    {
+        lock (EventGate) EventHandlers.RemoveAll(h => ReferenceEquals(h.Tag, tag));
+    }
+
+    internal static int HandlerCount
+    {
+        get { lock (EventGate) return EventHandlers.Count; }
+    }
 
     public static byte[] Invoke(string service, uint version, string method, byte[] args)
     {
@@ -114,11 +139,17 @@ public static unsafe class SlForgeNative
         return result;
     }
 
+    /// <summary>
+    /// Subscribes to a service event. When called during a plugin callback the
+    /// subscription is bound to that plugin generation and removed on unload even
+    /// if the returned token is dropped; disposing the token unsubscribes sooner.
+    /// </summary>
     public static IDisposable Subscribe(string service, uint version, string name, Action<byte[]> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        lock (EventGate) EventHandlers.Add((service, version, name, handler));
-        return new Subscription(service, version, name, handler);
+        var entry = new EventEntry(service, version, name, handler, SubscriptionTag);
+        lock (EventGate) EventHandlers.Add(entry);
+        return new Subscription(entry);
     }
 
     public static void DrainEvents()
@@ -154,12 +185,15 @@ public static unsafe class SlForgeNative
                 var name = reader.String();
                 var len = checked((int)reader.UInt32());
                 var payload = reader.TakeBytes(len).ToArray();
-                (string Service, uint Version, string Name, Action<byte[]> Handler)[] handlers;
+                EventEntry[] handlers;
                 lock (EventGate) handlers = EventHandlers.Where(h => h.Service == service && h.Version == version && h.Name == name).ToArray();
                 foreach (var handler in handlers)
                 {
+                    var previousTag = SubscriptionTag;
+                    SubscriptionTag = handler.Tag;
                     try { handler.Handler(payload); }
                     catch (Exception error) { Console.Error.WriteLine($"SLForge service event: {error}"); }
+                    finally { SubscriptionTag = previousTag; }
                 }
             }
             reader.Finish();
@@ -192,9 +226,9 @@ public static unsafe class SlForgeNative
         lock (EventGate) EventHandlers.Clear();
     }
 
-    sealed class Subscription(string service, uint version, string name, Action<byte[]> handler) : IDisposable
+    sealed class Subscription(EventEntry entry) : IDisposable
     {
-        public void Dispose() { lock (EventGate) EventHandlers.RemoveAll(h => ReferenceEquals(h.Handler, handler) && h.Service == service && h.Version == version && h.Name == name); }
+        public void Dispose() { lock (EventGate) EventHandlers.Remove(entry); }
     }
 }
 

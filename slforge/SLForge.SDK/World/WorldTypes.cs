@@ -19,3 +19,11 @@ public enum DoorLockReason : uint
     DecontEvacuate=32, SpecialDoorFeature=64, NoPower=128, Isolation=256, Lockdown2176=512
 }
 public readonly record struct DoorAnimationSnapshot(float Progress,float ExactState,bool CollidersTrigger);
+
+/// <summary><c>Broadcast.BroadcastFlags</c> values as sent to clients.</summary>
+public enum BroadcastFlags : uint
+{
+    Normal = 0,
+    Truncated = 1,
+    AdminChat = 2,
+}

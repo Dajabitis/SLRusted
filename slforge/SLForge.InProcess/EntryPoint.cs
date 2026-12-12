@@ -214,9 +214,9 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int HostPlayer(int kind, int connection, uint netId, int playerId)
+    public static int HostPlayer(int kind, int connection, uint netId, int playerId, ulong incarnation)
     {
-        try { (manager ?? throw new InvalidOperationException("Host is not started")).Player(kind, connection, netId, playerId); return 0; }
+        try { (manager ?? throw new InvalidOperationException("Host is not started")).Player(kind, connection, netId, playerId, incarnation); return 0; }
         catch (Exception) { return 2; }
     }
 

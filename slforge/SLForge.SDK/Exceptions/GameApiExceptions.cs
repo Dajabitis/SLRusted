@@ -21,8 +21,8 @@ public sealed class GameApiUnavailableException : InvalidOperationException
     }) => Reason = reason;
 }
 
-/// <summary>ABI status 2: entity, handle, or requested component is unavailable.</summary>
-public sealed class GameEntityUnavailableException : KeyNotFoundException
+/// <summary>ABI status 2: entity, handle, or requested component is unavailable or stale.</summary>
+public sealed class GameEntityUnavailableException : InvalidOperationException
 {
     internal GameEntityUnavailableException(string message) : base(message) { }
 }

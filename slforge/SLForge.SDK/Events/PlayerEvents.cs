@@ -1,6 +1,29 @@
 namespace SLForge.SDK;
 
-public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId);
+/// <summary>
+/// Player lifecycle identity as copied IDs. <see cref="PlayerIncarnation"/> distinguishes
+/// a reused connection ID from the same player: deferred work must re-check it through
+/// <see cref="TryGetPlayer"/> instead of acting on the raw connection ID.
+/// </summary>
+public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId, ulong PlayerIncarnation)
+{
+    /// <summary>Resolves this player incarnation, requiring owner-command context.</summary>
+    public bool TryGetPlayer(out Player player)
+    {
+        if (!Players.TryGetByConnectionId(ConnectionId, out player))
+            return false;
+        if (!player.TryReadIncarnation(out var incarnation) || incarnation != PlayerIncarnation)
+        {
+            player = default;
+            return false;
+        }
+        return true;
+    }
+
+    public Player GetPlayer() => TryGetPlayer(out var player) ? player
+        : throw new GameEntityUnavailableException(
+            $"Player for connection {ConnectionId} is no longer the incarnation reported by this event");
+}
 
 public sealed class BeforeDamageEvent
 {

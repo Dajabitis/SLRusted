@@ -162,6 +162,74 @@ impl Session {
         inv.give(conn, item, ammo, players, world, server, now)
     }
 
+    /// `Broadcast.RpcAddElement` for everyone, via the host player's Broadcast component
+    /// (the same path the RA `broadcast` command uses). Duration is whole seconds.
+    pub fn plugin_broadcast(
+        &mut self,
+        text: &str,
+        duration_secs: u16,
+        flags: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if text.is_empty() || text.chars().count() > 4000 {
+            return false;
+        }
+        let Some(host) = players.host() else {
+            return false;
+        };
+        let Some(component) = players.factory.component_index("Broadcast") else {
+            return false;
+        };
+        use mirror_proto::{RemoteCall, function_hash};
+        let call = RemoteCall {
+            net_id: host.net_id,
+            component_index: component,
+            function_hash: function_hash(
+                "System.Void Broadcast::RpcAddElement(System.String,System.UInt16,Broadcast/BroadcastFlags)",
+            ),
+            payload: crate::admin::broadcast::element_payload(text, duration_secs, flags),
+        };
+        world.send_rpc(server, call, true, RELIABLE, now);
+        true
+    }
+
+    /// `Broadcast.TargetAddElement` for one connection.
+    pub fn plugin_target_broadcast(
+        &mut self,
+        conn: ConnectionId,
+        text: &str,
+        duration_secs: u16,
+        flags: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if text.is_empty() || text.chars().count() > 4000 || players.get(conn).is_none() {
+            return false;
+        }
+        let Some(host) = players.host() else {
+            return false;
+        };
+        let Some(component) = players.factory.component_index("Broadcast") else {
+            return false;
+        };
+        use mirror_proto::{RemoteCall, function_hash};
+        let call = RemoteCall {
+            net_id: host.net_id,
+            component_index: component,
+            function_hash: function_hash(
+                "System.Void Broadcast::TargetAddElement(Mirror.NetworkConnection,System.String,System.UInt16,Broadcast/BroadcastFlags)",
+            ),
+            payload: crate::admin::broadcast::element_payload(text, duration_secs, flags),
+        };
+        world.send_target_rpc(server, call, Some(conn), RELIABLE, now);
+        true
+    }
+
     /// `NicknameSync.MyNick`.
     pub fn nickname(&self, conn: ConnectionId) -> Option<&str> {
         self.nicknames.get(&conn).map(String::as_str)

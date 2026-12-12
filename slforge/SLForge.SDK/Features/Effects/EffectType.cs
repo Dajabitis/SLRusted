@@ -84,6 +84,15 @@ public enum EffectType
 
 internal static class EffectNames
 {
+    internal static EffectType? TryExact(string name)
+    {
+        foreach (EffectType effect in Enum.GetValues<EffectType>())
+        {
+            if (Exact(effect) == name) return effect;
+        }
+        return null;
+    }
+
     internal static string Exact(EffectType effect) => effect switch
     {
         EffectType.Scp1853 => "Scp1853",

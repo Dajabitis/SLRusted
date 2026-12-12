@@ -28,8 +28,25 @@ public abstract class Plugin
     readonly PluginEventSubscriptions subscriptions = new();
     readonly PluginCommandRegistry commands = new();
 
-    /// <summary>Scoped services and remote calls, available after the host loads the plugin.</summary>
-    public IModuleContext Context { get; internal set; } = null!;
+    IModuleContext? context;
+
+    /// <summary>Scoped services, events and commands. Available after the host loads the plugin;
+    /// accessing it before activation throws instead of returning null.</summary>
+    public IModuleContext Context => context
+        ?? throw new InvalidOperationException("Plugin is not activated yet; Context is assigned by the host before OnEnabled");
+
+    internal void Attach(IModuleContext value) => context = value;
+
+    readonly CancellationTokenSource lifetime = new();
+
+    /// <summary>Cancelled when this generation unloads (before <see cref="OnDisabled"/> runs).
+    /// Link it into your own timers/tasks instead of managing a private token source.</summary>
+    public CancellationToken LifetimeToken => lifetime.Token;
+
+    internal void CancelLifetime()
+    {
+        try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
+    }
     /// <summary>The scoped configuration folder when loaded from a server installation.</summary>
     public string? ConfigurationDirectory { get; internal set; }
     /// <summary>The scoped data folder when loaded from a server installation.</summary>
@@ -47,8 +64,10 @@ public abstract class Plugin
     /// <summary>Entry assembly version.</summary>
     public virtual Version Version => GetType().Assembly.GetName().Version ?? new Version(0, 0, 0);
 
+    PluginLogger? log;
+
     /// <summary>Scoped logger prefixed with this plugin's ID.</summary>
-    public PluginLogger Log => new(() => string.IsNullOrEmpty(Id) ? GetType().Name : Id);
+    public PluginLogger Log => log ??= new(() => string.IsNullOrEmpty(Id) ? GetType().Name : Id);
 
     /// <summary>Typed subscriptions bound to this instance/generation. See <see cref="IPluginEvents"/>.</summary>
     public IPluginEvents Events => subscriptions;
@@ -73,6 +92,11 @@ public abstract class Plugin
     internal void ClearCommandRegistrations() => commands.Clear();
 
     internal bool HasRoleChangedSubscribers => subscriptions.HasRoleChangedSubscribers;
+
+    internal bool HasPlayerSubscribers(int kind) => subscriptions.HasPlayerSubscribers(kind);
+
+    internal void DispatchPlayerTyped(int kind, PlayerEvent value) =>
+        subscriptions.DispatchPlayer(kind, value, error => Log.Error($"Player event handler failed: {error}"));
 
     internal void DispatchRoleChangedTyped(RoleChangedEvent value) =>
         subscriptions.DispatchRoleChanged(value, error => Log.Error($"RoleChanged handler failed: {error}"));
@@ -114,12 +138,121 @@ public abstract class Plugin
     }
 
     internal OwnerQueue OwnerWork { get; } = new();
+
     /// <summary>Queue a synchronous callback for the next available owner-command phase.
-    /// Do not block the server thread waiting for this task, and do not pass an async lambda.
+    /// Do not block the server thread waiting for this task.
     /// Background workers may call this; all live SDK operations belong inside action.
-    /// A stopped generation rejects further work. Queue capacity is bounded.</summary>
+    /// A stopped generation rejects further work. Queue capacity is bounded;
+    /// exceptions are logged by the host and fault the returned task.</summary>
     protected Task RunOnServerAsync(Action action, CancellationToken cancellation = default)
         => OwnerWork.Enqueue(action, cancellation);
+
+    /// <summary>
+    /// Starts asynchronous work whose first segment runs on the owner thread.
+    /// Continuations after incomplete awaits run on the thread pool — post back
+    /// through this method (or <see cref="TryPostToOwner"/>) before touching live
+    /// game state again. Prefer <c>ConfigureAwait(false)</c> inside such work.
+    /// Never block on the returned task from the owner thread: it needs a later drain.
+    /// </summary>
+    protected Task RunOnServerAsync(Func<Task> work, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queued = OwnerWork.Enqueue(() =>
+        {
+            Task task;
+            try { task = work() ?? Task.CompletedTask; }
+            catch (Exception error) { completion.TrySetException(error); return; }
+            _ = task.ContinueWith(t =>
+            {
+                if (t.IsCanceled) completion.TrySetCanceled();
+                else if (t.IsFaulted) completion.TrySetException(t.Exception!.InnerExceptions);
+                else completion.TrySetResult();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }, cancellation);
+        _ = queued.ContinueWith(t =>
+        {
+            if (t.IsCanceled) completion.TrySetCanceled();
+            else if (t.IsFaulted) completion.TrySetException(t.Exception!.InnerExceptions);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return completion.Task;
+    }
+
+    /// <summary>Fire-and-forget owner callback: false when the generation stopped or
+    /// the queue is full (logged). Exceptions inside the action are logged by the host.</summary>
+    protected bool TryPostToOwner(Action action, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var task = OwnerWork.Enqueue(action, cancellation);
+        if (task.IsFaulted)
+        {
+            Log.Warn($"Owner queue rejected work: {task.Exception?.GetBaseException().Message}");
+            return false;
+        }
+        return !task.IsCanceled;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> on the owner thread every <paramref name="period"/>
+    /// (fixed delay: the next tick waits for the previous one). Cancelled automatically
+    /// on unload; dispose the returned token to stop early. A discarded token still
+    /// runs until unload — that is the intended plugin-lifetime behavior.
+    /// </summary>
+    protected IDisposable RunEvery(TimeSpan period, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (period <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(period));
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken);
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(period);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
+                {
+                    _ = RunOnServerAsync(() =>
+                    {
+                        try { action(); }
+                        catch (Exception error) { Log.Error($"Periodic action failed: {error}"); }
+                    }, cts.Token);
+                }
+            }
+            catch (OperationCanceledException) { }
+        }, cts.Token);
+        return new CTSRegistration(cts);
+    }
+
+    /// <summary>Runs <paramref name="action"/> once after <paramref name="delay"/> on the owner
+    /// thread. Cancelled automatically on unload.</summary>
+    protected IDisposable RunOnce(TimeSpan delay, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (delay < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(delay));
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+                _ = RunOnServerAsync(() =>
+                {
+                    try { action(); }
+                    catch (Exception error) { Log.Error($"Delayed action failed: {error}"); }
+                }, cts.Token);
+            }
+            catch (OperationCanceledException) { }
+        }, cts.Token);
+        return new CTSRegistration(cts);
+    }
+
+    sealed class CTSRegistration(CancellationTokenSource source) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { source.Cancel(); } catch (ObjectDisposedException) { }
+            source.Dispose();
+        }
+    }
 
     public abstract void OnEnabled();
     public abstract void OnDisabled();

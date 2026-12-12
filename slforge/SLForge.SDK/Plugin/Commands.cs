@@ -43,7 +43,7 @@ public sealed class PluginCommandContext
     /// <summary>Resolves the sending player, requiring owner-command context and a matching incarnation.</summary>
     public bool TryGetPlayer(out Player player)
     {
-        if (ConnectionId is null || !Players.TryGet(ConnectionId.Value, out player))
+        if (ConnectionId is null || !Players.TryGetByConnectionId(ConnectionId.Value, out player))
         {
             player = default;
             return false;
@@ -79,6 +79,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
 {
     readonly object gate = new();
     readonly List<Entry> entries = new();
+    bool stopped;
 
     sealed record Entry(string[] Names, Func<PluginCommandContext, string?> Handler);
 
@@ -102,6 +103,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
         Entry entry;
         lock (gate)
         {
+            if (stopped) throw new ObjectDisposedException(nameof(IPluginCommands), "Plugin generation has unloaded");
             foreach (var existing in entries)
             {
                 if (existing.Names.Intersect(names).Any())
@@ -133,7 +135,11 @@ internal sealed class PluginCommandRegistry : IPluginCommands
 
     internal void Clear()
     {
-        lock (gate) entries.Clear();
+        lock (gate)
+        {
+            stopped = true;
+            entries.Clear();
+        }
     }
 
     sealed class Subscription(PluginCommandRegistry owner, Entry entry) : IDisposable

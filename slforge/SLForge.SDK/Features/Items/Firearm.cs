@@ -32,6 +32,17 @@ public readonly struct Firearm : IEquatable<Firearm>
     public FirearmSnapshot Read() => TryRead(out var snapshot) ? snapshot
         : throw new GameEntityUnavailableException($"Item serial {Serial} is not a firearm held by this player");
 
+    /// <summary>This firearm as the parent-concept <see cref="Item"/> (no host read).</summary>
+    public Item Item => new(Owner, Serial);
+
+    public bool TrySelect() => Owner.Inventory.TrySelect(Serial);
+
+    public void Select()
+    {
+        if (!TrySelect())
+            throw new GameEntityUnavailableException($"Firearm serial {Serial} cannot be selected for this player");
+    }
+
     public bool Exists => TryRead(out _);
     public ItemTypeId Type => Read().Type;
     public int MagazineAmmo => Read().MagazineAmmo;

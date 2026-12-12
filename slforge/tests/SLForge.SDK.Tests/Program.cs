@@ -31,7 +31,7 @@ internal static unsafe partial class Program
             Check(sizeof(PlayerInfoNative) == 16, "player info ABI size");
             Check(sizeof(GameApiNative) == 7 * IntPtr.Size, "ABI 2 game table size");
             Check(!default(EntityHandle).IsAssigned, "default handle");
-            ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGet(0, out _));
+            ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGetByConnectionId(0, out _));
             Expect<ArgumentException>(() => SlForgeGame.SetApi(default));
             SlForgeGame.SetApi(CreateTable());
             Expect<ArgumentException>(() => SlForgeGame.SetApi(default)); // do not replace good table
@@ -47,7 +47,7 @@ internal static unsafe partial class Program
             Check(!SlForgeGame.HasPlayerApiV1, "extension reset");
             Check(!SlForgeGame.HasGameplayApiV1, "gameplay reset");
             Check(!SlForgeGame.HasWorldApiV1, "world extension reset");
-            ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGet(0, out _));
+            ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGetByConnectionId(0, out _));
             Console.WriteLine($"PASS: {assertions} managed assertions (simulated ABI 2 + optional player extension)");
             return 0;
         }
@@ -108,7 +108,32 @@ internal static unsafe partial class Program
         var directory = Path.Combine(Path.GetTempPath(), "slforge-sdk-tests-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var configPlugin = new ConfigPlugin { ConfigurationDirectory = directory };
+            // Generation-tagged service subscriptions die with their tag, token drops included.
+        var tag = new object();
+        SlForgeNative.SubscriptionTag = tag;
+        _ = SlForgeNative.Subscribe("svc", 1, "evt", _ => { });
+        SlForgeNative.SubscriptionTag = null;
+        Check(SlForgeNative.HandlerCount == 1, "tagged service handler registered");
+        SlForgeNative.RemoveHandlersTagged(tag);
+        Check(SlForgeNative.HandlerCount == 0, "tagged service handlers removed with generation");
+
+        // Lifetime token + periodic scheduling bound to the plugin generation.
+        var schedulerPlugin = new CountingPlugin();
+        Check(!schedulerPlugin.LifetimeToken.IsCancellationRequested, "lifetime token starts live");
+        int ticks = 0;
+        using var handle = schedulerPlugin.StartPeriodic(() => ticks++);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        while (ticks < 2 && DateTime.UtcNow < deadline)
+        {
+            schedulerPlugin.OwnerWork.DrainOne(out _);
+            Thread.Yield();
+        }
+        Check(ticks >= 2, "RunEvery fires repeatedly");
+        handle.Dispose();
+        schedulerPlugin.CancelLifetime();
+        Check(schedulerPlugin.LifetimeToken.IsCancellationRequested, "lifetime token cancels on unload");
+
+        var configPlugin = new ConfigPlugin { ConfigurationDirectory = directory };
             configPlugin.OnEnabled();
             Check(configPlugin.EnabledHook && configPlugin.Config.Value == 3, "Plugin<TConfig> loads defaults");
             Check(File.Exists(Path.Combine(directory, "settings.json")), "Plugin<TConfig> creates settings file");
@@ -139,7 +164,7 @@ internal static unsafe partial class Program
         using var cts=new CancellationTokenSource();
         var canceled=queue.Enqueue(()=>called++,cts.Token);
         cts.Cancel();
-        Check(queue.DrainOne() && canceled.IsCanceled && called==1,"canceled task not invoked");
+        Check(!queue.DrainOne() && canceled.IsCanceled && called==1,"canceled task discarded without consuming drain budget");
         var pending=Enumerable.Range(0,64).Select(_=>queue.Enqueue(()=>called++,default)).ToArray();
         Check(queue.Enqueue(()=>called++,default).IsFaulted,"bounded queue");
         queue.Stop();
@@ -169,7 +194,7 @@ internal static unsafe partial class Program
         SlForgeGame.SetPlayerApi(table);
         Check(SlForgeGame.HasPlayerApiV1, "extension negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
-        var player = Player.Get(ConnectionId);
+        var player = Player.GetByConnectionId(ConnectionId);
         Check(Players.List.Count == 1 && Players.List[0] == player, "list uses real generation");
         Check(Players.TryGetByPlayerId(PlayerId, out var byId) && byId == player, "RA ID lookup");
         Check(Players.TryGetByNetId(NetId, out var byNet) && byNet == player, "net ID lookup");
@@ -191,8 +216,16 @@ internal static unsafe partial class Program
         Check(player.Inventory.Items[0] == item, "inventory items are item facades");
         Check(player.Inventory.CurrentItem == item && player.Inventory.TryGetCurrentItem(out var current) && current == item, "current item");
         Check(player.Items.Count == 2 && player.CurrentItem == item, "player item shortcuts");
+        Check(Players.TryFind("42", out var foundById) && foundById == player, "TryFind by player id");
+        Check(Players.TryFind(player.Nickname, out var foundByName) && foundByName == player, "TryFind by nickname");
+        Check(!Players.TryFind("nobody", out _), "TryFind unknown");
+        Check(player.Position == new System.Numerics.Vector3(1, 2, 3) && player.Yaw == 90, "position and yaw aliases");
+        Check(player.TryReadState(out var stateNow) && stateNow.Incarnation == 7, "TryReadState");
+        var joined = new PlayerEvent(ConnectionId, NetId, PlayerId, 7);
+        Check(joined.TryGetPlayer(out var joinedPlayer) && joinedPlayer == player, "PlayerEvent resolves same incarnation");
+        Check(!new PlayerEvent(ConnectionId, NetId, PlayerId, 99).TryGetPlayer(out _), "PlayerEvent rejects reused connection");
         Check(Players.Count == 1 && Players.Get(RoleTypeId.Scp953).Count == 1 && Players.Get(TeamId.ChaosInsurgency).Count == 0, "players by role and team");
-        Check(player.Role == RoleTypeId.Scp953 && RoleTypeId.Scp953 == player.Role && (RoleTypeId)player.Role == RoleTypeId.Scp953, "role comparison operators");
+        Check(player.Role == RoleTypeId.Scp953 && RoleTypeId.Scp953 == player.Role , "role comparison operators");
         Check(player.Inventory.Items.Count == 2 && player.Inventory.HasItem(6), "inventory list");
         Check(player.Inventory.Ammo.Single().Amount == 45, "reserve ammo");
         player.SetMaxHealth(40);
@@ -232,7 +265,7 @@ internal static unsafe partial class Program
         Expect<GameEntityUnavailableException>(() => _ = player.Role.Type);
         Check(!player.TryGetNickname(out _) && !player.Movement.TryTeleport(default), "stale extension handle");
         Expect<GameEntityUnavailableException>(() => player.SetMaxHealth(1));
-        Check(Player.Get(ConnectionId).MaxHealth == 40, "stale setter cannot change new player");
+        Check(Player.GetByConnectionId(ConnectionId).MaxHealth == 40, "stale setter cannot change new player");
         SlForgeGame.SetApi(CreateTable());
         Check(!SlForgeGame.HasPlayerApiV1, "base reconfiguration clears extension");
         Expect<NotSupportedException>(() => _ = Players.List);
@@ -313,14 +346,14 @@ internal static unsafe partial class Program
 
     static void LookupAndStats()
     {
-        var player = Player.Get(ConnectionId);
+        var player = Player.GetByConnectionId(ConnectionId);
         Check(player.Handle.IsAssigned && player.Handle.Id == 0, "connection zero is valid");
         Check(player.ConnectionId == ConnectionId && player.NetId == NetId && player.PlayerId == PlayerId,
             "captured identity");
         Check(Players.Get(player.Handle) == player, "handle lookup equality");
         Check(SlForgeGame.TryGetPlayer(ConnectionId, out var oldApi) && oldApi == player,
             "legacy API compatibility");
-        Check(!Players.TryGet(PlayerId, out var absent) && !absent.Handle.IsAssigned,
+        Check(!Players.TryGetByConnectionId(PlayerId, out var absent) && !absent.Handle.IsAssigned,
             "player ID is not a connection ID");
         Check(player.Exists && player.Identity == player.ReadIdentity(), "identity revalidation");
         Check(player.TryReadIdentity(out var identity) && identity == player.Identity, "try identity");
@@ -346,13 +379,13 @@ internal static unsafe partial class Program
 
     static void AbsenceAndErrors()
     {
-        var player = Players.Get(ConnectionId);
-        Expect<GameApiArgumentException>(() => player.SetHealth(float.NaN));
+        var player = Players.GetByConnectionId(ConnectionId);
+        Expect<ArgumentOutOfRangeException>(() => player.SetHealth(float.NaN));
         Expect<ArgumentException>(() => player.SetHealth(-1));
-        Expect<ArgumentException>(() => Players.TryGet(-1, out _));
+        Expect<ArgumentException>(() => Players.TryGetByConnectionId(-1, out _));
         Expect<ArgumentException>(() => GameObjects.TryGet(0, out _));
-        Expect<GameEntityUnavailableException>(() => Players.Get(123));
-        Expect<KeyNotFoundException>(() => GameObjects.Get(123));
+        Expect<GameEntityUnavailableException>(() => Players.GetByConnectionId(123));
+        Expect<GameEntityUnavailableException>(() => GameObjects.Get(123));
         healthPresent = false;
         Check(player.Exists && !player.Stats.TryGetHealth(out var hp) && hp == 0, "entity without health");
         Check(!player.TryReadSnapshot(out var snapshot) && !snapshot.Handle.IsAssigned, "missing health snapshot");
@@ -366,7 +399,7 @@ internal static unsafe partial class Program
         Check(!GameObjects.TryGet(NetId, out var missing) && !missing.Handle.IsAssigned, "object false output cleared");
         objectVisible = true;
         contextReady = false;
-        ExpectReason(GameApiUnavailableReason.ContextRejected, () => Players.TryGet(ConnectionId, out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => Players.TryGetByConnectionId(ConnectionId, out _));
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = player.Exists);
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.TryReadSnapshot(out _));
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.Stats.TryGetHealth(out _));
@@ -374,14 +407,14 @@ internal static unsafe partial class Program
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.SetHealth(10));
         contextReady = true;
         forcedStatus = 91;
-        var error = Expect<GameApiCallException>(() => Players.TryGet(ConnectionId, out _));
+        var error = Expect<GameApiCallException>(() => Players.TryGetByConnectionId(ConnectionId, out _));
         Check(error.NativeStatus == 91, "unknown status retained");
         forcedStatus = 0;
     }
 
     static void WrongThread()
     {
-        var player = Players.Get(ConnectionId);
+        var player = Players.GetByConnectionId(ConnectionId);
         var snapshot = player.ReadSnapshot();
         int before = nativeCalls;
         Exception? error = null;
@@ -405,7 +438,7 @@ internal static unsafe partial class Program
 
     static void GenerationReuse()
     {
-        var old = Player.Get(ConnectionId);
+        var old = Player.GetByConnectionId(ConnectionId);
         var oldObject = old.GetGameObject();
         playerPresent = false;
         objectPresent = false;
@@ -417,7 +450,7 @@ internal static unsafe partial class Program
         playerPresent = true;
         objectPresent = true;
         health = 90;
-        var current = Player.Get(ConnectionId);
+        var current = Player.GetByConnectionId(ConnectionId);
         Check(current.ConnectionId == old.ConnectionId && current.NetId == old.NetId && current != old,
             "same IDs, different generation");
         Check(!old.Exists && !oldObject.Exists && current.Exists, "generation not rebound");
@@ -529,6 +562,7 @@ sealed class CountingPlugin : Plugin
 {
     public override void OnEnabled() { }
     public override void OnDisabled() { }
+    public IDisposable StartPeriodic(Action tick) => RunEvery(TimeSpan.FromMilliseconds(5), tick);
 }
 
 sealed class TestConfig

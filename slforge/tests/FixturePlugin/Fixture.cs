@@ -59,7 +59,7 @@ public sealed class Fixture : Plugin
             !SlForgeGame.TryGetObject(uint.Parse(current[1]), out var obj))
             throw new System.InvalidOperationException("Could not resolve current handles");
         // The new facade must agree with the legacy ABI inside the real owner command.
-        if (Player.Get(player.Handle) != player || Player.Get(player.ConnectionId) != player ||
+        if (Player.Get(player.Handle) != player || Player.GetByConnectionId(player.ConnectionId) != player ||
             !player.TryReadIdentity(out var identity) || identity != player.Identity ||
             !player.Exists || !player.TryGetGameObject(out var linked) || linked != obj ||
             GameObjects.Get(obj.NetId) != obj)
@@ -128,7 +128,7 @@ public sealed class Fixture : Plugin
     {
         if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_GAMEPLAY_API_V1") != "1") return;
         Write($"role-changed:{role.ConnectionId}:{(int)role.PreviousRole}:{(int)role.NewRole}:{(byte)role.SpawnFlags}");
-        try { Player.Get(role.ConnectionId); Write("role-event-game-api-fail"); }
+        try { Player.GetByConnectionId(role.ConnectionId); Write("role-event-game-api-fail"); }
         catch (System.InvalidOperationException) { Write("role-event-game-api-unavailable"); }
     }
     public override void OnBeforeDamage(BeforeDamageEvent damage)

@@ -3031,6 +3031,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                     connection_id: conn,
                                     net_id: handle.net_id,
                                     player_id: handle.player_id,
+                                    player_incarnation: session.plugin_player_incarnation(conn),
                                 },
                             );
                             if !config.network.online {
@@ -3049,6 +3050,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                         connection_id: conn,
                                         net_id: handle.net_id,
                                         player_id: handle.player_id,
+                                        player_incarnation: session.plugin_player_incarnation(conn),
                                     },
                                 );
                             }
@@ -3385,6 +3387,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                     connection_id: j.conn,
                                     net_id: handle.net_id,
                                     player_id: handle.player_id,
+                                    player_incarnation: session.plugin_player_incarnation(j.conn),
                                 },
                             );
                         }
@@ -3727,6 +3730,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 connection_id: conn,
                                 net_id: handle.net_id,
                                 player_id: handle.player_id,
+                                player_incarnation: session.plugin_player_incarnation(conn),
                             });
                         if let Some(sf) = slforge.as_mut() {
                             sf.note_player_removed(conn);
@@ -3833,6 +3837,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 connection_id: conn,
                                 net_id: handle.net_id,
                                 player_id: handle.player_id,
+                                player_incarnation: session.plugin_player_incarnation(conn),
                             });
                         if let Some(sf) = slforge.as_mut() {
                             sf.note_player_removed(conn);

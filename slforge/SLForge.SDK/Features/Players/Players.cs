@@ -1,8 +1,10 @@
 namespace SLForge.SDK;
 
 /// <summary>
-/// Player queries over the authoritative ABI. The integer overload is a connection ID,
-/// not a Remote Admin player ID. Only handles identify a particular incarnation.
+/// Player queries over the authoritative ABI. ID spaces are never interchangeable:
+/// a connection ID (transport slot, reused), a Remote Admin player ID, and a network
+/// ID are different numbers — every lookup names its space. Only handles identify a
+/// particular incarnation.
 /// </summary>
 public static class Players
 {
@@ -19,8 +21,8 @@ public static class Players
         }
     }
 
-    /// <summary>Number of players in <see cref="List"/> at call time.</summary>
-    public static int Count => List.Count;
+    /// <summary>Number of listed players, via a count-only host probe (no list materialization).</summary>
+    public static int Count => SlForgeGame.ReadPlayerHandleCount();
 
     /// <summary>All listed players whose current role type matches. Each match is a separate host read.</summary>
     public static IReadOnlyList<Player> Get(RoleTypeId role)
@@ -50,6 +52,40 @@ public static class Players
         return matches.AsReadOnly();
     }
 
+    /// <summary>
+    /// Command-style target lookup: Remote Admin player ID, then exact nickname
+    /// (case-insensitive), then a unique case-insensitive nickname prefix.
+    /// Ambiguous or unknown queries return false.
+    /// </summary>
+    public static bool TryFind(string query, out Player player)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        var text = query.Trim();
+        if (int.TryParse(text, out var playerId) && TryGetByPlayerId(playerId, out player))
+            return true;
+        Player? prefixMatch = null;
+        foreach (var candidate in List)
+        {
+            if (!candidate.TryGetNickname(out var nickname) || nickname is null) continue;
+            if (string.Equals(nickname, text, StringComparison.OrdinalIgnoreCase))
+            {
+                player = candidate;
+                return true;
+            }
+            if (nickname.StartsWith(text, StringComparison.OrdinalIgnoreCase))
+            {
+                if (prefixMatch is not null)
+                {
+                    player = default;
+                    return false;
+                }
+                prefixMatch = candidate;
+            }
+        }
+        player = prefixMatch ?? default;
+        return prefixMatch is not null;
+    }
+
     public static bool TryGetByPlayerId(int playerId, out Player player)
     {
         foreach (var candidate in List)
@@ -58,6 +94,9 @@ public static class Players
         return false;
     }
 
+    public static Player GetByPlayerId(int playerId) => TryGetByPlayerId(playerId, out var player)
+        ? player : throw new GameEntityUnavailableException($"No player with Remote Admin ID {playerId}");
+
     public static bool TryGetByNetId(uint netId, out Player player)
     {
         foreach (var candidate in List)
@@ -65,6 +104,9 @@ public static class Players
         player = default;
         return false;
     }
+
+    public static Player GetByNetId(uint netId) => TryGetByNetId(netId, out var player)
+        ? player : throw new GameEntityUnavailableException($"No player with network ID {netId}");
 
     /// <summary>All exact nickname matches; names need not be unique.</summary>
     public static IReadOnlyList<Player> FindByNickname(string nickname)
@@ -80,12 +122,14 @@ public static class Players
     public static bool TryGet(EntityHandle handle, out Player player) =>
         SlForgeGame.TryGetPlayer(handle, out player);
 
-    public static bool TryGet(int connectionId, out Player player) =>
+    /// <summary>By transport connection ID. Reused after disconnect — prefer handles for anything deferred.</summary>
+    public static bool TryGetByConnectionId(int connectionId, out Player player) =>
         SlForgeGame.TryGetPlayer(connectionId, out player);
 
     public static Player Get(EntityHandle handle) => TryGet(handle, out var player)
         ? player : throw new GameEntityUnavailableException($"Player handle {handle} is unavailable");
 
-    public static Player Get(int connectionId) => TryGet(connectionId, out var player)
+    /// <summary>By transport connection ID. Reused after disconnect — prefer handles for anything deferred.</summary>
+    public static Player GetByConnectionId(int connectionId) => TryGetByConnectionId(connectionId, out var player)
         ? player : throw new GameEntityUnavailableException($"No player for connection {connectionId}");
 }

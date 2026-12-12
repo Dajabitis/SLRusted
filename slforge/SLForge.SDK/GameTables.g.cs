@@ -196,6 +196,8 @@ internal unsafe struct GameplayApiNativeV1
     public delegate* unmanaged[Cdecl]<IntPtr, ToyStateNativeV1*, int, int*, int> Toys;
     public delegate* unmanaged[Cdecl]<IntPtr, WarheadStateNativeV1*, int> Warhead;
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, CombatStatsNativeV1*, int> CombatStats;
+    public delegate* unmanaged[Cdecl]<IntPtr, byte*, int, int, uint, int> Broadcast;
+    public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, byte*, int, int, uint, int> TargetBroadcast;
 }
 
 [StructLayout(LayoutKind.Sequential)]

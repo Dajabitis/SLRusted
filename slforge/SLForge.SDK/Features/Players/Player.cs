@@ -29,9 +29,9 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     public void SetHealth(float value) => Stats.SetHealth(value);
 
     public static Player Get(EntityHandle handle) => Players.Get(handle);
-    public static Player Get(int connectionId) => Players.Get(connectionId);
+    public static Player GetByConnectionId(int connectionId) => Players.GetByConnectionId(connectionId);
     public static bool TryGet(EntityHandle handle, out Player player) => Players.TryGet(handle, out player);
-    public static bool TryGet(int connectionId, out Player player) => Players.TryGet(connectionId, out player);
+    public static bool TryGetByConnectionId(int connectionId, out Player player) => Players.TryGetByConnectionId(connectionId, out player);
 
     /// <summary>Refreshes metadata only if the same generation still exists.</summary>
     public PlayerIdentity ReadIdentity() => Players.Get(Handle).Identity;
@@ -90,12 +90,22 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     /// <summary>Requires the negotiated player extension V1 and owner-command context.</summary>
     public string Nickname => SlForgeGame.ReadNickname(Handle);
     public Role Role => new(Handle);
-    public Effects Effects => new(Handle);
+    public Effects Effects => new(this);
+    /// <summary>Shows a broadcast banner to this player only. See <see cref="Broadcasts"/>.</summary>
+    public bool TrySendBroadcast(string text, float seconds = 5f, BroadcastFlags flags = BroadcastFlags.Normal) =>
+        SlForgeGame.TargetBroadcast(Handle, text, seconds, flags);
+
+    public void SendBroadcast(string text, float seconds = 5f, BroadcastFlags flags = BroadcastFlags.Normal)
+    {
+        if (!TrySendBroadcast(text, seconds, flags))
+            throw new GameEntityUnavailableException($"Broadcast could not be sent to player {PlayerId}");
+    }
+
     public bool TryGetRoom(out Room room) => SlForgeGame.TryCurrentRoom(Handle, out room);
     public bool TrySetRole(RoleTypeId role, RoleSpawnFlags flags = RoleSpawnFlags.All) => Role.TrySet(role, flags);
     public bool TryHeal(float amount, float maxHealthFraction = 1) => Stats.TryHeal(amount, maxHealthFraction);
     public bool TryKill() => Stats.TryKill();
-    public Inventory Inventory => new(Handle);
+    public Inventory Inventory => new(this);
 
     /// <summary>Shortcut for <c>Inventory.Items</c>.</summary>
     public IReadOnlyList<Item> Items => Inventory.Items;
@@ -119,13 +129,45 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     public void Teleport(System.Numerics.Vector3 position) => Movement.Teleport(position);
     public PlayerStateSnapshot ReadState() => PlayerStateSnapshot.From(ReadIdentity(), SlForgeGame.ReadPlayerState(Handle));
 
+    public bool TryReadState(out PlayerStateSnapshot state)
+    {
+        if (TryReadIdentity(out var identity) && SlForgeGame.TryReadPlayerState(Handle, out var raw))
+        {
+            state = PlayerStateSnapshot.From(identity, raw);
+            return true;
+        }
+        state = default;
+        return false;
+    }
+
     /// <summary>Monotonic incarnation of this connection. Changes when the connection ID is reused by a new player.</summary>
-    public ulong Incarnation => ReadState().Incarnation;
+    public ulong Incarnation => SlForgeGame.ReadPlayerState(Handle).Incarnation;
 
     public bool TryReadIncarnation(out ulong incarnation)
     {
-        try { incarnation = SlForgeGame.ReadPlayerState(Handle).Incarnation; return true; }
-        catch (GameEntityUnavailableException) { incarnation = 0; return false; }
+        bool ok = SlForgeGame.TryReadPlayerState(Handle, out var raw);
+        incarnation = ok ? raw.Incarnation : 0;
+        return ok;
+    }
+
+    /// <summary>Stored role pose position (alias for <c>Movement.StoredPosition</c>); not a live camera pose.</summary>
+    public System.Numerics.Vector3 Position => Movement.StoredPosition;
+
+    /// <summary>Stored role yaw in degrees (alias for <c>Movement.StoredYaw</c>).</summary>
+    public float Yaw => Movement.StoredYaw;
+
+    /// <summary>Teleports this player to another player's stored position. Yaw is not transferred (the host teleport path has no yaw).</summary>
+    public bool TryTeleportTo(Player target)
+    {
+        if (!target.Movement.TryReadPose(out var position, out _))
+            return false;
+        return Movement.TryTeleport(position);
+    }
+
+    public void TeleportTo(Player target)
+    {
+        if (!TryTeleportTo(target))
+            throw new GameEntityUnavailableException("Target pose or this player's teleport path is unavailable");
     }
 
     public RoleTypeId RoleType => Role.Type;

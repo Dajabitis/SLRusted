@@ -68,13 +68,21 @@ public readonly record struct RoleSnapshot(RoleTypeId Type, TeamId Team, bool Is
 /// Handle-backed view of one player's current role. Prefer <see cref="Read"/> when several
 /// fields are needed; each convenience property is a separate host read.
 /// </summary>
-public readonly struct Role
+public readonly struct Role : IEquatable<Role>
 {
     public EntityHandle Handle { get; }
     internal Role(EntityHandle handle) => Handle = handle;
 
     /// <summary>Captures role type, team, alive state and stored pose in one host read.</summary>
     public RoleSnapshot Read() => PlayerStateSnapshot.RoleOf(SlForgeGame.ReadPlayerState(Handle));
+
+    /// <summary>Like <see cref="Read"/> but false when this player generation is gone.</summary>
+    public bool TryRead(out RoleSnapshot snapshot)
+    {
+        bool ok = SlForgeGame.TryReadPlayerState(Handle, out var state);
+        snapshot = ok ? PlayerStateSnapshot.RoleOf(state) : default;
+        return ok;
+    }
     public RoleTypeId Type => Read().Type;
     public TeamId Team => Read().Team;
     public bool IsAlive => Read().IsAlive;
@@ -92,15 +100,16 @@ public readonly struct Role
             throw new GameEntityUnavailableException($"Role {(int)role} cannot be assigned to this player");
     }
 
-    /// <summary>Compares the current role type; each comparison is a host read.</summary>
+    /// <summary>Live comparison against a role type; each comparison is a host read.</summary>
     public static bool operator ==(Role left, RoleTypeId right) => left.Type == right;
     public static bool operator !=(Role left, RoleTypeId right) => left.Type != right;
     public static bool operator ==(RoleTypeId left, Role right) => right.Type == left;
     public static bool operator !=(RoleTypeId left, Role right) => right.Type != left;
 
-    /// <summary>The current role type; a host read, like <see cref="Type"/>.</summary>
-    public static implicit operator RoleTypeId(Role role) => role.Type;
-
-    public override bool Equals(object? obj) => obj is Role other && Handle.Equals(other.Handle);
+    /// <summary>Identity equality by player handle (no host read).</summary>
+    public bool Equals(Role other) => Handle == other.Handle;
+    public override bool Equals(object? obj) => obj is Role other && Equals(other);
     public override int GetHashCode() => Handle.GetHashCode();
+    public static bool operator ==(Role left, Role right) => left.Handle == right.Handle;
+    public static bool operator !=(Role left, Role right) => left.Handle != right.Handle;
 }

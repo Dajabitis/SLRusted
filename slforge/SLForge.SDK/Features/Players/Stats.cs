@@ -1,7 +1,7 @@
 namespace SLForge.SDK;
 
 /// <summary>Handle-backed view of the currently supported player statistics.</summary>
-public readonly struct Stats
+public readonly struct Stats : IEquatable<Stats>
 {
     public EntityHandle Handle { get; }
     internal Stats(EntityHandle handle) => Handle = handle;
@@ -47,11 +47,45 @@ public readonly struct Stats
             return state.MaxHealth;
         }
     }
+
+    public bool TryGetMaxHealth(out float maxHealth)
+    {
+        if (SlForgeGame.TryReadPlayerState(Handle, out var state) && state.HasHealth != 0)
+        {
+            maxHealth = state.MaxHealth;
+            return true;
+        }
+        maxHealth = 0;
+        return false;
+    }
+
     public void SetMaxHealth(float value) => SlForgeGame.SetPlayerMaxHealth(Handle, value);
+
+    public bool TrySetMaxHealth(float value)
+    {
+        try { SetMaxHealth(value); return true; }
+        catch (GameEntityUnavailableException) { return false; }
+    }
 
     /// <summary>
     /// Sets health using the existing native semantics, including host validation and
     /// replication. This is not a request to apply damage, and has no implicit healing rule.
     /// </summary>
-    public void SetHealth(float value) => SlForgeGame.SetPlayerHealth(Handle, value);
+    public void SetHealth(float value)
+    {
+        if (!float.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        SlForgeGame.SetPlayerHealth(Handle, value);
+    }
+
+    public bool TrySetHealth(float value)
+    {
+        try { SetHealth(value); return true; }
+        catch (GameEntityUnavailableException) { return false; }
+    }
+
+    public bool Equals(Stats other) => Handle == other.Handle;
+    public override bool Equals(object? obj) => obj is Stats other && Equals(other);
+    public override int GetHashCode() => Handle.GetHashCode();
+    public static bool operator ==(Stats left, Stats right) => left.Handle == right.Handle;
+    public static bool operator !=(Stats left, Stats right) => left.Handle != right.Handle;
 }

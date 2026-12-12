@@ -17,7 +17,7 @@ public sealed record RoleChangedEvent(int ConnectionId, uint NetId, int PlayerId
     /// </summary>
     public bool TryGetPlayer(out Player player)
     {
-        if (!Players.TryGet(ConnectionId, out player))
+        if (!Players.TryGetByConnectionId(ConnectionId, out player))
             return false;
         if (!player.TryReadIncarnation(out var incarnation) || incarnation != PlayerIncarnation)
         {

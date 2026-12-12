@@ -265,11 +265,13 @@ pub struct ConnectionClosed {
 }
 
 /// A real player was added to the session (not necessarily authenticated yet).
+/// `player_incarnation` distinguishes a reused connection ID from the same player.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlayerAdded {
     pub connection_id: i32,
     pub net_id: u32,
     pub player_id: i32,
+    pub player_incarnation: u64,
 }
 
 /// A player is ready: after authentication online, or after creation in offline mode.
@@ -278,6 +280,7 @@ pub struct PlayerJoined {
     pub connection_id: i32,
     pub net_id: u32,
     pub player_id: i32,
+    pub player_incarnation: u64,
 }
 
 /// A previously added real player is about to be removed.
@@ -286,6 +289,7 @@ pub struct PlayerLeaving {
     pub connection_id: i32,
     pub net_id: u32,
     pub player_id: i32,
+    pub player_incarnation: u64,
 }
 
 /// A role assignment completed on the owner thread, including same-role reassignments.

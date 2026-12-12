@@ -10,13 +10,28 @@ public interface IPluginEvents
     /// <see cref="Plugin.OnRoleChanged"/> override runs after typed handlers of the same plugin.
     /// </summary>
     IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes to players being added (before authentication). Same lifetime/priority rules as <see cref="RoleChanged"/>; typed handlers run before the legacy virtual.</summary>
+    IDisposable PlayerAdded(Action<PlayerEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes to players becoming ready (joined). Same rules as <see cref="PlayerAdded"/>.</summary>
+    IDisposable PlayerJoined(Action<PlayerEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes to players about to be removed. Same rules as <see cref="PlayerAdded"/>.</summary>
+    IDisposable PlayerLeaving(Action<PlayerEvent> handler, int priority = 0);
 }
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
     readonly object gate = new();
     readonly List<Entry> roleChanged = new();
+    readonly List<PlayerEntry> playerAdded = new();
+    readonly List<PlayerEntry> playerJoined = new();
+    readonly List<PlayerEntry> playerLeaving = new();
     long sequence;
+    bool stopped;
+
+    sealed record PlayerEntry(Action<PlayerEvent> Handler, int Priority, long Sequence);
 
     sealed record Entry(Action<RoleChangedEvent> Handler, int Priority, long Sequence);
 
@@ -26,10 +41,70 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         Entry entry;
         lock (gate)
         {
+            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
             entry = new Entry(handler, priority, sequence++);
             roleChanged.Add(entry);
         }
         return new Subscription(this, entry);
+    }
+
+    public IDisposable PlayerAdded(Action<PlayerEvent> handler, int priority = 0) =>
+        SubscribePlayer(playerAdded, handler, priority);
+
+    public IDisposable PlayerJoined(Action<PlayerEvent> handler, int priority = 0) =>
+        SubscribePlayer(playerJoined, handler, priority);
+
+    public IDisposable PlayerLeaving(Action<PlayerEvent> handler, int priority = 0) =>
+        SubscribePlayer(playerLeaving, handler, priority);
+
+    IDisposable SubscribePlayer(List<PlayerEntry> list, Action<PlayerEvent> handler, int priority)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        PlayerEntry entry;
+        lock (gate)
+        {
+            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
+            entry = new PlayerEntry(handler, priority, sequence++);
+            list.Add(entry);
+        }
+        return new PlayerSubscription(this, list, entry);
+    }
+
+    internal bool HasPlayerSubscribers(int kind) =>
+        kind switch
+        {
+            1 => HasAny(playerAdded),
+            2 => HasAny(playerJoined),
+            3 => HasAny(playerLeaving),
+            _ => false,
+        };
+
+    bool HasAny(List<PlayerEntry> list)
+    {
+        lock (gate) return list.Count != 0;
+    }
+
+    internal void DispatchPlayer(int kind, PlayerEvent value, Action<Exception> onError)
+    {
+        var list = kind switch
+        {
+            1 => playerAdded,
+            2 => playerJoined,
+            3 => playerLeaving,
+            _ => null,
+        };
+        if (list is null) return;
+        PlayerEntry[] snapshot;
+        lock (gate)
+        {
+            if (list.Count == 0) return;
+            snapshot = list.OrderByDescending(e => e.Priority).ThenBy(e => e.Sequence).ToArray();
+        }
+        foreach (var entry in snapshot)
+        {
+            try { entry.Handler(value); }
+            catch (Exception error) { onError(error); }
+        }
     }
 
     internal bool HasRoleChangedSubscribers
@@ -57,7 +132,22 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
 
     internal void Clear()
     {
-        lock (gate) roleChanged.Clear();
+        lock (gate)
+        {
+            stopped = true;
+            roleChanged.Clear();
+            playerAdded.Clear();
+            playerJoined.Clear();
+            playerLeaving.Clear();
+        }
+    }
+
+    sealed class PlayerSubscription(PluginEventSubscriptions owner, List<PlayerEntry> list, PlayerEntry entry) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner.gate) list.Remove(entry);
+        }
     }
 
     sealed class Subscription(PluginEventSubscriptions owner, Entry entry) : IDisposable

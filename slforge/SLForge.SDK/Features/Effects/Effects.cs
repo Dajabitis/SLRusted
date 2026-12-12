@@ -31,7 +31,12 @@ public readonly struct Effect : IEquatable<Effect>
     }
 
     public bool TryEnable(float duration = 0) => TrySet(1, duration);
+    public void Enable(float duration = 0) => Set(1, duration);
     public bool TryDisable() => TrySet(0);
+    public void Disable() => Set(0);
+
+    /// <summary>The known typed effect for this exact name, or null for server-only names.</summary>
+    public EffectType? Type => EffectNames.TryExact(Name);
 
     public bool Equals(Effect other) => Owner.Handle.Equals(other.Owner.Handle) &&
         string.Equals(Name, other.Name, StringComparison.Ordinal);
@@ -43,13 +48,19 @@ public readonly struct Effect : IEquatable<Effect>
 }
 
 /// <summary>Exact server effect class/GameObject names. Not client-only visual overrides.</summary>
-public readonly struct Effects
+public readonly struct Effects : IEquatable<Effects>
 {
+    readonly Player? carriedOwner;
     public EntityHandle Handle { get; }
     internal Effects(EntityHandle handle) => Handle = handle;
+    internal Effects(Player owner)
+    {
+        carriedOwner = owner;
+        Handle = owner.Handle;
+    }
 
-    private Player Owner => Players.TryGet(Handle, out var player)
-        ? player : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable");
+    private Player Owner => carriedOwner ?? (Players.TryGet(Handle, out var player)
+        ? player : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable"));
 
     public Effect this[string name] => new(Owner, name);
     public Effect this[EffectType effect] => new(Owner, EffectNames.Exact(effect));
@@ -69,7 +80,9 @@ public readonly struct Effects
     }
 
     public bool TryEnable(string name, float duration = 0) => TrySet(name, 1, duration);
+    public void Enable(string name, float duration = 0) => Set(name, 1, duration);
     public bool TryDisable(string name) => TrySet(name, 0);
+    public void Disable(string name) => Set(name, 0);
 
     public bool TryGetIntensity(EffectType effect, out byte intensity) => TryGetIntensity(EffectNames.Exact(effect), out intensity);
     public byte GetIntensity(EffectType effect) => GetIntensity(EffectNames.Exact(effect));
@@ -79,7 +92,9 @@ public readonly struct Effects
     public void Set(EffectType effect, byte intensity, float duration = 0) => Set(EffectNames.Exact(effect), intensity, duration);
 
     public bool TryEnable(EffectType effect, float duration = 0) => TryEnable(EffectNames.Exact(effect), duration);
+    public void Enable(EffectType effect, float duration = 0) => Set(effect, 1, duration);
     public bool TryDisable(EffectType effect) => TryDisable(EffectNames.Exact(effect));
+    public void Disable(EffectType effect) => Set(effect, 0);
     public bool TryClear() => SlForgeGame.ClearEffects(Handle);
 
     public void Clear()
@@ -87,4 +102,10 @@ public readonly struct Effects
         if (!TryClear())
             throw new GameEntityUnavailableException("Effects cannot be cleared for this player");
     }
+
+    public bool Equals(Effects other) => Handle == other.Handle;
+    public override bool Equals(object? obj) => obj is Effects other && Equals(other);
+    public override int GetHashCode() => Handle.GetHashCode();
+    public static bool operator ==(Effects left, Effects right) => left.Handle == right.Handle;
+    public static bool operator !=(Effects left, Effects right) => left.Handle != right.Handle;
 }

@@ -6,6 +6,9 @@ using SLForge.SDK;
 internal static unsafe partial class Program
 {
     static int lastRole, lastFlags;
+    static string? lastBroadcastText;
+    static int lastBroadcastDuration;
+    static uint lastBroadcastFlags;
     static byte effectValue;
     static bool doorOpen, roundLocked;
     static ulong roomWorld = 42;
@@ -14,7 +17,7 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNativeV1) == 25 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNativeV1) == 27 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNativeV1) == 32 && sizeof(PickupStateNativeV1) == 52 &&
               sizeof(RoomStateNativeV1) == 40 && sizeof(DoorStateNativeV1) == 44 &&
               sizeof(RoundStateNativeV1) == 24 && sizeof(WaveStateNativeV1) == 24 &&
@@ -32,10 +35,11 @@ internal static unsafe partial class Program
             RoomBlackout = &GBlackout, Doors = &GDoors, SetDoorOpen = &GDoorOpen,
             Round = &GRound, RoundLock = &GRoundLock, ForceStart = &GStart, Waves = &GWaves,
             ForceWave = &GWave, Toys = &GToys, Warhead = &GWarhead, CombatStats = &GCombat,
+            Broadcast = &GBroadcast, TargetBroadcast = &GBroadcastTarget,
         });
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
-        var p = Player.Get(ConnectionId);
+        var p = Player.GetByConnectionId(ConnectionId);
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
             && lastRole == 6 && lastFlags == 5, "role flags passed unchanged");
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.All) && lastFlags == 255, "All is -1 in public enum, 255 on wire");
@@ -75,14 +79,24 @@ internal static unsafe partial class Program
         var door = Doors.List.Single();
         Check(door.ComponentIndex == 2 && !door.TargetOpen && door.Locks == 4, "door component identity");
         Check(door.TrySetOpen(true) && Doors.List.Single().TargetOpen, "door target update");
-        Check(!(door with { ComponentIndex = 99 }).TrySetOpen(false), "invalid door component");
+        Check(!new Door(door.Snapshot with { ComponentIndex = 99 }).TrySetOpen(false), "invalid door component");
         Check(door.Exists && door.TryRefresh(out var freshDoor) && freshDoor.ComponentIndex == 2, "door refresh");
         Check(Doors.TryGet(door.Handle, 2, out var fetchedDoor) && fetchedDoor.Handle == door.Handle, "door lookup by handle and component");
+        var movedDoor = new Door(door.Snapshot with { Locks = 99 });
+        Check(movedDoor == door && movedDoor.Equals(door) && movedDoor.GetHashCode() == door.GetHashCode(), "door identity ignores captured fields");
+        Check(movedDoor.Snapshot.Locks == 99 && door.Snapshot.Locks == 4, "snapshots keep captured values");
         Check(Pickups.Get(new EntityHandle(70, 8)).Serial == 1, "pickup lookup by handle");
         Check(!Round.State.IsLocked && Round.State.ElapsedSeconds == null, "round nullable elapsed");
         Check(Round.TrySetLocked(true) && Round.State.IsLocked && Round.TryForceStart(), "round operations");
         Check(Respawn.Waves.Single().Tokens == 3 && Respawn.TryRequestWave(WaveType.Ntf), "wave observation and request");
         Check(AdminToys.List.Single().Scale.X == 2 && Warhead.TryRead(out var warhead) && warhead.IsEnabled, "toy and warhead observation");
+        Check(Broadcasts.TrySend("hello all", 2.5f) && lastBroadcastText == "hello all" && lastBroadcastDuration == 3 && lastBroadcastFlags == 0, "broadcast to all with ceiling duration");
+        Broadcasts.Send("again", 1f, BroadcastFlags.Truncated);
+        Check(lastBroadcastFlags == 1, "broadcast flags pass through");
+        Check(p.TrySendBroadcast("only you", 4f) && lastBroadcastText == "only you" && lastBroadcastDuration == 4, "targeted broadcast");
+        Expect<ArgumentOutOfRangeException>(() => Broadcasts.TrySend("x", float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => Broadcasts.TrySend("x", 3601f));
+        Expect<ArgumentException>(() => Broadcasts.TrySend("  ", 1f));
         contextReady = false;
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = Doors.List);
         contextReady = true;
@@ -94,7 +108,7 @@ internal static unsafe partial class Program
             "gameplay foreign thread rejected before ABI");
         playerGeneration++;
         Check(!p.TrySetRole(RoleTypeId.ClassD) && !p.TryKill(), "stale player mutation rejected");
-        Check(Player.Get(ConnectionId).TryKill(), "current player kill delegate");
+        Check(Player.GetByConnectionId(ConnectionId).TryKill(), "current player kill delegate");
         SlForgeGame.SetApi(CreateTable());
         Check(!SlForgeGame.HasGameplayApiV1, "base reconfiguration clears gameplay extension");
         Expect<NotSupportedException>(() => _ = Round.State);
@@ -153,4 +167,8 @@ internal static unsafe partial class Program
     static int GWarhead(IntPtr c, WarheadStateNativeV1* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1 }; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCombat(IntPtr c, EntityHandle h, CombatStatsNativeV1* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GBroadcast(IntPtr c, byte* p, int len, int duration, uint flags) { int s = Status(); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GBroadcastTarget(IntPtr c, EntityHandle h, byte* p, int len, int duration, uint flags) { int s = GPlayer(h); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
 }

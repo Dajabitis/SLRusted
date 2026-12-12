@@ -2,17 +2,43 @@ using System.Numerics;
 
 namespace SLForge.SDK;
 
-/// <summary>
-/// One facility room in the current map epoch: the world ID plus the round-local room
-/// index, with the fields captured when this value was created. Room and zone IDs are
-/// the raw 15.0 schema identifiers. Re-read with <see cref="TryRefresh"/> after a round
-/// or map change; mutations re-check the world ID on the host.
-/// </summary>
-public readonly record struct Room(ulong WorldId, uint Index, int RoomNameId, int ZoneId,
+/// <summary>Captured room observation. Room and zone IDs are the raw 15.0 schema identifiers.</summary>
+public readonly record struct RoomSnapshot(ulong WorldId, uint Index, int RoomNameId, int ZoneId,
     Vector3 Position, bool HasLight)
 {
-    internal static Room From(RoomStateNativeV1 raw) => new(raw.WorldId, raw.Index, raw.Name, raw.Zone,
+    internal static RoomSnapshot From(RoomStateNativeV1 raw) => new(raw.WorldId, raw.Index, raw.Name, raw.Zone,
         new(raw.PositionX, raw.PositionY, raw.PositionZ), raw.HasLight != 0);
+}
+
+/// <summary>
+/// One facility room in a map epoch: identity is (WorldId, Index) only. Captured
+/// fields live in <see cref="Snapshot"/>; mutations re-check the world ID on the host.
+/// </summary>
+public readonly struct Room : IEquatable<Room>
+{
+    readonly RoomSnapshot snapshot;
+    internal Room(RoomSnapshot snapshot) => this.snapshot = snapshot;
+
+    public RoomSnapshot Snapshot => snapshot;
+    public ulong WorldId => snapshot.WorldId;
+    public uint Index => snapshot.Index;
+    public int RoomNameId => snapshot.RoomNameId;
+    public int ZoneId => snapshot.ZoneId;
+    public Vector3 Position => snapshot.Position;
+    public bool HasLight => snapshot.HasLight;
+    public bool IsAssigned => WorldId != 0;
+
+    /// <summary>Door components whose captured room index matches this room in the current listing.</summary>
+    public IReadOnlyList<Door> Doors
+    {
+        get
+        {
+            var doors = new List<Door>();
+            foreach (var door in SLForge.SDK.Doors.List)
+                if (door.RoomIndex == Index) doors.Add(door);
+            return doors.AsReadOnly();
+        }
+    }
 
     public bool Exists => TryRefresh(out _);
 
@@ -33,7 +59,7 @@ public readonly record struct Room(ulong WorldId, uint Index, int RoomNameId, in
     public Room Refresh() => TryRefresh(out var fresh) ? fresh
         : throw new GameEntityUnavailableException($"Room {Index} of world {WorldId} is unavailable");
 
-    public bool TrySetLightColor(Vector4 color) => SlForgeGame.SetRoomColor(this, color);
+    public bool TrySetLightColor(Vector4 color) => SlForgeGame.SetRoomColor(snapshot, color);
 
     public void SetLightColor(Vector4 color)
     {
@@ -42,7 +68,7 @@ public readonly record struct Room(ulong WorldId, uint Index, int RoomNameId, in
     }
 
     /// <summary>Returns the number of affected room lights; zero is a valid result.</summary>
-    public bool TryBlackout(float seconds, out uint lights) => SlForgeGame.Blackout(this, seconds, out lights);
+    public bool TryBlackout(float seconds, out uint lights) => SlForgeGame.Blackout(snapshot, seconds, out lights);
 
     public uint Blackout(float seconds)
     {
@@ -50,6 +76,13 @@ public readonly record struct Room(ulong WorldId, uint Index, int RoomNameId, in
             throw new GameEntityUnavailableException($"Room {Index} of world {WorldId} is unavailable");
         return lights;
     }
+
+    public bool Equals(Room other) => WorldId == other.WorldId && Index == other.Index;
+    public override bool Equals(object? obj) => obj is Room other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(WorldId, Index);
+    public static bool operator ==(Room left, Room right) => left.Equals(right);
+    public static bool operator !=(Room left, Room right) => !left.Equals(right);
+    public override string ToString() => $"Room {Index} of world {WorldId}";
 }
 
 public static class Facility
@@ -57,4 +90,8 @@ public static class Facility
     public static IReadOnlyList<Room> Rooms => SlForgeGame.ReadRooms();
 
     public static bool TryGetRoom(Player player, out Room room) => SlForgeGame.TryCurrentRoom(player.Handle, out room);
+
+    public static Room GetRoom(Player player) =>
+        TryGetRoom(player, out var room) ? room
+        : throw new GameEntityUnavailableException($"Player {player.PlayerId} is not in a resolvable room");
 }

@@ -22,7 +22,7 @@ public sealed class RoundTrip : Plugin
 
     private void Verify()
     {
-        var player = Player.Get(1);
+        var player = Player.GetByConnectionId(1);
         if (!player.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.None) ||
             player.Role.Type != RoleTypeId.Scientist || roleChanges != 1)
             throw new InvalidOperationException("Role event or committed role mismatch");

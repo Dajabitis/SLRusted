@@ -634,6 +634,84 @@ unsafe extern "C" fn combat_stats(ctx: *mut (), handle: Handle, out: *mut Combat
     })
 }
 
+/// Broadcast text crosses as strict UTF-8 without NULs; length gates live here and in Session.
+unsafe fn broadcast_text(ptr: *const u8, len: i32) -> Option<String> {
+    if ptr.is_null() || !(1..=16384).contains(&len) {
+        return None;
+    }
+    let value =
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len as usize) }).ok()?;
+    if value.contains('\0') {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+unsafe extern "C" fn broadcast(
+    ctx: *mut (),
+    text_ptr: *const u8,
+    text_len: i32,
+    duration_secs: i32,
+    flags: u32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let (Some(text), Ok(duration), Ok(flags)) = (
+            broadcast_text(text_ptr, text_len),
+            u16::try_from(duration_secs),
+            u8::try_from(flags),
+        ) else {
+            return 3;
+        };
+        if flags > 2 {
+            return 3;
+        }
+        accepted((&mut *api.session).plugin_broadcast(
+            &text,
+            duration,
+            flags,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn target_broadcast(
+    ctx: *mut (),
+    handle: Handle,
+    text_ptr: *const u8,
+    text_len: i32,
+    duration_secs: i32,
+    flags: u32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let (Some(text), Ok(duration), Ok(flags)) = (
+            broadcast_text(text_ptr, text_len),
+            u16::try_from(duration_secs),
+            u8::try_from(flags),
+        ) else {
+            return 3;
+        };
+        if flags > 2 {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_target_broadcast(
+            conn,
+            &text,
+            duration,
+            flags,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -661,6 +739,8 @@ pub(super) fn table() -> GameplayApiV1 {
         toys,
         warhead,
         combat_stats,
+        broadcast,
+        target_broadcast,
     }
 }
 
@@ -672,7 +752,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            25 * std::mem::size_of::<usize>()
+            27 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<FirearmStateV1>(), 32);
         assert_eq!(std::mem::size_of::<PickupStateV1>(), 52);
