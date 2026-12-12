@@ -1893,7 +1893,9 @@ fn build_round(
     }
     match sl_game::scp096::Scp096Params::from_roles(&roles) {
         Some(p) => session.set_scp096(p),
-        None => log("roles.json has no SCP-096 head point: re-run tools/asset-extract (roles)"),
+        None => log(
+            "roles.json lacks SCP-096 head point or rage jump speed: re-run tools/asset-extract (roles)",
+        ),
     }
     match sl_game::scp106::Scp106Params::from_roles(&roles) {
         Some(p) => session.set_scp106(p),

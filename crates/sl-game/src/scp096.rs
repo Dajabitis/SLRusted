@@ -48,12 +48,12 @@ pub mod hit_result {
 }
 
 /// `Scp096TargetsTracker`.
-const VISION_INNER_ANGLE: f32 = 0.1;
-const VISION_TRIGGER_DISTANCE: f32 = 60.0;
-const HEAD_SIZE: f32 = 0.12;
-const POST_RAGE_COOLDOWN: f64 = 10.0;
+const VISION_INNER_ANGLE: f32 = 0.52;
+const VISION_TRIGGER_DISTANCE: f32 = 50.0;
+const HEAD_SIZE: f32 = 0.02;
+const POST_RAGE_COOLDOWN: f64 = 6.0;
 /// `Scp096RageManager`.
-const MAX_RAGE_TIME: f32 = 35.0;
+const MAX_RAGE_TIME: f32 = 30.0;
 const MINIMUM_ENRAGE_TIME: f32 = 20.0;
 const TIME_PER_EXTRA_TARGET: f32 = 3.0;
 /// `Scp096RageCycleAbility`.
@@ -61,7 +61,7 @@ const ENRAGING_TIME: f32 = 6.1;
 const CALMING_TIME: f32 = 5.0;
 const ACTIVATION_DURATION: f64 = 10.0;
 /// `Scp096AttackAbility`.
-const ATTACK_COOLDOWN: f64 = 0.5;
+const ATTACK_COOLDOWN: f64 = 0.6_f32 as f64;
 const ATTACK_TOLERANCE: f64 = 0.2;
 const HUMAN_DAMAGE: f32 = 60.0;
 const CONCUSSION_DURATION: f32 = 2.5;
@@ -83,11 +83,11 @@ pub const PRY_DOOR_KILL_HEIGHT: f32 = 1.5;
 pub const PRY_DOOR_KILL_RADIUS: f32 = 0.2;
 const PRY_DOOR_KILL_DAMAGE: f32 = 200.0;
 /// `Scp096MovementModule` (`UpdateSpeedAndOverrides`).
-pub const DOCILE_SPEED: f32 = 3.9;
+pub const DOCILE_SPEED: f32 = 4.2;
 pub const SLOWED_SPEED: f32 = 3.3;
-pub const RAGE_SPEED: f32 = 8.0;
+pub const RAGE_SPEED: f32 = 7.5;
 pub const CHARGE_SPEED: f32 = 18.5;
-pub const PRYING_SPEED: f32 = 3.9;
+pub const PRYING_SPEED: f32 = DOCILE_SPEED;
 
 /// SCP-096's prefab data: subroutine sync indices and serialized settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -174,7 +174,7 @@ impl Scp096Params {
             model_local_position: model.local_position,
             radius: movement.radius,
             height: movement.height,
-            jump_speed_rage: movement.jump_speed,
+            jump_speed_rage: movement.jump_speed_rage?,
         })
     }
 }
@@ -185,6 +185,7 @@ pub struct Collisions<'a> {
     pub world: &'a sl_physics::PhysicsWorld,
     /// `Scp096HitHandler.SolidObjectMask` (`Default`, `Door`, `Glass`).
     solid: u32,
+    window_blockers: u32,
     /// `Scp096TryNotToCryAbility.Mask` (`Door`, `Glass`, `Default`).
     cry: u32,
     vision: Vision<'a>,
@@ -196,6 +197,7 @@ impl<'a> Collisions<'a> {
         Self {
             world,
             solid: l.mask(&["Default", "Door", "Glass"]),
+            window_blockers: l.mask(&["Default", "Door"]),
             cry: l.mask(&["Door", "Glass", "Default"]),
             vision: Vision::new(world),
         }
@@ -246,6 +248,7 @@ pub struct Target {
     pub player_id: i32,
     pub team: i32,
     pub fpc: bool,
+    pub spawn_protected: bool,
     pub position: Vec3,
     pub camera: Camera,
     pub x_screen_edge: f32,
@@ -298,6 +301,8 @@ pub enum Action {
         damage: f32,
         is_window: bool,
     },
+    /// Serialize only after DealDamage has supplied the actual hit result.
+    FinishSlap,
     /// `Hitmarker.SendHitmarkerDirectly(owner, 1)`.
     Hitmarker,
     /// `PryableDoor.TryPryGate` for the validated door reference.
@@ -329,13 +334,14 @@ pub struct Scp096 {
     charge_cooldown: AbilityCooldown,
     charge_duration: AbilityCooldown,
     charge_hit: HashSet<u32>,
+    charge_players: HashSet<ConnectionId>,
     /// `Scp096PrygateAbility._syncDoor` and its 2 s movement-module duration.
     pry_gate: Option<Gate>,
     pry_duration: AbilityCooldown,
     /// `Scp096HitHandler._hitNetIDs` for the gate-kill sphere (players hit this pry).
     pry_hit: HashSet<ConnectionId>,
-    /// `Scp096TryNotToCryAbility._canceled`.
-    cry_canceled: bool,
+    /// Scp096TryNotToCryAbility._syncPoint and _syncRot stay relative to the waypoint.
+    cry_pose: Option<(RelativePosition, [f32; 4])>,
 }
 
 impl Scp096 {
@@ -357,10 +363,11 @@ impl Scp096 {
             charge_cooldown: AbilityCooldown::default(),
             charge_duration: AbilityCooldown::default(),
             charge_hit: HashSet::new(),
+            charge_players: HashSet::new(),
             pry_gate: None,
             pry_duration: AbilityCooldown::default(),
             pry_hit: HashSet::new(),
-            cry_canceled: false,
+            cry_pose: None,
         }
     }
 
@@ -467,9 +474,11 @@ impl Scp096 {
 
     /// `Scp096StateController.ServerWriteRpc`.
     fn state_rpc(&self, p: &Scp096Params) -> Action {
-        let mut w = NetworkWriter::new();
-        w.write_u8(self.rage).write_u8(self.ability);
-        self.rpc(p.state, w.into_bytes())
+        self.rpc(p.state, self.state_payload())
+    }
+
+    pub(crate) fn state_payload(&self) -> Vec<u8> {
+        vec![self.rage, self.ability]
     }
 
     /// `Scp096PrygateAbility.ServerWriteRpc`: a `WriteNetworkBehaviour` door reference.
@@ -512,6 +521,9 @@ impl Scp096 {
         if self.ability == state {
             return;
         }
+        if state != ability_state::TRYING_NOT_TO_CRY {
+            self.cry_pose = None;
+        }
         self.ability = state;
         out.push(self.state_rpc(p));
     }
@@ -519,6 +531,9 @@ impl Scp096 {
     /// `Scp096TargetsTracker.IsObservedBy`: the viewer's camera sees the face point, and the
     /// face is toward the viewer (the inner angle dot).
     fn is_observed_by(&self, p: &Scp096Params, ctx: &Context, me: &Me, viewer: &Target) -> bool {
+        if viewer.spawn_protected {
+            return false;
+        }
         let head = me.head_position(p);
         let to_viewer = normalized(sub(viewer.camera.position, head));
         if dot(to_viewer, me.camera.forward()) < VISION_INNER_ANGLE {
@@ -566,9 +581,7 @@ impl Scp096 {
     /// `Scp096RageManager.ServerIncreaseDuration`.
     fn increase_duration(&mut self, p: &Scp096Params, added: f32, out: &mut Vec<Action>) {
         let added = added.min(MAX_RAGE_TIME - self.total_rage_time);
-        if added <= 0.0 {
-            return;
-        }
+        // ServerIncreaseDuration also syncs the initial timer and capped additions.
         self.total_rage_time += added;
         self.enraged_time_left += added;
         out.push(self.rage_rpc(p));
@@ -638,10 +651,9 @@ impl Scp096 {
         out: &mut Vec<Action>,
     ) {
         let now = ctx.now;
-        // The post-rage cooldown uses the real time; it was triggered with 0.0 above, fix it.
-        if self.rage == rage_state::CALMING || !self.post_rage_cooldown.is_ready(now) {
-            // Still send a pending target list change.
-        } else {
+        // ServerCheckTargets defers even the empty list until the cooldown expires.
+        let tracking = self.rage != rage_state::CALMING && self.post_rage_cooldown.is_ready(now);
+        if tracking {
             for v in viewers {
                 if !is_enemy_of_scps(v.team) || !v.fpc {
                     self.remove_target(v.conn);
@@ -667,7 +679,7 @@ impl Scp096 {
                 out.push(self.rpc(p.rage_cycle, w.into_bytes()));
             }
         }
-        if self.targets_dirty {
+        if tracking && self.targets_dirty {
             self.targets_dirty = false;
             out.push(self.targets_rpc(p, viewers));
         }
@@ -708,8 +720,7 @@ impl Scp096 {
             return Ok(());
         }
         let position = RelativePosition::read(r)?;
-        let q = [r.read_f32()?, r.read_f32()?, r.read_f32()?, r.read_f32()?];
-        let rotation = crate::geometry::normalize_quaternion(q);
+        crate::geometry::read_claim_rotation(r)?;
         let mut claims: Vec<(i32, Vec3)> = Vec::new();
         while r.remaining() > 0 {
             let id = read_player_id(r)?;
@@ -718,12 +729,12 @@ impl Scp096 {
         }
         let claimed = ctx.waypoints.world(&position);
         let owner_position = me.recent.closest_point(claimed);
-        let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
+
         let camera = add(
             owner_position,
             [0.0, me.camera.position[1] - me.position[1], 0.0],
         );
-        let origin = add(camera, scale(forward, p.sphere_offset));
+
         // ServerAttack.
         self.left_attack = !self.left_attack;
         self.set_ability(p, ability_state::ATTACKING, out);
@@ -736,9 +747,6 @@ impl Scp096 {
         // Scp096HitHandler.ProcessHits: doors first, then windows and players with the LoS.
         let mut hit_ids: HashSet<u32> = HashSet::new();
         for d in destructibles {
-            if sqr_distance(origin, d.center) > p.sphere_radius * p.sphere_radius {
-                continue;
-            }
             if !d.is_window {
                 if hit_ids.insert(d.net_id) {
                     out.push(Action::DamageDestructible {
@@ -746,13 +754,12 @@ impl Scp096 {
                         damage: DOOR_DAMAGE,
                         is_window: false,
                     });
-                    self.hit_result |= hit_result::DOOR;
                 }
                 continue;
             }
             let blocked = ctx
                 .collisions
-                .is_some_and(|c| c.world.linecast(camera, d.center, c.solid));
+                .is_some_and(|c| c.world.linecast(camera, d.center, c.window_blockers));
             if blocked || !hit_ids.insert(d.net_id) {
                 continue;
             }
@@ -761,7 +768,6 @@ impl Scp096 {
                 damage: WINDOW_DAMAGE,
                 is_window: true,
             });
-            self.hit_result |= hit_result::WINDOW;
         }
         for v in viewers {
             if !v.fpc || !is_enemy_of_scps(v.team) || !v.hitbox_hit {
@@ -791,7 +797,6 @@ impl Scp096 {
                 attack_type,
                 concussion: CONCUSSION_DURATION,
             });
-            self.hit_result |= hit_result::HUMAN;
         }
         // TolerantAbilityCooldown.Trigger.
         if self.attack_cooldown.is_ready(now) {
@@ -799,11 +804,11 @@ impl Scp096 {
         } else {
             self.attack_cooldown.next_use += ATTACK_COOLDOWN;
         }
-        out.push(self.attack_rpc(p));
+        out.push(Action::FinishSlap);
         Ok(())
     }
 
-    fn attack_rpc(&self, p: &Scp096Params) -> Action {
+    pub(crate) fn attack_rpc(&self, p: &Scp096Params) -> Action {
         let mut w = NetworkWriter::new();
         let mut b = self.hit_result;
         if self.left_attack {
@@ -813,9 +818,12 @@ impl Scp096 {
         self.rpc(p.attack, w.into_bytes())
     }
 
-    /// The session marks a kill (`Scp096HitResult.Lethal`).
-    pub fn mark_lethal(&mut self) {
-        self.hit_result |= hit_result::LETHAL;
+    pub(crate) fn record_hit(&mut self, result: u8) {
+        self.hit_result |= result;
+    }
+
+    pub(crate) fn hit_result(&self) -> u8 {
+        self.hit_result
     }
 
     /// `Scp096ChargeAbility.ServerProcessCmd`.
@@ -827,6 +835,7 @@ impl Scp096 {
             return;
         }
         self.charge_hit.clear();
+        self.charge_players.clear();
         self.charge_duration.trigger(CHARGE_DURATION, ctx.now);
         self.set_ability(p, ability_state::CHARGING, out);
         out.push(self.charge_rpc(p));
@@ -889,6 +898,7 @@ impl Scp096 {
             return;
         }
         // The session precomputes `Target::hitbox_hit` at the gate sphere above.
+        self.hit_result = hit_result::NONE;
         let mut hit_any = false;
         for v in viewers {
             if !v.fpc
@@ -935,14 +945,10 @@ impl Scp096 {
             out.push(self.charge_rpc(p));
             return;
         }
-        // The box at the hub's transform + offset, oriented by the hub's yaw.
-        let yaw_rot = crate::geometry::yaw_rotation(me.camera.yaw);
-        let center = add(me.position, rotate(yaw_rot, p.charge_offset));
+        // Session has already tested each collider against the oriented box.
+        self.hit_result = hit_result::NONE;
         let mut hit_any = false;
         for d in destructibles {
-            if !box_contains(center, p.charge_extents, yaw_rot, d.center) {
-                continue;
-            }
             if !d.is_window {
                 if self.charge_hit.insert(d.net_id) {
                     out.push(Action::DamageDestructible {
@@ -954,9 +960,10 @@ impl Scp096 {
                 }
                 continue;
             }
-            let blocked = ctx
-                .collisions
-                .is_some_and(|c| c.world.linecast(me.camera.position, d.center, c.solid));
+            let blocked = ctx.collisions.is_some_and(|c| {
+                c.world
+                    .linecast(me.camera.position, d.center, c.window_blockers)
+            });
             if blocked || !self.charge_hit.insert(d.net_id) {
                 continue;
             }
@@ -974,7 +981,7 @@ impl Scp096 {
             let blocked = ctx
                 .collisions
                 .is_some_and(|c| c.world.linecast(me.camera.position, v.position, c.solid));
-            if blocked || !self.charge_hit.insert(v.conn as u32) {
+            if blocked || !self.charge_players.insert(v.conn) {
                 continue;
             }
             let is_target = self.targets.contains(&v.conn);
@@ -1008,27 +1015,42 @@ impl Scp096 {
         me: &Me,
         out: &mut Vec<Action>,
     ) -> Result<(), ReadError> {
-        if r.remaining() == 0 {
-            // The client cancelled (a movement key).
-            if self.ability == ability_state::TRYING_NOT_TO_CRY {
-                self.cry_canceled = true;
-                self.set_ability(p, ability_state::NONE, out);
+        self.cry_pose = if r.remaining() == 0 {
+            None
+        } else {
+            let point = RelativePosition::read(r)?;
+            let rotation = crate::geometry::read_claim_rotation(r)?;
+            if r.remaining() != 0 {
+                return Err(ReadError::InvalidData("trailing TryNotToCry data"));
             }
-            return Ok(());
-        }
-        let position = RelativePosition::read(r)?;
-        let q = [r.read_f32()?, r.read_f32()?, r.read_f32()?, r.read_f32()?];
-        let _rotation = crate::geometry::normalize_quaternion(q);
-        if self.ability == ability_state::TRYING_NOT_TO_CRY {
-            return Ok(());
-        }
-        let claimed = ctx.waypoints.world(&position);
-        let position = me.recent.closest_point(claimed);
-        if self.validate_cry_point(p, ctx, me, position) {
-            self.cry_canceled = false;
+            Some((point, rotation))
+        };
+        if self.validate_cry_pose(p, ctx, me) {
             self.set_ability(p, ability_state::TRYING_NOT_TO_CRY, out);
+        } else if self.is_trying_not_to_cry() {
+            self.set_ability(p, ability_state::NONE, out);
         }
         Ok(())
+    }
+
+    /// Scp096TryNotToCryAbility.ServerValidate backtracks the original claim every frame.
+    fn validate_cry_pose(&self, p: &Scp096Params, ctx: &Context, me: &Me) -> bool {
+        let Some((point, rotation)) = self.cry_pose else {
+            return false;
+        };
+        if !ctx.waypoints.has(point.waypoint) {
+            return false;
+        }
+        let rotation = ctx.waypoints.world_rotation(point.waypoint, rotation);
+        let mut pose = *me;
+        pose.camera.yaw = crate::geometry::yaw_of(rotation);
+        pose.camera.pitch = crate::geometry::pitch_of(rotation);
+        self.validate_cry_point(
+            p,
+            ctx,
+            &pose,
+            me.recent.closest_point(ctx.waypoints.world(&point)),
+        )
     }
 
     /// `Scp096TryNotToCryAbility.ValidatePoint`: grounded, level ground and a flat wall ahead.
@@ -1085,7 +1107,7 @@ impl Scp096 {
         }
         // The three-height, three-direction ray grid.
         let offsets = [
-            hit.normal,
+            [0.0; 3], // Offsets has a final zero entry after the two rotated samples.
             rotate(crate::geometry::yaw_rotation(90.0), hit.normal),
             rotate(crate::geometry::yaw_rotation(-90.0), hit.normal),
         ];
@@ -1154,9 +1176,7 @@ impl Scp096 {
             self.set_ability(p, ability_state::NONE, &mut out);
         }
         // Scp096TryNotToCryAbility.Update: revalidate.
-        if self.ability == ability_state::TRYING_NOT_TO_CRY
-            && !self.validate_cry_point(p, ctx, me, me.position)
-        {
+        if self.ability == ability_state::TRYING_NOT_TO_CRY && !self.validate_cry_pose(p, ctx, me) {
             self.set_ability(p, ability_state::NONE, &mut out);
         }
         self.update_targets(p, ctx, me, viewers, &mut out);
@@ -1165,7 +1185,7 @@ impl Scp096 {
         }
         if self.ability == ability_state::PRYING_GATE {
             // Scp096MovementModule.UpdateGatePrying: the server clears the state after 2 s.
-            if self.pry_duration.is_ready(now) {
+            if now > self.pry_duration.next_use {
                 self.set_ability(p, ability_state::NONE, &mut out);
             } else {
                 self.update_pry_gate(ctx, me, viewers, &mut out);
@@ -1185,12 +1205,9 @@ impl Scp096 {
     ) {
         if self.rage != rage_state::CALMING {
             self.add_target(p, ctx, attacker, out);
+            // OnTargetAttacked also fires when the attacker is already tracked.
+            self.try_enable_input(p, ctx, out);
         }
-    }
-
-    /// The target list RPC for the current targets (the session sends it after a damage).
-    pub fn targets_rpc_for(&self, p: &Scp096Params, viewers: &[Target]) -> Action {
-        self.targets_rpc(p, viewers)
     }
 
     /// `ReferenceHub.OnPlayerRemoved`.
@@ -1213,6 +1230,9 @@ impl Scp096 {
     ) -> Result<Vec<Action>, ReadError> {
         let mut r = NetworkReader::new(payload);
         let mut out = Vec::new();
+        if (index == p.rage_cycle || index == p.charge) && !payload.is_empty() {
+            return Err(ReadError::InvalidData("unexpected SCP-096 command data"));
+        }
         if index == p.rage_cycle {
             // CanStartCycle / CanEndCycle.
             if !self.activation.is_ready(ctx.now) && self.rage == rage_state::DOCILE {
@@ -1234,7 +1254,12 @@ impl Scp096 {
 }
 
 /// Whether a point is inside an oriented box (`Physics.OverlapBox` with one point).
-fn box_contains(center: Vec3, half_extents: Vec3, rotation: [f32; 4], point: Vec3) -> bool {
+pub(crate) fn box_contains(
+    center: Vec3,
+    half_extents: Vec3,
+    rotation: [f32; 4],
+    point: Vec3,
+) -> bool {
     let local = rotate(crate::geometry::conjugate(rotation), sub(point, center));
     (0..3).all(|i| local[i].abs() <= half_extents[i])
 }
@@ -1293,7 +1318,7 @@ mod tests {
             model_local_position: [0.0, -0.97, 0.0],
             radius: 0.36,
             height: 1.8,
-            jump_speed_rage: 3.7,
+            jump_speed_rage: 7.7,
         }
     }
 
@@ -1327,6 +1352,7 @@ mod tests {
             player_id: conn + 1,
             team: 4,
             fpc: true,
+            spawn_protected: false,
             position,
             camera: Camera {
                 position: add(position, [0.0, 0.628, 0.0]),
@@ -1365,13 +1391,13 @@ mod tests {
     #[test]
     fn face_detection_uses_the_original_angle_and_distance() {
         let p = params();
-        // `VisionTriggerDistance = 60`; with fog the effective range is 30 m, so 28 m is in.
+        // `VisionTriggerDistance = 50`; with fog the effective range is 25 m, so 24 m is in.
         let mut s = Scp096::spawn();
-        let far = viewer(6, [0.0, 0.9, 28.0], 180.0);
+        let far = viewer(6, [0.0, 0.9, 24.0], 180.0);
         s.update(&p, &ctx(1.0), &me(), std::slice::from_ref(&far), &[], 0.1);
-        assert!(s.targets.contains(&6), "within the fogged 30 m");
+        assert!(s.targets.contains(&6), "within the fogged 25 m");
         let mut s = Scp096::spawn();
-        let too_far = viewer(7, [0.0, 0.9, 32.0], 180.0);
+        let too_far = viewer(7, [0.0, 0.9, 26.0], 180.0);
         s.update(
             &p,
             &ctx(1.0),
@@ -1380,13 +1406,12 @@ mod tests {
             &[],
             0.1,
         );
-        assert!(!s.targets.contains(&7), "beyond the fogged 30 m");
-        // `Vision096InnerAngle = 0.1`: a viewer 80 degrees off the forward axis still sees the
-        // face (dot ~0.16), while the old 0.52 cone would have missed it.
+        assert!(!s.targets.contains(&7), "beyond the fogged 25 m");
+        // `Vision096InnerAngle = 0.52`: the 14.1.3 wide cone no longer applies.
         let mut s = Scp096::spawn();
         let wide = viewer(8, [10.0, 0.9, 1.7], 261.0);
         s.update(&p, &ctx(1.0), &me(), std::slice::from_ref(&wide), &[], 0.1);
-        assert!(s.targets.contains(&8), "inside the 0.1 dot cone");
+        assert!(!s.targets.contains(&8), "outside the 0.52 dot cone");
         // A viewer behind SCP-096 is not seen.
         let mut s = Scp096::spawn();
         let behind = viewer(9, [0.0, 0.9, -5.0], 0.0);
@@ -1504,6 +1529,67 @@ mod tests {
     }
 
     #[test]
+    fn charge_deduplicates_players_separately_from_door_ids() {
+        let p = params();
+        let mut s = Scp096::spawn();
+        s.rage = rage_state::ENRAGED;
+        s.enraged_time_left = 30.0;
+        s.targets.insert(5);
+        let mut players = [
+            viewer(5, [0.0, 0.9, 1.0], 180.0),
+            viewer(6, [0.0, 0.9, 1.0], 180.0),
+        ];
+        for v in &mut players {
+            v.hitbox_hit = true;
+        }
+        let objects = [Destructible {
+            net_id: 5,
+            center: me().position,
+            is_window: false,
+        }];
+        s.on_command(
+            &p,
+            &ctx(1.0),
+            p.charge,
+            &[],
+            None,
+            &me(),
+            &players,
+            &objects,
+        )
+        .unwrap();
+        let hits = s.update(&p, &ctx(1.1), &me(), &players, &objects, 0.1);
+        assert!(
+            hits.iter()
+                .any(|a| matches!(a, Action::DamageDestructible { damage: 750.0, .. }))
+        );
+        assert!(hits.iter().any(|a| matches!(
+            a,
+            Action::Damage {
+                target: 5,
+                damage: 90.0,
+                concussion: 10.0,
+                ..
+            }
+        )));
+        assert!(hits.iter().any(|a| matches!(
+            a,
+            Action::Damage {
+                target: 6,
+                damage: 35.0,
+                concussion: 4.0,
+                ..
+            }
+        )));
+        let repeat = s.update(&p, &ctx(1.2), &me(), &players, &objects, 0.1);
+        assert!(
+            !repeat
+                .iter()
+                .any(|a| matches!(a, Action::Damage { .. } | Action::DamageDestructible { .. }))
+        );
+    }
+
+    #[test]
     fn the_charge_runs_and_cools_down() {
         let p = params();
         let mut s = Scp096::spawn();
@@ -1544,6 +1630,34 @@ mod tests {
     }
 
     #[test]
+    fn rage_start_cap_repeat_damage_and_post_rage_boundary() {
+        let p = params();
+        let mut s = Scp096::spawn();
+        let mut out = Vec::new();
+        s.on_damaged_by(&p, &ctx(1.0), 5, &mut out);
+        s.on_damaged_by(&p, &ctx(9.0), 5, &mut out);
+        assert_eq!(s.activation.next_use, 19.0);
+        out.clear();
+        s.enrage(&p, &ctx(10.0), &mut out);
+        assert!(out.iter().any(|a|matches!(a,Action::Rpc{index,payload,..} if *index==p.rage && payload==&20f32.to_le_bytes())));
+        for id in 6..11 {
+            s.add_target(&p, &ctx(11.0), id, &mut out);
+        }
+        assert_eq!(s.enraged_time_left, 30.0);
+        s.end_enrage(&p, true, 12.0, &mut out);
+        let early = s.update(&p, &ctx(17.99), &me(), &[], &[], 5.99);
+        assert!(
+            !early
+                .iter()
+                .any(|a| matches!(a,Action::Rpc{index,..} if *index==p.targets))
+        );
+        let due = s.update(&p, &ctx(18.0), &me(), &[], &[], 0.01);
+        assert!(due.iter().any(
+            |a| matches!(a,Action::Rpc{index,payload,..} if *index==p.targets && payload.is_empty())
+        ));
+    }
+
+    #[test]
     fn damaging_scp096_adds_the_attacker_as_a_target() {
         let p = params();
         let mut s = Scp096::spawn();
@@ -1556,6 +1670,50 @@ mod tests {
         let mut out = Vec::new();
         s2.on_damaged_by(&p, &ctx(1.0), 5, &mut out);
         assert!(!s2.targets.contains(&5));
+    }
+
+    #[test]
+    fn cry_revalidates_replaced_claim_and_rejects_bad_rotation() {
+        let p = params();
+        let mut s = Scp096::spawn();
+        s.ability = ability_state::TRYING_NOT_TO_CRY;
+        let mut w = NetworkWriter::new();
+        RelativePosition::NONE.write(&mut w);
+        w.write_quaternion([0.0, 0.0, 0.0, 1.0]);
+        s.on_command(
+            &p,
+            &ctx(1.0),
+            p.try_not_to_cry,
+            w.as_bytes(),
+            None,
+            &me(),
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(s.ability, ability_state::NONE);
+        let mut w = NetworkWriter::new();
+        RelativePosition::NONE.write(&mut w);
+        w.write_quaternion([f32::NAN, 0.0, 0.0, 1.0]);
+        assert!(
+            s.on_command(
+                &p,
+                &ctx(2.0),
+                p.try_not_to_cry,
+                w.as_bytes(),
+                None,
+                &me(),
+                &[],
+                &[]
+            )
+            .is_err()
+        );
+        for index in [p.rage_cycle, p.charge] {
+            assert!(
+                s.on_command(&p, &ctx(2.0), index, &[1], None, &me(), &[], &[])
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -1719,6 +1877,8 @@ mod tests {
         let out = s.update(&p, &ctx(1.2), &me(), std::slice::from_ref(&v), &[], 0.1);
         assert!(!out.iter().any(|a| matches!(a, Action::Damage { .. })));
 
+        s.update(&p, &ctx(3.0), &me(), &[], &[], 0.1);
+        assert_eq!(s.ability, ability_state::PRYING_GATE);
         let out = s.update(&p, &ctx(3.1), &me(), &[], &[], 0.1);
         assert_eq!(s.ability, ability_state::NONE);
         assert!(out.iter().any(|a| matches!(
@@ -1729,6 +1889,7 @@ mod tests {
     #[test]
     fn movement_speeds_and_locks_match_the_movement_module() {
         let mut s = Scp096::spawn();
+        assert_eq!((DOCILE_SPEED, RAGE_SPEED, PRYING_SPEED), (4.2, 7.5, 4.2));
         assert_eq!(s.speed(), DOCILE_SPEED);
         assert!(!s.movement_locked());
         s.rage = rage_state::DISTRESSED;

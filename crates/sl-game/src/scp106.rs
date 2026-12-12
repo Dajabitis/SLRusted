@@ -37,12 +37,10 @@ const MOVEMENT_TIMER: f64 = 2.0;
 const EMERGE_COOLDOWN: f64 = 5.0;
 /// `Scp106VigorAbilityBase` defaults.
 const STALK_SUBMERGE_TIME: f32 = 3.1;
-const STALK_EMERGE_TIME: f32 = 1.9;
-const ATLAS_EMERGE_TIME: f32 = 1.0;
+const EMERGE_TIME: f32 = 1.0;
 /// `Scp106HuntersAtlasAbility`.
 pub const ATLAS_COST_PER_METER: f32 = 0.015;
 const ATLAS_SUBMERGE_TIME: f32 = 2.0;
-const ATLAS_MIN_VIGOR: f32 = 0.25;
 const ATLAS_BASE_COST: f32 = 0.15;
 const ATLAS_HEIGHT_TOLERANCE: f32 = 100.0;
 const ATLAS_DOOR_HEIGHT_TOLERANCE: f32 = 40.0;
@@ -52,7 +50,7 @@ const ATLAS_HEIGHT_OFFSET: f32 = 0.2;
 const ATLAS_MAX_RETAKE_RANGE: f32 = 15.0;
 /// `Scp106MovementModule`.
 const SPEED_BOOST_DURATION: f32 = 5.0;
-pub const SPEED_BOOST_MULTIPLIER: f32 = 1.2;
+pub const SPEED_BOOST_MULTIPLIER: f32 = 1.175;
 const SLOWDOWN_TRANSITION_SPEED: f32 = 5.5;
 const SUBMERGING_LERP: f32 = 1.5;
 /// `Scp106StalkAbility.RpcType`.
@@ -68,6 +66,7 @@ pub struct Scp106Params {
     pub sinkhole: u8,
     pub attack: u8,
     pub stalk: u8,
+    pub visibility: u8,
     pub atlas: u8,
     /// `Scp106Attack._maxRangeSqr` / `_hitCooldown` / `_missCooldown` / `_damage`.
     pub max_range_sqr: f32,
@@ -85,6 +84,14 @@ pub struct Scp106Params {
 }
 
 impl Scp106Params {
+    /// Scp106SinkholeController.Awake filters AllSubroutines to Scp106VigorAbilityBase.
+    fn vigor_slot(&self, index: u8) -> u8 {
+        [self.attack, self.stalk, self.atlas]
+            .into_iter()
+            .filter(|&i| i < index)
+            .count() as u8
+    }
+
     pub fn from_roles(roles: &[HumanRoleData]) -> Option<Self> {
         let data = base_role(roles, i32::from(role::SCP_106))?;
         let index = |name: &str| {
@@ -103,6 +110,7 @@ impl Scp106Params {
             sinkhole: index(".Scp106SinkholeController")?,
             attack: index(".Scp106Attack")?,
             stalk: index(".Scp106StalkAbility")?,
+            visibility: index(".Scp106StalkVisibilityController")?,
             atlas: index(".Scp106HuntersAtlasAbility")?,
             max_range_sqr: float(&attack.fields["_maxRangeSqr"])?,
             hit_cooldown: attack.fields["_hitCooldown"].as_f64()?,
@@ -222,7 +230,7 @@ pub struct Scp106 {
     /// `Scp106StalkAbility.StalkActive`.
     pub stalk_active: bool,
     stalk_rpc_type: u8,
-    stalk_dirty: bool,
+    next_visibility: f64,
     /// `Scp106StalkAbility._lastPosition` / `_movementTime` / `_isMoving`.
     last_position: Vec3,
     movement_time: f64,
@@ -233,8 +241,8 @@ pub struct Scp106 {
     toggle_time: f64,
     /// `_submergeCooldown` (InconsistentAbilityCooldown).
     pub submerge_cooldown: AbilityCooldown,
-    /// The last active vigor ability's emerge time (`_lastActiveVigorAbility`).
-    last_wants_submerged: bool,
+    /// The filtered vigor ability index (`_lastActiveVigorAbility`).
+    last_vigor_slot: Option<u8>,
     /// `Scp106HuntersAtlasAbility`.
     atlas_active: bool,
     atlas_destination: Vec3,
@@ -244,8 +252,6 @@ pub struct Scp106 {
     slowdown_target: f32,
     movement_speed: f32,
     speed_boost_remaining: f32,
-    /// `Scp106SinkholeController._lastActiveVigorAbility`'s `EmergeTime`.
-    emerge_time: f32,
 }
 
 impl Scp106 {
@@ -257,7 +263,7 @@ impl Scp106 {
             next_attack: 0.0,
             stalk_active: false,
             stalk_rpc_type: stalk_rpc::INACTIVE,
-            stalk_dirty: false,
+            next_visibility: f64::NEG_INFINITY,
             last_position: position,
             movement_time: 0.0,
             is_moving: false,
@@ -265,7 +271,7 @@ impl Scp106 {
             transition_duration: 0.0,
             toggle_time: f64::NEG_INFINITY,
             submerge_cooldown: AbilityCooldown::default(),
-            last_wants_submerged: false,
+            last_vigor_slot: None,
             atlas_active: false,
             atlas_destination: [0.0; 3],
             atlas_estimated_cost: 0.0,
@@ -273,7 +279,6 @@ impl Scp106 {
             slowdown_target: 0.0,
             movement_speed: p.normal_speed,
             speed_boost_remaining: 0.0,
-            emerge_time: STALK_EMERGE_TIME,
         }
     }
 
@@ -316,7 +321,7 @@ impl Scp106 {
         let value = amount.clamp(0.0, 1.0);
         self.vigor = value;
         // VigorStat.CheckDirty: only a changed byte is synced.
-        let byte = (value * 255.0).ceil() as u8;
+        let byte = crate::stats::vigor_byte(value);
         if byte != self.sent_vigor_byte {
             self.sent_vigor_byte = byte;
             out.push(Action::Vigor(value));
@@ -343,7 +348,7 @@ impl Scp106 {
         }
     }
 
-    fn stalk_rpc(&self, p: &Scp106Params, position: Vec3, to: Recipients) -> Action {
+    pub(crate) fn stalk_rpc(&self, p: &Scp106Params, position: Vec3, to: Recipients) -> Action {
         let mut w = NetworkWriter::new();
         w.write_u8(self.stalk_rpc_type);
         if self.stalk_rpc_type == stalk_rpc::INACTIVE {
@@ -356,10 +361,29 @@ impl Scp106 {
         }
     }
 
+    /// Scp106StalkVisibilityController.UpdateServer uses a running stopwatch across toggles.
+    pub(crate) fn visibility_due(&mut self, now: f64) -> bool {
+        if !self.stalk_active || now < self.next_visibility {
+            return false;
+        }
+        self.next_visibility = now + f64::from(0.08_f32);
+        true
+    }
+
+    /// Scp106StalkVisibilityController.RefreshDamageDictionary.
+    pub(crate) fn visible_damage(traumatized: bool, missing: f32, distance: f32) -> Option<u8> {
+        if traumatized {
+            return Some(0);
+        }
+        let damage = missing.floor();
+        (damage != 0.0 && distance - 5.0 <= damage * 0.3 + 4.0).then_some(damage as u8)
+    }
+
     fn sinkhole_rpc(&self, p: &Scp106Params) -> Action {
         let mut w = NetworkWriter::new();
         w.write_bool(self.submerged)
-            .write_f32(self.transition_duration);
+            .write_f32(self.transition_duration)
+            .write_u8(self.last_vigor_slot.unwrap_or(u8::MAX));
         self.submerge_cooldown.write(&mut w);
         self.rpc(p.sinkhole, w.into_bytes())
     }
@@ -389,9 +413,11 @@ impl Scp106 {
         let now = ctx.now;
         let id = read_player_id(r)?;
         let claimed_target = RelativePosition::read(r)?;
-        let q = [r.read_f32()?, r.read_f32()?, r.read_f32()?, r.read_f32()?];
-        let cam_rotation = crate::geometry::normalize_quaternion(q);
+        let cam_rotation = crate::geometry::read_claim_rotation(r)?;
         let claimed_owner = RelativePosition::read(r)?;
+        if r.remaining() != 0 {
+            return Err(ReadError::InvalidData("trailing SCP-106 attack data"));
+        }
         if self.next_attack > now || self.submerge_progress(now) > 0.0 {
             return Ok(());
         }
@@ -471,8 +497,8 @@ impl Scp106 {
         self.next_attack = now + p.hit_cooldown;
         // ReduceSinkholeCooldown: -5 s on the submerge cooldown.
         self.submerge_cooldown.next_use -= COOLDOWN_REDUCTION_REWARD;
-        out.push(self.sinkhole_rpc(p));
         out.push(self.attack_rpc(p, owner, spectators));
+        out.push(self.sinkhole_rpc(p));
         out.push(Action::Hitmarker);
     }
 
@@ -487,15 +513,7 @@ impl Scp106 {
         } else if self.vigor < MIN_VIGOR_TO_SUBMERGE {
             self.stalk_rpc_type = stalk_rpc::NOT_ENOUGH_VIGOR;
             // ServerSendRpc(toAll: false): the owner only.
-            out.push(Action::Rpc {
-                index: p.stalk,
-                payload: {
-                    let mut w = NetworkWriter::new();
-                    w.write_u8(stalk_rpc::NOT_ENOUGH_VIGOR);
-                    w.into_bytes()
-                },
-                to: Recipients::Only(vec![me.conn]),
-            });
+            out.push(self.stalk_rpc(p, me.position, Recipients::Only(vec![me.conn])));
         } else {
             self.set_stalk(p, true, me.position, out);
         }
@@ -528,6 +546,9 @@ impl Scp106 {
         let room_position = RelativePosition::read(r)?;
         let dx = r.read_i16()?;
         let dz = r.read_i16()?;
+        if r.remaining() != 0 {
+            return Err(ReadError::InvalidData("trailing Atlas data"));
+        }
         if self.submerge_progress(now) > 0.0 || !self.submerge_cooldown.is_ready(now) {
             return Ok(());
         }
@@ -552,7 +573,8 @@ impl Scp106 {
         )
         .sqrt();
         let cost = flat * ATLAS_COST_PER_METER;
-        if cost > self.vigor || self.vigor < ATLAS_MIN_VIGOR {
+        // The 0.25 threshold is a client UI check. ServerProcessCmd compares the estimate.
+        if cost > self.vigor {
             return Ok(());
         }
         self.atlas_destination = destination;
@@ -576,7 +598,7 @@ impl Scp106 {
         }
         if !submerged {
             self.submerge_cooldown.trigger(EMERGE_COOLDOWN, now);
-            // GrantSpeedBoost: transition + 5 s of x1.2 speed after emerging.
+            // GrantSpeedBoost: transition + 5 s of x1.175 speed after emerging.
             self.speed_boost_remaining = anim_time + SPEED_BOOST_DURATION;
         }
         self.submerged = submerged;
@@ -600,10 +622,6 @@ impl Scp106 {
     ) {
         let now = ctx.now;
         // Scp106StalkAbility.UpdateServerside.
-        if self.stalk_dirty {
-            self.stalk_dirty = false;
-            out.push(self.stalk_rpc(p, me.position, Recipients::All));
-        }
         if !self.during_animation(now) {
             if self.stalk_active {
                 let cost = if me.movement_detected {
@@ -647,15 +665,16 @@ impl Scp106 {
         }
         // Scp106SinkholeController.Update: the vigor abilities want submersion.
         if self.stalk_active {
-            self.last_wants_submerged = true;
-            self.emerge_time = STALK_EMERGE_TIME;
+            self.last_vigor_slot = Some(p.vigor_slot(p.stalk));
             self.set_submerged(p, true, STALK_SUBMERGE_TIME, now, out);
         } else if self.atlas_active {
-            self.last_wants_submerged = true;
-            self.emerge_time = ATLAS_EMERGE_TIME;
+            self.last_vigor_slot = Some(p.vigor_slot(p.atlas));
             self.set_submerged(p, true, ATLAS_SUBMERGE_TIME, now, out);
         } else {
-            self.set_submerged(p, false, self.emerge_time, now, out);
+            if !self.submerged && self.submerge_progress(now) <= 0.0 {
+                self.last_vigor_slot = None;
+            }
+            self.set_submerged(p, false, EMERGE_TIME, now, out);
         }
         // Scp106MovementModule.Update.
         self.cur_slowdown = crate::geometry::move_towards(
@@ -792,6 +811,9 @@ impl Scp106 {
         if index == p.attack {
             self.on_attack(p, ctx, &mut r, me, targets, owner, spectators, &mut out)?;
         } else if index == p.stalk {
+            if !payload.is_empty() {
+                return Err(ReadError::InvalidData("unexpected Stalk data"));
+            }
             self.on_stalk(p, ctx, me, &mut out);
         } else if index == p.atlas {
             self.on_atlas(p, ctx, &mut r, me, room_at, &mut out)?;
@@ -844,6 +866,7 @@ mod tests {
             sinkhole: 1,
             attack: 2,
             stalk: 3,
+            visibility: 4,
             atlas: 5,
             max_range_sqr: 2.1,
             hit_cooldown: 1.25,
@@ -922,6 +945,23 @@ mod tests {
         }
         .write(&mut w);
         w.into_bytes()
+    }
+
+    #[test]
+    fn malformed_abilities_do_not_change_vigor_or_stalk() {
+        let p = params();
+        let mut s = Scp106::spawn(&p, me().position);
+        s.vigor = 1.0;
+        for index in [p.stalk, p.attack, p.atlas] {
+            let mut payload = attack_payload(6, 1.0);
+            payload.push(1);
+            assert!(
+                s.on_command(&p, &ctx(1.0), index, &payload, &me(), &[], &no_room, 1, &[])
+                    .is_err()
+            );
+        }
+        assert!(!s.stalk_active && !s.atlas_active);
+        assert_eq!(s.vigor, 1.0);
     }
 
     #[test]
@@ -1100,6 +1140,58 @@ mod tests {
     }
 
     #[test]
+    fn sinkhole_serializes_filtered_ability_and_emergence_clock() {
+        let p = params();
+        for (atlas, slot) in [(false, 1u8), (true, 2u8)] {
+            let mut s = Scp106::spawn(&p, me().position);
+            s.vigor = 1.0;
+            s.stalk_active = !atlas;
+            s.atlas_active = atlas;
+            let mut out = Vec::new();
+            s.update(&p, &ctx(1.0), &me(), &[], &no_room, 0.01, &mut out);
+            let check = |actions: &[Action],
+                         submerged: bool,
+                         duration: f32,
+                         ability: u8,
+                         next: f64,
+                         start: f64| {
+                let mut expected = NetworkWriter::new();
+                expected
+                    .write_bool(submerged)
+                    .write_f32(duration)
+                    .write_u8(ability)
+                    .write_f64(next)
+                    .write_f64(start);
+                assert!(actions.iter().any(|a| matches!(a, Action::Rpc {index,payload,to: Recipients::All} if *index==p.sinkhole && payload==expected.as_bytes())), "{actions:?}");
+            };
+            check(&out, true, if atlas { 2.0 } else { 3.1 }, slot, 1.0, 0.0);
+            s.stalk_active = false;
+            s.atlas_active = false;
+            out.clear();
+            s.update(&p, &ctx(5.0), &me(), &[], &no_room, 0.01, &mut out);
+            check(&out, false, 1.0, slot, 10.0, 5.0);
+            s.update(&p, &ctx(6.0), &me(), &[], &no_room, 0.01, &mut out);
+            assert_eq!(s.speed(), p.normal_speed * 1.175);
+            check(&[s.sinkhole_rpc(&p)], false, 1.0, u8::MAX, 10.0, 5.0);
+        }
+    }
+
+    #[test]
+    fn stalk_visibility_distance_and_send_boundaries() {
+        let mut s = Scp106::spawn(&params(), me().position);
+        assert!(!s.visibility_due(2.0));
+        s.stalk_active = true;
+        assert!(s.visibility_due(2.0));
+        assert!(!s.visibility_due(2.079));
+        assert!(s.visibility_due(2.08));
+        assert_eq!(Scp106::visible_damage(false, 0.9, 1.0), None);
+        assert_eq!(Scp106::visible_damage(false, 10.9, 12.0), Some(10));
+        assert_eq!(Scp106::visible_damage(false, 10.9, 12.01), None);
+        assert_eq!(Scp106::visible_damage(true, 0.0, 100.0), Some(0));
+        assert_eq!(Scp106::visible_damage(false, 300.0, 95.0), Some(u8::MAX));
+    }
+
+    #[test]
     fn vigor_regenerates_while_moving() {
         let p = params();
         let mut s = Scp106::spawn(&p, [0.0, 0.9, 0.0]);
@@ -1182,7 +1274,7 @@ mod tests {
     fn atlas_refuses_without_vigor() {
         let p = params();
         let mut s = Scp106::spawn(&p, [0.0, 0.9, 0.0]);
-        s.vigor = 0.1; // below the 0.25 minimum.
+        s.vigor = 0.1; // Less than the 10 m estimate.
         let mut payload = NetworkWriter::new();
         RelativePosition {
             waypoint: 32,
@@ -1208,5 +1300,21 @@ mod tests {
             .unwrap();
         assert!(!s.atlas_active);
         assert!(out.is_empty());
+        for (vigor, accepted) in [(0.1, false), (0.2, true)] {
+            s.vigor = vigor;
+            s.on_command(
+                &p,
+                &ctx(1.0),
+                p.atlas,
+                payload.as_bytes(),
+                &me(),
+                &[],
+                &|_| Some(0),
+                1,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(s.atlas_active, accepted);
+        }
     }
 }

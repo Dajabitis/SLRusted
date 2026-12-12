@@ -60,6 +60,16 @@ pub fn conjugate(q: [f32; 4]) -> [f32; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
 
+/// Mirror ReadQuaternion for an FPC backtracking claim.
+pub(crate) fn read_claim_rotation(r: &mut NetworkReader) -> Result<[f32; 4], ReadError> {
+    let q = r.read_quaternion()?;
+    let norm = q.iter().map(|x| x * x).sum::<f32>();
+    if !norm.is_finite() || norm < f32::EPSILON * f32::EPSILON {
+        return Err(ReadError::InvalidData("invalid FPC rotation"));
+    }
+    Ok(normalize_quaternion(q))
+}
+
 /// `Quaternion.normalized` (identity for a zero quaternion).
 pub fn normalize_quaternion(q: [f32; 4]) -> [f32; 4] {
     let m = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();

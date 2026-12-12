@@ -26,6 +26,8 @@ pub struct Recontainer {
     pub announcement_failure: String,
     /// `_prevEngaged`.
     prev_engaged: usize,
+    /// `_containmentUnlocked`: set by `UpdateStatus` when every generator is engaged.
+    containment_unlocked: bool,
     already_recontained: bool,
     /// The overcharge is running: when it ends, whether a 079 was killed.
     overcharge_until: Option<f64>,
@@ -90,6 +92,7 @@ impl Recontainer {
             announcement_success: data.announcement_success.clone(),
             announcement_failure: data.announcement_failure.clone(),
             prev_engaged: 0,
+            containment_unlocked: false,
             already_recontained: false,
             overcharge_until: None,
             overcharge_success: false,
@@ -122,6 +125,11 @@ impl Recontainer {
         if glass_broken {
             out.extend(self.recontain(false));
         }
+        // `UpdateStatus` latches `_containmentUnlocked` on the all-engaged step even when
+        // the announcement below is already suppressed by an earlier recontainment.
+        if total > 0 && engaged >= total && engaged > self.prev_engaged && !warhead_detonated {
+            self.containment_unlocked = true;
+        }
         // RefreshAmount: a newly engaged generator announces the progress.
         if !self.already_recontained && engaged > self.prev_engaged {
             self.prev_engaged = engaged;
@@ -131,6 +139,7 @@ impl Recontainer {
                     .replace("{0}", &engaged.to_string())
                     .replace("{1}", &total.to_string());
                 if engaged >= total {
+                    self.containment_unlocked = true;
                     out.push(Action::Gates {
                         open: true,
                         locked: scp079_alive,
@@ -238,6 +247,13 @@ impl Recontainer {
     pub fn locked_doors(&self) -> &[u32] {
         &self.locked_doors
     }
+
+    /// `Scp079Recontainer.IsPreventingHunterAtlas` (`!_containmentUnlocked`): until every
+    /// generator is engaged, Hunter's Atlas may not emerge beside the containment gates
+    /// (`DoorVariant.IsHunterAtlasPrevented`), even after an overcharge opens them.
+    pub fn prevents_hunter_atlas(&self) -> bool {
+        !self.containment_unlocked
+    }
 }
 
 #[cfg(test)]
@@ -316,6 +332,22 @@ mod tests {
             open: true,
             locked: false
         }));
+    }
+
+    #[test]
+    fn hunter_atlas_stays_prevented_until_every_generator_is_engaged() {
+        let mut r = Recontainer::new(&data(), vec![1], None);
+        assert!(r.prevents_hunter_atlas());
+        // An overcharge (broken glass) opens the gates without unlocking containment.
+        r.update(0, 3, true, true, false, 10.0);
+        r.on_countdown_finished(None, 20.0);
+        assert!(r.prevents_hunter_atlas());
+        r.update(3, 3, false, true, false, 30.0);
+        assert!(!r.prevents_hunter_atlas());
+        // A detonated warhead suppresses `UpdateStatus`, so containment stays locked.
+        let mut r = Recontainer::new(&data(), vec![1], None);
+        r.update(3, 3, false, true, true, 30.0);
+        assert!(r.prevents_hunter_atlas());
     }
 
     #[test]

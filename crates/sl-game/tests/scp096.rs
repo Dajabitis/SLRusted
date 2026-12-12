@@ -2,7 +2,7 @@
 //! (distressed → enraged → calming → docile), the slap kills a target, the charge damages and
 //! the state sync reaches both clients. Needs the extracted data (skipped otherwise).
 
-use std::path::Path;
+mod scp_fixtures;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
@@ -65,7 +65,7 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -73,10 +73,15 @@ fn fixture() -> Option<Fixture> {
         root.join("world/roles.json"),
     ];
     if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+        scp_fixtures::missing("extracted data missing");
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    assert_eq!(
+        schema.game_version.as_deref(),
+        Some("15.0.0"),
+        "regenerate schema for Public Beta"
+    );
     let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
     let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
         .unwrap()
@@ -84,7 +89,9 @@ fn fixture() -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp096Params::from_roles(&roles) else {
-        eprintln!("skipped: roles.json predates the SCP-096 head point");
+        scp_fixtures::missing(
+            "regenerate roles.json with the SCP-096 head point and rage jump speed",
+        );
         return None;
     };
     let mut rng = rand::thread_rng();
@@ -236,9 +243,9 @@ fn looking_at_the_face_adds_a_target() {
 #[test]
 fn a_rage_target_adds_scp1853_danger() {
     let Some(mut f) = fixture() else { return };
-    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    let items = scp_fixtures::root().join("world/items.json");
     if !items.exists() {
-        eprintln!("skipped: extracted items.json missing");
+        scp_fixtures::missing("extracted items.json missing");
         return;
     }
     f.session.set_inventories(Inventories::new(
@@ -320,6 +327,10 @@ fn the_rage_cycle_and_the_slap_kill() {
     place(&mut f.session, 1, 0.0, 0);
     place(&mut f.session, 2, 5.0, 32768);
     f.update(1.0);
+    assert_eq!(
+        f.params.jump_speed_rage, 7.7,
+        "15.0 Scp096MovementModule._jumpSpeedRage"
+    );
     // The owner presses R: the rage cycle starts (distressed).
     f.command(1, f.params.rage_cycle, &[], 1.5);
     let rpcs = f.rpcs(1, f.params.state, 1.5);
@@ -364,9 +375,13 @@ fn the_rage_cycle_and_the_slap_kill() {
     f.command(1, f.params.attack, payload.as_bytes(), now + 0.2);
     let hp = f.session.health(2).unwrap();
     assert!(hp.health < 100.0, "the slap landed: {}", hp.health);
-    // The attacking state ends with the cooldown; a second slap after it kills.
     f.update(now + 0.7);
-    f.command(1, f.params.attack, payload.as_bytes(), now + 0.8);
+    assert_eq!(f.session.scp096_state(1).unwrap().1, "Attacking");
+    f.update(now + 0.81);
+    f.command(1, f.params.attack, payload.as_bytes(), now + 0.82);
+    let audio = f.rpcs(1, f.params.audio, now + 0.83);
+    use sl_game::scp096::hit_result;
+    assert_eq!(audio, [vec![hit_result::HUMAN], vec![hit_result::LETHAL]]);
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
 }
 
@@ -432,7 +447,10 @@ fn damaging_scp096_makes_the_attacker_a_target() {
         &mut f.server,
         1.5,
     );
-    let rpcs = f.rpcs(1, f.params.targets, 1.5);
+    assert!(f.rpcs(1, f.params.targets, 1.5).is_empty());
+    f.update(1.6);
+    let rpcs = f.rpcs(1, f.params.targets, 1.6);
+    assert_eq!(rpcs.len(), 1);
     let viewer_id = f.players.get(2).unwrap().player_id;
     assert!(
         rpcs.iter().any(|p| {
@@ -491,4 +509,180 @@ fn changing_the_role_resets_the_rage() {
     // No rage state rpcs after the role change.
     let rpcs = f.rpcs(1, f.params.state, 3.0);
     assert!(rpcs.is_empty());
+}
+
+#[test]
+fn protected_viewer_cannot_trigger_rage() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 32768);
+    assert!(
+        f.session
+            .enable_effect(2, "SpawnProtected", 5.0, &f.players, &mut f.world)
+    );
+    f.update(1.0);
+    assert!(f.rpcs(1, f.params.targets, 1.0).is_empty());
+}
+
+#[test]
+fn joining_during_distress_only_sends_state_to_newcomer() {
+    use sl_game::scp096::{ability_state, rage_state};
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 32768);
+    f.update(1.0);
+    f.command(1, f.params.rage_cycle, &[], 1.5);
+    received(&mut f.server, 1.5);
+    f.server.on_connected(3, 1.6);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, 1.6)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(3);
+    f.session
+        .on_ready_client(3, &f.players, &mut f.world, &mut f.server, 1.6);
+    let states: Vec<_> = received(&mut f.server, 1.6)
+        .into_iter()
+        .filter_map(|(c, m)| {
+            let (id, body) = unpack(&m).ok()?;
+            if id != message_id(SUBROUTINE_MESSAGE) {
+                return None;
+            }
+            let msg = SubroutineMessage::read(&mut NetworkReader::new(body)).ok()?;
+            (msg.role == role::SCP_096 && msg.index == f.params.state).then_some((
+                c,
+                msg.target,
+                msg.payload,
+            ))
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [(
+            3,
+            f.players.get(1).unwrap().player_id,
+            vec![rage_state::DISTRESSED, ability_state::NONE]
+        )]
+    );
+}
+
+#[test]
+fn active_ability_does_not_survive_death_reconnect_role_change_or_fast_restart() {
+    use sl_game::damage::{DamageHandler, KILL, translation};
+    for event in ["death", "reconnect", "role", "restart"] {
+        let Some(mut f) = fixture() else {
+            return;
+        };
+        place(&mut f.session, 1, 0.0, 0);
+        place(&mut f.session, 2, 5.0, 32768);
+        f.update(1.0);
+        f.command(1, f.params.rage_cycle, &[], 1.5);
+        assert_eq!(f.session.scp096_state(1).unwrap().0, "Distressed");
+        let now = 2.0;
+        match event {
+            "death" => assert!(f.session.kill(
+                1,
+                &DamageHandler::universal(KILL, translation::UNKNOWN),
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                now
+            )),
+            "role" => f.session.set_role(
+                1,
+                role::CLASS_D,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                now,
+                &mut f.rng,
+            ),
+            "reconnect" => scp_fixtures::reconnect(
+                &mut f.session,
+                &mut f.players,
+                &mut f.world,
+                &mut f.server,
+                now,
+            ),
+            _ => {
+                let mut next = fixture().unwrap();
+                scp_fixtures::restart(&mut f.session, &mut next.session);
+                f = next;
+            }
+        }
+        f.session.set_role(
+            1,
+            role::SCP_096,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            now + 0.1,
+            &mut f.rng,
+        );
+        received(&mut f.server, now + 0.1);
+        f.command(1, f.params.rage_cycle, &[], now + 0.2);
+        assert_eq!(
+            f.session.scp096_state(1),
+            Some(("Docile", "None")),
+            "{event}"
+        );
+        assert!(f.rpcs(1, f.params.state, now + 0.2).is_empty());
+    }
+}
+
+/// `Scp096ChargeAbility.UpdateServer` runs `Scp096HitHandler.DamageBox` with the prefab's
+/// `_detectionOffset` (0, 0, 0.5) and `_detectionExtents` (0.5, 0.9, 1.0) at the hub transform:
+/// a victim beside 096 is inside the box's circumscribed sphere (reach ~1.41 m from the box
+/// centre) but outside the box itself, and a victim behind it is outside both. The old
+/// bounding-sphere test hit both.
+#[test]
+fn the_charge_box_misses_a_victim_beside_or_behind_scp096() {
+    for (x, z, damaged, label) in [
+        (1.6f32, 0.5f32, false, "beside, inside the bounding sphere"),
+        (0.0, -1.4, false, "behind"),
+        (0.0, 1.4, true, "in front at the box face"),
+    ] {
+        let Some(mut f) = fixture() else { return };
+        place(&mut f.session, 1, 0.0, 0);
+        place(&mut f.session, 2, 5.0, 32768);
+        f.update(1.0);
+        f.command(1, f.params.rage_cycle, &[], 1.5);
+        let mut now = 1.5;
+        for _ in 0..70 {
+            now += 0.1;
+            f.update(now);
+        }
+        assert_eq!(
+            f.session.scp096_state(1).unwrap().0,
+            "Enraged",
+            "{label}: setup must reach enraged"
+        );
+        // An FPC sync only walks the server toward the claimed point, which would cross
+        // the box on the way to a side position; override it there instead.
+        assert!(
+            f.session
+                .teleport(2, [x, 0.0, z], &mut f.server, now + 0.05)
+        );
+        f.update(now + 0.1);
+        f.command(1, f.params.charge, &[], now + 0.2);
+        let rpcs = f.rpcs(1, f.params.charge, now + 0.2);
+        assert!(!rpcs.is_empty(), "{label}: the charge started");
+        for _ in 0..12 {
+            now += 0.1;
+            f.update(now);
+        }
+        let health = f.session.health(2).map(|h| h.health);
+        if damaged {
+            assert!(
+                health.is_none_or(|h| h < 100.0),
+                "{label}: the charge box reached the victim (health {health:?})"
+            );
+        } else {
+            assert_eq!(
+                health,
+                Some(100.0),
+                "{label}: outside the oriented box, no charge damage"
+            );
+        }
+    }
 }

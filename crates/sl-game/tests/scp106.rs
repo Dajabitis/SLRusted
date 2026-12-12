@@ -2,8 +2,8 @@
 //! stalk submerges and drains vigor, the vigor stat syncs, and the pocket decay kills a captive.
 //! Needs the extracted data (skipped otherwise).
 
+mod scp_fixtures;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
@@ -78,7 +78,7 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -86,10 +86,15 @@ fn fixture() -> Option<Fixture> {
         root.join("world/roles.json"),
     ];
     if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+        scp_fixtures::missing("extracted data missing");
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    assert_eq!(
+        schema.game_version.as_deref(),
+        Some("15.0.0"),
+        "regenerate schema for Public Beta"
+    );
     let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
     let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
         .unwrap()
@@ -97,7 +102,7 @@ fn fixture() -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let Some(params) = Scp106Params::from_roles(&roles) else {
-        eprintln!("skipped: roles.json predates the SCP-106 stalk speed");
+        scp_fixtures::missing("roles.json predates the SCP-106 stalk speed");
         return None;
     };
     let mut rng = rand::thread_rng();
@@ -318,9 +323,10 @@ fn pocket_decay_kills_a_captive() {
 #[test]
 fn pocket_exit_preserves_carried_item_and_clears_corrosion() {
     let Some(mut f) = fixture() else { return };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let items = root.join("world/items.json");
     if !items.exists() {
+        scp_fixtures::missing("items.json");
         return;
     }
     let data =
@@ -379,9 +385,10 @@ fn pocket_exit_preserves_carried_item_and_clears_corrosion() {
 #[test]
 fn pocket_decay_drops_the_carried_item_and_clears_corrosion() {
     let Some(mut f) = fixture() else { return };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let items = root.join("world/items.json");
     if !items.exists() {
+        scp_fixtures::missing("items.json");
         return;
     }
     let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
@@ -451,16 +458,18 @@ fn pocket_decay_drops_the_carried_item_and_clears_corrosion() {
     );
 }
 
-#[test]
-fn stalk_submerges_and_drains_vigor() {
-    let Some(mut f) = fixture() else { return };
+fn start_stalk(f: &mut Fixture) -> f64 {
     assert!(f.session.can_interact(1));
     place(&mut f.session, 1, 0.0, 0);
     f.update(1.0);
     // Without vigor the stalk is refused (NotEnoughVigor to the owner).
     f.command(1, f.params.stalk, &[], 1.1);
     let rpcs = f.rpcs(1, f.params.stalk, 1.1);
-    assert!(rpcs.iter().any(|p| p == &vec![2]), "NotEnoughVigor");
+    assert!(
+        rpcs.iter()
+            .any(|p| p == &vec![sl_game::scp106::stalk_rpc::NOT_ENOUGH_VIGOR]),
+        "NotEnoughVigor"
+    );
     // Grant vigor by moving: walk past the 5 m movement detector and keep walking so the
     // 2 s moving window stays open (0.03/s regen). The server follows at the role speed.
     let mut now = 1.1;
@@ -474,11 +483,22 @@ fn stalk_submerges_and_drains_vigor() {
     // Now the stalk starts and submerges.
     f.command(1, f.params.stalk, &[], now + 0.1);
     let rpcs = f.rpcs(1, f.params.stalk, now + 0.1);
-    assert!(rpcs.iter().any(|p| p[0] == 0), "StalkActive");
+    assert!(
+        rpcs.iter()
+            .any(|p| p[0] == sl_game::scp106::stalk_rpc::ACTIVE),
+        "StalkActive"
+    );
     assert!(
         !f.session.can_interact(1),
         "stalking blocks general interactions"
     );
+    now
+}
+
+#[test]
+fn stalk_submerges_and_drains_vigor() {
+    let Some(mut f) = fixture() else { return };
+    let now = start_stalk(&mut f);
     // After 3.1 s the sinkhole is fully submerged.
     let mut t = now + 0.1;
     for _ in 0..40 {
@@ -487,6 +507,94 @@ fn stalk_submerges_and_drains_vigor() {
     }
     let rpcs = f.rpcs(1, f.params.sinkhole, t);
     assert!(rpcs.iter().any(|p| p[0] == 1), "submerged");
+    let positions = |messages: Vec<(ConnectionId, Vec<u8>)>| {
+        messages
+            .into_iter()
+            .filter_map(|(c, m)| {
+                let (id, body) = unpack(&m).ok()?;
+                if c != 2 || id != message_id(sl_game::fpc::FPC_POSITION) {
+                    return None;
+                }
+                let mut reader = NetworkReader::new(body);
+                let count = reader.read_u16().unwrap();
+                if count == 0 {
+                    return Some(None);
+                }
+                assert_eq!(count, 1);
+                let player = sl_game::fpc::read_player_id(&mut reader).unwrap();
+                Some(Some((player, SyncData::read(&mut reader).unwrap())))
+            })
+            .collect::<Vec<_>>()
+    };
+    f.update(t + 0.05);
+    assert_eq!(positions(f.messages(t + 0.05)), [None]);
+    assert!(
+        f.session
+            .enable_effect(2, "Traumatized", 10.0, &f.players, &mut f.world)
+    );
+    f.update(t + 0.14);
+    let mut expected = NetworkWriter::new();
+    expected.write_u8(1);
+    sl_game::fpc::write_player_id(&mut expected, f.players.get(2).unwrap().player_id);
+    expected.write_u8(0);
+    let visibility = f.params.visibility;
+    let packets = |messages: Vec<(ConnectionId, Vec<u8>)>, index| {
+        messages
+            .into_iter()
+            .filter_map(|(c, m)| {
+                let (id, body) = unpack(&m).ok()?;
+                if id != message_id(SUBROUTINE_MESSAGE) {
+                    return None;
+                }
+                let msg = SubroutineMessage::read(&mut NetworkReader::new(body)).ok()?;
+                (msg.role == role::SCP_106 && msg.index == index).then_some((c, msg.payload))
+            })
+            .collect::<Vec<_>>()
+    };
+    let messages = f.messages(t + 0.14);
+    let restored = positions(messages.clone());
+    assert_eq!(packets(messages, visibility), [(1, expected.into_bytes())]);
+    let (id, delta) = restored[0].unwrap();
+    assert_eq!(id, f.players.get(1).unwrap().player_id);
+    assert!(delta.position.is_some());
+    f.session.set_role(
+        2,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        t + 0.2,
+        &mut f.rng,
+    );
+    let snapshot = f.messages(t + 0.2);
+    let owner = f.players.get(1).unwrap().net_id;
+    assert!(
+        snapshot.iter().any(|(c, m)| {
+            let (id, body) = unpack(m).unwrap();
+            *c == 2
+                && id == message_id(STAT_MESSAGE)
+                && body.len() == 7
+                && body[..4] == owner.to_le_bytes()
+                && body[4] == sl_game::stats::VIGOR_SYNC_ID
+                && body[5] == 0
+                && body[6] > 0
+                && body[6] < u8::MAX
+        }),
+        "spectator receives current vigor during Stalk"
+    );
+    let stalk = f.params.stalk;
+    let active = [(2, vec![sl_game::scp106::stalk_rpc::ACTIVE])];
+    assert_eq!(packets(snapshot, stalk), active);
+    f.session.set_role(
+        2,
+        role::OVERWATCH,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        t + 0.3,
+        &mut f.rng,
+    );
+    assert_eq!(packets(f.messages(t + 0.3), stalk), active);
 }
 
 #[test]
@@ -598,7 +706,10 @@ fn scp106_spawn_position_survives_the_relative_encoding() {
     // Build the waypoints the way the server does, from the map's NetIdWaypoint objects.
     let anchors: Vec<(u32, [f32; 3])> = match fixture_waypoint_anchors() {
         Some(a) => a,
-        None => return,
+        None => {
+            scp_fixtures::missing("waypoints");
+            return;
+        }
     };
     assert!(!anchors.is_empty(), "the map spawns NetIdWaypoint objects");
     f.session.waypoints = Waypoints::from_net_ids(anchors);
@@ -634,7 +745,7 @@ fn scp106_spawn_position_survives_the_relative_encoding() {
 /// The map objects that carry a `NetIdWaypoint`, as `main.rs` collects them.
 fn fixture_waypoint_anchors() -> Option<Vec<(u32, [f32; 3])>> {
     use sl_game::map::map_objects;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).ok()?);
     let templates = sl_proto::Templates::load(&schema, &root.join("world/identities.json")).ok()?;
     let facility = MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).ok()?)
@@ -658,6 +769,7 @@ fn dist(a: &[f32; 3], b: [f32; 3]) -> f32 {
 #[test]
 fn scp106_spawn_waypoint_table_is_not_saturated() {
     let Some(anchors) = fixture_waypoint_anchors() else {
+        scp_fixtures::missing("fixture_waypoint_anchors");
         return;
     };
     // NetIdWaypoint ids start at 32 and the table holds 255 entries, so at most 223 anchors
@@ -682,12 +794,16 @@ fn scp106_spawn_keeps_him_on_the_floor_over_the_first_ticks() {
     let Some(mut f) = fixture() else { return };
     // Real collision world, built the way the server builds it from colliders.json.
     let Some(physics) = fixture_physics() else {
+        scp_fixtures::missing("fixture_physics");
         return;
     };
     f.session.set_physics(physics, &f.world);
     f.session.waypoints = match fixture_waypoint_anchors() {
         Some(a) => Waypoints::from_net_ids(a),
-        None => return,
+        None => {
+            scp_fixtures::missing("waypoints");
+            return;
+        }
     };
     f.session.set_role(
         1,
@@ -742,7 +858,7 @@ fn scp106_spawn_keeps_him_on_the_floor_over_the_first_ticks() {
 fn fixture_physics() -> Option<sl_physics::PhysicsWorld> {
     use sl_game::collision::{Extras, build_collisions};
     use sl_game::map::map_objects;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).ok()?);
     let templates = sl_proto::Templates::load(&schema, &root.join("world/identities.json")).ok()?;
     let facility = MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).ok()?)
@@ -809,10 +925,11 @@ fn scp106_spawns_at_the_hcz106_spawnpoint_not_the_void() {
 fn pocket_exit_lands_next_to_a_connector_of_the_capture_zone() {
     let Some(mut f) = fixture() else { return };
     let Some(physics) = fixture_physics() else {
+        scp_fixtures::missing("fixture_physics");
         return;
     };
     f.session.set_physics(physics, &f.world);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let facility = MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).unwrap())
         .unwrap()
         .generate(12345);
@@ -840,6 +957,137 @@ fn pocket_exit_lands_next_to_a_connector_of_the_capture_zone() {
         assert!(
             nearest <= 12.1,
             "the exit {exit:?} is {nearest:.2} m from the nearest HCZ connector pose"
+        );
+    }
+}
+
+#[test]
+fn refused_hit_has_no_corrosion_or_cooldown_and_can_retry() {
+    use sl_game::session::admin::admin_flag;
+    let Some(mut f) = fixture() else {
+        return;
+    };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.0);
+    let payload = attack_payload(f.players.get(2).unwrap().player_id, 1.0);
+    f.session.set_admin_flag(
+        2,
+        admin_flag::GOD_MODE,
+        true,
+        &f.players,
+        &mut f.server,
+        1.05,
+    );
+    f.command(1, f.params.attack, &payload, 1.1);
+    assert_eq!(f.session.effect_intensity(2, "Corroding"), 0);
+    assert!(f.rpcs(1, f.params.attack, 1.1).is_empty());
+    f.session.set_admin_flag(
+        2,
+        admin_flag::GOD_MODE,
+        false,
+        &f.players,
+        &mut f.server,
+        1.15,
+    );
+    f.command(1, f.params.attack, &payload, 1.2);
+    assert_eq!(f.session.health(2).unwrap().health, 60.0);
+    let indices: Vec<_> = f
+        .messages(1.2)
+        .into_iter()
+        .filter_map(|(c, m)| {
+            let (id, body) = unpack(&m).ok()?;
+            if c != 1 || id != message_id(SUBROUTINE_MESSAGE) {
+                return None;
+            }
+            Some(
+                SubroutineMessage::read(&mut NetworkReader::new(body))
+                    .unwrap()
+                    .index,
+            )
+        })
+        .collect();
+    assert_eq!(indices, [f.params.attack, f.params.sinkhole]);
+}
+
+#[test]
+fn last_human_dies_instead_of_entering_pocket_during_round() {
+    let Some(mut f) = fixture() else {
+        return;
+    };
+    assert!(f.session.force_start(&mut f.world, 0.6));
+    f.update(1.0);
+    assert!(f.session.round_started());
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.1);
+    let payload = attack_payload(f.players.get(2).unwrap().player_id, 1.0);
+    f.command(1, f.params.attack, &payload, 1.2);
+    assert!(f.session.effect_intensity(2, "Corroding") > 0);
+    f.messages(1.2);
+    f.command(1, f.params.attack, &payload, 2.5);
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert_eq!(f.session.effect_intensity(2, "PocketCorroding"), 0);
+    assert!(f.rpcs(1, f.params.attack, 2.5).is_empty());
+}
+
+#[test]
+fn active_ability_does_not_survive_death_reconnect_role_change_or_fast_restart() {
+    use sl_game::damage::{DamageHandler, KILL, translation};
+    for event in ["death", "reconnect", "role", "restart"] {
+        let Some(mut f) = fixture() else {
+            return;
+        };
+        let now = start_stalk(&mut f) + 0.5;
+        f.update(now);
+        assert!(!f.session.can_interact(1));
+        match event {
+            "death" => assert!(f.session.kill(
+                1,
+                &DamageHandler::universal(KILL, translation::UNKNOWN),
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                now
+            )),
+            "role" => f.session.set_role(
+                1,
+                role::CLASS_D,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                now,
+                &mut f.rng,
+            ),
+            "reconnect" => scp_fixtures::reconnect(
+                &mut f.session,
+                &mut f.players,
+                &mut f.world,
+                &mut f.server,
+                now,
+            ),
+            _ => {
+                let mut next = fixture().unwrap();
+                scp_fixtures::restart(&mut f.session, &mut next.session);
+                f = next;
+            }
+        }
+        f.session.set_role(
+            1,
+            role::SCP_106,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            now + 0.1,
+            &mut f.rng,
+        );
+        received(&mut f.server, now + 0.1);
+        assert!(f.session.can_interact(1), "{event}");
+        f.command(1, f.params.stalk, &[], now + 0.2);
+        assert_eq!(
+            f.rpcs(1, f.params.stalk, now + 0.2),
+            [vec![sl_game::scp106::stalk_rpc::NOT_ENOUGH_VIGOR]],
+            "{event}"
         );
     }
 }

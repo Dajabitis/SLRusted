@@ -18,6 +18,23 @@ use crate::scp173::{DEFAULT_X_SCREEN_EDGE, TARGET_BACKTRACKING};
 use crate::subroutines::SubroutineMessage;
 use crate::waypoints::RelativePosition;
 
+#[derive(Clone, Copy)]
+struct HitVolume {
+    center: Vec3,
+    radius: f32,
+    oriented: Option<(Vec3, [f32; 4])>,
+}
+
+impl HitVolume {
+    fn sphere((center, radius): (Vec3, f32)) -> Self {
+        Self {
+            center,
+            radius,
+            oriented: None,
+        }
+    }
+}
+
 impl Session {
     fn scp096_context(&self, now: f64) -> Context<'_> {
         Context {
@@ -45,14 +62,13 @@ impl Session {
         }
     }
 
-    /// Every other player as SCP-096's abilities see them. `sphere` is the attack's detection
-    /// sphere or the charge's box centre (for the hitbox overlap), else `None`.
+    /// Every other player as SCP-096's abilities see them.
     fn scp096_targets(
         &self,
         owner: ConnectionId,
         players: &Players,
         now: f64,
-        sphere: Option<(Vec3, f32)>,
+        volume: Option<HitVolume>,
     ) -> Vec<Target> {
         let mut out = Vec::new();
         for &conn in &self.order {
@@ -71,8 +87,16 @@ impl Session {
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
             let fpc = self.fpc.contains_key(&conn);
             let yaw = self.view_yaw(conn, state.yaw);
-            let hitbox_hit = match (sphere, self.spawnpoints.model(state.role as i32)) {
-                (Some((center, radius)), Some(model)) => !model
+            let hitbox_hit = match (volume, self.spawnpoints.model(state.role as i32)) {
+                (
+                    Some(HitVolume {
+                        center,
+                        oriented: Some((half, rotation)),
+                        ..
+                    }),
+                    Some(model),
+                ) => model.intersects_box(state.position, yaw, center, half, rotation),
+                (Some(HitVolume { center, radius, .. }), Some(model)) => !model
                     .overlap_sphere(state.position, yaw, center, radius)
                     .is_empty(),
                 _ => false,
@@ -82,6 +106,7 @@ impl Session {
                 player_id: handle.player_id,
                 team,
                 fpc,
+                spawn_protected: self.effects.active(conn, Effect::SpawnProtected, now),
                 position: state.position,
                 camera: self.camera(conn, state),
                 x_screen_edge: self
@@ -100,24 +125,65 @@ impl Session {
     }
 
     /// The windows and damageable doors near a point.
-    fn scp096_destructibles(&self, center: Vec3, radius: f32) -> Vec<Destructible> {
+    fn scp096_destructibles(&self, volume: HitVolume) -> Vec<Destructible> {
+        let HitVolume {
+            center,
+            radius,
+            oriented,
+        } = volume;
         let mut out = Vec::new();
-        for w in self.windows.windows.values() {
-            if !w.broken && sqr_distance(center, w.position) <= radius * radius {
-                out.push(Destructible {
-                    net_id: w.net_id,
-                    center: w.position,
-                    is_window: true,
-                });
+        let mut add_hit = |net_id, point, is_window: bool| {
+            if !is_window
+                && self
+                    .door_states
+                    .get(&net_id)
+                    .is_some_and(|d| !d.enabled || d.progress == 1.0)
+            {
+                return;
             }
-        }
-        for (&net_id, &position) in &self.door_targets {
-            if sqr_distance(center, position) <= radius * radius {
-                out.push(Destructible {
-                    net_id,
-                    center: position,
-                    is_window: false,
-                });
+            out.push(Destructible {
+                net_id,
+                center: point,
+                is_window,
+            });
+        };
+        if let Some(world) = &self.physics {
+            let mask = world.layers().mask(&["Door", "Glass"]);
+            for hit in world.overlap_sphere(center, radius, mask) {
+                let Some(instance) = world.instance(hit.instance) else {
+                    continue;
+                };
+                if let Some((half, rotation)) = oriented
+                    && !instance.intersects_box(center, half, rotation)
+                {
+                    continue;
+                }
+                let net_id = hit.group;
+                let window = self.windows.windows.get(&net_id);
+                // `BreakableGlass.CenterOfMass` is the window object's position, the same
+                // point `WindowInstance.position` stores; every child collider shares it.
+                if let Some(w) = window.filter(|w| !w.broken) {
+                    add_hit(net_id, w.position, true);
+                } else if window.is_none() && self.door_targets.contains_key(&net_id) {
+                    add_hit(net_id, instance.bounds.center(), false);
+                }
+            }
+        } else {
+            let inside = |point| {
+                oriented.map_or_else(
+                    || sqr_distance(center, point) <= radius * radius,
+                    |(half, rotation)| scp096::box_contains(center, half, rotation, point),
+                )
+            };
+            for w in self.windows.windows.values() {
+                if !w.broken && inside(w.position) {
+                    add_hit(w.net_id, w.position, true);
+                }
+            }
+            for (&net_id, &position) in &self.door_targets {
+                if inside(position) {
+                    add_hit(net_id, position, false);
+                }
             }
         }
         out
@@ -150,13 +216,13 @@ impl Session {
         };
         let me = self.scp096_me(conn, players, now);
         // The attack's sphere / the charge's box from the claimed position.
-        let sphere = if msg.index == p.attack {
-            attack_sphere(&msg.payload, &self.waypoints, &me, &p)
+        let volume = if msg.index == p.attack {
+            attack_sphere(&msg.payload, &self.waypoints, &me, &p).map(HitVolume::sphere)
         } else {
             None
         };
-        let targets = self.scp096_targets(conn, players, now, sphere);
-        let destructibles = sphere.map_or_else(Vec::new, |(c, r)| self.scp096_destructibles(c, r));
+        let targets = self.scp096_targets(conn, players, now, volume);
+        let destructibles = volume.map_or_else(Vec::new, |v| self.scp096_destructibles(v));
         let gate = if msg.index == p.prygate {
             self.scp096_gate(&msg.payload)
         } else {
@@ -208,17 +274,20 @@ impl Session {
                         PRY_DOOR_KILL_RADIUS,
                     )
                 });
-            let sphere = if charging {
+            let volume = if charging {
                 let yaw_rot = crate::geometry::yaw_rotation(me.camera.yaw);
                 let center = add(me.position, rotate(yaw_rot, p.charge_offset));
                 let reach = crate::geometry::length(p.charge_extents);
-                Some((center, reach))
+                Some(HitVolume {
+                    center,
+                    radius: reach,
+                    oriented: Some((p.charge_extents, yaw_rot)),
+                })
             } else {
-                pry_sphere
+                pry_sphere.map(HitVolume::sphere)
             };
-            let targets = self.scp096_targets(conn, players, now, sphere);
-            let destructibles =
-                sphere.map_or_else(Vec::new, |(c, r)| self.scp096_destructibles(c, r));
+            let targets = self.scp096_targets(conn, players, now, volume);
+            let destructibles = volume.map_or_else(Vec::new, |v| self.scp096_destructibles(v));
             let Some(mut s) = self.scp096.remove(&conn) else {
                 continue;
             };
@@ -295,7 +364,17 @@ impl Session {
                 let handler = DamageHandler::scp096(attacker, damage, attack_type);
                 let (outcome, _) =
                     self.deal_damage(target, handler, Some(owner), players, world, server, now);
-                if concussion > 0.0 {
+                if outcome == Outcome::Nothing {
+                    return Vec::new();
+                }
+                if let Some(s) = self.scp096.get_mut(&owner) {
+                    s.record_hit(if outcome == Outcome::Death {
+                        scp096::hit_result::LETHAL
+                    } else {
+                        scp096::hit_result::HUMAN
+                    });
+                }
+                if concussion > 0.0 && outcome != Outcome::Death {
                     self.effects.enable(
                         target,
                         Effect::Concussed,
@@ -306,9 +385,6 @@ impl Session {
                     );
                 }
                 if outcome == Outcome::Death {
-                    if let Some(s) = self.scp096.get_mut(&owner) {
-                        s.mark_lethal();
-                    }
                     vec![format!(
                         "connection {target} was killed by SCP-096 (connection {owner})"
                     )]
@@ -322,15 +398,21 @@ impl Session {
                 is_window,
             } => {
                 if is_window {
-                    self.windows.apply_damage(
+                    if !self.windows.apply_damage(
                         net_id,
                         damage,
                         true,
                         &self.schema,
                         world,
                         self.physics.as_mut(),
-                    );
+                    ) {
+                        return Vec::new();
+                    }
+                    if let Some(s) = self.scp096.get_mut(&owner) {
+                        s.record_hit(scp096::hit_result::WINDOW);
+                    }
                 } else {
+                    // CheckDoorHit updates the cumulative handler, not ProcessHits' return byte.
                     self.pending_door_ops
                         .push(crate::doors::DoorOp::DamageByNetId {
                             net_id,
@@ -366,20 +448,36 @@ impl Session {
                 }
                 logs
             }
-            Action::Hitmarker => {
-                let mut w = mirror_proto::NetworkWriter::new();
-                crate::damage::write_hitmarker(&mut w, 1.0);
-                let packed = mirror_proto::pack(self.network.hitmarker_id, w.as_bytes());
-                server.send_packed(owner, &packed, sl_net::server::RELIABLE, now);
-                if let Some(target) = players.get(owner) {
-                    for &spec in &self.order {
-                        if spec != owner
-                            && spec != HOST_CONNECTION
-                            && self.spectating.is_spectating(spec, target.net_id)
-                        {
-                            server.send_packed(spec, &packed, sl_net::server::RELIABLE, now);
-                        }
-                    }
+            Action::FinishSlap | Action::Hitmarker => {
+                let (Some(s), Some(p)) = (self.scp096.get(&owner), self.scp096_params.as_ref())
+                else {
+                    return Vec::new();
+                };
+                let slap = matches!(action, Action::FinishSlap);
+                let result = s.hit_result();
+                if !slap && result == scp096::hit_result::NONE {
+                    return Vec::new();
+                }
+                // Charge sends the marker before audio, pry sends it afterwards.
+                if s.is_charging() {
+                    self.send_scp_hitmarker(owner, players, server, now);
+                }
+                // Scp096AudioPlayer.ServerPlayAttack precedes the slap animation RPC.
+                self.send_subroutine(
+                    owner,
+                    p.audio,
+                    vec![result],
+                    &crate::scp173::Recipients::All,
+                    players,
+                    server,
+                    now,
+                );
+                if slap {
+                    let rpc = s.attack_rpc(p);
+                    return self.run_scp096_action(owner, rpc, players, world, server, now);
+                }
+                if !s.is_charging() {
+                    self.send_scp_hitmarker(owner, players, server, now);
                 }
                 Vec::new()
             }
@@ -415,9 +513,6 @@ impl Session {
         };
         let mut out = Vec::new();
         s.on_damaged_by(&p, &self.scp096_context(now), attacker, &mut out);
-        // The target list goes out with the attacker in it (the next update would too).
-        let viewers = self.scp096_targets(victim, players, now, None);
-        out.push(s.targets_rpc_for(&p, &viewers));
         self.scp096.insert(victim, s);
         for a in out {
             self.run_scp096_action(victim, a, players, world, server, now);
@@ -434,13 +529,7 @@ fn attack_sphere(
 ) -> Option<(Vec3, f32)> {
     let mut r = mirror_proto::NetworkReader::new(payload);
     let position = RelativePosition::read(&mut r).ok()?;
-    let q = [
-        r.read_f32().ok()?,
-        r.read_f32().ok()?,
-        r.read_f32().ok()?,
-        r.read_f32().ok()?,
-    ];
-    let rotation = crate::geometry::normalize_quaternion(q);
+    let rotation = crate::geometry::read_claim_rotation(&mut r).ok()?;
     let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
     let claimed = waypoints.world(&position);
     let owner_position = me.recent.closest_point(claimed);

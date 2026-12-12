@@ -1036,6 +1036,13 @@ impl Session {
         let zombie_speed = self.scp0492.get(&conn).map(|s| s.speed());
         // `Scp096MovementModule`: the rage/charge speed.
         let scp096_speed = self.scp096.get(&conn).map(|s| s.speed());
+        // Scp096MovementModule.UpdateSpeedAndOverrides changes the jump independently.
+        let scp096_jump = self
+            .scp096
+            .get(&conn)
+            .filter(|s| s.is_enraged())
+            .and(self.scp096_params.as_ref())
+            .map(|p| p.jump_speed_rage);
         let scp096_locked = self.scp096.get(&conn).is_some_and(|s| s.movement_locked());
         // `Scp106MovementModule`: the stalk/slowdown/boost speed.
         let scp106_speed = self.scp106.get(&conn).map(|s| s.speed());
@@ -1328,7 +1335,11 @@ impl Session {
                     .min(scp953_limit),
             )
         };
-        let jump_speed = scp939_jump.or(scp953_jump).unwrap_or(jump_speed) * effect_jump;
+        let jump_speed = scp096_jump
+            .or(scp939_jump)
+            .or(scp953_jump)
+            .unwrap_or(jump_speed)
+            * effect_jump;
         let mut contact: Option<(Vec3, u32, usize, String)> = None;
         let start = continuous_position.unwrap_or_else(|| self.waypoints.world(&fpc.position));
         let was_grounded = fpc.grounded;

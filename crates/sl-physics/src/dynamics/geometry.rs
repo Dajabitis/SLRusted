@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use rapier3d::prelude as r;
 
 use crate::data::{DataError, TERRAIN_MAX_HEIGHT, TerrainData, decode};
-use crate::math::{Affine, Vec3};
+use crate::math::{Aabb, Affine, Vec3};
 use crate::{Instance, Layers, Shape, TriangleMesh};
 
 // Keep Unity's numeric XYZ basis. Both quaternion implementations apply the same algebra to
@@ -13,6 +13,132 @@ pub(super) fn pose(position: Vec3, rotation: [f32; 4]) -> r::Pose {
         position.into(),
         r::Rotation::from_array(rotation).normalize(),
     )
+}
+
+impl Instance {
+    /// Narrow phase for an oriented query box against a placed primitive.
+    /// Mesh callers must supply their own fallback.
+    pub fn primitive_intersects_box(
+        &self,
+        center: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+    ) -> Option<bool> {
+        let (shape, at) = self.primitive_pose()?;
+        let query = r::Cuboid::new(r::Vector::from_array(half));
+        rapier3d::parry::query::intersection_test(
+            &pose(center, rotation),
+            &query,
+            &at,
+            shape.as_ref(),
+        )
+        .ok()
+        .map(|hit| hit.intersecting)
+    }
+
+    /// Whether this collider overlaps the oriented query box (`Physics.OverlapBox` against one
+    /// collider): exact for primitives, and the separating-axis test of the collider's world
+    /// bounds against the box for meshes, which have no primitive pose here.
+    pub fn intersects_box(&self, center: Vec3, half: Vec3, rotation: [f32; 4]) -> bool {
+        self.primitive_intersects_box(center, half, rotation)
+            .unwrap_or_else(|| aabb_intersects_obb(&self.bounds, center, half, rotation))
+    }
+
+    fn primitive_pose(&self) -> Option<(r::SharedShape, r::Pose)> {
+        Some(match self.shape {
+            Shape::Box => {
+                let (at, residual) = split(&self.transform);
+                let half = residual.diagonal().abs() * 0.5;
+                let shape = if (residual - r::Matrix::from_diagonal(residual.diagonal()))
+                    .to_cols_array()
+                    .into_iter()
+                    .all(|v| v.abs() <= 1e-6)
+                {
+                    r::SharedShape::cuboid(half.x, half.y, half.z)
+                } else {
+                    // A rotated child of a nonuniformly scaled parent can be sheared.
+                    let vertices = std::array::from_fn::<_, 8, _>(|i| {
+                        let corner = std::array::from_fn(|axis| ((i >> axis) & 1) as f32 - 0.5);
+                        residual * r::Vector::from_array(corner)
+                    });
+                    r::SharedShape::convex_hull(&vertices)?
+                };
+                (shape, at)
+            }
+            Shape::Sphere { center, radius } => (
+                r::SharedShape::ball(radius),
+                r::Pose::from_translation(center.into()),
+            ),
+            Shape::Capsule { a, b, radius } => {
+                let center = (r::Vector::from_array(a) + r::Vector::from_array(b)) * 0.5;
+                (
+                    r::SharedShape::capsule(
+                        r::Vector::from_array(a) - center,
+                        r::Vector::from_array(b) - center,
+                        radius,
+                    ),
+                    r::Pose::from_translation(center),
+                )
+            }
+            Shape::Mesh(_) => return None,
+        })
+    }
+}
+
+/// Separating-axis test of a world AABB against an oriented box: the three axes of each box
+/// and the nine cross products.
+fn aabb_intersects_obb(bounds: &Aabb, center: Vec3, half: Vec3, rotation: [f32; 4]) -> bool {
+    let norm = rotation.iter().map(|c| c * c).sum::<f32>().sqrt();
+    if !norm.is_finite() || norm <= 0.0 {
+        return false;
+    }
+    let rotation = rotation.map(|c| c / norm);
+    let rotate = |v: Vec3| {
+        let [x, y, z, w] = rotation;
+        let t = [
+            2.0 * (y * v[2] - z * v[1]),
+            2.0 * (z * v[0] - x * v[2]),
+            2.0 * (x * v[1] - y * v[0]),
+        ];
+        [
+            v[0] + w * t[0] + (y * t[2] - z * t[1]),
+            v[1] + w * t[1] + (z * t[0] - x * t[2]),
+            v[2] + w * t[2] + (x * t[1] - y * t[0]),
+        ]
+    };
+    let cross = |a: Vec3, b: Vec3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let axes_a = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let axes_b = axes_a.map(rotate);
+    let center_a = bounds.center();
+    let half_a: Vec3 = std::array::from_fn(|i| (bounds.max[i] - bounds.min[i]) * 0.5);
+    let delta = std::array::from_fn(|i| center[i] - center_a[i]);
+    let mut axes: Vec<Vec3> = Vec::with_capacity(15);
+    axes.extend(axes_a);
+    axes.extend(axes_b);
+    for a in axes_a {
+        for b in axes_b {
+            axes.push(cross(a, b));
+        }
+    }
+    for axis in axes {
+        let len2 = axis.iter().map(|c| c * c).sum::<f32>();
+        if len2 <= f32::EPSILON {
+            continue;
+        }
+        let radius_a: f32 = (0..3).map(|i| axis[i].abs() * half_a[i]).sum();
+        let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let radius_b: f32 = (0..3).map(|j| dot(axis, axes_b[j]).abs() * half[j]).sum();
+        if dot(axis, delta).abs() > radius_a + radius_b {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Clone, Default)]
@@ -72,40 +198,7 @@ impl Shapes {
         legacy_patch_friction: bool,
     ) -> Option<r::ColliderBuilder> {
         let (shape, at) = match inst.shape {
-            Shape::Box => {
-                let (at, residual) = split(&inst.transform);
-                let half = residual.diagonal().abs() * 0.5;
-                let shape = if (residual - r::Matrix::from_diagonal(residual.diagonal()))
-                    .to_cols_array()
-                    .into_iter()
-                    .all(|v| v.abs() <= 1e-6)
-                {
-                    r::SharedShape::cuboid(half.x, half.y, half.z)
-                } else {
-                    // A rotated child of a nonuniformly scaled parent can be sheared.
-                    let vertices = std::array::from_fn::<_, 8, _>(|i| {
-                        let corner = std::array::from_fn(|axis| ((i >> axis) & 1) as f32 - 0.5);
-                        residual * r::Vector::from_array(corner)
-                    });
-                    r::SharedShape::convex_hull(&vertices)?
-                };
-                (shape, at)
-            }
-            Shape::Sphere { center, radius } => (
-                r::SharedShape::ball(radius),
-                r::Pose::from_translation(center.into()),
-            ),
-            Shape::Capsule { a, b, radius } => {
-                let center = (r::Vector::from_array(a) + r::Vector::from_array(b)) * 0.5;
-                (
-                    r::SharedShape::capsule(
-                        r::Vector::from_array(a) - center,
-                        r::Vector::from_array(b) - center,
-                        radius,
-                    ),
-                    r::Pose::from_translation(center),
-                )
-            }
+            Shape::Box | Shape::Sphere { .. } | Shape::Capsule { .. } => inst.primitive_pose()?,
             Shape::Mesh(index) if self.terrains.contains_key(&index) => {
                 if dynamic {
                     return None;
@@ -228,4 +321,77 @@ pub(super) fn constraints(raw: u8) -> r::LockedAxes {
         .into_iter()
         .filter_map(|(bit, flag)| (raw & bit != 0).then_some(flag))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn yaw(degrees: f32) -> [f32; 4] {
+        let h = degrees.to_radians() / 2.0;
+        [0.0, h.sin(), 0.0, h.cos()]
+    }
+
+    #[test]
+    fn aabb_sat_rejects_the_side_of_the_charge_box() {
+        // `Scp096ChargeAbility._detectionExtents` at the origin: a mesh door beside 096 is
+        // inside the circumscribed sphere (reach ~1.41) but outside the box (half x 0.5).
+        let side = Aabb {
+            min: [1.2, -0.5, -0.5],
+            max: [1.4, 0.5, 1.5],
+        };
+        assert!(!aabb_intersects_obb(
+            &side,
+            [0.0, 0.0, 0.5],
+            [0.5, 0.9, 1.0],
+            yaw(0.0)
+        ));
+        // The same bounds in front of the box overlap it.
+        let front = Aabb {
+            min: [-0.5, -0.5, 1.2],
+            max: [0.5, 0.5, 1.4],
+        };
+        assert!(aabb_intersects_obb(
+            &front,
+            [0.0, 0.0, 0.5],
+            [0.5, 0.9, 1.0],
+            yaw(0.0)
+        ));
+        // Turning the box 90 degrees puts its long axis along x: bounds starting at x 0.8
+        // (outside the unrotated half-extent 0.5, inside the rotated reach 1.0) now overlap,
+        // and the front bounds no longer do.
+        let near_side = Aabb {
+            min: [0.8, -0.5, -0.5],
+            max: [1.0, 0.5, 1.5],
+        };
+        assert!(!aabb_intersects_obb(
+            &near_side,
+            [0.0, 0.0, 0.5],
+            [0.5, 0.9, 1.0],
+            yaw(0.0)
+        ));
+        assert!(aabb_intersects_obb(
+            &near_side,
+            [0.0, 0.0, 0.5],
+            [0.5, 0.9, 1.0],
+            yaw(90.0)
+        ));
+        assert!(!aabb_intersects_obb(
+            &front,
+            [0.0, 0.0, 0.5],
+            [0.5, 0.9, 1.0],
+            yaw(90.0)
+        ));
+        // Touching faces count as overlapping, a gap does not.
+        let touching = Aabb {
+            min: [0.5, -0.5, -0.5],
+            max: [0.7, 0.5, 1.5],
+        };
+        assert!(aabb_intersects_obb(
+            &touching,
+            [0.0, 0.0, 0.5],
+            [0.5, 0.9, 1.0],
+            yaw(0.0)
+        ));
+    }
 }

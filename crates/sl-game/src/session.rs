@@ -4645,6 +4645,20 @@ impl Session {
     ) -> Option<Log> {
         self.send_locker_late_join(conn, server, now);
         self.send_scp953_late_join(conn, players, server, now);
+        // Scp096StateController.OnPlayerJoin only sends the two state bytes.
+        if let Some(p) = &self.scp096_params {
+            for (&owner, scp) in &self.scp096 {
+                self.send_subroutine(
+                    owner,
+                    p.state,
+                    scp.state_payload(),
+                    &Recipients::Only(vec![conn]),
+                    players,
+                    server,
+                    now,
+                );
+            }
+        }
         // 15.0 `SendElapsedTime` on player added.
         if self.decontamination.is_some() {
             let elapsed = self
@@ -5821,6 +5835,7 @@ impl Session {
         }
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::FPC_DISTRIBUTION);
+        let hidden = self.scp106_hidden_pairs(now);
         let targets = &mut self.runtime.position_targets;
         targets.clear();
         targets.extend(self.order.iter().copied().filter_map(|conn| {
@@ -5844,6 +5859,7 @@ impl Session {
                     &mut self.sent,
                     *receiver,
                     targets,
+                    &hidden,
                     packet.reset(self.network.fpc_position_id, ordinal),
                 );
             }
@@ -5865,6 +5881,7 @@ impl Session {
                     &mut self.sent,
                     receiver,
                     targets,
+                    &hidden,
                     packet.reset(self.network.fpc_position_id, 0),
                 );
                 server.send_packed(receiver, packet.bytes(), RELIABLE, now);
@@ -5877,6 +5894,7 @@ impl Session {
         sent: &mut PositionHistory,
         receiver: ConnectionId,
         targets: &[(ConnectionId, i32, FpcState)],
+        hidden: &HashSet<(ConnectionId, ConnectionId)>,
         entries: &mut Vec<(i32, SyncData)>,
     ) {
         let history = sent.entry(receiver).or_default();
@@ -5891,6 +5909,11 @@ impl Session {
         }
         for &(target, player_id, state) in targets {
             if target != receiver {
+                // FpcServerPositionDistributor.GetNewSyncData resets the hidden delta baseline.
+                if !hidden.is_empty() && hidden.contains(&(receiver, target)) {
+                    history.remove(&target);
+                    continue;
+                }
                 let previous = history.insert(target, state).unwrap_or_default();
                 entries.push((player_id, SyncData::delta(&previous, &state)));
             }
@@ -6480,6 +6503,16 @@ impl Session {
         }
         if r == role::SPECTATOR {
             self.send_wave_state(conn, server, None, now);
+        }
+        // Scp106StalkAbility.Awake also receives OverwatchRole (a SpectatorRole).
+        if became_spectator && let Some(p) = &self.scp106_params {
+            for (&owner, scp) in &self.scp106 {
+                if let crate::scp106::Action::Rpc { index, payload, to } =
+                    scp.stalk_rpc(p, self.position_of(owner), Recipients::Only(vec![conn]))
+                {
+                    self.send_subroutine(owner, index, payload, &to, players, server, now);
+                }
+            }
         }
         // InventoryItemProvider.RoleChanged: the new role's loadout.
         let dropped = if keep_escaped_items {
@@ -8520,6 +8553,11 @@ impl Session {
         );
         if let Some(current) = current_health {
             for stat in &mut stats {
+                if stat.sync_id == crate::stats::VIGOR_SYNC_ID
+                    && let Some(scp) = self.scp106.get(&conn)
+                {
+                    *stat = crate::stats::vigor_stat(scp.vigor);
+                }
                 let current_value = match stat.sync_id {
                     0 => Some(current.health),
                     1 => Some(current.ahp.value()),
@@ -8541,6 +8579,30 @@ impl Session {
             }
         }
         stats
+    }
+
+    /// Hitmarker.SendHitmarkerDirectly includes the attacker and their spectators.
+    fn send_scp_hitmarker(
+        &self,
+        owner: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut w = mirror_proto::NetworkWriter::new();
+        crate::damage::write_hitmarker(&mut w, 1.0);
+        let packed = mirror_proto::pack(self.network.hitmarker_id, w.as_bytes());
+        server.send_packed(owner, &packed, sl_net::server::RELIABLE, now);
+        if let Some(target) = players.get(owner) {
+            for &spec in &self.order {
+                if spec != owner
+                    && spec != HOST_CONNECTION
+                    && self.spectating.is_spectating(spec, target.net_id)
+                {
+                    server.send_packed(spec, &packed, sl_net::server::RELIABLE, now);
+                }
+            }
+        }
     }
 
     /// `SyncedStatMessages.OnRoleChanged`: a new remote spectator receives the current and max
@@ -8769,17 +8831,35 @@ mod view_yaw_tests {
             ..Default::default()
         };
         let targets = [(receiver, 1, FpcState::default()), (target, 2, state)];
-        Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
+        Session::prepare_position_packet(
+            &mut session.sent,
+            receiver,
+            &targets,
+            &Default::default(),
+            &mut entries,
+        );
         assert_eq!(
             entries,
             [(2, SyncData::delta(&FpcState::default(), &state))]
         );
         entries.clear();
-        Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
+        Session::prepare_position_packet(
+            &mut session.sent,
+            receiver,
+            &targets,
+            &Default::default(),
+            &mut entries,
+        );
         assert_eq!(entries, [(2, SyncData::delta(&state, &state))]);
         session.clear_sent_position(target);
         entries.clear();
-        Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
+        Session::prepare_position_packet(
+            &mut session.sent,
+            receiver,
+            &targets,
+            &Default::default(),
+            &mut entries,
+        );
         assert_eq!(entries[0].1.rotation, Some((22, 0)));
     }
 
@@ -8791,7 +8871,13 @@ mod view_yaw_tests {
             .map(|id| (id as sl_net::ConnectionId, id, FpcState::default()))
             .collect();
         let mut entries = Vec::new();
-        Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
+        Session::prepare_position_packet(
+            &mut session.sent,
+            receiver,
+            &targets,
+            &Default::default(),
+            &mut entries,
+        );
         let history = &session.sent[&receiver];
         assert_eq!(history.len(), targets.len() - 1);
         assert!(!history.contains_key(&receiver));

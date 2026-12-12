@@ -120,6 +120,9 @@ pub struct MovementData {
     /// `Scp106MovementModule._stalkSpeed`: the speed while submerged.
     #[serde(default)]
     pub stalk_speed: Option<f32>,
+    /// Scp096MovementModule._jumpSpeedRage.
+    #[serde(default)]
+    pub jump_speed_rage: Option<f32>,
 }
 
 /// Serialized `Scp1507Model` relocation thresholds.

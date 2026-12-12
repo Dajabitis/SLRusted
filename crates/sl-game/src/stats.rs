@@ -25,6 +25,22 @@ pub struct StatValues {
     pub max: Vec<u8>,
 }
 
+/// VigorStat in PlayerStats.DefinedModules.
+pub const VIGOR_SYNC_ID: u8 = 5;
+
+pub(crate) fn vigor_byte(value: f32) -> u8 {
+    (value * f32::from(u8::MAX)).ceil() as u8
+}
+
+pub(crate) fn vigor_stat(value: f32) -> StatValues {
+    StatValues {
+        sync_id: VIGOR_SYNC_ID,
+        mode: SyncMode::PrivateAndSpectators,
+        current: vec![vigor_byte(value)],
+        max: vec![u8::MAX],
+    }
+}
+
 /// `Mathf.CeilToInt` clamped to a ushort, as the health-like stats write.
 fn ushort(v: f32) -> Vec<u8> {
     (v.ceil().clamp(0.0, 65535.0) as u16).to_le_bytes().to_vec()
@@ -75,12 +91,7 @@ pub fn class_changed(health: f32, hume_shield: Option<f32>, admin_flags: u8) -> 
             max: hume_shield.unwrap_or(f32::MIN).to_le_bytes().to_vec(),
         },
         // VigorStat: max 1, current 0 (byte CeilToInt(v * 255)).
-        StatValues {
-            sync_id: 5,
-            mode: SyncMode::PrivateAndSpectators,
-            current: vec![0],
-            max: vec![255],
-        },
+        vigor_stat(0.0),
         // EssenceStat (15.0 `DefinedModules` appends it): `ClassChanged` sets
         // max 100, current 0 for every role.
         essence_stat(0.0, 100.0),

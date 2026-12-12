@@ -131,10 +131,7 @@ impl PocketDimension {
         }
         let mut ids: Vec<u32> = self.teleports.keys().copied().collect();
         ids.shuffle(&mut rand::thread_rng());
-        for id in ids
-            .into_iter()
-            .take(self.exit_count.max(1).min(self.teleports.len()))
-        {
+        for id in ids.into_iter().take(self.exit_count) {
             if let Some(teleport) = self.teleports.get_mut(&id) {
                 teleport.kind = TeleportType::Exit;
             }
@@ -302,6 +299,17 @@ impl PocketDimension {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_configured_exits_keeps_all_tunnels_lethal_after_randomization() {
+        let mut pd = PocketDimension::new(0);
+        pd.add_teleport(1, [0.0; 3], 1.0);
+        pd.add_teleport(2, [1.0; 3], 1.0);
+        pd.randomize_exits();
+        for id in [1, 2] {
+            assert_eq!(pd.trigger(id, false, false), Some(TriggerAction::Kill));
+        }
+    }
 
     #[test]
     fn debug_mode_turns_every_teleport_into_an_exit() {

@@ -146,6 +146,9 @@ def _movement(ex, obj, ref) -> dict | None:
         "crouch_height_ratio": tree.get("CrouchHeightRatio", 0.0),
         "fall_damage": _fall_damage(ex, reader, tree.get("FallDamageSettings")),
     }
+    # Scp096MovementModule.UpdateSpeedAndOverrides switches jump speed during rage.
+    if "_jumpSpeedRage" in tree:
+        out["jump_speed_rage"] = tree["_jumpSpeedRage"]
     # Scp106MovementModule._stalkSpeed: the speed while submerged (not in the base module).
     if "_stalkSpeed" in tree:
         out["stalk_speed"] = tree["_stalkSpeed"]

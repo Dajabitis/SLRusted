@@ -305,6 +305,29 @@ impl ModelHitboxes {
         out.dedup();
         out
     }
+    /// Scp096HitHandler.DamageBox. Use the circumscribed sphere only to cull far models.
+    pub(crate) fn intersects_box(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        query: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+    ) -> bool {
+        let body = yaw_rotation(yaw);
+        let root = add(center, rotate(body, self.local_position));
+        let inverse = conjugate(multiply(self.local_rotation, body));
+        let local = rotate(inverse, sub(query, root));
+        let orientation = multiply(inverse, rotation);
+        self.world
+            .overlap_sphere(local, length(half), u32::MAX)
+            .into_iter()
+            .any(|hit| {
+                self.world
+                    .instance(hit.instance)
+                    .is_some_and(|instance| instance.intersects_box(local, half, orientation))
+            })
+    }
 }
 
 #[cfg(test)]
@@ -341,6 +364,20 @@ mod tests {
             ],
         })
         .unwrap()
+    }
+
+    #[test]
+    fn charge_box_excludes_a_side_hit_inside_its_bounding_sphere() {
+        let model = model();
+        let half = [0.5, 0.9, 1.0];
+        let query = [1.0, 0.0, 0.0];
+        assert!(
+            !model
+                .overlap_sphere([0.0; 3], 0.0, query, length(half))
+                .is_empty()
+        );
+        assert!(!model.intersects_box([0.0; 3], 0.0, query, half, yaw_rotation(0.0)));
+        assert!(model.intersects_box([0.0; 3], 0.0, query, half, yaw_rotation(90.0)));
     }
 
     #[test]

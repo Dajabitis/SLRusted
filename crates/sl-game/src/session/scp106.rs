@@ -12,13 +12,62 @@ use crate::geometry::add;
 use crate::players::Players;
 use crate::roles::role;
 use crate::scp106::{self, Action, AtlasDoor, Collisions, Context, Me, Target};
-use crate::stats::{StatValues, SyncMode};
 use crate::subroutines::SubroutineMessage;
 
-/// `VigorStat`'s index among the synced stats.
-const VIGOR_SYNC_ID: u8 = 5;
-
 impl Session {
+    /// Scp106VisibilityController.GetActiveFlags and Scp106StalkVisibilityController.
+    /// Only enemy FPC observers are subject to the sinkhole flag.
+    pub(super) fn scp106_hidden_pairs(
+        &self,
+        now: f64,
+    ) -> std::collections::HashSet<(ConnectionId, ConnectionId)> {
+        let mut hidden = std::collections::HashSet::new();
+        for (&owner, scp) in &self.scp106 {
+            if !scp.is_hidden(now) {
+                continue;
+            }
+            for &other in &self.order {
+                let Some((damage, distance, traumatized)) = self.scp106_observer(owner, other, now)
+                else {
+                    continue;
+                };
+                if !scp.stalk_active
+                    || self.effects.active(other, Effect::Invigorated, now)
+                    || !damage.is_some_and(|d| traumatized || distance < f32::from(d) * 0.3 + 4.0)
+                {
+                    hidden.insert((other, owner));
+                }
+            }
+        }
+        hidden
+    }
+
+    fn scp106_observer(
+        &self,
+        owner: ConnectionId,
+        other: ConnectionId,
+        now: f64,
+    ) -> Option<(Option<u8>, f32, bool)> {
+        if other == HOST_CONNECTION || other == owner || !self.fpc.contains_key(&other) {
+            return None;
+        }
+        let state = self.roles.get(&other)?;
+        if !state.is_alive()
+            || !crate::scp173::is_enemy_of_scps(self.spawnpoints.team(i32::from(state.role))?)
+        {
+            return None;
+        }
+        let distance =
+            crate::geometry::sqr_distance(self.position_of(owner), state.position).sqrt();
+        let traumatized = self.effects.active(other, Effect::Traumatized, now);
+        let missing = self.role_max_health(other)? - self.health.get(&other)?.health;
+        Some((
+            scp106::Scp106::visible_damage(traumatized, missing, distance),
+            distance,
+            traumatized,
+        ))
+    }
+
     fn scp106_context(&self, now: f64) -> Context<'_> {
         Context {
             waypoints: &self.waypoints,
@@ -91,8 +140,17 @@ impl Session {
         let Some(doors) = doors else {
             return Vec::new();
         };
+        // `DoorVariant.IsHunterAtlasPrevented`: the recontainer's gates are not valid
+        // emergence doors while containment is locked, even once an overcharge opened them.
+        let prevented: &[u32] = match &self.scp079_recontainer {
+            Some(r) if r.prevents_hunter_atlas() => &r.gates,
+            _ => &[],
+        };
         let mut out = Vec::new();
         for (net_id, position, room) in doors.passable_106_doors(world) {
+            if prevented.contains(&net_id) {
+                continue;
+            }
             out.push(AtlasDoor {
                 net_id,
                 position,
@@ -112,7 +170,8 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Result<Vec<Log>, ReadError> {
-        let (Some(p), Some(mut s)) = (self.scp106_params.clone(), self.scp106.remove(&conn)) else {
+        let (Some(p), Some(mut s)) = (self.scp106_params.clone(), self.scp106.get(&conn).cloned())
+        else {
             return Ok(Vec::new());
         };
         let me = self.scp106_me(conn, players, now);
@@ -141,10 +200,16 @@ impl Session {
             conn,
             &spectators,
         );
-        self.scp106.insert(conn, s);
+        // ServerShoot commits its cooldown and rewards only after DealDamage succeeds.
         let mut logs = Vec::new();
         for a in result? {
-            logs.extend(self.run_scp106_action(conn, a, players, world, server, now));
+            let Some(events) = self.run_scp106_action(conn, a, players, world, server, now) else {
+                return Ok(logs);
+            };
+            logs.extend(events);
+        }
+        if let Some(state) = self.scp106.get_mut(&conn) {
+            *state = s;
         }
         Ok(logs)
     }
@@ -186,11 +251,34 @@ impl Session {
                 dt,
                 &mut out,
             );
+            if s.visibility_due(now) {
+                let mut entries = Vec::new();
+                for &other in &self.order {
+                    if let (Some((Some(value), _, _)), Some(handle)) =
+                        (self.scp106_observer(conn, other, now), players.get(other))
+                    {
+                        entries.push((handle.player_id, value));
+                    }
+                }
+                let mut w = mirror_proto::NetworkWriter::new();
+                w.write_u8(entries.len().min(u8::MAX as usize) as u8);
+                for (id, value) in entries.into_iter().take(u8::MAX as usize) {
+                    crate::fpc::write_player_id(&mut w, id);
+                    w.write_u8(value);
+                }
+                out.push(Action::Rpc {
+                    index: p.visibility,
+                    payload: w.into_bytes(),
+                    to: crate::scp173::Recipients::Only(vec![conn]),
+                });
+            }
             // TeslaGate: a submerged SCP-106 never triggers, a stalking one never idles.
             self.set_tesla_106_state(conn, s.submerged, s.stalk_active);
             self.scp106.insert(conn, s);
             for a in out {
-                logs.extend(self.run_scp106_action(conn, a, players, world, server, now));
+                if let Some(events) = self.run_scp106_action(conn, a, players, world, server, now) {
+                    logs.extend(events);
+                }
             }
         }
         logs
@@ -237,22 +325,18 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
-    ) -> Vec<Log> {
-        match action {
+    ) -> Option<Vec<Log>> {
+        Some(match action {
             Action::Rpc { index, payload, to } => {
                 self.send_subroutine(owner, index, payload, &to, players, server, now);
                 Vec::new()
             }
             Action::Damage { target, damage } => {
-                let Some(attacker) = self.attacker(owner, players) else {
-                    return Vec::new();
-                };
-                let handler = DamageHandler {
-                    damage,
-                    ..DamageHandler::scp_kill(attacker, translation::POCKET_DECAY)
-                };
-                let (outcome, _) =
-                    self.deal_damage(target, handler, Some(owner), players, world, server, now);
+                let outcome =
+                    self.scp106_damage(owner, target, damage, players, world, server, now);
+                if outcome == Outcome::Nothing {
+                    return None;
+                }
                 if outcome == Outcome::Death {
                     vec![format!(
                         "connection {target} was killed by SCP-106 (connection {owner})"
@@ -262,6 +346,9 @@ impl Session {
                 }
             }
             Action::Corrode { target } => {
+                if !self.roles.get(&target).is_some_and(|r| r.is_alive()) {
+                    return Some(Vec::new());
+                }
                 // Corroding.AttackerHub = Owner; EnableEffect<Corroding>(20).
                 if let Some(attacker) = self.attacker(owner, players) {
                     self.corroding_attacker.insert(target, attacker);
@@ -277,49 +364,50 @@ impl Session {
                 Vec::new()
             }
             Action::Capture { target } => {
+                // LastHumanTracker only runs during a round. A successful last-human
+                // kill returns before capture, vigor, hitmarker and attack cooldown.
+                if self.round_started()
+                    && self
+                        .roles
+                        .get(&target)
+                        .is_some_and(|r| crate::roles::is_human(r.role))
+                    && !self.roles.iter().any(|(&conn, r)| {
+                        conn != target && r.is_alive() && crate::roles::is_human(r.role)
+                    })
+                    && self.scp106_damage(
+                        owner,
+                        target,
+                        crate::damage::KILL,
+                        players,
+                        world,
+                        server,
+                        now,
+                    ) != Outcome::Nothing
+                {
+                    return None;
+                }
                 // PocketCorroding.Enabled: the pocket room's position + 1.5.
                 let pocket = self
                     .rooms_named(crate::zones::room_name::POCKET)
                     .first()
-                    .and_then(|&r| self.room_position(r));
-                let Some(pocket) = pocket else {
-                    return Vec::new();
-                };
+                    .and_then(|&r| self.room_position(r))?;
                 let position = add(pocket, [0.0, 1.5, 0.0]);
                 if self.capture_in_pocket_dimension(target, position, players, world, server, now) {
                     vec![format!(
                         "connection {target} was captured by SCP-106 (connection {owner})"
                     )]
                 } else {
-                    Vec::new()
+                    return None;
                 }
             }
             Action::Hitmarker => {
-                let mut w = mirror_proto::NetworkWriter::new();
-                crate::damage::write_hitmarker(&mut w, 1.0);
-                let packed = mirror_proto::pack(self.network.hitmarker_id, w.as_bytes());
-                server.send_packed(owner, &packed, sl_net::server::RELIABLE, now);
-                if let Some(target) = players.get(owner) {
-                    for &spec in &self.order {
-                        if spec != owner
-                            && spec != HOST_CONNECTION
-                            && self.spectating.is_spectating(spec, target.net_id)
-                        {
-                            server.send_packed(spec, &packed, sl_net::server::RELIABLE, now);
-                        }
-                    }
-                }
+                self.send_scp_hitmarker(owner, players, server, now);
                 Vec::new()
             }
             Action::Vigor(value) => {
                 // VigorStat.WriteValue: byte CeilToInt(v * 255).
                 if let Some(target) = players.get(owner) {
-                    let stat = StatValues {
-                        sync_id: VIGOR_SYNC_ID,
-                        mode: SyncMode::PrivateAndSpectators,
-                        current: vec![(value * 255.0).ceil() as u8],
-                        max: vec![255],
-                    };
+                    let stat = crate::stats::vigor_stat(value);
                     self.send_current_stat(owner, target.net_id, &stat, server, now);
                 }
                 Vec::new()
@@ -330,7 +418,29 @@ impl Session {
                     "SCP-106 (connection {owner}) emerged from the atlas"
                 )]
             }
-        }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scp106_damage(
+        &mut self,
+        owner: ConnectionId,
+        target: ConnectionId,
+        damage: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Outcome {
+        let Some(attacker) = self.attacker(owner, players) else {
+            return Outcome::Nothing;
+        };
+        let handler = DamageHandler {
+            damage,
+            ..DamageHandler::scp_kill(attacker, translation::POCKET_DECAY)
+        };
+        self.deal_damage(target, handler, Some(owner), players, world, server, now)
+            .0
     }
 
     /// `Scp106HumeShieldController.HsRegeneration`: only while stalking and hidden.

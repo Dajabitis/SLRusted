@@ -148,8 +148,6 @@ impl Speeds {
     }
 }
 
-/// `Scp096MovementModule`: SCP-096's docile speed (`UpdateSpeedAndOverrides`, default case).
-const SCP096_NORMAL_SPEED: f32 = 3.9;
 /// `Scp173MovementModule.ServerStopTime`: how long the server still lets SCP-173 move once it
 /// is observed.
 pub const SCP173_STOP_TIME: f64 = 0.4;
@@ -171,7 +169,7 @@ pub fn role_speed(
         // boost (none of those abilities are ported).
         role::SCP_049 | role::SCP_049_2 | role::SCP_106 => (speeds.walk, speeds.jump),
         // Scp096MovementModule: docile (rage is not ported).
-        role::SCP_096 => (SCP096_NORMAL_SPEED, speeds.jump),
+        role::SCP_096 => (crate::scp096::DOCILE_SPEED, speeds.jump),
         role::SCP_173 => {
             let (observed, breakneck, since_free) = scp173.unwrap_or((false, false, 0.0));
             // TargetSpeed, then ServerSpeed's grace period after being seen.
@@ -771,7 +769,7 @@ mod tests {
             jump: 4.9,
         };
         assert_eq!(role_speed(role::SCP_049, &scp049, 3, None, 0.0), (4.6, 4.9));
-        assert_eq!(role_speed(role::SCP_096, &scp049, 3, None, 0.0).0, 3.9);
+        assert_eq!(role_speed(role::SCP_096, &scp049, 3, None, 0.0).0, 4.2);
         assert_eq!(role_speed(role::SCP_939, &scp049, 3, None, 0.0).0, 5.8);
         assert_eq!(role_speed(role::CLASS_D, &HUMAN, 3, None, 0.0), (5.4, 4.9));
     }
