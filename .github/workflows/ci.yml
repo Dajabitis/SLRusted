@@ -82,6 +82,17 @@ jobs:
         id: tests
         run: cargo test --locked --workspace --jobs 2 --no-fail-fast
 
+      # Experimental feature configurations are not in the default build; a bit-rotted
+      # feature (the network-thread transport once failed to compile unnoticed) must
+      # fail CI here instead of silently dying.
+      - name: Experimental features compile and test
+        id: experimental
+        run: |
+          cargo test --locked --jobs 2 -p sl-net --features network-thread-experiment
+          cargo check --locked --jobs 2 -p slrusted --features network-thread-experiment
+          cargo check --locked --jobs 2 -p sl-physics --features rapier-parallel
+          cargo check --locked --jobs 2 -p slrusted --features rapier-parallel,round4-runtime-experiment,phase-aware-cpu-experiment
+
       - name: Protocol audit tests (synthetic fixtures)
         id: audit_tests
         run: python -I tools/protocol-audit/tests/test_audit.py

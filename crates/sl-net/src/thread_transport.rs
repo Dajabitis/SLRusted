@@ -74,6 +74,7 @@ impl TransportCommand {
     fn bytes(&self) -> usize {
         match self {
             Self::Send { data, .. }
+            | Self::Disconnect { data, .. }
             | Self::Decision {
                 answer: RequestAnswer::Reject { data, .. },
                 ..
@@ -461,10 +462,12 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                         if shutdown {
                             rejected_reliable += 1;
                         }
-                        udp.host.disconnect(key.peer, &data);
+                        // Match the sequential driver: a failed reliable send terminates
+                        // the peer with no disconnect payload, never the message bytes.
+                        udp.host.disconnect(key.peer, &[]);
                     }
                 }
-                TransportCommand::Disconnect { key } => {
+                TransportCommand::Disconnect { key, data } => {
                     if peers.get(&key.peer) == Some(&key.generation) {
                         udp.host.disconnect(key.peer, &data);
                     } else {
