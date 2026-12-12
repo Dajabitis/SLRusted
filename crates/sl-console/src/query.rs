@@ -398,10 +398,15 @@ pub struct QueryCommand {
     /// `QueryCommandSender.SenderId` / `Nickname`: `Query (<endpoint>)` or
     /// `<username> (<endpoint>)`.
     pub sender_id: String,
-    /// `QueryCommandSender.Permissions`.
+    /// `QueryCommandSender.Permissions` as granted when the worker accepted the command.
+    /// The game loop must revalidate it against the client's current rights before
+    /// executing (a config reload or a disconnect may have happened since).
     pub permissions: u64,
-    /// `QueryCommandSender.KickPower`.
+    /// `QueryCommandSender.KickPower` (see [`QueryCommand::permissions`]).
     pub kick_power: u8,
+    /// Worker config generation when the command was accepted. Every `ReloadConfig`
+    /// increments it; a mismatch means the snapshot above may be stale.
+    pub generation: u64,
     pub flags: ClientFlags,
 }
 
@@ -488,6 +493,10 @@ pub struct QueryServer {
     feed: mpsc::SyncSender<FeedMessage>,
     dropped_feeds: Arc<AtomicUsize>,
     events: mpsc::Receiver<QueryEvent>,
+    /// Snapshot of current granted rights per client, maintained by the worker thread
+    /// (see `Worker::publish_clients`). The game loop consults it before executing a
+    /// command so deferred commands never run with revoked or disconnected rights.
+    rights: Arc<Mutex<HashMap<QueryClientId, (u64, u8)>>>,
     clients: Arc<Mutex<Vec<String>>>,
     /// Shared with the gameplay side: `subscribe`/`unsubscribe` run on the game loop.
     subscriptions: Arc<Mutex<FeedSubscriptions>>,
@@ -596,6 +605,7 @@ impl QueryServer {
         let dropped_feeds = Arc::new(AtomicUsize::new(0));
         let (event_tx, event_rx) = mpsc::channel();
         let clients = Arc::new(Mutex::new(Vec::new()));
+        let rights = Arc::new(Mutex::new(HashMap::new()));
         let subscriptions = Arc::new(Mutex::new(FeedSubscriptions::default()));
         let mut worker = Worker {
             listeners,
@@ -611,6 +621,8 @@ impl QueryServer {
             logger: logger.clone(),
             events: event_tx,
             pending_events: 0,
+            generation: 0,
+            rights: rights.clone(),
             clients: clients.clone(),
             subscriptions: subscriptions.clone(),
             dropped_feeds: dropped_feeds.clone(),
@@ -630,6 +642,7 @@ impl QueryServer {
             feed: feed_tx,
             dropped_feeds,
             events: event_rx,
+            rights,
             clients,
             subscriptions,
             port,
@@ -647,6 +660,22 @@ impl QueryServer {
     /// The addresses the listeners are bound to.
     pub fn local_addrs(&self) -> &[SocketAddr] {
         &self.local_addrs
+    }
+
+    /// Revalidates a command accepted by the worker against the client's *current*
+    /// rights right before the game loop executes it. Returns `None` when the client
+    /// is gone (disconnected or never authenticated); otherwise a copy carrying the
+    /// current granted mask and kick power, so a command queued before a config reload
+    /// that revoked rights (or before a disconnect) cannot run with stale privileges.
+    /// The snapshot is refreshed by the worker every pass and immediately on reload;
+    /// this check itself only takes one short lock and runs once per command.
+    pub fn validate_command(&self, command: &QueryCommand) -> Option<QueryCommand> {
+        let rights = self.rights.lock().unwrap_or_else(|e| e.into_inner());
+        let &(permissions, kick_power) = rights.get(&command.client)?;
+        let mut validated = command.clone();
+        validated.permissions = permissions;
+        validated.kick_power = kick_power;
+        Some(validated)
     }
 
     /// Commands and server log lines since the last call. Never blocks.
@@ -882,6 +911,14 @@ struct User {
     flags: ClientFlags,
     permissions: u64,
     kick_power: u8,
+    /// Rights the client asked for in its handshake (`QueryHandshake.Permissions` /
+    /// `KickPower`). Kept so a config reload can recompute the granted mask the same way
+    /// the handshake did: `global & requested` (and `min` for kick power). The original
+    /// `QueryServer.ReloadConfig` only updates the statics and never touches live
+    /// `QueryUser`s; recomputing on reload is a deliberate security extension here so a
+    /// revoked mask actually revokes queued and future commands.
+    requested_permissions: u64,
+    requested_kick_power: u8,
     sender_id: String,
 }
 
@@ -911,6 +948,11 @@ struct Worker {
     events: mpsc::Sender<QueryEvent>,
     /// Events handed to the game loop but not yet drained (bounded queue).
     pending_events: usize,
+    /// Incremented on every `ReloadConfig`; commands carry the generation at acceptance.
+    generation: u64,
+    /// Current granted rights per authenticated, still-connected client. Published for
+    /// the game loop's pre-execution revalidation (see `QueryServer::validate_command`).
+    rights: Arc<Mutex<HashMap<QueryClientId, (u64, u8)>>>,
     clients: Arc<Mutex<Vec<String>>>,
     subscriptions: Arc<Mutex<FeedSubscriptions>>,
     dropped_feeds: Arc<AtomicUsize>,
@@ -965,6 +1007,21 @@ impl Worker {
     fn publish_clients(&self) {
         if let Ok(mut clients) = self.clients.lock() {
             *clients = self.users.iter().map(User::display).collect();
+        }
+        self.publish_rights();
+    }
+
+    /// Refreshes the shared rights snapshot the game loop revalidates commands against.
+    /// Only authenticated, not-yet-closed users appear; a disconnected client is absent
+    /// and therefore rejected by `QueryServer::validate_command`.
+    fn publish_rights(&self) {
+        if let Ok(mut rights) = self.rights.lock() {
+            rights.clear();
+            for user in &self.users {
+                if user.authenticated && !user.closed {
+                    rights.insert(user.id, (user.permissions, user.kick_power));
+                }
+            }
         }
     }
 
@@ -1036,6 +1093,17 @@ impl Worker {
                 self.timeout = timeout;
                 self.maximum_time_difference = maximum_time_difference;
                 self.clients_limit = clients_limit;
+                self.generation = self.generation.wrapping_add(1);
+                // Security extension over the original (which only updates the statics):
+                // recompute live clients' granted rights from their handshake request so
+                // a narrowed `query_permissions` revokes queued and future commands.
+                for user in &mut self.users {
+                    if user.authenticated && !user.closed {
+                        user.permissions = permissions & user.requested_permissions;
+                        user.kick_power = kick_power.min(user.requested_kick_power);
+                    }
+                }
+                self.publish_rights();
             }
             Control::Stop => {}
         }
@@ -1099,6 +1167,8 @@ impl Worker {
             flags: ClientFlags::NONE,
             permissions: 0,
             kick_power: 0,
+            requested_permissions: 0,
+            requested_kick_power: 0,
             sender_id: format!("Query ({remote})"),
         });
         let i = self.users.len() - 1;
@@ -1318,6 +1388,7 @@ impl Worker {
                     sender_id: user.sender_id.clone(),
                     permissions: user.permissions,
                     kick_power: user.kick_power,
+                    generation: self.generation,
                     flags: user.flags,
                 }))
                 .is_ok()
@@ -1389,6 +1460,8 @@ impl Worker {
         let user = &mut self.users[i];
         user.authenticated = true;
         user.client_max_size = handshake.max_packet_size;
+        user.requested_permissions = handshake.permissions;
+        user.requested_kick_power = handshake.kick_power;
         user.permissions = self.permissions & handshake.permissions;
         user.kick_power = self.kick_power.min(handshake.kick_power);
         if let Some(name) = &handshake.username {
@@ -2080,6 +2153,101 @@ mod tests {
         assert!(query_command(Some(&server), &["KA"]).0);
         let closing = client.read_message().unwrap();
         assert_eq!(text_of(&closing).1, "Closing connection...");
+        server.stop();
+    }
+
+    /// A config reload must revoke rights from already-connected clients: a queued or
+    /// later command must never carry the pre-reload snapshot once the global mask was
+    /// narrowed (the game loop revalidates before executing; the worker applies the new
+    /// mask to live users so freshly received commands already carry the narrowed rights).
+    #[test]
+    fn reload_revokes_permissions_of_live_clients() {
+        let server = start();
+        let addr = server.local_addrs()[0];
+        let granted = permissions::SERVER_CONSOLE_COMMANDS | permissions::SERVER_LOG_LIVE_FEED | 1;
+        let mut client = QueryClient::connect(
+            addr,
+            PASSWORD,
+            ClientFlags::NONE,
+            Some((granted, 5)),
+            Some("bot"),
+        )
+        .unwrap();
+        client.read_message().unwrap(); // authentication successful
+
+        client.send_command("first").unwrap();
+        let first = wait_command(&server);
+        assert_eq!(first.permissions, granted);
+        assert_eq!(first.kick_power, 5);
+
+        // Narrow the global mask: keep only bit 1, kick power 2.
+        let mut revoked = settings(0);
+        revoked.permissions = 1;
+        revoked.kick_power = 2;
+        server.reload_config(&revoked);
+        // The worker drains control before receiving users each pass (15 ms loop);
+        // give it several passes so the reload is certainly applied.
+        std::thread::sleep(Duration::from_millis(300));
+
+        client.send_command("second").unwrap();
+        let second = wait_command(&server);
+        assert_eq!(second.permissions, 1);
+        assert_eq!(second.kick_power, 2);
+        server.stop();
+    }
+
+    /// A command accepted before a revocation must be revalidated to the client's
+    /// current (narrowed) rights, and a disconnected client's queued command must be
+    /// rejected outright instead of executing with its acceptance-time snapshot.
+    #[test]
+    fn validate_command_rejects_disconnected_and_revoked() {
+        let server = start();
+        let addr = server.local_addrs()[0];
+        let granted = permissions::SERVER_CONSOLE_COMMANDS | permissions::SERVER_LOG_LIVE_FEED | 1;
+        let mut client = QueryClient::connect(
+            addr,
+            PASSWORD,
+            ClientFlags::NONE,
+            Some((granted, 5)),
+            Some("bot"),
+        )
+        .unwrap();
+        client.read_message().unwrap(); // authentication successful
+
+        client.send_command("queued").unwrap();
+        let queued = wait_command(&server);
+        assert_eq!(queued.permissions, granted);
+
+        // Revoke down to bit 1 / kick 2: revalidation must narrow the queued command.
+        let mut revoked = settings(0);
+        revoked.permissions = 1;
+        revoked.kick_power = 2;
+        server.reload_config(&revoked);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let narrowed = loop {
+            match server.validate_command(&queued) {
+                Some(current) if current.permissions == 1 && current.kick_power == 2 => {
+                    break current;
+                }
+                _ if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => panic!("command was not narrowed after reload: {other:?}"),
+            }
+        };
+        assert_eq!(narrowed.permissions, 1);
+        assert_eq!(narrowed.kick_power, 2);
+
+        // Disconnect: queued commands from the gone client must be rejected.
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if server.validate_command(&queued).is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "client still validated after disconnect");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         server.stop();
     }
 

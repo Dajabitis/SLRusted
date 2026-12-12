@@ -2811,7 +2811,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                             deferred_query_commands.push(command);
                             continue;
                         }
-                        run_query_command(&mut admin_ctx!(query_now), command);
+                        // Revalidate against current rights: the client may have
+                        // disconnected or had its mask revoked since acceptance.
+                        match query.validate_command(&command) {
+                            Some(current) => {
+                                run_query_command(&mut admin_ctx!(query_now), current)
+                            }
+                            None => log(format!(
+                                "Dropped query command from disconnected client: {}",
+                                command.command
+                            )),
+                        }
                     }
                     sl_console::QueryEvent::ServerLog(text) => {
                         admin_data.logs.add(
@@ -2826,7 +2836,18 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         if restart_at.is_none() {
             for command in std::mem::take(&mut deferred_query_commands) {
-                run_query_command(&mut admin_ctx!(query_now), command);
+                // Deferred commands waited out a facility reload: revalidate rights and
+                // liveness now, never execute with the acceptance-time snapshot.
+                let current = query_server
+                    .as_ref()
+                    .and_then(|query| query.validate_command(&command));
+                match current {
+                    Some(current) => run_query_command(&mut admin_ctx!(query_now), current),
+                    None => log(format!(
+                        "Dropped deferred query command from disconnected client: {}",
+                        command.command
+                    )),
+                }
             }
         }
 
