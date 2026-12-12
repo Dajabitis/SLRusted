@@ -2335,7 +2335,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         let addr: SocketAddr = config.metrics.prometheus_bind.parse()?;
         match sl_metrics::http::spawn_endpoint(addr, metrics.clone()) {
             Ok(endpoint) => {
-                log(format!("metrics endpoint on http://{}/metrics", endpoint.addr()));
+                log(format!(
+                    "metrics endpoint on http://{}/metrics",
+                    endpoint.addr()
+                ));
                 _metrics_endpoint = Some(endpoint);
             }
             Err(e) => log(format!("metrics endpoint not started: {e}")),
@@ -2678,7 +2681,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         if !key_refresh_gone {
                             key_refresh_gone = true;
-                            log("Central Server key refresh thread ended; the token key will not be refreshed");
+                            log(
+                                "Central Server key refresh thread ended; the token key will not be refreshed",
+                            );
                         }
                         break;
                     }
@@ -2891,9 +2896,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         // Revalidate against current rights: the client may have
                         // disconnected or had its mask revoked since acceptance.
                         match query.validate_command(&command) {
-                            Some(current) => {
-                                run_query_command(&mut admin_ctx!(query_now), current)
-                            }
+                            Some(current) => run_query_command(&mut admin_ctx!(query_now), current),
                             None => log(format!(
                                 "Dropped query command from disconnected client: {}",
                                 command.command
@@ -4060,7 +4063,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     // The pending pocket teleports can never be resolved now; drop them
                     // explicitly instead of leaving them dangling for the whole round.
                     pending_pocket_teleports.clear();
-                    log("collision world thread ended without delivering a world; walls, physics and pocket teleports stay unavailable this round");
+                    log(
+                        "collision world thread ended without delivering a world; walls, physics and pocket teleports stay unavailable this round",
+                    );
                     None
                 }
                 Err(mpsc::TryRecvError::Empty) => None,
@@ -4073,49 +4078,51 @@ fn run() -> Result<(), Box<dyn Error>> {
             if generation != current_collision_generation() {
                 log("discarding a stale collision world from a previous round");
             } else {
-            // Pocket teleports resolve their radii from this same parsed file.
-            for pending in pending_pocket_teleports.drain(..) {
-                if let Some(radius) =
-                    pocket_teleport_radius(&colliders, &pending.room_prefab, &pending.identity_path)
-                {
-                    session.add_pocket_teleport(
-                        pending.net_id,
-                        &pending.template,
-                        pending.position,
-                        pending.rotation,
-                        radius,
-                    );
+                // Pocket teleports resolve their radii from this same parsed file.
+                for pending in pending_pocket_teleports.drain(..) {
+                    if let Some(radius) = pocket_teleport_radius(
+                        &colliders,
+                        &pending.room_prefab,
+                        &pending.identity_path,
+                    ) {
+                        session.add_pocket_teleport(
+                            pending.net_id,
+                            &pending.template,
+                            pending.position,
+                            pending.rotation,
+                            radius,
+                        );
+                    }
                 }
-            }
-            session.set_admin_toy_colliders(Some(colliders));
-            session.set_physics(physics, &world);
-            if let Some(file) = chopper {
-                session.set_chopper(file);
-            }
-            session.sync_doors(doors.open_states(&world));
-            // The doors' own states (including the blast doors that spawn open) are more precise
-            // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.
-            session.sync_door_physics(&world, &doors);
-            session.sync_locker_physics();
-            for (net_id, bitmask) in walls {
-                doors.set_wall_bitmask(&mut world, net_id, bitmask);
-            }
-            session.register_fog_doors(&doors);
-            // Report how many door groups got animated panels registered (a door with none keeps
-            // static colliders and would block when open).
-            if let Some(physics) = session.physics() {
-                let mut ids: Vec<u32> = doors.object_ids().collect();
-                ids.sort_unstable();
-                ids.dedup();
-                let with_panels = ids
-                    .iter()
-                    .filter(|&&id| physics.has_group_panels(id))
-                    .count();
-                log(format!(
-                    "door panels: {with_panels}/{} door groups animated",
-                    ids.len()
-                ));
-            }
+                session.set_admin_toy_colliders(Some(colliders));
+                session.set_physics(physics, &world);
+                if let Some(file) = chopper {
+                    session.set_chopper(file);
+                }
+                session.sync_doors(doors.open_states(&world));
+                // The doors' own states (including the blast doors that spawn open) are more precise
+                // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.
+                session.sync_door_physics(&world, &doors);
+                session.sync_locker_physics();
+                for (net_id, bitmask) in walls {
+                    doors.set_wall_bitmask(&mut world, net_id, bitmask);
+                }
+                session.register_fog_doors(&doors);
+                // Report how many door groups got animated panels registered (a door with none keeps
+                // static colliders and would block when open).
+                if let Some(physics) = session.physics() {
+                    let mut ids: Vec<u32> = doors.object_ids().collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    let with_panels = ids
+                        .iter()
+                        .filter(|&&id| physics.has_group_panels(id))
+                        .count();
+                    log(format!(
+                        "door panels: {with_panels}/{} door groups animated",
+                        ids.len()
+                    ));
+                }
             }
         }
         if gameplay_due {
@@ -4201,7 +4208,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             // run on the idle cadence, not the normal tickrate); counted here so the
             // Prometheus surface does not depend on the monitor being enabled.
             if !server_info.idle
-                && game_tick > Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate.max(1)))
+                && game_tick
+                    > Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate.max(1)))
             {
                 metrics.missed_deadlines.inc();
             }

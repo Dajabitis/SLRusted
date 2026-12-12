@@ -63,7 +63,10 @@ impl Logger {
     /// Entries shed because LocalAdmin stopped draining the TCP console queues (0
     /// without a TCP console). Surfaced as a gauge so a stalled LocalAdmin is visible.
     pub fn tcp_dropped(&self) -> u64 {
-        self.inner.tcp.as_ref().map_or(0, |tcp| tcp.dropped() as u64)
+        self.inner
+            .tcp
+            .as_ref()
+            .map_or(0, |tcp| tcp.dropped() as u64)
     }
 
     /// `ServerConsole.AddLog(q, color)`: colour tags are split into pieces

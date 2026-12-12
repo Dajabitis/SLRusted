@@ -2232,7 +2232,10 @@ mod tests {
             match server.validate_command(&first) {
                 Some(current) if current.permissions == 1 && current.kick_power == 2 => break,
                 _ => {
-                    assert!(Instant::now() < deadline, "reload was not applied by the worker");
+                    assert!(
+                        Instant::now() < deadline,
+                        "reload was not applied by the worker"
+                    );
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
@@ -2294,7 +2297,10 @@ mod tests {
             if server.validate_command(&queued).is_none() {
                 break;
             }
-            assert!(Instant::now() < deadline, "client still validated after disconnect");
+            assert!(
+                Instant::now() < deadline,
+                "client still validated after disconnect"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         server.stop();

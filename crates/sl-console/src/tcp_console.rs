@@ -353,11 +353,7 @@ impl Drop for TcpConsole {
 
 /// `TcpConsole.Receive`. The bounded command queue backpressures this thread (never the
 /// game loop) when the owner falls behind; a dropped receiver ends the loop.
-fn receive_loop(
-    mut stream: TcpStream,
-    commands: mpsc::SyncSender<String>,
-    shared: Arc<Shared>,
-) {
+fn receive_loop(mut stream: TcpStream, commands: mpsc::SyncSender<String>, shared: Arc<Shared>) {
     while let Ok(Some(command)) = read_command(&mut stream) {
         if commands.send(command).is_err() {
             break;
@@ -632,11 +628,16 @@ mod tests {
             match admin.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => stream.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
                 Err(e) => panic!("read failed: {e}"),
             }
         }
-        assert!(stream.contains(&23), "heartbeat must get through after the stall");
+        assert!(
+            stream.contains(&23),
+            "heartbeat must get through after the stall"
+        );
         drop(console);
     }
 
@@ -651,7 +652,9 @@ mod tests {
 
         let total = 2000usize;
         for i in 0..total {
-            admin.write_all(&encode_command(&format!("cmd{i}"))).unwrap();
+            admin
+                .write_all(&encode_command(&format!("cmd{i}")))
+                .unwrap();
         }
         // Deliberately do not consume for a while: the queue fills (1024) and the
         // reader thread backpressures on the socket.

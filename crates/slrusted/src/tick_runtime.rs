@@ -2259,7 +2259,11 @@ mod tests {
         assert_eq!(histogram.percentile(99), 2047);
         let mut overflow = NsHistogram::default();
         overflow.observe(10_000_000_000);
-        assert_eq!(overflow.percentile(99), 10_000_000_000, "overflow clamps to max");
+        assert_eq!(
+            overflow.percentile(99),
+            10_000_000_000,
+            "overflow clamps to max"
+        );
     }
 
     #[test]

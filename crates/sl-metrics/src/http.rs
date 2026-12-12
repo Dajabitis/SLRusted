@@ -7,8 +7,8 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -93,9 +93,7 @@ fn accept_loop(listener: TcpListener, metrics: Arc<Metrics>, shutdown: Arc<Atomi
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => serve(stream, &metrics),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(ACCEPT_POLL)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
             // A transient accept error must not kill the endpoint.
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -173,8 +171,8 @@ mod tests {
 
     #[test]
     fn endpoint_stop_releases_the_listener() {
-        let endpoint = spawn_endpoint("127.0.0.1:0".parse().unwrap(), Arc::new(Metrics::default()))
-            .unwrap();
+        let endpoint =
+            spawn_endpoint("127.0.0.1:0".parse().unwrap(), Arc::new(Metrics::default())).unwrap();
         let addr = endpoint.addr();
         drop(endpoint);
         // After the stop signal the accept loop exits and the port refuses connections.

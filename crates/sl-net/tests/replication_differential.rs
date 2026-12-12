@@ -149,12 +149,12 @@ impl Pair {
         let mut reference_object = object(value);
         optimized_object.server_only = true;
         reference_object.server_only = true;
-        let optimized = self
-            .optimized
-            .spawn(&mut self.optimized_server, optimized_object, None, now);
-        let reference = self
-            .reference
-            .spawn(&mut self.reference_server, reference_object, None, now);
+        let optimized =
+            self.optimized
+                .spawn(&mut self.optimized_server, optimized_object, None, now);
+        let reference =
+            self.reference
+                .spawn(&mut self.reference_server, reference_object, None, now);
         assert_eq!(optimized, reference, "identical spawn order");
         optimized
     }
@@ -299,7 +299,9 @@ fn server_only_object_never_sends_entity_state() {
         }
         let owned = pair.optimized.entity_states(1, now);
         assert!(
-            owned.iter().all(|m| !matches!(m, Message::EntityState { net_id, .. } if *net_id == secret)),
+            owned
+                .iter()
+                .all(|m| !matches!(m, Message::EntityState { net_id, .. } if *net_id == secret)),
             "owned path leaked a server-only entity state at now={now}"
         );
         // And the two paths still agree byte-for-byte with the legacy model.
