@@ -183,12 +183,24 @@ fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64)
 
 /// The collision world with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it
 /// and the extracted collider file (the admin toys' bodies read their meshes and layers from it).
+/// The trailing generation identifies the round the world was built for: a superseded
+/// build (a faster restart started a newer one) must never be applied.
 type CollisionWorld = (
     sl_physics::PhysicsWorld,
     Vec<(u32, u8)>,
     Arc<ColliderFile>,
     Option<sl_game::chopper::ChopperFile>,
+    u64,
 );
+
+/// Monotonic collision-build generation. Every `load_collisions` claims the next value;
+/// a background build whose generation is no longer current stops before the expensive
+/// work and before sending, so rapid restarts never run competing stale builds.
+static COLLISION_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn current_collision_generation() -> u64 {
+    COLLISION_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Builds the collision world in the background (it takes a moment); it arrives on the channel
 /// together with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it.
@@ -210,10 +222,16 @@ fn load_collisions(
         return None;
     }
     let chopper_path = path.parent().map(|p| p.join("chopper.json"));
+    let generation = COLLISION_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let (tx, rx) = mpsc::channel();
     if let Err(e) = std::thread::Builder::new()
         .name("Collision world".into())
         .spawn(move || {
+        // Superseded by a newer round's build: stop before the expensive work so two
+        // builds never compete for CPU on a fast restart.
+        if current_collision_generation() != generation {
+            return;
+        }
         let started = Instant::now();
         let chopper = chopper_path.as_ref().and_then(|p| {
             match sl_game::chopper::ChopperFile::load(p) {
@@ -266,7 +284,9 @@ fn load_collisions(
                 } else {
                     log("no rigid-body data: regenerate world/colliders.json to enable Rapier");
                 }
-                let _ = tx.send((physics, walls, Arc::new(data), chopper));
+                if current_collision_generation() == generation {
+                    let _ = tx.send((physics, walls, Arc::new(data), chopper, generation));
+                }
             }
             Err(e) => log(format!("collision world not loaded: {e}")),
         }
@@ -1437,12 +1457,25 @@ impl RoundAssets {
     }
 }
 
+/// A pocket teleport whose trigger radius comes from the collider file. Collected
+/// during `build_round` without parsing the file on the owner thread; registered when
+/// the background collision world (which parsed the file exactly once) arrives.
+struct PendingPocketTeleport {
+    net_id: u32,
+    template: sl_proto::ObjectTemplate,
+    position: [f32; 3],
+    rotation: [f32; 4],
+    room_prefab: String,
+    identity_path: String,
+}
+
 struct RoundScene {
     players: Players,
     session: Session,
     doors: Doors,
     distribution: Distribution,
     collisions: Option<mpsc::Receiver<CollisionWorld>>,
+    pending_pocket_teleports: Vec<PendingPocketTeleport>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1729,18 +1762,28 @@ fn build_round(
         );
     }
     session.set_pocket_exit_count(config.gameplay.pd_exit_count);
-    let pocket_triggers = pocket_teleport_triggers(&config.world.data, &facility);
+    let mut pending_pocket_teleports = Vec::new();
     for (id, template, position, rotation, room) in &facility_objects {
         session.register_facility_object(*id, template, *position, *rotation, *room, world);
         // PocketDimensionTeleport.OnTriggerEnter: the pocket room's trigger colliders, keyed by
-        // the identity path the collider file records.
+        // the identity path the collider file records. The radius is resolved from the
+        // collider file when the background build arrives (it parses the file exactly
+        // once) instead of parsing it again synchronously on the owner thread here.
         if template
             .behaviour_index("PocketDimensionTeleport")
             .is_some()
             && let Some(path) = facility_object_paths.get(id)
-            && let Some(&radius) = room.and_then(|r| pocket_triggers.get(&(r, path.clone())))
+            && let Some(room_index) = room
+            && let Some(room) = facility.rooms.get(*room_index)
         {
-            session.add_pocket_teleport(*id, template, *position, *rotation, radius);
+            pending_pocket_teleports.push(PendingPocketTeleport {
+                net_id: *id,
+                template: template.clone(),
+                position: *position,
+                rotation: *rotation,
+                room_prefab: room.room.clone(),
+                identity_path: path.clone(),
+            });
         }
     }
     for (id, template, position, rotation, _) in &facility_objects {
@@ -2035,39 +2078,32 @@ fn build_round(
         doors,
         distribution,
         collisions,
+        pending_pocket_teleports,
     })
 }
 
-/// The pocket room's `PocketDimensionTeleport` trigger radii, keyed by (room index, identity
-/// path), from the collider file. The teleports are spheres; without the file they are absent.
-fn pocket_teleport_triggers(
-    data_dir: &Path,
-    facility: &sl_mapgen::Facility,
-) -> HashMap<(usize, String), f32> {
-    let mut out = HashMap::new();
-    let Ok(file) = ColliderFile::load(&data_dir.join("world/colliders.json")) else {
-        return out;
-    };
-    for (index, room) in facility.rooms.iter().enumerate() {
-        let Some(colliders) = file.prefabs.get(&format!("room:{}", room.room)) else {
-            continue;
-        };
-        for collider in colliders {
-            if !collider.trigger {
-                continue;
-            }
-            let Some(identity) = &collider.identity else {
-                continue;
-            };
-            if !identity.contains("Teleport") {
-                continue;
-            }
-            if let sl_physics::data::ShapeData::Sphere { radius, .. } = collider.shape {
-                out.insert((index, identity.clone()), radius);
-            }
+/// The pocket room's `PocketDimensionTeleport` trigger radius for one room prefab and
+/// identity path, from the already-parsed collider file. The teleports are spheres;
+/// without a matching trigger collider the teleport is absent.
+fn pocket_teleport_radius(
+    file: &ColliderFile,
+    room_prefab: &str,
+    identity_path: &str,
+) -> Option<f32> {
+    let colliders = file.prefabs.get(&format!("room:{room_prefab}"))?;
+    colliders.iter().find_map(|collider| {
+        if !collider.trigger {
+            return None;
         }
-    }
-    out
+        let identity = collider.identity.as_ref()?;
+        if !identity.contains("Teleport") || identity != identity_path {
+            return None;
+        }
+        match collider.shape {
+            sl_physics::data::ShapeData::Sphere { radius, .. } => Some(radius),
+            _ => None,
+        }
+    })
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -2379,6 +2415,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         mut doors,
         mut distribution,
         mut collisions,
+        mut pending_pocket_teleports,
     } = build_round(
         &config,
         &schema,
@@ -3912,6 +3949,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     doors,
                     distribution,
                     collisions,
+                    pending_pocket_teleports,
                 } = next;
                 players.override_password_enabled = admin_data.permissions.override_enabled();
                 let now = driver.now();
@@ -4013,7 +4051,26 @@ fn run() -> Result<(), Box<dyn Error>> {
             },
             None => None,
         };
-        if let Some((physics, walls, colliders, chopper)) = arrived_collisions {
+        if let Some((physics, walls, colliders, chopper, generation)) = arrived_collisions {
+            // A build superseded by a newer round must never be applied (the receiver
+            // is also replaced on restart, so this is belt-and-braces).
+            if generation != current_collision_generation() {
+                log("discarding a stale collision world from a previous round");
+            } else {
+            // Pocket teleports resolve their radii from this same parsed file.
+            for pending in pending_pocket_teleports.drain(..) {
+                if let Some(radius) =
+                    pocket_teleport_radius(&colliders, &pending.room_prefab, &pending.identity_path)
+                {
+                    session.add_pocket_teleport(
+                        pending.net_id,
+                        &pending.template,
+                        pending.position,
+                        pending.rotation,
+                        radius,
+                    );
+                }
+            }
             session.set_admin_toy_colliders(Some(colliders));
             session.set_physics(physics, &world);
             if let Some(file) = chopper {
@@ -4042,6 +4099,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     "door panels: {with_panels}/{} door groups animated",
                     ids.len()
                 ));
+            }
             }
         }
         if gameplay_due {
