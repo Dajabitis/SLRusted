@@ -51,7 +51,7 @@ impl LegacyModel {
                 let Some(object) = world.get_mut(id) else {
                     continue;
                 };
-                if object.observers().next().is_none() {
+                if object.server_only || object.observers().next().is_none() {
                     continue;
                 }
                 let mut components: Vec<&mut dyn Component> = object
@@ -142,6 +142,21 @@ impl Pair {
 
     fn spawn_hidden(&mut self, value: u8, now: f64) -> u32 {
         self.spawn_impl(value, None, true, now)
+    }
+
+    fn spawn_server_only(&mut self, value: u8, now: f64) -> u32 {
+        let mut optimized_object = object(value);
+        let mut reference_object = object(value);
+        optimized_object.server_only = true;
+        reference_object.server_only = true;
+        let optimized = self
+            .optimized
+            .spawn(&mut self.optimized_server, optimized_object, None, now);
+        let reference = self
+            .reference
+            .spawn(&mut self.reference_server, reference_object, None, now);
+        assert_eq!(optimized, reference, "identical spawn order");
+        optimized
     }
 
     fn spawn_impl(
@@ -256,6 +271,40 @@ fn spawn_destroy_recreate_and_owner_payloads_match_legacy() {
     pair.set_value(replacement, 0x33);
     pair.set_value(owned, 0x44);
     pair.assert_tick(&[1, 2], 2.0);
+}
+
+/// A `server_only` object must never reach a client: no Spawn is sent for it, so an
+/// EntityState delta would reference a net id the client does not know. Regression:
+/// `prepare_tick` (and the legacy model below) used to filter only on observers/dirty.
+#[test]
+fn server_only_object_never_sends_entity_state() {
+    let mut pair = Pair::new();
+    pair.add_player(1, 0.0);
+
+    let secret = pair.spawn_server_only(0x77, 0.0);
+    let normal = pair.spawn(0x11, None, 0.0);
+    pair.set_value(secret, 0x78);
+    pair.set_value(normal, 0x12);
+
+    // The connected client observes both objects internally, but only the normal
+    // object's delta may be emitted on either path.
+    for now in [1.0, 2.0] {
+        let packed_out = packed(&mut pair.optimized, 1, now);
+        for bytes in &packed_out {
+            let decoded = Message::decode(bytes).expect("packed bytes decode");
+            assert!(
+                !matches!(&decoded, Some(Message::EntityState { net_id, .. }) if *net_id == secret),
+                "packed path leaked a server-only entity state at now={now}"
+            );
+        }
+        let owned = pair.optimized.entity_states(1, now);
+        assert!(
+            owned.iter().all(|m| !matches!(m, Message::EntityState { net_id, .. } if *net_id == secret)),
+            "owned path leaked a server-only entity state at now={now}"
+        );
+        // And the two paths still agree byte-for-byte with the legacy model.
+        pair.assert_tick(&[1], now);
+    }
 }
 
 #[test]
