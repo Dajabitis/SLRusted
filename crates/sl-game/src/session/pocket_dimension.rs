@@ -375,28 +375,44 @@ impl Session {
                         players,
                         world,
                     );
-                    self.effects.enable_until_disabled(
-                        victim,
-                        Status::Traumatized,
-                        now,
-                        players,
-                        world,
-                    );
+                    // `Traumatized.Enabled` immediately disables itself when no
+                    // SCP-106 remains among the hubs.
+                    if self
+                        .roles
+                        .values()
+                        .any(|r| r.is_alive() && r.role == crate::roles::role::SCP_106)
+                    {
+                        self.effects.enable_until_disabled(
+                            victim,
+                            Status::Traumatized,
+                            now,
+                            players,
+                            world,
+                        );
+                    }
                 }
                 returned
             }
             crate::pocket_dimension::TriggerAction::Kill => {
-                self.pocket_dimension.decayed(victim);
-                self.effects
-                    .disable(victim, Status::PocketCorroding, players, world);
-                self.kill(
+                // `PocketDimensionTeleport.Kill` is a universal -1 damage handler:
+                // godmode refuses it and the captive stays in the pocket.
+                let (outcome, _) = self.deal_damage(
                     victim,
-                    &DamageHandler::universal(crate::damage::KILL, translation::POCKET_DECAY),
+                    DamageHandler::universal(crate::damage::KILL, translation::POCKET_DECAY),
+                    None,
                     players,
                     world,
                     server,
                     now,
-                )
+                );
+                if matches!(outcome, Outcome::Death) {
+                    self.pocket_dimension.decayed(victim);
+                    self.effects
+                        .disable(victim, Status::PocketCorroding, players, world);
+                    true
+                } else {
+                    false
+                }
             }
         }
     }
@@ -445,6 +461,9 @@ impl Session {
         now: f64,
         doors: Option<&crate::doors::Doors>,
     ) -> Vec<(ConnectionId, Outcome, f32)> {
+        // Capture/escape/death results are only consumed by tests; drain each tick
+        // so the queue cannot grow for the life of the process.
+        let _ = self.pocket_dimension.take_results();
         let mut outcomes = Vec::new();
         let positions: std::collections::HashMap<_, _> = self
             .roles

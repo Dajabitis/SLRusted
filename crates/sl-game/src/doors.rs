@@ -664,6 +664,10 @@ pub struct DoorPhysics {
     pub trigger: bool,
     /// Animation progress of the most-open leaf (0 = closed pose, 1 = open pose).
     pub progress: f32,
+    /// `DoorVariant.GetExactState` of the most-open leaf (destroyed doors read 1).
+    /// SCP-096's `CheckDoorHit` skips breakable doors whose exact state is 1 even
+    /// while the animation progress is still below 1.
+    pub exact: f32,
 }
 
 /// Deferred door operation queued during `Session` gameplay updates (when `Doors` is owned by the
@@ -2475,9 +2479,11 @@ impl Doors {
                 enabled: true,
                 trigger: false,
                 progress: blast.progress,
+                exact: blast.progress,
             };
         }
         let mut progress: f32 = 0.0;
+        let mut exact: f32 = 0.0;
         let mut trigger = false;
         let mut any = false;
         let mut all_destroyed = true;
@@ -2505,12 +2511,14 @@ impl Doors {
             any = true;
             all_destroyed &= destroyed;
             progress = progress.max(door.progress);
+            exact = exact.max(door.exact_state(destroyed));
             trigger |= door.colliders_trigger(destroyed);
         }
         DoorPhysics {
             enabled: !any || !all_destroyed,
             trigger,
             progress,
+            exact,
         }
     }
 
@@ -2546,11 +2554,13 @@ impl Doors {
     /// `IScp106PassableDoor.IsScp106Passable` of a door object: passable unless it restricts
     /// SCP-106 while locked (`_restrict106WhileLocked && ActiveLocks != 0` → `TargetState`).
     fn scp106_passable_now(&self, world: &World, key: (u32, usize), door: &Door) -> bool {
-        if let Some(&passable) = self.scp106_passable.get(&key.0) {
-            return passable;
-        }
+        // The recontainer only sets `IsScp106Passable` on doors implementing the
+        // interface; the runtime override never applies to other door types.
         if !door.scp106_passable {
             return false;
+        }
+        if let Some(&passable) = self.scp106_passable.get(&key.0) {
+            return passable;
         }
         if door.scp106_restrict_locked && self.locks_of(world, key) != 0 {
             return self.target_state(world, key);
@@ -2592,6 +2602,49 @@ impl Doors {
             best = Some(best.map_or(exact, |b: f32| b.max(exact)));
         }
         best
+    }
+
+    /// Hunter's Atlas door candidates for one destination room
+    /// (`Scp106HuntersAtlasAbility.ValidateDestinationDoor`): passable doors whose
+    /// `DoorVariant.Rooms` (the `RegisterRooms` probes 1 m either side of the portal)
+    /// contain the room. Returns (net id, portal position) in component order.
+    pub fn atlas_candidate_doors(
+        &self,
+        world: &World,
+        room: usize,
+        room_at: impl Fn([f32; 3]) -> Option<usize>,
+    ) -> Vec<(u32, [f32; 3])> {
+        let mut keys: Vec<(u32, usize)> = self.doors.keys().copied().collect();
+        keys.sort_unstable();
+        let mut out: Vec<(u32, [f32; 3])> = Vec::new();
+        for key in keys {
+            let Some(door) = self.doors.get(&key) else {
+                continue;
+            };
+            if self
+                .mirrors
+                .get(&key)
+                .is_some_and(|_| self.templates[&key.0].behaviours[key.1].path.contains('/'))
+            {
+                continue;
+            }
+            if !self.scp106_passable_now(world, key, door) {
+                continue;
+            }
+            let probes = [
+                [1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, -1.0],
+            ];
+            let registered = probes
+                .iter()
+                .any(|off| room_at(crate::geometry::add(door.portal_position, *off)) == Some(room));
+            if registered && !out.iter().any(|(id, _)| *id == key.0) {
+                out.push((key.0, door.portal_position));
+            }
+        }
+        out
     }
 
     /// Damageable door components and positions for firearm/explosion collision routing.

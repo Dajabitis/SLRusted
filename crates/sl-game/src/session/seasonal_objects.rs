@@ -470,11 +470,19 @@ impl Session {
                 );
             }
             NoPresent => {
-                // `Scp096RageCycleAbility.ServerTryEnableInput(15)`: SCP-096's rage is not
-                // ported, so the gift only logs.
+                // `NoPresent.ServerGrant`: `ServerTryEnableInput(15)`.
+                self.scp096_try_enable_input(conn, 15.0, players, world, server, now);
             }
             VigorBoost => {
-                // `VigorStat.CurValue = MaxValue`: SCP-106's vigor is not ported.
+                // `VigorBoost.ServerGrant`: `VigorStat.CurValue = MaxValue`.
+                if let Some(mut s) = self.scp106.remove(&conn) {
+                    let mut out = Vec::new();
+                    s.grant_vigor_boost(&mut out);
+                    self.scp106.insert(conn, s);
+                    for a in out {
+                        let _ = self.run_scp106_action(conn, a, players, world, server, now);
+                    }
+                }
             }
             AbilityCooldownReset => {
                 if self.roles.get(&conn)?.role == role::SCP_173

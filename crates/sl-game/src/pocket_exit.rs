@@ -35,7 +35,7 @@ const MAX_DISTANCE_SQR: f32 = 750.0;
 /// `Scp106PocketExitFinder.ZombieSqrModifier`.
 const ZOMBIE_SQR_MODIFIER: f32 = 0.3;
 /// `IRoomConnector.WorldDirections`: forward, back, left, right (world axes).
-const CONNECTOR_OFFSETS: [Vec3; 4] = [
+pub(crate) const CONNECTOR_OFFSETS: [Vec3; 4] = [
     [0.0, 0.0, 1.0],
     [0.0, 0.0, -1.0],
     [-1.0, 0.0, 0.0],

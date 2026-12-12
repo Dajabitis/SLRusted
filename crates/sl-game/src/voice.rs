@@ -43,6 +43,9 @@ pub mod invisibility {
 pub struct VisibilityContext {
     /// The speaker's `Invisible` effect is on.
     pub speaker_invisible: bool,
+    /// `Scp106VisibilityController.GetActiveFlags` for this listener: the speaker
+    /// is a hidden SCP-106 this listener may not see.
+    pub speaker_sinkhole_hidden: bool,
     /// The listener's `Scp1344` effect is on (the visor is active).
     pub listener_scp1344: bool,
     pub speaker_fpc: bool,
@@ -60,6 +63,9 @@ pub fn active_flags(ctx: &VisibilityContext) -> u32 {
     let mut flags = invisibility::NONE;
     if ctx.speaker_invisible {
         flags |= invisibility::SCP268;
+    }
+    if ctx.speaker_sinkhole_hidden {
+        flags |= invisibility::SCP106_SINKHOLE;
     }
     if ctx.speaker_fpc && ctx.listener_fpc {
         let max = if ctx.listener_on_surface {
@@ -825,6 +831,7 @@ mod tests {
     fn visibility(listener_on_surface: bool) -> VisibilityContext {
         VisibilityContext {
             speaker_invisible: false,
+            speaker_sinkhole_hidden: false,
             listener_scp1344: false,
             speaker_fpc: true,
             listener_fpc: true,

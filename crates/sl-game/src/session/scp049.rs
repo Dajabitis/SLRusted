@@ -75,6 +75,11 @@ impl Session {
                         Effect::Invisible,
                         self.simulation_now,
                     ),
+                    speaker_sinkhole_hidden: self
+                        .scp106
+                        .get(&conn)
+                        .is_some_and(|s| s.is_hidden(self.simulation_now))
+                        && !self.scp106_visible_to(conn, doctor, players, self.simulation_now),
                     listener_scp1344: doctor_scp1344,
                     speaker_fpc: true,
                     listener_fpc: crate::roles::is_fpc(doctor_state.role),

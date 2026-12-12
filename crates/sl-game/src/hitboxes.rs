@@ -305,28 +305,71 @@ impl ModelHitboxes {
         out.dedup();
         out
     }
-    /// Scp096HitHandler.DamageBox. Use the circumscribed sphere only to cull far models.
-    pub(crate) fn intersects_box(
+    /// Model-space point to world for a player capsule at `center` looking `yaw`
+    /// (the inverse of the transform `overlap_sphere` applies).
+    fn model_to_world(&self, center: Vec3, yaw: f32, local_point: Vec3) -> Vec3 {
+        let body = yaw_rotation(yaw);
+        let root = add(center, rotate(body, self.local_position));
+        add(
+            root,
+            rotate(multiply(self.local_rotation, body), local_point),
+        )
+    }
+
+    /// World `CenterOfMass` (`HitboxIdentity.FastTr.position`: the hitbox collider's own
+    /// transform origin) of every hitbox collider the sphere overlaps.
+    pub fn sphere_hit_centers(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        sphere: Vec3,
+        radius: f32,
+    ) -> Vec<Vec3> {
+        let body = yaw_rotation(yaw);
+        let root_position = add(center, rotate(body, self.local_position));
+        let inverse = conjugate(multiply(self.local_rotation, body));
+        let local = rotate(inverse, sub(sphere, root_position));
+        let mut out: Vec<Vec3> = Vec::new();
+        for c in &self.colliders {
+            let affine = Affine::from_rows(&c.matrix);
+            if sl_physics::data::sphere_overlaps_primitive(&c.shape, &affine, local, radius) {
+                let point = self.model_to_world(center, yaw, affine.point([0.0; 3]));
+                if !out.contains(&point) {
+                    out.push(point);
+                }
+            }
+        }
+        out
+    }
+
+    /// World `CenterOfMass` of every hitbox collider the oriented box overlaps
+    /// (`Scp096HitHandler.DamageBox`).
+    pub(crate) fn box_hit_centers(
         &self,
         center: Vec3,
         yaw: f32,
         query: Vec3,
         half: Vec3,
         rotation: [f32; 4],
-    ) -> bool {
+    ) -> Vec<Vec3> {
         let body = yaw_rotation(yaw);
         let root = add(center, rotate(body, self.local_position));
         let inverse = conjugate(multiply(self.local_rotation, body));
         let local = rotate(inverse, sub(query, root));
         let orientation = multiply(inverse, rotation);
-        self.world
-            .overlap_sphere(local, length(half), u32::MAX)
-            .into_iter()
-            .any(|hit| {
-                self.world
-                    .instance(hit.instance)
-                    .is_some_and(|instance| instance.intersects_box(local, half, orientation))
-            })
+        let mut out: Vec<Vec3> = Vec::new();
+        for hit in self.world.overlap_sphere(local, length(half), u32::MAX) {
+            let Some(instance) = self.world.instance(hit.instance) else {
+                continue;
+            };
+            if instance.intersects_box(local, half, orientation) {
+                let point = self.model_to_world(center, yaw, instance.transform.point([0.0; 3]));
+                if !out.contains(&point) {
+                    out.push(point);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -376,8 +419,16 @@ mod tests {
                 .overlap_sphere([0.0; 3], 0.0, query, length(half))
                 .is_empty()
         );
-        assert!(!model.intersects_box([0.0; 3], 0.0, query, half, yaw_rotation(0.0)));
-        assert!(model.intersects_box([0.0; 3], 0.0, query, half, yaw_rotation(90.0)));
+        assert!(
+            model
+                .box_hit_centers([0.0; 3], 0.0, query, half, yaw_rotation(0.0))
+                .is_empty()
+        );
+        assert!(
+            !model
+                .box_hit_centers([0.0; 3], 0.0, query, half, yaw_rotation(90.0))
+                .is_empty()
+        );
     }
 
     #[test]

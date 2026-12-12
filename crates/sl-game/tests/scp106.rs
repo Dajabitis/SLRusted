@@ -1091,3 +1091,142 @@ fn active_ability_does_not_survive_death_reconnect_role_change_or_fast_restart()
         );
     }
 }
+
+/// `Scp106MovementModule.ProcessColliders`: passable door colliders the capsule touches
+/// are disabled for the move, so SCP-106 walks through a closed breakable door while a
+/// Class-D is stopped by the same panel.
+#[test]
+fn scp106_passes_through_a_closed_passable_door() {
+    use sl_game::doors::Doors;
+    use sl_physics::math::Affine;
+    use sl_physics::{Layers, PhysicsWorld, Shape};
+
+    let Some(mut f) = fixture() else { return };
+    let root = scp_fixtures::root();
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let door_template = templates
+        .nested
+        .values()
+        .filter(|t| {
+            t.behaviours.iter().any(|b| {
+                b.door
+                    .as_ref()
+                    .is_some_and(|d| d.damageable && d.scp106_passable)
+            })
+        })
+        .min_by_key(|t| t.object.clone())
+        .expect("a passable breakable door template")
+        .clone();
+    let door_id = f.world.spawn(
+        &mut f.server,
+        sl_game::objects::instantiate(&door_template),
+        None,
+        0.0,
+    );
+    let mut doors = Doors::new(schema);
+    doors.add(
+        door_id,
+        &door_template,
+        [2.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    );
+    let mut names = vec![String::new(); 32];
+    names[0] = "Default".into();
+    names[8] = "Player".into();
+    names[14] = "Glass".into();
+    names[27] = "Door".into();
+    let floor = Affine([
+        [30.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, -0.5],
+        [0.0, 0.0, 30.0, 0.0],
+    ]);
+    let panel = Affine([
+        [0.2, 0.0, 0.0, 2.0],
+        [0.0, 2.0, 0.0, 1.0],
+        [0.0, 0.0, 1.2, 0.0],
+    ]);
+    f.session.set_physics(
+        PhysicsWorld::new(
+            Layers {
+                names,
+                collision_matrix: vec![u32::MAX; 32],
+            },
+            vec![],
+            vec![
+                (Shape::Box, floor, 0, false, 0, 0),
+                (Shape::Box, panel, 27, false, door_id, 0),
+            ],
+        ),
+        &f.world,
+    );
+
+    let walk = |f: &mut Fixture, conn: ConnectionId| {
+        assert!(
+            f.session
+                .teleport(conn, [0.0, 0.0, 0.0], &mut f.server, 1.0)
+        );
+        let mut now = 1.0;
+        for step in 0..90 {
+            let x = step as f32 * 0.1;
+            let data = SyncData {
+                movement_state: 1,
+                position: Some(RelativePosition {
+                    waypoint: 32,
+                    x: (x * 256.0) as i16,
+                    y: 0,
+                    z: 0,
+                    out_of_range: false,
+                }),
+                rotation: Some((16384, 32768)),
+                custom: false,
+            };
+            let mut w = NetworkWriter::new();
+            data.write(&mut w);
+            assert!(f.session.on_fpc_from_client(conn, w.as_bytes()));
+            now += 1.0 / 60.0;
+            f.session.update_with_doors(
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                &f.ready,
+                Some(&doors),
+                now,
+                now,
+                1.0 / 60.0,
+            );
+        }
+        f.session.role(conn).unwrap().position[0]
+    };
+
+    let x106 = walk(&mut f, 1);
+    assert!(
+        x106 > 2.5,
+        "SCP-106 crossed the closed door panel: x={x106}"
+    );
+    let xd = walk(&mut f, 2);
+    assert!(xd < 2.0, "Class-D is stopped by the same panel: x={xd}");
+}
+
+/// Pins every extracted SCP-106 parameter against independently documented 15.0
+/// prefab values (see the SCP-096 counterpart).
+#[test]
+fn extracted_scp106_params_match_the_15_prefab() {
+    let Some(f) = fixture() else { return };
+    let p = &f.params;
+    assert_eq!(
+        (p.sinkhole, p.attack, p.stalk, p.visibility, p.atlas),
+        (1, 2, 3, 4, 5)
+    );
+    assert!((p.max_range_sqr - 2.1).abs() < 1e-6);
+    assert!((p.hit_cooldown - 1.25).abs() < 1e-9);
+    assert!((p.miss_cooldown).abs() < 1e-9);
+    assert!((p.damage - 40.0).abs() < 1e-6);
+    assert!((p.normal_speed - 4.6).abs() < 1e-6);
+    assert!((p.slowdown_speed - 2.0).abs() < 1e-6);
+    assert!((p.stalk_speed - 7.0).abs() < 1e-6);
+    assert!((p.radius - 0.36).abs() < 1e-6);
+    assert!((p.height - 1.875).abs() < 1e-4);
+    assert_eq!(p.dot_over_distance.keys.len(), 6);
+}

@@ -686,3 +686,41 @@ fn the_charge_box_misses_a_victim_beside_or_behind_scp096() {
         }
     }
 }
+
+/// Pins every extracted SCP-096 parameter against independently documented 15.0
+/// prefab values, so a field swap in `from_roles` cannot hide behind tests that
+/// only ever refer to params by name.
+#[test]
+fn extracted_scp096_params_match_the_15_prefab() {
+    let Some(f) = fixture() else { return };
+    let p = &f.params;
+    assert_eq!(
+        (
+            p.state,
+            p.audio,
+            p.targets,
+            p.attack,
+            p.charge,
+            p.rage,
+            p.prygate,
+            p.rage_cycle,
+            p.try_not_to_cry
+        ),
+        (1, 2, 3, 4, 5, 6, 7, 8, 9)
+    );
+    assert!((p.sphere_radius - 1.2).abs() < 1e-6);
+    assert!((p.sphere_offset - 1.0).abs() < 1e-6);
+    assert_eq!(p.charge_offset, [0.0, 0.0, 0.5]);
+    assert!((p.charge_extents[0] - 0.5).abs() < 1e-6);
+    assert!((p.charge_extents[1] - 0.9).abs() < 1e-6);
+    assert!((p.charge_extents[2] - 1.0).abs() < 1e-6);
+    assert!((p.server_dot_tolerance + 0.2).abs() < 1e-6);
+    assert!((p.server_dis_tolerance - 0.1).abs() < 1e-6);
+    assert!((p.max_distance - 1.55).abs() < 1e-6);
+    assert!((p.min_width - 0.4).abs() < 1e-6);
+    assert!((p.side_offset - 0.36).abs() < 1e-6);
+    assert!((p.ground_level_max_diff - 0.07).abs() < 1e-6);
+    assert!((p.radius - 0.36).abs() < 1e-6);
+    assert!((p.height - 1.95).abs() < 1e-6);
+    assert!((p.jump_speed_rage - 7.7).abs() < 1e-6);
+}

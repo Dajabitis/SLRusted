@@ -561,8 +561,17 @@ pub struct Session {
     /// SCP-106's prefab data, when roles.json has it; without it SCP-106 has no abilities.
     scp106_params: Option<crate::scp106::Scp106Params>,
     scp106: HashMap<ConnectionId, crate::scp106::Scp106>,
-    /// `Corroding.AttackerHub` by victim.
-    corroding_attacker: HashMap<ConnectionId, Attacker>,
+    /// `Corroding.AttackerHub` by victim (the attacker's connection; the footprint
+    /// is rebuilt each tick, and a disconnected attacker's ticks stop).
+    corroding_attacker: HashMap<ConnectionId, ConnectionId>,
+    /// `Scp106MovementModule` slowdown target detected during this tick's motor pass,
+    /// consumed by `update_scp106` on the same tick.
+    scp106_passage_slowdown: HashMap<ConnectionId, f32>,
+    /// `LastHumanTracker._lastTargetNetId` snapshot (updated only while a round runs).
+    last_human_target: Option<u32>,
+    /// Doors SCP-106 passed through at exact state 0 this tick
+    /// (`ServerSpawnForAllDoor`), drained by the binary's distribution pass.
+    pending_spawn_for_door: Vec<u32>,
     /// `Scp1509Resurrected._lastSaveTime`: the 3 s damage-immunity window starts on enable.
     scp1509_save_at: HashMap<ConnectionId, f64>,
     /// SCP-939's prefab data, when roles.json has it; without it SCP-939 has no abilities.
@@ -845,6 +854,9 @@ impl Session {
             scp106_params: None,
             scp106: HashMap::new(),
             corroding_attacker: HashMap::new(),
+            scp106_passage_slowdown: HashMap::new(),
+            last_human_target: None,
+            pending_spawn_for_door: Vec::new(),
             scp1509_save_at: HashMap::new(),
             scp939_params: None,
             scp939: HashMap::new(),
@@ -1474,6 +1486,7 @@ impl Session {
                 enabled: true,
                 trigger: false,
                 progress: if open { 1.0 } else { 0.0 },
+                exact: if open { 1.0 } else { 0.0 },
             };
             if self.door_states.insert(net_id, state) != Some(state) {
                 physics.set_group_enabled(net_id, !open);
@@ -2740,6 +2753,12 @@ impl Session {
         transports
     }
 
+    /// Doors SCP-106 passed through at exact state 0 (`ServerSpawnForAllDoor`):
+    /// the binary drains these into its distribution pass.
+    pub fn take_scp106_spawn_doors(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.pending_spawn_for_door)
+    }
+
     /// A door opened: a Micro-HID pedestal behind it releases its Micro-HID.
     pub fn on_door_opened(&mut self, door: u32, world: &mut World) {
         for pickup in self.lockers.on_door_opened(door) {
@@ -3695,6 +3714,12 @@ impl Session {
             } else {
                 voice::proximity_visible(&voice::VisibilityContext {
                     speaker_invisible,
+                    // `Scp106VisibilityController.GetActiveFlags` for this listener.
+                    speaker_sinkhole_hidden: self
+                        .scp106
+                        .get(&conn)
+                        .is_some_and(|s| s.is_hidden(self.simulation_now))
+                        && !self.scp106_visible_to(conn, target, players, self.simulation_now),
                     // `FpcVisibilityController.IgnoredFlags` of the listener's controller.
                     listener_scp1344: self.effects.active(
                         target,
@@ -5396,19 +5421,29 @@ impl Session {
                         continue;
                     }
                     // `Corroding.OnTick`: 2.1 damage from the attacker that corroded the victim.
-                    let Some(attacker) = self.corroding_attacker.get(&conn).cloned() else {
+                    // A destroyed AttackerHub is Unity-null: ticks stop (the effect
+                    // itself runs out in vanilla), and the footprint is the attacker's
+                    // current identity, rebuilt this tick.
+                    let Some(&attacker_conn) = self.corroding_attacker.get(&conn) else {
                         continue;
                     };
-                    let attacker_conn = self
-                        .order
-                        .iter()
-                        .copied()
-                        .find(|&c| players.get(c).is_some_and(|p| p.net_id == attacker.net_id));
+                    let Some(attacker) = self.attacker(attacker_conn, players) else {
+                        self.corroding_attacker.remove(&conn);
+                        continue;
+                    };
                     let handler = DamageHandler {
                         damage: 2.1,
                         ..DamageHandler::scp_kill(attacker, translation::POCKET_DECAY)
                     };
-                    self.deal_damage(conn, handler, attacker_conn, players, world, server, now);
+                    self.deal_damage(
+                        conn,
+                        handler,
+                        Some(attacker_conn),
+                        players,
+                        world,
+                        server,
+                        now,
+                    );
                 }
                 Status::SlowMetabolism => {
                     // `SlowMetabolism.OnTick`: 2 at <= 0.3 stamina, 1 above it. The assignment
@@ -5756,6 +5791,7 @@ impl Session {
             now,
             los.as_mut()
                 .map(|executor| &mut **executor as &mut dyn GameplayPreparation),
+            doors,
         );
         self.publish_scp939_footstep_ripples(players, server);
         self.update_hitbox_motion(
@@ -5784,6 +5820,7 @@ impl Session {
         }
         if tick {
             self.send_radio_positions(players, server, ready_clients, now);
+            self.update_last_human_target(players);
             logs.extend(self.update_abilities(players, world, server, now));
             logs.extend(self.update_scp0492(players, world, server, now, dt));
             logs.extend(self.update_scp096(players, world, server, now, dt));
@@ -5835,7 +5872,8 @@ impl Session {
         }
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::FPC_DISTRIBUTION);
-        let hidden = self.scp106_hidden_pairs(now);
+        self.refresh_scp106_sync_damage(players, now);
+        let hidden = self.scp106_hidden_pairs(players, now);
         let targets = &mut self.runtime.position_targets;
         targets.clear();
         targets.extend(self.order.iter().copied().filter_map(|conn| {
@@ -6708,6 +6746,23 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Result<Vec<Log>, ReadError> {
+        self.on_subroutine_with_doors(conn, payload, players, world, server, now, None)
+    }
+
+    /// `on_subroutine` with the caller's door registry, for commands whose effect
+    /// must be decided synchronously against live door state (SCP-096's PryGate:
+    /// `PryableDoor.TryPryGate` runs inside `ServerProcessCmd` in vanilla).
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_subroutine_with_doors(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        mut doors: Option<&mut Doors>,
+    ) -> Result<Vec<Log>, ReadError> {
         let trace = scp_trace();
         let msg = match SubroutineMessage::read(&mut NetworkReader::new(payload)) {
             Ok(msg) => msg,
@@ -6772,7 +6827,7 @@ impl Session {
         } else if state.role == role::SCP_049_2 {
             self.on_scp0492_subroutine(conn, &msg, players, world, server, now)
         } else if state.role == role::SCP_096 {
-            self.on_scp096_subroutine(conn, &msg, players, world, server, now)
+            self.on_scp096_subroutine(conn, &msg, players, world, server, now, doors.take())
         } else if state.role == role::SCP_106 {
             self.on_scp106_subroutine(conn, &msg, players, world, server, now)
         } else if state.role == role::SCP_939 {
@@ -6969,6 +7024,35 @@ impl Session {
             yaw,
             pitch,
         }
+    }
+
+    /// `LastHumanTracker.ServerUpdateLastHumanTracking`: while a round runs, the
+    /// snapshot is the sole alive human's net id when at least one SCP lives.
+    /// (`IsHuman` is team-based: not SCPs, not Dead, not the flamingo family.)
+    fn update_last_human_target(&mut self, players: &Players) {
+        if !self.round_started() {
+            return;
+        }
+        let mut human: Option<u32> = None;
+        let mut humans = 0usize;
+        let mut scps = 0usize;
+        for (&conn, state) in &self.roles {
+            if !state.is_alive() {
+                continue;
+            }
+            let Some(team) = self.spawnpoints.team(i32::from(state.role)) else {
+                continue;
+            };
+            if team == crate::roles::team::SCPS as i32 {
+                scps += 1;
+            } else if team != crate::roles::team::DEAD as i32
+                && !crate::roles::is_flamingo(state.role)
+            {
+                humans += 1;
+                human = players.get(conn).map(|h| h.net_id);
+            }
+        }
+        self.last_human_target = if humans == 1 && scps > 0 { human } else { None };
     }
 
     /// Every SCP-173's and SCP-049's frame update.
@@ -8091,6 +8175,11 @@ impl Session {
                 // `PlayerStats.DealDamage` raises `OnAnyPlayerDamaged` before `OnAnyPlayerDied`.
                 self.queue_friendly_fire_damage(victim, &handler, attacker, handler.damage);
                 self.health.insert(victim, stats);
+                // `OnThisPlayerDamaged` also fires on a lethal hit, before `KillPlayer`
+                // (`Scp096TargetsTracker.AddTargetOnDamage`).
+                if role == role::SCP_096 && handler.attacker.is_some() {
+                    self.on_scp096_damaged(victim, attacker, players, world, server, now);
+                }
                 self.kill(victim, &handler, players, world, server, now);
             }
         }

@@ -270,12 +270,15 @@ pub struct Overlap {
     pub instance: usize,
 }
 
-/// What a query looks at: a layer mask, and whether triggers count (`QueryTriggerInteraction`;
-/// a plain mask hits them, as Unity's queries do by default).
+/// What a query looks at: a layer mask, whether triggers count (`QueryTriggerInteraction`;
+/// a plain mask hits them, as Unity's queries do by default), and collider groups to skip
+/// entirely (the per-move `Collider.enabled = false` SCP-106 makes for passable doors and
+/// glass, `Scp106MovementModule.ProcessColliders`). Group 0 is never excluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Filter {
     pub layers: u32,
     pub triggers: bool,
+    pub excluded_groups: [u32; 8],
 }
 
 impl Filter {
@@ -284,6 +287,16 @@ impl Filter {
         Self {
             layers,
             triggers: false,
+            excluded_groups: [0; 8],
+        }
+    }
+
+    /// A solid filter that ignores the given collider groups for this query only.
+    pub fn solid_excluding(layers: u32, excluded_groups: [u32; 8]) -> Self {
+        Self {
+            layers,
+            triggers: false,
+            excluded_groups,
         }
     }
 }
@@ -293,6 +306,7 @@ impl From<u32> for Filter {
         Self {
             layers,
             triggers: true,
+            excluded_groups: [0; 8],
         }
     }
 }
@@ -1675,6 +1689,7 @@ impl PhysicsWorld {
         filter.layers & bit != 0
             && (filter.triggers || (!i.trigger && !self.triggers.contains(&i.group)))
             && (i.group == 0 || !self.disabled.contains(&i.group))
+            && (i.group == 0 || !filter.excluded_groups.contains(&i.group))
     }
 
     /// The front-face hit of one instance within `limit`: distance and world normal.

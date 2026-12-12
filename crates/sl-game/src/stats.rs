@@ -198,6 +198,25 @@ mod tests {
         assert!(can_receive(SyncMode::Public, false, &alive()));
     }
 
+    #[test]
+    fn vigor_byte_is_ceiling_of_value_times_255() {
+        // `VigorStat.ToByte`: CeilToInt(v * 255), so any positive vigor reads >= 1.
+        for (value, byte) in [
+            (0.0f32, 0u8),
+            (0.001, 1),
+            (0.3, 77),
+            (0.999, 255),
+            (1.0, 255),
+        ] {
+            assert_eq!(vigor_byte(value), byte, "vigor {value}");
+            let stat = vigor_stat(value);
+            assert_eq!(stat.sync_id, VIGOR_SYNC_ID);
+            assert_eq!(stat.mode, SyncMode::PrivateAndSpectators);
+            assert_eq!(stat.max, vec![u8::MAX]);
+            assert_eq!(stat.current, vec![byte]);
+        }
+    }
+
     fn alive() -> PlayerRole {
         PlayerRole {
             role: role::CLASS_D,

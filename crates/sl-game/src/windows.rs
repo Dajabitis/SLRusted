@@ -197,6 +197,7 @@ impl BreakableWindows {
                         sl_physics::Filter {
                             layers: 1u32 << glass,
                             triggers: true,
+                            excluded_groups: [0; 8],
                         },
                     )
                     .into_iter()

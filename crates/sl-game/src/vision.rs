@@ -28,6 +28,15 @@ impl<'a> Vision<'a> {
         }
     }
 
+    /// `VisionInformation.VisionLayerMaskScp` (`Door`, `Default`, `VisionBlocker`),
+    /// the mask SCP-096's face check passes explicitly.
+    pub fn scp(world: &'a PhysicsWorld) -> Self {
+        Self {
+            world,
+            mask: world.layers().mask(&["Door", "Default", "VisionBlocker"]),
+        }
+    }
+
     /// `TargetVisibilityUnobstructed`.
     pub fn unobstructed(&self, from: Vec3, to: Vec3) -> bool {
         !self.world.linecast(from, to, self.mask)

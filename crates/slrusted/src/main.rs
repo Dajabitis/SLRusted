@@ -3200,13 +3200,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload } if id == session.subroutine_id() => {
-                    match session.on_subroutine(
+                    match session.on_subroutine_with_doors(
                         conn,
                         &payload,
                         &players,
                         &mut world,
                         &mut driver.mirror,
                         now,
+                        Some(&mut doors),
                     ) {
                         Ok(logs) => logs.into_iter().for_each(log),
                         Err(_) => driver.mirror.disconnect(conn),
@@ -4007,6 +4008,31 @@ fn run() -> Result<(), Box<dyn Error>> {
                         for w in std::mem::take(&mut distribution.warnings) {
                             log(format!("WARNING: {w}"));
                         }
+                    }
+                }
+                // `Scp106MovementModule.GetSlowdownFromCollider`: passing a closed
+                // passable door spawns what waited for it (`ServerSpawnForAllDoor`),
+                // without the door opening.
+                for door in session.take_scp106_spawn_doors() {
+                    session.on_door_opened(door, &mut world);
+                    let spawned = distribution.on_door_opened(
+                        door,
+                        &mapgen,
+                        &schema,
+                        &templates,
+                        &mut session,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    );
+                    if spawned != Default::default() {
+                        log(format!(
+                            "door {door} passed by SCP-106: spawned {} structures, {} pickups",
+                            spawned.structures, spawned.pickups
+                        ));
+                    }
+                    for w in std::mem::take(&mut distribution.warnings) {
+                        log(format!("WARNING: {w}"));
                     }
                 }
                 if !changed.is_empty() {

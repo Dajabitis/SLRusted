@@ -385,17 +385,21 @@ impl Session {
         }
     }
 
-    fn backtrack_shooter(
+    /// `FpcBacktracker` bounds for an attacker claim: recent positions over `window`,
+    /// plus the forecast point when the claimed position has no vision-layer line of
+    /// sight from the current camera (`FpcBacktracker.cs:42-46`).
+    pub(super) fn backtrack_bounds(
         &self,
         owner: ConnectionId,
         position: Vec3,
         camera_height: f32,
         claimed: Vec3,
         now: f64,
-    ) -> Vec3 {
-        let mut bounds = self.recent_bounds(owner, position, ATTACKER_BACKTRACK_SECONDS, now);
+        window: f64,
+    ) -> crate::geometry::Bounds {
+        let mut bounds = self.recent_bounds(owner, position, window, now);
         if bounds.contains(claimed) {
-            return claimed;
+            return bounds;
         }
         let camera = add(position, [0.0, camera_height, 0.0]);
         if self.physics.as_ref().is_some_and(|physics| {
@@ -404,6 +408,28 @@ impl Session {
         }) {
             let forecast = scale(self.sampled_velocity(owner, now), ATTACKER_FORECAST_SECONDS);
             bounds.encapsulate(add(position, forecast));
+        }
+        bounds
+    }
+
+    fn backtrack_shooter(
+        &self,
+        owner: ConnectionId,
+        position: Vec3,
+        camera_height: f32,
+        claimed: Vec3,
+        now: f64,
+    ) -> Vec3 {
+        let bounds = self.backtrack_bounds(
+            owner,
+            position,
+            camera_height,
+            claimed,
+            now,
+            ATTACKER_BACKTRACK_SECONDS,
+        );
+        if bounds.contains(claimed) {
+            return claimed;
         }
         bounds.closest_point(claimed)
     }

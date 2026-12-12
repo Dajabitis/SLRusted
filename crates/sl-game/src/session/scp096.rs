@@ -62,14 +62,29 @@ impl Session {
         }
     }
 
-    /// Every other player as SCP-096's abilities see them.
+    /// Every other player as SCP-096's abilities see them. `claims` are the slap
+    /// command's per-victim claimed positions (player id, world), backtracked like
+    /// `FpcBacktracker` for the volume test; `head` is 096's face point for the
+    /// SCP-244 fog and darkness gates of the face check.
+    #[allow(clippy::too_many_arguments)]
     fn scp096_targets(
         &self,
         owner: ConnectionId,
         players: &Players,
+        world: &World,
         now: f64,
         volume: Option<HitVolume>,
+        head: Vec3,
+        claims: &[(i32, Vec3)],
     ) -> Vec<Target> {
+        // `VisionInformation.CheckIsInDarkness` room half: any light controller of
+        // the head's room within 50 m in Y is disabled (the session helper returns
+        // that room's controller).
+        let head_dark = self
+            .rooms
+            .room_at(head, self.physics.as_ref())
+            .and_then(|room| self.facility.room_light_controller(room, head[1]))
+            .is_some_and(|id| !self.facility.lights_enabled(world, id));
         let mut out = Vec::new();
         for &conn in &self.order {
             if conn == HOST_CONNECTION || conn == owner {
@@ -87,20 +102,44 @@ impl Session {
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
             let fpc = self.fpc.contains_key(&conn);
             let yaw = self.view_yaw(conn, state.yaw);
-            let hitbox_hit = match (volume, self.spawnpoints.model(state.role as i32)) {
+            let recent = self.recent_bounds(conn, state.position, TARGET_BACKTRACKING, now);
+            // Slap claims move the victim's hitboxes to the backtracked pose
+            // (`FpcBacktracker` for the target, current rotation kept).
+            let pose = claims
+                .iter()
+                .find(|(id, _)| *id == handle.player_id)
+                .map_or(state.position, |(_, claimed)| {
+                    recent.closest_point(*claimed)
+                });
+            let hit_centers = match (volume, self.spawnpoints.model(state.role as i32)) {
                 (
                     Some(HitVolume {
                         center,
+                        radius: reach,
                         oriented: Some((half, rotation)),
-                        ..
                     }),
                     Some(model),
-                ) => model.intersects_box(state.position, yaw, center, half, rotation),
-                (Some(HitVolume { center, radius, .. }), Some(model)) => !model
-                    .overlap_sphere(state.position, yaw, center, radius)
-                    .is_empty(),
-                _ => false,
+                ) if sqr_distance(center, pose) <= (reach + 2.5) * (reach + 2.5) => {
+                    model.box_hit_centers(pose, yaw, center, half, rotation)
+                }
+                (Some(HitVolume { center, radius, .. }), Some(model))
+                    if sqr_distance(center, pose) <= (radius + 2.5) * (radius + 2.5) =>
+                {
+                    model.sphere_hit_centers(pose, yaw, center, radius)
+                }
+                _ => Vec::new(),
             };
+            let camera = self.camera(conn, state);
+            // `CheckAttachments`: the held light-emitting item (flashlight/lantern
+            // with its light on). Firearm flashlight attachments are not consulted.
+            let viewer_light = self.inventories.as_ref().is_some_and(|inv| {
+                inv.current(conn).is_some_and(|(serial, item)| {
+                    matches!(
+                        item,
+                        crate::inventory::item::FLASHLIGHT | crate::inventory::item::LANTERN
+                    ) && inv.light_enabled(serial)
+                })
+            });
             out.push(Target {
                 conn,
                 player_id: handle.player_id,
@@ -108,7 +147,7 @@ impl Session {
                 fpc,
                 spawn_protected: self.effects.active(conn, Effect::SpawnProtected, now),
                 position: state.position,
-                camera: self.camera(conn, state),
+                camera,
                 x_screen_edge: self
                     .x_screen_edges
                     .get(&conn)
@@ -117,8 +156,12 @@ impl Session {
                 radius,
                 height,
                 yaw,
-                hitbox_hit,
-                recent: self.recent_bounds(conn, state.position, TARGET_BACKTRACKING, now),
+                hit_centers,
+                fog_blocked: self.searches.fog_blocks_sight(camera.position, head, world),
+                darkness_blocked: head_dark
+                    && !viewer_light
+                    && !self.effects.active(conn, Effect::NightVision, now),
+                recent,
             });
         }
         out
@@ -133,11 +176,14 @@ impl Session {
         } = volume;
         let mut out = Vec::new();
         let mut add_hit = |net_id, point, is_window: bool| {
+            // `Scp096HitHandler.CheckDoorHit`: a breakable door at exact state 1 is
+            // consumed without damage (its exact state reaches 1 before the
+            // animation progress does, and destroyed doors read exact 1).
             if !is_window
                 && self
                     .door_states
                     .get(&net_id)
-                    .is_some_and(|d| !d.enabled || d.progress == 1.0)
+                    .is_some_and(|d| !d.enabled || d.exact >= 1.0)
             {
                 return;
             }
@@ -154,7 +200,7 @@ impl Session {
                     continue;
                 };
                 if let Some((half, rotation)) = oriented
-                    && !instance.intersects_box(center, half, rotation)
+                    && !world.instance_intersects_box(hit.instance, center, half, rotation)
                 {
                     continue;
                 }
@@ -202,6 +248,7 @@ impl Session {
     }
 
     /// `SubroutineMessage.ServerApplyTrigger` for SCP-096's subroutines.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn on_scp096_subroutine(
         &mut self,
         conn: ConnectionId,
@@ -210,18 +257,41 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        mut doors: Option<&mut crate::doors::Doors>,
     ) -> Result<Vec<Log>, ReadError> {
         let (Some(p), Some(mut s)) = (self.scp096_params.clone(), self.scp096.remove(&conn)) else {
             return Ok(Vec::new());
         };
-        let me = self.scp096_me(conn, players, now);
+        let mut me = self.scp096_me(conn, players, now);
         // The attack's sphere / the charge's box from the claimed position.
+        // `FpcBacktracker` for the owner (0.1 s + 0.15 s forecast) expands the
+        // recent bounds both the sphere centre and the core's LOS camera derive from.
+        let claims = if msg.index == p.attack {
+            match attack_claims(&msg.payload, &self.waypoints) {
+                Some((claimed_owner, claims)) => {
+                    let eye = me.camera.position[1] - me.position[1];
+                    me.recent =
+                        self.backtrack_bounds(conn, me.position, eye, claimed_owner, now, 0.1);
+                    claims
+                }
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
         let volume = if msg.index == p.attack {
             attack_sphere(&msg.payload, &self.waypoints, &me, &p).map(HitVolume::sphere)
         } else {
             None
         };
-        let targets = self.scp096_targets(conn, players, now, volume);
+        let head = me.head_position(&p);
+        // Only the slap reads the viewer list on the command path; the per-frame
+        // update builds its own.
+        let targets = if msg.index == p.attack {
+            self.scp096_targets(conn, players, world, now, volume, head, &claims)
+        } else {
+            Vec::new()
+        };
         let destructibles = volume.map_or_else(Vec::new, |v| self.scp096_destructibles(v));
         let gate = if msg.index == p.prygate {
             self.scp096_gate(&msg.payload)
@@ -241,7 +311,15 @@ impl Session {
         self.scp096.insert(conn, s);
         let mut logs = Vec::new();
         for a in result? {
-            logs.extend(self.run_scp096_action(conn, a, players, world, server, now));
+            logs.extend(self.run_scp096_action(
+                conn,
+                a,
+                players,
+                world,
+                server,
+                now,
+                doors.as_deref_mut(),
+            ));
         }
         Ok(logs)
     }
@@ -286,7 +364,8 @@ impl Session {
             } else {
                 pry_sphere.map(HitVolume::sphere)
             };
-            let targets = self.scp096_targets(conn, players, now, volume);
+            let head = me.head_position(&p);
+            let targets = self.scp096_targets(conn, players, world, now, volume, head, &[]);
             let destructibles = volume.map_or_else(Vec::new, |v| self.scp096_destructibles(v));
             let Some(mut s) = self.scp096.remove(&conn) else {
                 continue;
@@ -301,7 +380,7 @@ impl Session {
             );
             self.scp096.insert(conn, s);
             for a in actions {
-                logs.extend(self.run_scp096_action(conn, a, players, world, server, now));
+                logs.extend(self.run_scp096_action(conn, a, players, world, server, now, None));
             }
         }
         logs
@@ -325,7 +404,7 @@ impl Session {
         };
         let actions = state.server_try_enable_input(&p, duration, now);
         for a in actions {
-            self.run_scp096_action(conn, a, players, world, server, now);
+            self.run_scp096_action(conn, a, players, world, server, now, None);
         }
         true
     }
@@ -346,6 +425,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        doors: Option<&mut crate::doors::Doors>,
     ) -> Vec<Log> {
         match action {
             Action::Rpc { index, payload, to } => {
@@ -374,7 +454,9 @@ impl Session {
                         scp096::hit_result::HUMAN
                     });
                 }
-                if concussion > 0.0 && outcome != Outcome::Death {
+                // `OnPlayerHit` fires after a successful `DealDamage` even when the
+                // victim died, so the concussion applies to the new spectator too.
+                if concussion > 0.0 {
                     self.effects.enable(
                         target,
                         Effect::Concussed,
@@ -433,8 +515,19 @@ impl Session {
                     return Vec::new();
                 }
                 cached.can_pry = false;
-                self.pending_door_ops
-                    .push(crate::doors::DoorOp::PryGate { door: key });
+                // `PryableDoor.TryPryGate` runs synchronously inside the vanilla
+                // `ServerProcessCmd`: with the live registry at hand, 096 confirms
+                // only when the door accepts right now (its RpcPryGate goes out
+                // inside the call, ahead of the pry and state RPCs). Without it
+                // (tests) the deferred door op keeps the previous behavior.
+                if let Some(doors) = doors {
+                    if !doors.try_pry_gate(world, server, key, now) {
+                        return Vec::new();
+                    }
+                } else {
+                    self.pending_door_ops
+                        .push(crate::doors::DoorOp::PryGate { door: key });
+                }
                 let Some(p) = self.scp096_params.clone() else {
                     return Vec::new();
                 };
@@ -444,7 +537,9 @@ impl Session {
                 }
                 let mut logs = vec![format!("connection {owner} pried gate {}", gate.net_id)];
                 for a in follow_up {
-                    logs.extend(self.run_scp096_action(owner, a, players, world, server, now));
+                    logs.extend(
+                        self.run_scp096_action(owner, a, players, world, server, now, None),
+                    );
                 }
                 logs
             }
@@ -474,7 +569,7 @@ impl Session {
                 );
                 if slap {
                     let rpc = s.attack_rpc(p);
-                    return self.run_scp096_action(owner, rpc, players, world, server, now);
+                    return self.run_scp096_action(owner, rpc, players, world, server, now, doors);
                 }
                 if !s.is_charging() {
                     self.send_scp_hitmarker(owner, players, server, now);
@@ -502,7 +597,9 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        let Some(attacker) = attacker.filter(|&a| a != victim) else {
+        // Vanilla adds even a self-attacker (own grenade) as a target until the
+        // next target sweep removes the non-enemy.
+        let Some(attacker) = attacker else {
             return;
         };
         let Some(p) = self.scp096_params.clone() else {
@@ -515,9 +612,28 @@ impl Session {
         s.on_damaged_by(&p, &self.scp096_context(now), attacker, &mut out);
         self.scp096.insert(victim, s);
         for a in out {
-            self.run_scp096_action(victim, a, players, world, server, now);
+            self.run_scp096_action(victim, a, players, world, server, now, None);
         }
     }
+}
+
+/// The slap command's claims: the owner's claimed position (world) and each
+/// backtracked victim's claimed position by player id. `None` on malformed input
+/// (the core command parse reports the error).
+fn attack_claims(
+    payload: &[u8],
+    waypoints: &crate::waypoints::Waypoints,
+) -> Option<(Vec3, Vec<(i32, Vec3)>)> {
+    let mut r = mirror_proto::NetworkReader::new(payload);
+    let owner = RelativePosition::read(&mut r).ok()?;
+    crate::geometry::read_claim_rotation(&mut r).ok()?;
+    let mut claims = Vec::new();
+    while r.remaining() > 0 {
+        let id = crate::fpc::read_player_id(&mut r).ok()?;
+        let rel = RelativePosition::read(&mut r).ok()?;
+        claims.push((id, waypoints.world(&rel)));
+    }
+    Some((waypoints.world(&owner), claims))
 }
 
 /// The attack's detection sphere from the command's claimed position and camera rotation.

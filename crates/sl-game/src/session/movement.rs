@@ -113,6 +113,8 @@ pub(crate) struct Motor {
     requested: u8,
     /// `FpcMotor.ReceivedPosition`.
     received: Option<RelativePosition>,
+    /// `FpcMotor.MovementDetected`: the last client sync carried a position bit.
+    movement_detected: bool,
     position_epoch: u64,
     stamina: Stamina,
     /// `FpcStateProcessor.CrouchPercent`.
@@ -139,7 +141,12 @@ pub(crate) struct Motor {
 
 impl Motor {
     pub(crate) fn set_received(&mut self, received: Option<RelativePosition>) {
+        self.movement_detected = received.is_some();
         self.received = received;
+    }
+
+    pub(super) fn movement_detected(&self) -> bool {
+        self.movement_detected
     }
 
     pub(crate) fn zero_vertical_velocity(&mut self) {
@@ -158,6 +165,7 @@ impl Motor {
         Self {
             requested: movement::WALKING,
             received: None,
+            movement_detected: false,
             position_epoch: 0,
             sent_stamina: stamina.synced(),
             stamina,
@@ -291,6 +299,8 @@ impl Motor {
     /// the position and a jump request from `FpcFromClientMessage`.
     pub(super) fn receive(&mut self, state: u8, position: Option<RelativePosition>, jump: bool) {
         self.requested = state;
+        // `FpcSyncData.TryApply`: MovementDetected is the position bit itself.
+        self.movement_detected = position.is_some();
         if position.is_some() {
             self.received = position;
         }
@@ -330,6 +340,9 @@ struct MotorSolveInput {
     dt: f32,
     vertical: Vertical,
     mask: u32,
+    /// Collider groups this solve ignores (SCP-106 passable doors/glass detected for
+    /// this move, `Scp106MovementModule.ProcessColliders` disabling them).
+    excluded_groups: [u32; 8],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -394,8 +407,9 @@ fn solve_motor(
         dt,
         mut vertical,
         mask,
+        excluded_groups,
     } = input;
-    let solid = Filter::solid(mask);
+    let solid = Filter::solid_excluding(mask, excluded_groups);
     let rise = target.map_or(0.0, |p| p[1] - start[1]);
     // The horizontal sweep and the vertical step must use the same offset for one frame. Compute
     // it once so a later refactor cannot make the two passes disagree about the step height.
@@ -737,6 +751,7 @@ impl Session {
 
     /// `FirstPersonMovementModule.UpdateMovement` on the server for every player, once per
     /// update before positions are distributed.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn update_movement_with_preparation(
         &mut self,
         players: &Players,
@@ -745,7 +760,9 @@ impl Session {
         dt: f32,
         now: f64,
         mut preparation: Option<&mut dyn GameplayPreparation>,
+        doors: Option<&crate::doors::Doors>,
     ) {
+        self.scp106_passage_slowdown.clear();
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::MOVEMENT);
         let mut conns: Vec<ConnectionId> = self.motors.keys().copied().collect();
@@ -841,10 +858,32 @@ impl Session {
                     };
                     let (max_speed, jump_speed) =
                         role_speed(role.role, &stats.speeds, fpc.movement_state, None, 0.0);
-                    let mask = physics
+                    let mut mask = physics
                         .layers()
                         .index("Player")
                         .map(|layer| physics.layers().colliding_with(layer))?;
+                    // `ScpFirstPersonMovementModule.ProcessColliders` disables ScpOnly
+                    // colliders for every SCP module's move.
+                    if crate::roles::is_scp(role.role)
+                        && let Some(scp_only) = physics.layers().index("ScpOnly")
+                    {
+                        mask &= !(1u32 << scp_only);
+                    }
+                    let excluded_groups = if role.role == crate::roles::role::SCP_106 {
+                        Self::scp106_passage(
+                            physics,
+                            doors,
+                            world,
+                            start,
+                            Some(target),
+                            capsule.radius,
+                            capsule.height,
+                            stats.skin_width,
+                        )
+                        .0
+                    } else {
+                        [0; 8]
+                    };
                     Some(MotorSolveJob {
                         conn,
                         owner: QueryOwner::new(owner.net_id, owner.player_id as u32),
@@ -864,6 +903,7 @@ impl Session {
                             dt,
                             vertical: motor.vertical,
                             mask,
+                            excluded_groups,
                         },
                         output: None,
                     })
@@ -910,6 +950,7 @@ impl Session {
                 cached,
                 solved.remove(&conn),
                 &mut accepted_sweeps,
+                doors,
             );
         }
         if observe_sweeps && let Some(executor) = preparation {
@@ -930,6 +971,7 @@ impl Session {
         prepared_crouch: Option<(BatchStamp, CrouchProbe, Option<f32>)>,
         prepared_solve: Option<(QueryOwner, BatchStamp, MotorSolveInput, MotorSolveOutput)>,
         accepted_sweeps: &mut usize,
+        doors: Option<&crate::doors::Doors>,
     ) {
         let Some(role) = self.roles.get(&conn).map(|r| r.role) else {
             return;
@@ -1037,10 +1079,19 @@ impl Session {
         // `Scp096MovementModule`: the rage/charge speed.
         let scp096_speed = self.scp096.get(&conn).map(|s| s.speed());
         // Scp096MovementModule.UpdateSpeedAndOverrides changes the jump independently.
+        // The Charging/PryingGate branches return without touching JumpSpeed, so the
+        // rage jump persists through them even if Enraged already ended.
         let scp096_jump = self
             .scp096
             .get(&conn)
-            .filter(|s| s.is_enraged())
+            .filter(|s| {
+                s.is_enraged()
+                    || matches!(
+                        s.ability_state(),
+                        crate::scp096::ability_state::CHARGING
+                            | crate::scp096::ability_state::PRYING_GATE
+                    )
+            })
             .and(self.scp096_params.as_ref())
             .map(|p| p.jump_speed_rage);
         let scp096_locked = self.scp096.get(&conn).is_some_and(|s| s.movement_locked());
@@ -1169,6 +1220,19 @@ impl Session {
                 .index("Player")
                 .map(|layer| p.layers().colliding_with(layer))
         });
+        // `ScpFirstPersonMovementModule.ProcessColliders` disables ScpOnly colliders
+        // for every SCP module's move.
+        let player_mask = if crate::roles::is_scp(role) {
+            player_mask.and_then(|mask| {
+                self.physics.as_ref().map(|p| {
+                    p.layers()
+                        .index("ScpOnly")
+                        .map_or(mask, |scp_only| mask & !(1u32 << scp_only))
+                })
+            })
+        } else {
+            player_mask
+        };
         let noclip = self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP);
         let noclip_permitted = self.noclip_permitted(conn);
         // `FpcMotor.Position` (`MainModule.Position`) is the server's own continuous pose; the
@@ -1298,7 +1362,10 @@ impl Session {
         } else if role == crate::roles::role::SCP_049_2 {
             zombie_speed.unwrap_or(role_speed)
         } else if role == crate::roles::role::SCP_096 {
-            scp096_speed.unwrap_or(role_speed)
+            // `VelocityForState` still blends into the untouched CrouchSpeed (3.3).
+            scp096_speed
+                .map(|s| s + (speeds.crouch - s) * motor.crouch.percent)
+                .unwrap_or(role_speed)
         } else if role == crate::roles::role::SCP_106 {
             scp106_speed.unwrap_or(role_speed)
         } else if role == crate::roles::role::SCP_939 {
@@ -1410,6 +1477,30 @@ impl Session {
                     }
                 })
             };
+            // `Scp106MovementModule.ProcessColliders` for this move: passable doors and
+            // box glass the capsule touches (or casts into) are disabled for the solve
+            // and drive the slowdown target `update_scp106` applies.
+            let excluded_groups = if role == crate::roles::role::SCP_106 {
+                let (groups, slowdown, spawn_doors) = Self::scp106_passage(
+                    physics,
+                    doors,
+                    world,
+                    solve_start,
+                    target,
+                    capsule.radius,
+                    capsule.height,
+                    stats.skin_width,
+                );
+                self.scp106_passage_slowdown.insert(conn, slowdown);
+                for door in spawn_doors {
+                    if !self.pending_spawn_for_door.contains(&door) {
+                        self.pending_spawn_for_door.push(door);
+                    }
+                }
+                groups
+            } else {
+                [0; 8]
+            };
             let input = MotorSolveInput {
                 position_epoch: motor.position_epoch,
                 player_incarnation: prepared_solve
@@ -1426,6 +1517,7 @@ impl Session {
                 dt,
                 vertical: motor.vertical,
                 mask,
+                excluded_groups,
             };
             let cached = prepared_solve.filter(|(owner, stamp, prepared, _)| {
                 !trace
@@ -1774,6 +1866,7 @@ mod tests {
             dt: 0.2,
             vertical: Vertical::default(),
             mask: 1,
+            excluded_groups: [0; 8],
         };
         let output = solve_motor(&physics, input, |_| {});
         let Follow::Moved(position) = output.follow else {
@@ -1818,6 +1911,7 @@ mod tests {
             dt: 0.25,
             vertical: Vertical::default(),
             mask: 1,
+            excluded_groups: [0; 8],
         };
         assert_eq!(
             solve_motor(&physics, input, |_| {}).position,
@@ -1865,6 +1959,7 @@ mod tests {
             dt: 0.25,
             vertical: Vertical::default(),
             mask: 1,
+            excluded_groups: [0; 8],
         };
         let output = solve_motor(&physics, input, |_| {});
         let horizontal = 1.0 / 1.25_f32.sqrt();
@@ -1926,6 +2021,7 @@ mod tests {
                 dt: 0.2,
                 vertical: Vertical::default(),
                 mask: 1,
+                excluded_groups: [0; 8],
             };
             let mut job = MotorSolveJob {
                 conn: 1,
@@ -2267,6 +2363,7 @@ mod tests {
             dt: 1.0 / 60.0,
             vertical: Vertical::default(),
             mask: 1,
+            excluded_groups: [0; 8],
         };
         // The previous overwrite reset the grounded flag. Its low cast starts inside the
         // floor, so the mesh query deliberately misses and the motor falls further into it.

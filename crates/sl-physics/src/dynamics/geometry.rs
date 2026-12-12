@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use rapier3d::prelude as r;
 
 use crate::data::{DataError, TERRAIN_MAX_HEIGHT, TerrainData, decode};
-use crate::math::{Aabb, Affine, Vec3};
-use crate::{Instance, Layers, Shape, TriangleMesh};
+use crate::math::{Aabb, Affine, Vec3, dot, sub};
+use crate::{Instance, Layers, PhysicsWorld, Shape, TriangleMesh};
 
 // Keep Unity's numeric XYZ basis. Both quaternion implementations apply the same algebra to
 // those components, so poses, angular velocity and cross products all use the same convention.
@@ -83,6 +83,105 @@ impl Instance {
             Shape::Mesh(_) => return None,
         })
     }
+}
+
+impl PhysicsWorld {
+    /// `Physics.OverlapBox` against one placed collider by instance index: exact for
+    /// primitives (current animated pose included) and a per-triangle separating-axis
+    /// test for meshes at their current transform, instead of the sweep bounds a mesh
+    /// instance carries for broad-phase culling. A query box lying wholly inside a
+    /// closed mesh volume without touching a triangle reads as a miss; the door and
+    /// window panes this serves are far thinner than any query box.
+    pub fn instance_intersects_box(
+        &self,
+        index: usize,
+        center: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+    ) -> bool {
+        let Some(inst) = self.instance(index) else {
+            return false;
+        };
+        if let Some(hit) = inst.primitive_intersects_box(center, half, rotation) {
+            return hit;
+        }
+        let Shape::Mesh(mesh_index) = inst.shape else {
+            return aabb_intersects_obb(&inst.bounds, center, half, rotation);
+        };
+        let Some(mesh) = self.meshes.get(mesh_index as usize) else {
+            return aabb_intersects_obb(&inst.bounds, center, half, rotation);
+        };
+        let norm = rotation.iter().map(|c| c * c).sum::<f32>().sqrt();
+        if !norm.is_finite() || norm <= 0.0 {
+            return false;
+        }
+        let q = rotation.map(|c| c / norm);
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| rotate(q, axis));
+        let verts: Vec<Vec3> = mesh
+            .vertices
+            .iter()
+            .map(|v| inst.transform.point(*v))
+            .collect();
+        mesh.triangles.iter().any(|tri| {
+            let corners = [
+                verts[tri[0] as usize],
+                verts[tri[1] as usize],
+                verts[tri[2] as usize],
+            ];
+            triangle_intersects_obb(corners, center, half, axes)
+        })
+    }
+}
+
+fn rotate(q: [f32; 4], v: Vec3) -> Vec3 {
+    let [x, y, z, w] = q;
+    let t = [
+        2.0 * (y * v[2] - z * v[1]),
+        2.0 * (z * v[0] - x * v[2]),
+        2.0 * (x * v[1] - y * v[0]),
+    ];
+    [
+        v[0] + w * t[0] + (y * t[2] - z * t[1]),
+        v[1] + w * t[1] + (z * t[0] - x * t[2]),
+        v[2] + w * t[2] + (x * t[1] - y * t[0]),
+    ]
+}
+
+/// Triangle vs oriented box separating-axis test (box axes, triangle normal, and the
+/// nine edge cross products). Touching counts as intersecting.
+fn triangle_intersects_obb(tri: [Vec3; 3], center: Vec3, half: Vec3, axes: [Vec3; 3]) -> bool {
+    let edges = [
+        sub(tri[1], tri[0]),
+        sub(tri[2], tri[1]),
+        sub(tri[0], tri[2]),
+    ];
+    let mut tests: Vec<Vec3> = Vec::with_capacity(13);
+    tests.extend(axes);
+    tests.push(crate::math::cross(edges[0], edges[1]));
+    for axis in axes {
+        for edge in edges {
+            tests.push(crate::math::cross(axis, edge));
+        }
+    }
+    for axis in tests {
+        if axis.iter().map(|c| c * c).sum::<f32>() <= f32::EPSILON {
+            continue;
+        }
+        let tri_min = tri
+            .iter()
+            .map(|v| dot(*v, axis))
+            .fold(f32::INFINITY, f32::min);
+        let tri_max = tri
+            .iter()
+            .map(|v| dot(*v, axis))
+            .fold(f32::NEG_INFINITY, f32::max);
+        let box_radius: f32 = (0..3).map(|j| dot(axis, axes[j]).abs() * half[j]).sum();
+        let box_center = dot(center, axis);
+        if tri_max < box_center - box_radius || tri_min > box_center + box_radius {
+            return false;
+        }
+    }
+    true
 }
 
 /// Separating-axis test of a world AABB against an oriented box: the three axes of each box
@@ -391,6 +490,37 @@ mod tests {
             &touching,
             [0.0, 0.0, 0.5],
             [0.5, 0.9, 1.0],
+            yaw(0.0)
+        ));
+    }
+
+    #[test]
+    fn mesh_box_test_uses_the_pane_not_its_bounds() {
+        // A flat diamond pane in XZ (|x| + |z| <= sqrt(2)): its axis-aligned bounds
+        // cover the corner boxes at (1.1, 1.1) that never touch the pane.
+        let c = std::f32::consts::SQRT_2;
+        let mesh = TriangleMesh::new(
+            vec![[c, 0.0, 0.0], [0.0, 0.0, c], [-c, 0.0, 0.0], [0.0, 0.0, -c]],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        let world = PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            },
+            vec![mesh],
+            vec![(Shape::Mesh(0), Affine::IDENTITY, 0, false, 7, 0)],
+        );
+        assert!(world.instance_intersects_box(0, [0.0, 0.0, 0.0], [0.5, 0.5, 0.5], yaw(0.0)));
+        assert!(!world.instance_intersects_box(0, [1.1, 0.0, 1.1], [0.3, 0.5, 0.3], yaw(0.0)));
+        // The bounds test alone would have accepted the corner box.
+        assert!(aabb_intersects_obb(
+            &Aabb {
+                min: [-c, 0.0, -c],
+                max: [c, 0.0, c]
+            },
+            [1.1, 0.0, 1.1],
+            [0.3, 0.5, 0.3],
             yaw(0.0)
         ));
     }

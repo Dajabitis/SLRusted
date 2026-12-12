@@ -128,17 +128,29 @@ impl Scp106Params {
 }
 
 /// The collision world with the masks SCP-106's abilities query.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Collisions<'a> {
     pub world: &'a sl_physics::PhysicsWorld,
     /// `PlayerRolesUtils.AttackMask` for the attack's line of sight.
     attack: u32,
     /// `FpcStateProcessor.Mask` minus the passable doors/glass (the atlas destination search).
     absolute: u32,
+    /// `Door|Glass` for the atlas `TryClearPath` raycast.
+    passable_mask: u32,
+    door_layer: Option<u8>,
+    glass_layer: Option<u8>,
+    /// Net ids of passable doors right now (atlas path classification).
+    passable_doors: Vec<u32>,
+    /// Net ids of Tesla gates (their killer colliders carry the gate as owner).
+    tesla_ids: Vec<u32>,
 }
 
 impl<'a> Collisions<'a> {
-    pub fn new(world: &'a sl_physics::PhysicsWorld) -> Self {
+    pub fn new(
+        world: &'a sl_physics::PhysicsWorld,
+        passable_doors: Vec<u32>,
+        tesla_ids: Vec<u32>,
+    ) -> Self {
         let l = &world.layers();
         let player = l
             .index("Player")
@@ -147,12 +159,17 @@ impl<'a> Collisions<'a> {
             world,
             attack: l.mask(&["Default", "Door", "Glass"]),
             absolute: player & !l.mask(&["Door", "Glass"]),
+            passable_mask: l.mask(&["Door", "Glass"]),
+            door_layer: l.index("Door"),
+            glass_layer: l.index("Glass"),
+            passable_doors,
+            tesla_ids,
         }
     }
 }
 
 /// What SCP-106's checks run against.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Context<'a> {
     pub waypoints: &'a Waypoints,
     pub collisions: Option<Collisions<'a>>,
@@ -229,6 +246,9 @@ pub struct Scp106 {
     next_attack: f64,
     /// `Scp106StalkAbility.StalkActive`.
     pub stalk_active: bool,
+    /// `Scp106StalkVisibilityController.SyncDamage`: player id to damage byte,
+    /// refreshed only while stalking and kept (stale) afterwards.
+    pub sync_damage: std::collections::HashMap<i32, u8>,
     stalk_rpc_type: u8,
     next_visibility: f64,
     /// `Scp106StalkAbility._lastPosition` / `_movementTime` / `_isMoving`.
@@ -246,6 +266,9 @@ pub struct Scp106 {
     /// `Scp106HuntersAtlasAbility`.
     atlas_active: bool,
     atlas_destination: Vec3,
+    /// `_syncRoom`: the room sent with the atlas command (not re-resolved from the
+    /// destination point at emergence).
+    atlas_room: Option<usize>,
     atlas_estimated_cost: f32,
     /// `Scp106MovementModule`.
     cur_slowdown: f32,
@@ -256,15 +279,21 @@ pub struct Scp106 {
 
 impl Scp106 {
     /// `SpawnObject` / `ResetObject`: vigor starts at 0 (`VigorStat.ClassChanged`).
-    pub fn spawn(p: &Scp106Params, position: Vec3) -> Self {
+    pub fn spawn(p: &Scp106Params, _position: Vec3) -> Self {
         Self {
             vigor: 0.0,
             sent_vigor_byte: 0,
             next_attack: 0.0,
             stalk_active: false,
-            stalk_rpc_type: stalk_rpc::INACTIVE,
+            sync_damage: std::collections::HashMap::new(),
+            // `_rpcType` is never assigned by `Awake`/`ResetObject`: a fresh instance
+            // holds StalkActive (0), which a spectator snapshot before the first
+            // toggle writes verbatim.
+            stalk_rpc_type: stalk_rpc::ACTIVE,
             next_visibility: f64::NEG_INFINITY,
-            last_position: position,
+            // `_lastPosition` is likewise never initialized (zero, then stale pooled
+            // positions): the first movement check measures from there.
+            last_position: [0.0; 3],
             movement_time: 0.0,
             is_moving: false,
             submerged: false,
@@ -274,6 +303,7 @@ impl Scp106 {
             last_vigor_slot: None,
             atlas_active: false,
             atlas_destination: [0.0; 3],
+            atlas_room: None,
             atlas_estimated_cost: 0.0,
             cur_slowdown: 0.0,
             slowdown_target: 0.0,
@@ -315,6 +345,26 @@ impl Scp106 {
             payload,
             to: Recipients::All,
         }
+    }
+
+    /// The room sent with the accepted atlas command (`_syncRoom`).
+    pub fn atlas_room(&self) -> Option<usize> {
+        self.atlas_room
+    }
+
+    /// The atlas destination point sent with the command.
+    pub fn atlas_destination(&self) -> Vec3 {
+        self.atlas_destination
+    }
+
+    /// Whether the atlas emergence runs on this tick (fully submerged).
+    pub fn atlas_emerging(&self, now: f64) -> bool {
+        self.atlas_active && self.submerge_progress(now) >= 1.0
+    }
+
+    /// `VigorBoost.ServerGrant`: fill vigor to max (`VigorStat.CurValue = MaxValue`).
+    pub fn grant_vigor_boost(&mut self, out: &mut Vec<Action>) {
+        self.vigor(1.0, out);
     }
 
     fn vigor(&mut self, amount: f32, out: &mut Vec<Action>) {
@@ -440,6 +490,7 @@ impl Scp106 {
         }
         let blocked = ctx
             .collisions
+            .as_ref()
             .is_some_and(|c| c.world.linecast(owner_position, target_position, c.attack));
         if blocked {
             return Ok(());
@@ -553,9 +604,9 @@ impl Scp106 {
             return Ok(());
         }
         let position = ctx.waypoints.world(&room_position);
-        if room_at(position).is_none() {
+        let Some(sent_room) = room_at(position) else {
             return Ok(());
-        }
+        };
         let destination = add(
             position,
             [
@@ -578,6 +629,7 @@ impl Scp106 {
             return Ok(());
         }
         self.atlas_destination = destination;
+        self.atlas_room = Some(sent_room);
         self.atlas_estimated_cost = cost;
         self.atlas_active = true;
         out.push(self.atlas_rpc(p, me.position));
@@ -706,10 +758,13 @@ impl Scp106 {
         doors: &[AtlasDoor],
         room_at: &dyn Fn(Vec3) -> Option<usize>,
     ) -> Vec3 {
-        let Some(c) = ctx.collisions else {
+        let Some(c) = ctx.collisions.clone() else {
             return me.position;
         };
-        let Some(destination_room) = room_at(self.atlas_destination) else {
+        // The sent room (`_syncRoom`) identifies the candidates; the destination
+        // point is only re-resolved for states built without a command.
+        let Some(destination_room) = self.atlas_room.or_else(|| room_at(self.atlas_destination))
+        else {
             return me.position;
         };
         let mut best = me.position;
@@ -721,7 +776,7 @@ impl Scp106 {
             if (door.position[1] - self.atlas_destination[1]).abs() > ATLAS_DOOR_HEIGHT_TOLERANCE {
                 continue;
             }
-            let position = self.atlas_closest_door_position(p, c, door.position);
+            let position = self.atlas_closest_door_position(p, &c, door.position);
             let sqr = sqr_distance(
                 [position[0], 0.0, position[2]],
                 [self.atlas_destination[0], 0.0, self.atlas_destination[2]],
@@ -735,7 +790,12 @@ impl Scp106 {
     }
 
     /// `Scp106HuntersAtlasAbility.ClosestDoorPosition` + `TrySphereCast`.
-    fn atlas_closest_door_position(&self, p: &Scp106Params, c: Collisions, door_pos: Vec3) -> Vec3 {
+    fn atlas_closest_door_position(
+        &self,
+        p: &Scp106Params,
+        c: &Collisions,
+        door_pos: Vec3,
+    ) -> Vec3 {
         let vector = sub(self.atlas_destination, door_pos);
         let mut dir = normalized([vector[0], 0.0, vector[2]]);
         if dir == [0.0; 3] {
@@ -758,7 +818,7 @@ impl Scp106 {
     fn atlas_try_sphere_cast(
         &self,
         p: &Scp106Params,
-        c: Collisions,
+        c: &Collisions,
         origin: Vec3,
         dir: Vec3,
         max_dis: f32,
@@ -777,13 +837,41 @@ impl Scp106 {
             ATLAS_GROUND_DETECTOR_HEIGHT,
             c.absolute,
         )?;
+        // Any TeslaGate killer collider overlapping the ground point rejects the
+        // candidate (`Physics.OverlapSphereNonAlloc(groundPoint, radius * 2)`).
+        if !c.tesla_ids.is_empty()
+            && c.world
+                .overlap_sphere(ground.point, p.radius * 2.0, u32::MAX)
+                .iter()
+                .any(|hit| {
+                    c.world
+                        .instance(hit.instance)
+                        .is_some_and(|inst| c.tesla_ids.contains(&inst.owner))
+                })
+        {
+            return None;
+        }
         let pos = add(ground.point, [0.0, ATLAS_HEIGHT_OFFSET + p.radius, 0.0]);
         // CheckCapsule from pos up to height - radius - 0.2.
         let top = add(pos, [0.0, p.height - p.radius - ATLAS_HEIGHT_OFFSET, 0.0]);
         if capsule_overlaps(c.world, pos, top, p.radius, c.absolute) {
             return None;
         }
-        Some(add(ground.point, [0.0, p.height, 0.0]))
+        let returned = add(ground.point, [0.0, p.height, 0.0]);
+        // `TryClearPath`: every door/glass hit between the candidate and the
+        // destination direction must be passable for SCP-106.
+        for hit in c.world.raycast_all(returned, dir, max_dis, c.passable_mask) {
+            let Some(inst) = c.world.instance(hit.instance) else {
+                continue;
+            };
+            let passable = (Some(inst.layer) == c.glass_layer
+                && inst.shape == sl_physics::Shape::Box)
+                || (Some(inst.layer) == c.door_layer && c.passable_doors.contains(&inst.group));
+            if !passable {
+                return None;
+            }
+        }
+        Some(returned)
     }
 
     /// `Scp106MovementModule.ProcessColliders`: the slowdown target from the colliders the
@@ -1316,5 +1404,157 @@ mod tests {
             .unwrap();
             assert_eq!(s.atlas_active, accepted);
         }
+    }
+
+    /// Attack payload with an x/z claim (the shared builder only plans z).
+    fn attack_payload_xz(target_id: i32, x: f32, z: f32) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut w, target_id);
+        RelativePosition {
+            waypoint: 32,
+            x: (x * 256.0) as i16,
+            y: 0,
+            z: (z * 256.0) as i16,
+            out_of_range: false,
+        }
+        .write(&mut w);
+        for c in [0.0f32, 0.0, 0.0, 1.0] {
+            w.write_f32(c);
+        }
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: 0,
+            out_of_range: false,
+        }
+        .write(&mut w);
+        w.into_bytes()
+    }
+
+    #[test]
+    fn attack_dot_curve_boundary_and_range_boundary() {
+        let p = params();
+        // At sqr-dist ~0.09 the curve threshold is ~0.63: dot 0.60 refuses (and
+        // consumes no cooldown), dot 0.66 lands.
+        for (x, z, lands) in [(0.24f32, 0.18f32, false), (0.227, 0.199, true)] {
+            let mut s = Scp106::spawn(&p, [0.0, 0.9, 0.0]);
+            let t = target(5, [x, 0.9, z]);
+            let out = s
+                .on_command(
+                    &p,
+                    &ctx(1.0),
+                    p.attack,
+                    &attack_payload_xz(6, x, z),
+                    &me(),
+                    std::slice::from_ref(&t),
+                    &no_room,
+                    1,
+                    &[],
+                )
+                .unwrap();
+            assert_eq!(
+                out.iter().any(|a| matches!(a, Action::Damage { .. })),
+                lands,
+                "x={x} z={z}"
+            );
+            if !lands {
+                // No cooldown was consumed: a valid retry at the same instant lands.
+                let t = target(5, [0.0, 0.9, 1.0]);
+                let out = s
+                    .on_command(
+                        &p,
+                        &ctx(1.0),
+                        p.attack,
+                        &attack_payload(6, 1.0),
+                        &me(),
+                        std::slice::from_ref(&t),
+                        &no_room,
+                        1,
+                        &[],
+                    )
+                    .unwrap();
+                assert!(out.iter().any(|a| matches!(a, Action::Damage { .. })));
+            }
+        }
+        // Range: sqr 2.1 is the limit (z = 370/256 inside, 372/256 outside).
+        for (z, lands) in [(370.0 / 256.0, true), (372.0 / 256.0, false)] {
+            let mut s = Scp106::spawn(&p, [0.0, 0.9, 0.0]);
+            let t = target(5, [0.0, 0.9, z]);
+            let out = s
+                .on_command(
+                    &p,
+                    &ctx(1.0),
+                    p.attack,
+                    &attack_payload_xz(6, 0.0, z),
+                    &me(),
+                    std::slice::from_ref(&t),
+                    &no_room,
+                    1,
+                    &[],
+                )
+                .unwrap();
+            assert_eq!(
+                out.iter().any(|a| matches!(a, Action::Damage { .. })),
+                lands,
+                "z={z}"
+            );
+        }
+    }
+
+    #[test]
+    fn attack_refused_while_submerging() {
+        let p = params();
+        let mut s = Scp106::spawn(&p, [0.0, 0.9, 0.0]);
+        s.submerged = true;
+        s.transition_duration = 3.1;
+        s.toggle_time = 0.9;
+        let t = target(5, [0.0, 0.9, 1.0]);
+        let out = s
+            .on_command(
+                &p,
+                &ctx(1.0),
+                p.attack,
+                &attack_payload(6, 1.0),
+                &me(),
+                std::slice::from_ref(&t),
+                &no_room,
+                1,
+                &[],
+            )
+            .unwrap();
+        assert!(out.is_empty(), "submerge progress > 0 refuses the attack");
+    }
+
+    #[test]
+    fn atlas_refuses_an_unknown_room() {
+        let p = params();
+        let mut s = Scp106::spawn(&p, [0.0, 0.9, 0.0]);
+        s.vigor = 1.0;
+        let mut payload = NetworkWriter::new();
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: 0,
+            out_of_range: false,
+        }
+        .write(&mut payload);
+        payload.write_i16(500).write_i16(0);
+        let out = s
+            .on_command(
+                &p,
+                &ctx(1.0),
+                p.atlas,
+                payload.as_bytes(),
+                &me(),
+                &[],
+                &|_| None,
+                1,
+                &[],
+            )
+            .unwrap();
+        assert!(!s.atlas_active);
+        assert!(out.is_empty());
     }
 }
