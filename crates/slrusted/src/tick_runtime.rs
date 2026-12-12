@@ -100,7 +100,7 @@ impl NsHistogram {
         if self.count == 0 {
             return 0;
         }
-        let mut rank = (self.count.saturating_mul(percent) + 99) / 100;
+        let mut rank = self.count.saturating_mul(percent).div_ceil(100);
         if rank == 0 {
             rank = 1;
         }
