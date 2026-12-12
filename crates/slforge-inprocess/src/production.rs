@@ -78,8 +78,13 @@ type ManagedConnectionOpening = unsafe extern "system" fn(*mut NativeConnectionO
 type Damage = unsafe extern "C" fn(*mut NativeDamage) -> i32;
 type ManagedDamage = unsafe extern "system" fn(*mut NativeDamage) -> i32;
 type SetDispatch = unsafe extern "C" fn(*const (), *const (), *const ()) -> i32;
-type SetGameApiFn = unsafe extern "C" fn(*const GameApi) -> i32;
-type ManagedSetGameApi = unsafe extern "system" fn(*const GameApi) -> i32;
+/// Base Game API table version. The managed side rejects a mismatched version or
+/// table size before publishing, so a skewed host/SDK pair fails instead of
+/// reading function pointers out of bounds.
+pub const GAME_API_TABLE_VERSION: u32 = 1;
+
+type SetGameApiFn = unsafe extern "C" fn(u32, u32, *const GameApi) -> i32;
+type ManagedSetGameApi = unsafe extern "system" fn(u32, u32, *const GameApi) -> i32;
 
 /// Opaque token plus a native function pointer; managed code never receives a Rust data pointer.
 pub type CostSinkFn = unsafe extern "C" fn(usize, *const u8, i32, *const u8, i32, u64);
@@ -383,7 +388,13 @@ impl Host {
             }
         }
         if let Some(api) = game_api {
-            let status = unsafe { (set_game_api)(&api as *const GameApi) };
+            let status = unsafe {
+                (set_game_api)(
+                    GAME_API_TABLE_VERSION,
+                    std::mem::size_of::<GameApi>() as u32,
+                    &api as *const GameApi,
+                )
+            };
             if status != 0 {
                 let stop_status = unsafe { stop() };
                 cost::release_sink(cost_sink_token);
@@ -524,6 +535,10 @@ impl Host {
         let Some(callback) = &self.plugin_command else {
             return Ok(());
         };
+        // First claimant wins: never overwrite a response an earlier subscriber set.
+        if event.handled {
+            return Ok(());
+        }
         if event.args.iter().any(|arg| arg.contains('\0')) {
             return Ok(());
         }
@@ -654,7 +669,13 @@ impl Host {
     pub fn set_game_api(&self, api: GameApi) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: the managed host checks thread affinity and catches exceptions.
-        let status = unsafe { (self.set_game_api)(&api as *const GameApi) };
+        let status = unsafe {
+            (self.set_game_api)(
+                GAME_API_TABLE_VERSION,
+                std::mem::size_of::<GameApi>() as u32,
+                &api as *const GameApi,
+            )
+        };
         if status != 0 {
             return Err(format!("managed game API setup failed: {status}"));
         }

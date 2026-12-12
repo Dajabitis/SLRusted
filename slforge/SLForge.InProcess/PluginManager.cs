@@ -143,11 +143,18 @@ sealed unsafe class PluginManager : IDisposable
     const long ShadowByteLimit=256L*1024*1024;
     const int RetiredShadowLimit=32;
 
+    bool SharedPinned(string path) =>
+        shared.Values.Any(s=>s.Assembly.Location.StartsWith(path+Path.DirectorySeparatorChar,StringComparison.Ordinal));
+
     void RetireShadow(string path)
     {
         // Do not remove files from underneath a surviving collectible context (including on Linux).
-        if ((shadowContexts.TryGetValue(path,out var contexts) && contexts.Any(c=>c.IsAlive)) ||
-            shared.Values.Any(s=>s.Assembly.Location.StartsWith(path+Path.DirectorySeparatorChar,StringComparison.Ordinal)))
+        if (shadowContexts.TryGetValue(path,out var contexts))
+        {
+            contexts.RemoveAll(c=>!c.IsAlive);
+            if(contexts.Count!=0) { retiredShadows.Add(path); return; }
+        }
+        if (SharedPinned(path))
         { retiredShadows.Add(path); return; }
         try { if(Directory.Exists(path)) Directory.Delete(path,true); retiredShadows.Remove(path); shadowContexts.Remove(path); }
         catch(IOException) { retiredShadows.Add(path); }
@@ -157,7 +164,10 @@ sealed unsafe class PluginManager : IDisposable
     string CopyShadow(string directory)
     {
         foreach(var path in retiredShadows.ToArray()) RetireShadow(path);
-        if(retiredShadows.Count>=RetiredShadowLimit)
+        // Shared contracts are process-lifetime by design: their shadows stay pinned
+        // forever and must not consume the bounded budget for collectible generations.
+        var unpinned = retiredShadows.Count(path=>!SharedPinned(path));
+        if(unpinned>=RetiredShadowLimit)
             throw new InvalidOperationException("Too many retained plugin generations; restart required");
         var shadow=Path.Combine(Path.GetTempPath(),"SLForge",Environment.ProcessId.ToString(),Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(shadow);
@@ -165,6 +175,7 @@ sealed unsafe class PluginManager : IDisposable
         {
             int count=0;
             long bytes=0;
+            var buffer=new byte[64*1024];
             var pending=new Stack<(string Source,string Target)>();
             pending.Push((directory,shadow));
             while(pending.TryPop(out var entry))
@@ -185,7 +196,6 @@ sealed unsafe class PluginManager : IDisposable
                         bytes=checked(bytes+size);
                         if(bytes>ShadowByteLimit) throw new InvalidDataException("Plugin package exceeds byte limit");
                         using var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-                        var buffer=new byte[64*1024];
                         long remaining=size;
                         while(remaining>0)
                         {
@@ -550,24 +560,37 @@ sealed unsafe class PluginManager : IDisposable
 
     Dictionary<string, Assembly> LoadShared(string dir, string[] dependencies, string[] files)
     {
-        var result = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+        // Validate everything before registering anything: a half-registered
+        // shared assembly is process-lifetime and cannot be rolled back.
+        // Dependencies win over the per-generation shadow so a contract that
+        // exists in the shared dependency folder never pins a shadow directory.
+        var validated = new List<(string Name, AssemblyName AssemblyName, string Path, string Hash)>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
             if (!IsDllName(file)) throw new InvalidDataException("Invalid shared assembly file");
-            var path = new[] { dir }.Concat(dependencies).Select(root => Path.GetFullPath(Path.Combine(root, file)))
+            var path = dependencies.Concat([dir]).Select(root => Path.GetFullPath(Path.Combine(root, file)))
                 .FirstOrDefault(File.Exists) ?? throw new FileNotFoundException("Shared assembly is missing", file);
             var name = AssemblyName.GetAssemblyName(path);
             if (name.Name is null || name.Name == typeof(Plugin).Assembly.GetName().Name) throw new InvalidDataException("Invalid shared assembly identity");
+            if (!seenNames.Add(name.Name)) throw new InvalidDataException($"Duplicate shared assembly '{name.Name}'");
             var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
-            if (!shared.TryGetValue(name.Name, out var current))
+            if (shared.TryGetValue(name.Name, out var current) &&
+                (current.Hash != hash || !StringComparer.OrdinalIgnoreCase.Equals(current.Assembly.GetName().FullName, name.FullName)))
+                throw new InvalidDataException("Conflicting shared assembly");
+            validated.Add((name.Name, name, path, hash));
+        }
+        var result = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, _, path, hash) in validated)
+        {
+            if (!shared.TryGetValue(name, out var current))
             {
                 var alc = AssemblyLoadContext.GetLoadContext(typeof(Plugin).Assembly)
                     ?? AssemblyLoadContext.Default;
                 current = (alc.LoadFromAssemblyPath(path), hash);
-                shared.Add(name.Name, current);
+                shared.Add(name, current);
             }
-            if (current.Hash != hash || !StringComparer.OrdinalIgnoreCase.Equals(current.Assembly.GetName().FullName, name.FullName)) throw new InvalidDataException("Conflicting shared assembly");
-            result.Add(name.Name, current.Assembly);
+            result.Add(name, current.Assembly);
         }
         return result;
     }

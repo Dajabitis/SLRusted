@@ -44,8 +44,40 @@ public static unsafe partial class SlForgeGame
     internal static int ApiReady;
     static int ownerThread;
 
+    // Independent layout expectations (x64): a field swap between same-sized
+    // fields changes offsets, not sizes, so both are pinned here.
+    internal static void VerifyLayout()
+    {
+        static void Size<T>(int expected) where T : unmanaged
+        {
+            if (sizeof(T) != expected)
+                throw new ArgumentException($"ABI layout mismatch for {typeof(T).Name}: {sizeof(T)} != {expected}");
+        }
+        Size<PlayerInfoNative>(16);
+        Size<PlayerStateNativeV1>(56);
+        Size<InventoryEntry>(8);
+        Size<AmmoEntry>(8);
+        Size<FirearmStateNativeV1>(32);
+        Size<PickupStateNativeV1>(52);
+        Size<RoomStateNativeV1>(40);
+        Size<DoorStateNativeV1>(44);
+        Size<RoundStateNativeV1>(24);
+        Size<WaveStateNativeV1>(24);
+        Size<ToyStateNativeV1>(48);
+        Size<WarheadStateNativeV1>(24);
+        Size<CombatStatsNativeV1>(16);
+        Size<PoseNativeV1>(40);
+        Size<PrimitiveNativeV1>(64);
+        Size<PrivateVisualNativeV1>(16);
+        if (System.Runtime.InteropServices.Marshal.OffsetOf<PlayerStateNativeV1>(nameof(PlayerStateNativeV1.Incarnation)) != 48 ||
+            System.Runtime.InteropServices.Marshal.OffsetOf<RoundStateNativeV1>(nameof(RoundStateNativeV1.Length)) != 16 ||
+            System.Runtime.InteropServices.Marshal.OffsetOf<WarheadStateNativeV1>(nameof(WarheadStateNativeV1.Remaining)) != 16)
+            throw new ArgumentException("ABI field offset mismatch");
+    }
+
     internal static void SetApi(GameApiNative api)
     {
+        VerifyLayout();
         // Preserve the ABI-2 layout; reject incomplete tables before publishing them.
         if (api.PlayerInfo == null || api.PlayerGetHealth == null || api.PlayerSetHealth == null ||
             api.ObjectExists == null || api.PlayerHandle == null || api.ObjectHandle == null)
@@ -54,7 +86,7 @@ public static unsafe partial class SlForgeGame
         ResetGameplayApi();
         ResetWorldApi();
         Api = api;
-        ApiReady = 1;
+        System.Threading.Volatile.Write(ref ApiReady, 1);
         System.Threading.Volatile.Write(ref ownerThread, Environment.CurrentManagedThreadId);
     }
     internal static void Reset()
@@ -74,7 +106,7 @@ public static unsafe partial class SlForgeGame
             throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
         if (owner != Environment.CurrentManagedThreadId)
             throw new GameApiUnavailableException(GameApiUnavailableReason.WrongThread);
-        if (ApiReady == 0)
+        if (System.Threading.Volatile.Read(ref ApiReady) == 0)
             throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
     }
 

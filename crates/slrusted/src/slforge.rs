@@ -250,12 +250,13 @@ struct HandleTable {
 }
 
 impl HandleTable {
+    /// Records the observed world epoch. The epoch bumps on every object destroy,
+    /// so it must not clear the table: generations stay valid for live identities
+    /// and stale entries are pruned against live state in `observe_world`.
+    /// Generations are never reused, and net IDs are never reused within a World,
+    /// so retaining an entry can never validate a different object.
     fn observe_epoch(&mut self, epoch: u64) {
-        if self.epoch != Some(epoch) {
-            self.players.clear();
-            self.objects.clear();
-            self.epoch = Some(epoch);
-        }
+        self.epoch = Some(epoch);
     }
 
     fn next_generation() -> Option<u32> {
@@ -374,7 +375,18 @@ impl GameApiContext {
     fn observe_world(&mut self) {
         // SAFETY: called only after `check_ready` under the owner-thread game guard.
         let epoch = unsafe { self.world_epoch() };
-        self.handles.observe_epoch(epoch);
+        if self.handles.epoch != Some(epoch) {
+            self.handles.observe_epoch(epoch);
+            // SAFETY: see the function contract; both pointers were published by `set`.
+            unsafe {
+                let players = &*self.players;
+                let world = &*self.world;
+                self.handles
+                    .players
+                    .retain(|conn, (net_id, _)| players.get(*conn as i32).is_some_and(|p| p.net_id == *net_id));
+                self.handles.objects.retain(|id, _| world.get(*id).is_some());
+            }
+        }
     }
 }
 
@@ -903,6 +915,10 @@ struct ServiceContext {
     host: Option<Arc<Host>>,
     /// One response awaiting retry; a new operation cannot displace it.
     pending: Option<(u64, Vec<u8>, i32, Vec<u8>)>,
+    /// Consecutive mismatched attempts against a drain pending entry. After a
+    /// bounded count the entry is treated as abandoned and dropped (with a log),
+    /// so a caller that never retries cannot wedge draining forever.
+    pending_rejections: u32,
     last_request_id: u64,
 }
 
@@ -963,6 +979,7 @@ unsafe fn finish_service(
         // SAFETY: the caller checked that out_written is a live writable i32.
         unsafe { *out_written = required };
         ctx.pending = Some((request_id, key, status, bytes.to_vec()));
+        ctx.pending_rejections = 0;
         return 3;
     }
     if !bytes.is_empty() {
@@ -975,19 +992,38 @@ unsafe fn finish_service(
     status
 }
 
-/// A retry must have the same explicit ID and request bytes. Completed IDs cannot be replayed,
-/// and a different operation cannot evict a response awaiting a larger buffer.
+/// A retry must have the same explicit ID and request bytes. Completed IDs cannot be replayed.
+/// A caller that abandons a buffered response and moves on with a newer monotonic ID
+/// drops the pending entry instead of wedging every later request behind it.
 fn begin_service_request(
     ctx: &mut ServiceContext,
     request_id: u64,
     key: &[u8],
+    evict_on_newer: bool,
 ) -> Result<Option<(i32, Vec<u8>)>, ()> {
     if let Some((pending_id, pending_key, _, _)) = ctx.pending.as_ref() {
-        if *pending_id != request_id || pending_key != key {
+        if *pending_id == request_id {
+            if pending_key != key {
+                return Err(());
+            }
+            let (_, _, status, bytes) = ctx.pending.take().ok_or(())?;
+            ctx.pending_rejections = 0;
+            return Ok(Some((status, bytes)));
+        }
+        if request_id <= ctx.last_request_id {
             return Err(());
         }
-        let (_, _, status, bytes) = ctx.pending.take().ok_or(())?;
-        return Ok(Some((status, bytes)));
+        if !evict_on_newer {
+            ctx.pending_rejections += 1;
+            if ctx.pending_rejections <= 8 {
+                return Err(());
+            }
+            crate::log(
+                "SLForge: dropping abandoned pending service response after repeated mismatched retries",
+            );
+        }
+        ctx.pending = None;
+        ctx.pending_rejections = 0;
     }
     if request_id == 0 || request_id <= ctx.last_request_id {
         return Err(());
@@ -1054,7 +1090,7 @@ unsafe extern "C" fn service_call(
         };
         let key = service_key(service, version, method, args);
 
-        match begin_service_request(ctx, request_id, &key) {
+        match begin_service_request(ctx, request_id, &key, true) {
             Ok(Some((status, bytes))) => {
                 return finish_service(
                     ctx,
@@ -1114,9 +1150,11 @@ unsafe extern "C" fn service_call(
                         status,
                     )
                 } else {
-                    // A response larger than the managed cap cannot be retried by the SDK.
+                    // Managed responses are capped at MANAGED_OUTPUT_MAX: above the
+                    // cap there is nothing cacheable to retry with, so fail cleanly
+                    // (status 2) instead of leaving an unretryable pending entry.
                     *out_written = written;
-                    status
+                    2
                 }
             }
             Err(error) => {
@@ -1183,7 +1221,7 @@ unsafe fn drain_service_events(
     out_written: *mut i32,
 ) -> i32 {
     let key = Vec::new();
-    match begin_service_request(ctx, request_id, &key) {
+    match begin_service_request(ctx, request_id, &key, false) {
         Ok(Some((status, bytes))) => {
             return unsafe {
                 finish_service(
@@ -1261,6 +1299,7 @@ impl Runtime {
             app,
             host: None,
             pending: None,
+            pending_rejections: 0,
             last_request_id: 0,
         }));
         let service_token = match issue_token(TokenContext::Service(Rc::clone(&service_ctx))) {
@@ -1324,26 +1363,46 @@ impl Runtime {
             release_runtime();
             return None;
         }
-        if let Err(error) = host.set_player_api(player_api_v1()) {
-            crate::log(format!("SLForge disabled: {error}"));
-            invalidate_tokens();
-            let _ = host.shutdown();
-            release_runtime();
-            return None;
+        // Optional extensions degrade loudly, not silently: a legacy ABI-2 host
+        // keeps working on the base table, but operators must see what is missing.
+        match host.set_player_api(player_api_v1()) {
+            Ok(true) => {}
+            Ok(false) => {
+                crate::log("SLForge: managed host has no PlayerApiV1 extension; inventory/role APIs are unavailable")
+            }
+            Err(error) => {
+                crate::log(format!("SLForge disabled: {error}"));
+                invalidate_tokens();
+                let _ = host.shutdown();
+                release_runtime();
+                return None;
+            }
         }
-        if let Err(error) = host.set_gameplay_api(gameplay::table()) {
-            crate::log(format!("SLForge disabled: {error}"));
-            invalidate_tokens();
-            let _ = host.shutdown();
-            release_runtime();
-            return None;
+        match host.set_gameplay_api(gameplay::table()) {
+            Ok(true) => {}
+            Ok(false) => {
+                crate::log("SLForge: managed host has no GameplayApiV1 extension; gameplay APIs are unavailable")
+            }
+            Err(error) => {
+                crate::log(format!("SLForge disabled: {error}"));
+                invalidate_tokens();
+                let _ = host.shutdown();
+                release_runtime();
+                return None;
+            }
         }
-        if let Err(error) = host.set_world_api(world_api::table()) {
-            crate::log(format!("SLForge disabled: {error}"));
-            invalidate_tokens();
-            let _ = host.shutdown();
-            release_runtime();
-            return None;
+        match host.set_world_api(world_api::table()) {
+            Ok(true) => {}
+            Ok(false) => {
+                crate::log("SLForge: managed host has no WorldApiV1 extension; world APIs are unavailable")
+            }
+            Err(error) => {
+                crate::log(format!("SLForge disabled: {error}"));
+                invalidate_tokens();
+                let _ = host.shutdown();
+                release_runtime();
+                return None;
+            }
         }
         if let Err(error) = attach(server.plugin_events(), &host) {
             crate::log(format!("SLForge disabled: {error}"));
@@ -1507,15 +1566,28 @@ impl Runtime {
             }
         }
         if !published && command == "slforge drain" {
-            return true;
+            // Never silently swallow a drain: run it unpublished (callbacks that
+            // need game state fail per-call) and say why, throttled to ~10 s.
+            static DRAIN_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if skipped % 1200 == 0 {
+                crate::log("SLForge drain running without published game state (publication failed or borrowed)");
+            }
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
+            return match result {
+                Ok(handled) => handled,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
         }
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
         if published
             && let Some(game_api) = self.game_api.as_ref()
             && let Ok(mut game_api) = game_api.try_borrow_mut()
+            && let Err(()) = game_api.clear()
         {
-            let _ = game_api.clear();
+            crate::log("SLForge: failed to unpublish game API after command; phase may be stuck");
         }
         match result {
             Ok(handled) => handled,
@@ -1524,12 +1596,22 @@ impl Runtime {
     }
     pub fn note_player_added(&mut self, conn: i32) {
         if let Some(api) = self.game_api.as_ref() {
-            api.borrow_mut().handles.players.remove(&(conn as u32));
+            match api.try_borrow_mut() {
+                Ok(mut api) => {
+                    api.handles.players.remove(&(conn as u32));
+                }
+                Err(_) => eprintln!("SLForge: player-added note skipped (context borrowed)"),
+            }
         }
     }
     pub fn note_player_removed(&mut self, conn: i32) {
         if let Some(game_api) = self.game_api.as_ref() {
-            game_api.borrow_mut().handles.players.remove(&(conn as u32));
+            match game_api.try_borrow_mut() {
+                Ok(mut game_api) => {
+                    game_api.handles.players.remove(&(conn as u32));
+                }
+                Err(_) => eprintln!("SLForge: player-removed note skipped (context borrowed)"),
+            }
         }
     }
 }
@@ -1537,6 +1619,17 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.shutdown();
+        if !self.shutdown {
+            // The managed host refused to stop twice. Force-release the claim so a
+            // leaked manager cannot brick every later start until process restart;
+            // retire tokens so no stale callback can reach game state afterwards.
+            crate::log("SLForge: managed host refused shutdown; force-releasing runtime claim");
+            invalidate_tokens();
+            self.host = None;
+            self.service_ctx = None;
+            self.game_api = None;
+            release_runtime();
+        }
     }
 }
 
@@ -1656,10 +1749,10 @@ mod tests {
         let replacement = handles.player(7, 43).unwrap();
         assert_ne!(player, replacement);
         handles.observe_epoch(1u64 << 32);
-        assert!(handles.players.is_empty());
-        assert!(handles.objects.is_empty());
-        assert_ne!(handles.player(7, 42), Some(player));
-        assert_ne!(handles.object(42), Some(object));
+        // An epoch bump alone (one unrelated destroy) must not invalidate live
+        // handles; pruning against live state happens in `observe_world`.
+        assert_eq!(handles.player(7, 43), Some(replacement));
+        assert_eq!(handles.object(42), Some(object));
         let mut restarted = HandleTable::default();
         restarted.observe_epoch(0);
         assert_ne!(restarted.player(7, 42), Some(player));
@@ -1966,7 +2059,7 @@ mod tests {
     fn pending_service_response_cannot_be_replayed_or_replaced() {
         let mut ctx = ServiceContext::default();
         let key = service_key("s", 1, "m", b"args");
-        assert!(matches!(begin_service_request(&mut ctx, 1, &key), Ok(None)));
+        assert!(matches!(begin_service_request(&mut ctx, 1, &key, false), Ok(None)));
         let mut written = 0;
         let mut buffer = [0u8; 1];
         assert_eq!(
@@ -1984,9 +2077,9 @@ mod tests {
             },
             3
         );
-        assert!(begin_service_request(&mut ctx, 2, &key).is_err());
-        assert!(begin_service_request(&mut ctx, 1, b"different").is_err());
-        let (status, bytes) = begin_service_request(&mut ctx, 1, &key).unwrap().unwrap();
+        assert!(begin_service_request(&mut ctx, 2, &key, false).is_err());
+        assert!(begin_service_request(&mut ctx, 1, b"different", false).is_err());
+        let (status, bytes) = begin_service_request(&mut ctx, 1, &key, false).unwrap().unwrap();
         assert_eq!(status, 0);
         assert_eq!(bytes, b"abc");
         let mut output = [0u8; 3];
@@ -2005,8 +2098,15 @@ mod tests {
             },
             0
         );
-        assert!(begin_service_request(&mut ctx, 1, &key).is_err());
-        assert!(matches!(begin_service_request(&mut ctx, 2, &key), Ok(None)));
+        assert!(begin_service_request(&mut ctx, 1, &key, false).is_err());
+        assert!(matches!(begin_service_request(&mut ctx, 2, &key, false), Ok(None)));
+        // Service-call semantics: a newer monotonic ID abandons the pending entry
+        // instead of wedging later requests behind a response nobody retries.
+        let mut ctx = ServiceContext::default();
+        assert!(matches!(begin_service_request(&mut ctx, 1, &key, true), Ok(None)));
+        ctx.pending = Some((1, key.clone(), 0, b"abc".to_vec()));
+        assert!(matches!(begin_service_request(&mut ctx, 2, &key, true), Ok(None)));
+        assert!(ctx.pending.is_none());
     }
     #[test]
     fn plugin_load_rejects_paths_instead_of_single_directory_names() {
@@ -2060,6 +2160,7 @@ mod tests {
             app: GameApp::default(),
             host: None,
             pending: None,
+            pending_rejections: 0,
             last_request_id: 1,
         };
         let key = service_key("s", 1, "m", &[]);

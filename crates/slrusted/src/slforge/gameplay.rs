@@ -32,6 +32,9 @@ pub(super) fn resolve_object(api: &mut GameApiContext, handle: Handle) -> bool {
 }
 
 pub(super) fn object_handle(api: &mut GameApiContext, net_id: u32) -> Option<Handle> {
+    // Observe first: a destroy earlier in this drain bumped the epoch, and minting
+    // from the pre-bump table would hand out a handle the next resolve rejects.
+    api.observe_world();
     // SAFETY: the owner-command context and permit are held.
     unsafe {
         (&*api.world).get(net_id)?;

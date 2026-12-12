@@ -594,6 +594,9 @@ fn plugin_command(
     name: &str,
     args: &[String],
 ) -> Option<String> {
+    if !ctx.server.plugin_events().has_handlers::<sl_plugin_api::PluginCommandAttempt>() {
+        return None;
+    }
     let (connection_id, player_incarnation) = match sender {
         Sender::Player(conn) => (Some(*conn), ctx.session.plugin_player_incarnation(*conn)),
         Sender::Console | Sender::Query(_) => (None, 0),

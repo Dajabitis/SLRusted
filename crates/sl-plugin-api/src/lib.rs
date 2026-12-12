@@ -180,6 +180,15 @@ impl EventBus {
         true
     }
 
+    /// Whether any handler is registered for this type. Scoped handlers whose owner
+    /// has died may still count until the next dispatch prunes them; callers use this
+    /// only as a cheap pre-check before building event payloads.
+    pub fn has_handlers<E: Any + Send>(&self) -> bool {
+        self.handlers
+            .get(&TypeId::of::<E>())
+            .is_some_and(|handlers| !handlers.is_empty())
+    }
+
     /// Dispatch to all handlers for this type, even if an earlier handler cancelled the event.
     /// Returns the number of handlers actually invoked. A scoped handler whose owner disappears
     /// during this dispatch is skipped rather than called after its lifetime has ended.

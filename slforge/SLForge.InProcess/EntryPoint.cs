@@ -121,11 +121,12 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int SetGameApi(IntPtr api)
+    public static int SetGameApi(uint version, uint size, IntPtr api)
     {
         try
         {
-            if (api == IntPtr.Zero) return 1;
+            if (api == IntPtr.Zero || version != 1 ||
+                size != (uint)sizeof(SLForge.SDK.GameApiNative)) return 1;
             SLForge.SDK.SlForgeGame.SetApi(*(SLForge.SDK.GameApiNative*)api);
             return 0;
         }
@@ -370,8 +371,10 @@ public static unsafe class EntryPoint
         {
             var host = manager;
             if (host is null) return 1;
-            host.ClearCostSink();
+            // Clear the sink only after a successful stop: a refused stop keeps the
+            // Rust token alive for a retry, and callbacks may still measure costs.
             host.Dispose();
+            host.ClearCostSink();
             manager = null;
             SLForge.SDK.SlForgeNative.Reset();
             SLForge.SDK.SlForgeGame.Reset();
