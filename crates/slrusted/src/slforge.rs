@@ -1832,7 +1832,10 @@ mod tests {
             response: None,
         };
         server.plugin_events().dispatch(&mut attempt);
-        assert!(attempt.handled, "managed plugin command did not claim the attempt");
+        assert!(
+            attempt.handled,
+            "managed plugin command did not claim the attempt"
+        );
         assert_eq!(attempt.response.as_deref(), Some("hello world"));
         runtime.shutdown();
     }

@@ -596,7 +596,7 @@ fn plugin_command(
 ) -> Option<String> {
     let (connection_id, player_incarnation) = match sender {
         Sender::Player(conn) => (
-            Some(*conn as i32),
+            Some(*conn),
             ctx.session.plugin_player_incarnation(*conn),
         ),
         Sender::Console | Sender::Query(_) => (None, 0),
@@ -611,7 +611,9 @@ fn plugin_command(
         response: None,
     };
     ctx.server.plugin_events().dispatch(&mut attempt);
-    attempt.handled.then(|| attempt.response.unwrap_or_default())
+    attempt
+        .handled
+        .then(|| attempt.response.unwrap_or_default())
 }
 
 /// The command half of `CommandProcessor.ProcessQuery`; the console calls it directly.

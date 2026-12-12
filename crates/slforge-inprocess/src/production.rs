@@ -551,9 +551,7 @@ impl Host {
             return Err(format!("managed plugin command failed: {status}"));
         }
         if handled != 0 {
-            let shown = usize::try_from(response_len)
-                .unwrap_or(0)
-                .min(buffer.len());
+            let shown = usize::try_from(response_len).unwrap_or(0).min(buffer.len());
             event.handled = true;
             event.response = Some(String::from_utf8_lossy(&buffer[..shown]).into_owned());
         }

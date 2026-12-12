@@ -1535,10 +1535,11 @@ fn slforge_role_inventory_effect_lifecycle() {
         ),
         Some(0)
     );
-    assert!(f
-        .session
-        .reserve_ammo_of(1)
-        .contains(&(item::AMMO_9, reserve_before + 10)));
+    assert!(
+        f.session
+            .reserve_ammo_of(1)
+            .contains(&(item::AMMO_9, reserve_before + 10))
+    );
     assert!(
         !f.session.plugin_set_effect(
             1,
@@ -1601,10 +1602,11 @@ fn plugin_command_attempt_dispatches_on_miss_only() {
     f.server
         .plugin_events()
         .subscribe::<sl_plugin_api::PluginCommandAttempt>(move |attempt| {
-            observed
-                .lock()
-                .unwrap()
-                .push((attempt.name.clone(), attempt.sender_kind, attempt.connection_id));
+            observed.lock().unwrap().push((
+                attempt.name.clone(),
+                attempt.sender_kind,
+                attempt.connection_id,
+            ));
             if attempt.name.eq_ignore_ascii_case("hellotest") {
                 attempt.handled = true;
                 attempt.response = Some(format!("hello {}", attempt.args.join(" ")));
@@ -1614,13 +1616,19 @@ fn plugin_command_attempt_dispatches_on_miss_only() {
 
     // Server console (bare name) reaches the plugin.
     let logs = f.console("hellotest world", 3.0);
-    assert!(logs.iter().any(|line| line.contains("hello world")), "{logs:?}");
+    assert!(
+        logs.iter().any(|line| line.contains("hello world")),
+        "{logs:?}"
+    );
     // Remote Admin path returns the plugin response.
     let response = f.run(&Sender::Console, "hellotest again", 3.1);
     assert_eq!(response.as_deref(), Some("hello again"));
     // Unclaimed names keep the built-in unknown behaviour on both paths.
     let logs = f.console("nosuchcommandzz", 3.2);
-    assert!(logs.iter().any(|line| line.contains("does not exist")), "{logs:?}");
+    assert!(
+        logs.iter().any(|line| line.contains("does not exist")),
+        "{logs:?}"
+    );
     assert_eq!(
         f.run(&Sender::Console, "nosuchcommandzz", 3.3).as_deref(),
         Some("Unknown command!")
@@ -1630,8 +1638,8 @@ fn plugin_command_attempt_dispatches_on_miss_only() {
     assert!(f.run(&Sender::Console, "tps", 3.4).is_some());
     assert_eq!(seen.lock().unwrap().len(), before);
     let seen = seen.lock().unwrap();
-    assert!(seen
-        .iter()
-        .all(|(_, kind, conn)| *kind == sl_plugin_api::command_sender::SERVER_CONSOLE && conn.is_none()));
+    assert!(seen.iter().all(|(_, kind, conn)| *kind
+        == sl_plugin_api::command_sender::SERVER_CONSOLE
+        && conn.is_none()));
     assert!(seen.iter().any(|(name, _, _)| name == "hellotest"));
 }

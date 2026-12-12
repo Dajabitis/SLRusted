@@ -270,7 +270,8 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
     // slide) for any point where a player capsule (r = 0.36) fits clear of its own group:
     // exactly the passability a player experiences.
     let motions = f.doors.panel_motions();
-    let mut probes: Vec<(u32, [f32; 3], [f32; 3], usize, f32, f32)> = Vec::new();
+    type DoorProbe = (u32, [f32; 3], [f32; 3], usize, f32, f32);
+    let mut probes: Vec<DoorProbe> = Vec::new();
     for &id in &animated {
         let Some(center) = f.panel_center(id) else {
             continue; // sphere/capsule leaves keep their coordinates in the shape
