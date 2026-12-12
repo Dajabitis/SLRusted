@@ -1,3 +1,5 @@
+> **Historical reference — not current acceptance.** Kept at this path because source code or tooling refers to it. Version-specific claims and measurements apply only to the original recorded run. See [current status](../STATUS.md) and [documentation index](HISTORY.md).
+
 # Round 4 — parallel physics and simulation
 
 Baseline commit `572d7bb1f0ab8d1851190f61cbe0ec9d6c4694cf` (branch

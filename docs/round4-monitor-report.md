@@ -1,3 +1,5 @@
+> **Historical reference — not current acceptance.** Kept because a component README refers to this path. Some status statements have been superseded; read [STATUS](../STATUS.md) for the current gate.
+
 # Round 4 — SLRusted runtime monitor
 
 ## Follow-up in progress: restart, idle and export

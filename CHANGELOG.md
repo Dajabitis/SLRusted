@@ -1,40 +1,34 @@
 # Changelog
 
-## 0.1.0-alpha.5 — не опубликована (15.0, ветка миграции)
+## Unreleased — documentation consolidation, 2026-12-12
 
-- Полный перенос на SCP:SL 15.0: данные, версии, wire-форматы, интероп с оригинальными библиотеками 15.0 на loopback.
-- SCP-953: slash, fox hunt, pounce, bewitch, grapple с решениями kill/disguise, essence-экономика, полиморфные маскировки.
-- Surface 15.0: ArtPass, Christmas-вариант с blast-gates и chopper, новые лифты (кривые движения кабин, Gate A внутренние двери), SZ-двери.
-- Общий путь `RoleSpawnFlags` для всех ролей, включая новый бит `ShowIntroScreen` и RA `forcerole` с байтом флагов; сохранение yaw/pitch без `UseSpawnpoint`.
-- DrivableChaosCar: серверный релей кадров и position override.
-- Физика: сон тел внутри waypoint лифта, sweep капсулы при стартовом перекрытии, анимация внутренних дверей Gate A (AnimatorOverrideController в экстракторе).
-- Экстрактор: SerializeReference typetree fallback (сценарии вархеда и данные SCP-953 снова извлекаются).
+- Consolidate the active documentation around STATUS, PLAN, original-client QA, architecture, operations and SLForge. Preserve dated reports in a separate private history archive and retain original source-linked reference paths.
+- Correct stale claims that the 15.0 server stage is complete; distinguish candidates, isolated evidence, missing fixtures and original-client QA.
+- No gameplay, configuration, protocol, tests, build version or release artifact changes. The supplied snapshot's Cargo version remains `0.1.0-alpha.4`.
 
-Ограничения: клиентская приёмка 15.0 ещё не выполнена — см. `CLIENT_QA_REQUIRED.md`; Alpha 4 (14.2.9) и `alpha3-pre` не изменены. Детали: `docs/alpha5-release-notes.md`.
+## Alpha 5 — 15.0 migration (unpublished; Phase 2 open)
 
-## 0.1.0-alpha.3 — 2026-12-05 (Pre-release)
+- Assembly layout/extractors, regenerated 15.0 schema/world, version gates and wire adaptations; local transport/auth interop.
+- New Surface rooms/seasonal content, elevator and door changes, two-range radio, role flags including ShowIntroScreen, SCP-953 and ChaosCar server modules.
+- Isolated integration reports cover Gate A, passenger movement, SCP-173 viewer lifecycle, ChaosCar 13-byte settings, active grapple observer state and per-schema smoke/test updates.
+- Native locker curve regression passed on 600 frames; strict seasonal fixture correction. SCP-018 divergence, terminal SCP-953 late join, missing Oracle records, full strict workspace, Linux and client acceptance remain open. See [STATUS](STATUS.md) for exact evidence and SHA boundaries.
 
-- Correct SCP-127 locker greeting order, first draw and regenerated ammunition handling.
-- Match shotgun reload and pump event timing, including the extracted load-two exit transition.
-- Restore firing after an empty Logicer reload and an interrupted shotgun reload.
-- Correct grounded capsule skin width and use measured LCZ door animation curves.
-- Avoid stale movement velocity on stationary ragdolls.
-- Record owner acceptance and the remaining collider, object physics and client QA limitations.
-- Ship Windows and Linux x86_64 packages at `alpha3-pre` (`7e1afb4`).
+## Alpha 4 — 14.2.9 local candidate (unpublished)
 
-Validation: the owner accepted movement, SCP-127, Logicer and the tested automatic weapons on earlier candidate builds; the last shotgun transition is pending client retest. Linux private fixture preflight is pending. See [Alpha 3 validation](docs/alpha3-validation.md) and [known issues](docs/alpha-known-issues.md).
+- Animated locker colliders, pickup waypoint bindings, wake/revalidation and online late-join ordering.
+- Ordinary drop frame velocity, pitch, free-fall displacement, angular cap and sleep; SCP-018 local contact/sweep improvements. Final client retake and continuous trajectory parity not established.
 
-## 0.1.0-alpha.2
+## Alpha 3 — 2026-12-05, private pre-release `alpha3-pre`
 
-- Bootstrap dedicated-server configuration on Windows, Linux and portable installs.
-- Keep explicit TOML settings independent of neighboring vanilla settings and preserve BOM handling on reload.
-- Initialize shared and per-port SLForge scopes and order managed plugins by their declared dependencies.
-- Let managed plugins create default settings while preserving operator edits.
+- SCP-127 pickup greeting, draw and ammunition; shotgun reload/pump transition; Logicer empty reload; movement/door curves and stationary ragdoll stale velocity.
+- Windows and Linux x86_64 packages; owner accepted selected earlier builds. Final shotgun transition not independently accepted here.
 
-## 0.1.0-alpha.1
+## Alpha 2
 
-- Initial release candidate for the independent SCP: Secret Laboratory 14.2.9 server.
-- Integrate gameplay, physics and security changes from the final parity branch.
-- Add build version reporting and graceful Linux signal handling.
-- Add native Windows and Linux packages with a loopback-only launch profile.
-- Record remaining parity differences and the original-client acceptance checklist.
+- Configuration bootstrap/reload, BOM and precedence, managed plugin scopes/dependencies and settings creation; gameplay/protocol/physics stabilization and private fixture tests.
+
+## Alpha 1
+
+- Initial integrated 14.2.9 candidate: gameplay, physics, security, version reporting, graceful shutdown, Windows/Linux packaging and recorded parity limitations.
+
+Historical release reports are preserved outside the active docs. See [History](docs/HISTORY.md).

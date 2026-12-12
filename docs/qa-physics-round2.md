@@ -1,3 +1,5 @@
+> **Historical reference — not current acceptance.** Kept at this path because source code or tooling refers to it. Version-specific claims and measurements apply only to the original recorded run. See [current status](../STATUS.md) and [documentation index](HISTORY.md).
+
 # QA: физика и коллизии, раунд 2
 
 Дата: 28.11.2026. Ветка: `fix/qa-round2-physics`, база `19890ff`, клон

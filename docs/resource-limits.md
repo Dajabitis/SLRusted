@@ -1,3 +1,5 @@
+> **Historical reference — not current acceptance.** Kept at this path because source code or tooling refers to it. Version-specific claims and measurements apply only to the original recorded run. See [current status](../STATUS.md) and [documentation index](HISTORY.md).
+
 # Network resource limits
 
 SLRusted enforces defensive resource limits, some stricter than the original transport. The

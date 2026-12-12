@@ -1,3 +1,5 @@
+> **Historical reference — not current acceptance.** Kept at this path because source code or tooling refers to it. Version-specific claims and measurements apply only to the original recorded run. See [current status](../STATUS.md) and [documentation index](HISTORY.md).
+
 # Map geometry / generation / seasonal collider fixes (agent #3)
 
 Target: SCP:SL **14.2.9**. Ground truth: oracle plugin dumps on the isolated offline

@@ -1,3 +1,5 @@
+> **Historical reference — not current acceptance.** Kept at this path because source code or tooling refers to it. Version-specific claims and measurements apply only to the original recorded run. See [current status](../STATUS.md) and [documentation index](HISTORY.md).
+
 # sl-bot and scenarios
 
 `tools/sl-bot` is a protocol-level test client for SLRusted plus a scenario engine and a bounded

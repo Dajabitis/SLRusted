@@ -1,3 +1,5 @@
+> **Historical reference — not current acceptance.** Kept at this path because source code or tooling refers to it. Version-specific claims and measurements apply only to the original recorded run. See [current status](../STATUS.md) and [documentation index](HISTORY.md).
+
 # Observability
 
 SLRusted measures itself with the `sl-metrics` crate: fixed-bucket latency histograms,
@@ -122,5 +124,5 @@ counters record received and sent messages, not successful completion of every h
 
 The `session_bench` and `replication_bench` examples use the same `sl-metrics` histograms
 to report fixed-load scenarios offline. They are **simulated** sessions (no Unity clients,
-no UDP) and are documented in [performance-report.md](performance-report.md). Live metrics
+no UDP) and are documented in performance-report.md (historical archive: `performance-report.md`). Live metrics
 come from the running server with real clients.

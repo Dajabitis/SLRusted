@@ -1,15 +1,17 @@
+> **Historical reference — not current acceptance.** Kept at this path because source code or tooling refers to it. Version-specific claims and measurements apply only to the original recorded run. See [current status](../STATUS.md) and [documentation index](HISTORY.md).
+
 # Central Server: аудит соответствия (14.2.9)
 
 ## Продолжение проверки безопасности
 
 В `integration/final-parity` фоновые запросы регистрации и листинга можно включить через
 `[central_server]`. По умолчанию листинг выключен. Проверка на боевом контуре остаётся
-открытой. Текущие результаты и ограничения приведены в [итоговом отчёте](final-parity-report.md).
+открытой. Текущие результаты и ограничения приведены в итоговом отчёте (historical archive: `final-parity-report.md`).
 
 ### Предыдущая проверка
 
 Текущий статус и открытые вопросы для согласования приведены в
-[отчёте безопасности](final-security-report.md). Локальная модель теперь прекращает
+отчёте безопасности (historical archive: `final-security-report.md`). Локальная модель теперь прекращает
 обработку неуспешного ответа после сохранения полной пары challenge/response; она не
 выполняет реальные управляющие действия. Чтение кэша ключа ограничено по размеру с
 повторной проверкой подписи. Регистрация и официальный контур остаются отключены.

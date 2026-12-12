@@ -1,58 +1,76 @@
-# SLRusted — состояние Alpha 3
+# SLRusted — актуальное состояние
 
-Срез документации: опубликованный pre-release `0.1.0-alpha.3`, тег `alpha3-pre`, коммит `7e1afb464649c222f914185b19240b11d277fd4d` (05.12.2026). Целевая игра — SCP:SL 14.2.9. Архив исходников содержит реализации, но не полноценную историю Git и не все приватные эталоны. Полный паритет и готовность к production не заявляются.
+**Срез документации: 12 декабря 2026. Цель: 15.0.0 Public Beta / Alpha 5. Phase 2 OPEN.**
 
-## Alpha 5 (15.0) — серверный этап завершён, ждёт клиентской приёмки
+Это единый источник текущего статуса. Здесь разделены содержимое полученного архива, результаты отдельных прогонов и ещё не подтверждённое поведение. Архив исходников не содержит полноценной Git-истории: точный HEAD исходников по нему не установлен. Новые измерения не выполнены в ходе этой реорганизации документации. Сводки ниже основаны на ранее переданных отчётах владельца/Сема/Astra и статическом осмотре дерева; это не независимый повтор тестов.
 
-Ветка `feature/scpsl-15.0-migration` (не опубликована; Alpha 4 и `alpha3-pre` не тронуты). Серверная часть Phase 2 закрыта: данные 15.0 переизвлечены, SCP-953 реализован полностью (slash/fox hunt/pounce/bewitch/grapple/essence/маскировки), поверхность и лифты доработаны (Gate A внутренние двери анимируются, пассажир лифта не проходит сквозь закрытую дверь), `RoleSpawnFlags` (включая новый `ShowIntroScreen`) проводится общим путём и через RA, DrivableChaosCar — серверный релей кадров. Непроверенное без оригинального клиента 15.0 помечено `CLIENT_QA_REQUIRED` ([список](CLIENT_QA_REQUIRED.md)): возврат камеры SCP-953, intro-экран, визуал grapple/ChaosCar. Детали и оставшиеся ограничения: [карта миграции](docs/15.0-migration-map.md), [заметки Alpha 5](docs/alpha5-release-notes.md).
+## 1. Версии и кандидаты
 
-## Как читать статусы
+| Срез | Статус |
+|---|---|
+| `alpha3-pre`, `7e1afb464649c222f914185b19240b11d277fd4d` | Опубликованный приватный pre-release 14.2.9, Windows/Linux |
+| Alpha 4, `25d56d0` | Отдельный локальный Windows-кандидат 14.2.9; приёмка физики не завершена |
+| `feature/scpsl-15.0-migration` | Ветка миграции, не считать автоматически слитой с night-worktree |
+| `7df372c831f3e903ba7388e2e356e1cf9187a6cb` | Последний сообщённый собранный Windows-кандидат Alpha 5; offline smoke, 120 TPS, реальные данные 15.0 |
+| `0b857e9` | Документация предыдущего интеграционного отчёта, не SHA бинарника |
+| `07457c4` | Изолированная диагностика Abandoned SCP-953; не gameplay-фикс |
+| `2b0bdd1` | Изолированный срез Oracle/locker: настоящие 600 кадров 15.0 |
+| `021d2738b501112b0884573072089888083f5fa0` | Последний переданный проверенный изолированный срез Astra; не релиз и не полный workspace |
 
-- **CLIENT PASS** — владелец подтвердил названный сценарий оригинальным клиентом на указанном коммите; не все варианты подсистемы.
-- **SERVER TEST** — есть сообщённая проверка серверной логики или тест; факт наличия теста сам по себе не означает, что он выполнен на последней сборке.
-- **IMPLEMENTED / PARTIAL** — путь существует в коде; полнота и поведение клиента требуют дополнительной проверки.
-- **OPEN / EXTERNAL** — известный дефект или внешняя зависимость. Отсутствие результата не является PASS.
+Windows-кандидат `7df372c`: SHA-256 `c52854e92b11ea85b8635fffd93c9d1f2203dfe3fe0c2595444955e536a75ba5` (из отчёта, бинарник здесь не перепроверялся). В отчёте путь `D:\SLRusted-Phase2-night-20261210\alpha5-server-artifacts-20261211`, ветка `night/alpha5-phase2-server-20261211`. Linux-кандидат этой ревизии не построен. Текущий Cargo manifest архива: `0.1.0-alpha.4`; схема: `15.0.0`, 124 сообщения, 155 behaviours; world manifest: Unity `6000.4.11f1`. Это не доказательство SHA или полного паритета.
 
-## Ручная приёмка и последний релиз
+## 2. Главные открытые блокеры
 
-| Сборка | Подтверждено | Границы |
+| Задача | Состояние / критерий закрытия |
+|---|---|
+| SCP-953, Abandoned → уход атакующего → новый наблюдатель | OPEN. Сохранить независимый жизненный цикл симулятора и фактическую замороженную root-позу с waypoint-relative rotation. Новый наблюдатель должен получить один корректный снимок с serial симулятора, не serial ragdoll. Проверить реальные отключения и различающиеся serial. |
+| SCP-018 / Unity 6000.4 | OPEN. Расхождение подтверждено; четыре эксперимента Astra откатила. Не переносить допуски 14.2.9 как доказательство 15.0; локализовать первую значимую ошибку и проверять непрерывную траекторию. |
+| Полный strict workspace и release replay | OPEN. Первый полный прогон не зелёный, последующие выборочные тесты не заменяют его. Недостающие oracle fixtures нельзя заменить старыми или Rust-выходом. |
+| Oracle 15.0 | Частично. Extended, items, map, размещение объектов и locker curves получены по отчёту; role spawn, elevator, decontamination остаются открыты. Проверить физическое наличие обязательных файлов в реальном data root. |
+| Original-client 15.0 | OPEN. Камера/интро SCP-953, appearance/audio, ragdoll, late join, Surface/ChaosCar, физика и взаимодействия — отдельно. Ориентир доступности: 13 декабря по владельцу, не подтверждение фактического запуска. |
+| Linux | OPEN. Нужен нативный кандидат и строгая проверка на той же ревизии; не переименовывать старый бинарник. |
+
+### SCP-953: последняя нативная диагностика (11 декабря)
+
+Dedicated `15.0.0-public-beta-early` и тестовый наблюдатель завершились с кодом 0. Записано 180 последовательных FixedUpdate для 11 тел (позиции, вращения, скорости); `DraggedAlive → Abandoned` между тиками 24–25. Тело продолжает двигаться после ухода атакующего; после freeze получен один payload, совпавший с серверной записью. Rust: 11 PASS / 1 FAIL, новый наблюдатель после отключения атакующего получил 0 вместо 1. Это подтверждает дефект, не исправление. В последнем замере удалялся манекен, не реальный игрок; оба serial оказались равны 1. Не использовать этот прогон для доказательства корректности distinct serial или настоящего disconnect. Сырые дампы остаются локально у владельца.
+
+### SCP-018 и обычные pickups
+
+Alpha 4: исправлены порядок вычисления contact-offset, локальная контактная модель handoff, нормализация и отражение, Hybrid sweep и edge distance, многоконтактный handoff. На 14.2.9 улучшены некоторые траектории; четыре поздние записи всё ещё расходились примерно на 10–12 м. Ряд правил (например порядок контактов по instance ID) эмпирический, а не доказанный универсальный алгоритм PhysX. Обычные drops: исправлены frame velocity вместо устаревшей скорости, pitch, угловой предел и энергетический сон, pre-contact free fall. Не считать скольжение и первую реакцию keycard закрытыми только по серверным тестам. 15.0 требует отдельного измерения backend; перенос C# алгоритма сам по себе не доказывает физический паритет.
+
+## 3. Реализация по подсистемам
+
+| Область | Что имеется | Граница уверенности |
 |---|---|---|
-| `a201005` | CASSIE и проверенные SCP-049 ragdoll | Не все объявления/обработчики урона |
-| `618bca7` | SCP-939, RA inventory, SCP-330, Logicer — проверенные сценарии | Не все варианты |
-| `e7695f1` | 9/9 сценариев движения при 120 TPS | Редкие неточности без стабильного воспроизведения; не трогать принятую модель |
-| `27d49d8` | SCP-127: голос из локера, анимации, досылание; дробовик 14/16 и помпа; обычная перезарядка Logicer; проверенные ragdoll | Полный Logicer с нуля и прерывание дробовика тогда не прошли |
-| `a9f35cd` | Все три сценария Logicer и проверенные другие автоматические стволы | Четыре сценария дробовика отмечены FAIL; владелец уточнил оставшуюся проблему анимаций/таймингов |
-| `7e1afb4` | По отчёту релиза: 8 адресных тестов дробовика, Clippy `sl-game`, строгий Windows preflight; Windows и Linux пакеты | Последний переход дробовика не принят клиентом; Linux private preflight и клиентская проверка не выполнены |
+| Transport / Mirror | LiteNetLib 13, batching, codecs, World, spawn/observer/ownership, schema-driven ids | Interop 15.0 в обе стороны по отчёту; не полный stock-client протокол |
+| Auth / Central | Preauth, signed tokens, key refresh, authenticator, global restrictions, listing | Сравнение 15.0 endpoints/ключевого формата, локальные фикстуры; каталог и политика требуют проверки; production authorization не установлена |
+| Data / map | schema, identities, world/mapgen, items, roles, disguises, colliders, hitboxes, elevator/locker/seasonal data | Версионные файлы нельзя смешивать; текущий архив не содержит полного oracle корпуса |
+| FPC | owner motor, movement, waypoints, role yaw/pitch, collision | 14.2.9 движение 9/9 owner PASS; Gate A и выход пассажира 15.0 прошли адресные серверные тесты на изолированной интеграции |
+| Facility | doors, lockers, elevators, warhead, decontamination, escape, Tesla, chopper, seasonal | Gate A/rotated passenger проверены отдельно; реальные 15.0 elevator/decontamination traces нужны; клиентские визуалы не подтверждены |
+| Weapons/items | inventory, firearms, SCP-127, shotgun, Logicer, Jailbird, disruptor, 914 и effects | Alpha 3 владелец принял ряд сценариев; последний shotgun transition и 15.0 совместимость отдельно |
+| SCP roles | существующие роли, 953 abilities/disguise/grapple, 173 viewer lifecycle | 953 terminal late join открыт; камера/аудио/интро требуют клиента |
+| ChaosCar | relay/position override, settings bool + 3 LE floats (13 bytes), recipients | 2 целевых теста, active third-client case; не полноценная клиентская приёмка |
+| Admin/config | RA, flags, list files, query, logs, reload, SSS/AdminToys | Наличие кода не означает все команды и все настройки 15.0 проверены |
+| Physics | BVH queries, Rapier, локальные compatibility paths, collisions | SCP-018, обычные drops, ragdoll edge cases и новые native traces остаются открыты |
+| SLForge | optional CLR, C ABI, SDK, generated contracts, EventBus, lifecycle | Частичный Game API; новая работа по моддингу отложена |
+| Runtime | owner-thread, sequential default, opt-in workers, telemetry | Старые performance measurements относятся к своим profiles/SHAs; не обещать текущий выигрыш без замера |
 
-[Полный журнал приёмки](docs/alpha3-validation.md). Результаты разных SHA не складываются в доказательство полного паритета финального бинарника.
+## 4. Проверки: не суммировать разные прогоны
 
-## Реализация по подсистемам
+- Phase 1: сообщено 620/620 sl-game lib, 119/119 sl-physics, strict Clippy/fmt, loopback ECDSA/LiteNetLib, offline запуск (347 templates, 118 rooms). Не текущий полный workspace.
+- `79fff9a` и последующие Astra: RA/pitch/953 исправления; сообщено 664 PASS, 0 FAIL для своего среза. Gate A ещё оставался до последующей интеграции.
+- `79c51ad`: 6 целевых тестов (overlap, Gate A, 953 yaw/observer), отдельная ветка; затем перенесено в `3fcbbc3` по отчёту.
+- `7df372c` интеграция: 16 различных целевых сценариев, strict Clippy/fmt, Windows offline smoke. Первый полный workspace на `f60e470`: 2185 passed / 11 failed / 4 ignored; 41 строка skip/fixture warnings, не 41 доказанный отдельный тест. Девять падений исправлены и перепроверены адресно. Второго полного прогона не было. Gate A PASS в конкретном passenger/return-trip сценарии, не гарантия всех дверей.
+- `2b0bdd1`: строгий locker regression на 600 кадрах 15.0 без изменения допусков. Движение предмета внутри отдельно не подтверждено.
+- `021d273`: 743 разных целевых теста, один ручной benchmark не запускался; strict Clippy/fmt, compile-only slrusted/test programs. Сезонная проверка теперь падает без обязательной фикстуры в strict, проходит с настоящими данными. Не новый release exe и не full workspace.
+- Последняя SCP-953 диагностика: 11/1, blocker воспроизведён. Локальные файлы не приложены к этому архиву.
 
-| Подсистема | Что есть в исходниках | Статус / границы |
-|---|---|---|
-| LiteNetLib / Mirror | Транспорт, каналы, пакеты, сериализация, World, spawn/observer/replication | IMPLEMENTED; сложные сетевые условия и много игроков не закрыты |
-| Auth / Central Server | Preauth, проверка подписанных токенов, ECDH/AES-GCM, глобальные флаги, баны, отдельный listing worker | IMPLEMENTED / EXTERNAL; локальные проверки не равны официальной регистрации |
-| Карта / объекты | Генерация, шаблоны, дистрибьюторы, двери, лифты, локеры, генераторы, workstations, warhead | IMPLEMENTED / PARTIAL; некоторые коллизии анимаций приближены |
-| FPC | Серверный motor, waypoint, skin width, скольжение, проверка столкновений | CLIENT PASS для 9 сценариев; сохранять базу |
-| LCZ doors | Извлечённые streamed curves, playback, position/rotation и применение к leaf poses | SERVER TEST / CLIENT PASS движения; другие типы могут использовать приближение |
-| Предметы / урон | Inventory, item states, pickups, stats, effects, hitboxes, damage, ragdoll | IMPLEMENTED / PARTIAL; редкие случаи, временные позы и поздний вход требуют QA |
-| Оружие | Automatic, revolver, shotgun, disruptor, SCP-127; отдельные модули событий, RPC, attachments | CLIENT PASS Logicer и проверенных автоматов; дробовик финального SHA ждёт QA |
-| SCP-127 | Draw, ammo regen, voice collections, locker registration ordering | CLIENT PASS узкого сценария; прочие триггеры/наблюдатели/late join не полностью приняты |
-| Ragdoll | Начальные сетевые данные, velocity на актуальном кадре, damage handlers | CLIENT PASS проверенных случаев; редкий выброс не доказан устранённым |
-| SCP-018 | Переход контакта и прогноз полёта; дифференциальные тесты | PARTIAL; поздние отскоки, нормали и точная траектория OPEN |
-| SCP-1344 | Снимки состояния визора, late join, обнаружение, очистка | IMPLEMENTED; клиентская приёмка полного сценария не установлена |
-| PitDeath | Вход в PitKiller, эффект, проверка посадки, fallback, elevator squish | IMPLEMENTED; динамический Chaos transport и полная клиентская приёмка OPEN |
-| SCP-1507 / SCP-939 | Модель relocation steps из roles, генерация sound ripple | IMPLEMENTED при свежих данных; точные шаги и звук клиента требуют QA |
-| SCP-роли | 049/049-2, 079, 096, 106, 173, 939, 3114, 1507 и другие специальные пути | PARTIAL; существование файла/теста не означает полный порт способностей |
-| Раунд, цели, waves, CASSIE | Lobby, round end, waves, objectives, termination/respawn announcements | IMPLEMENTED / PARTIAL; подтверждены отдельные сценарии CASSIE |
-| Голос | `sl-game/src/voice.rs`, voice routing, intercom, radio, Mimicry paths | PARTIAL; отдельный `sl-voice` не основной runtime; проверка нескольких клиентов нужна |
-| RA, config, Query | Команды, списки, разрешения, config layering/reload, console и Query | IMPLEMENTED / PARTIAL; не все команды/ключи и отказные сценарии приняты |
-| SLForge | Managed .NET host, scope/dependency layout, settings, статический Rust event API, built-in modules | EXPERIMENTAL; DLL/SO loader, LabAPI/EXILED/Harmony не обещаны |
-| Runtime, мониторинг | Owner thread, ресурсные границы, worker pool, clocks, scheduler, telemetry | IMPLEMENTED; режим по умолчанию sequential, ускоренные режимы отдельно экспериментальны |
-| Платформы | Windows MSVC и Linux GNU x86_64 | Пакеты выпущены; последняя Linux private QA OPEN |
+## 5. Историческая owner QA (14.2.9)
 
-Ссылки на конкретные файлы и тесты: [карта кода](docs/alpha3-code-map.md). Старые матрицы — исторические срезы, не измерение процента готовности Alpha 3: [прежний STATUS](docs/history/pre-documentation-STATUS.md), [эффекты](docs/effects-full-parity-matrix.md), [команды](docs/commands-full-parity-matrix.md), [SCP](docs/scp-complete-parity-matrix.md), [инвентарь](docs/items-lifecycle-matrix.md).
+Alpha 3: movement 9/9, SCP-127 и проверенные automatic weapons/Logicer; ragdoll regression улучшена, редкий launch не исключён. Alpha 4: EWL online late join/reconnect, Jailbird и 3-X прошли отдельную приёмку после binding/assignment исправлений. В более позднем retake 11/14 PASS, keycard/weapon drop и SCP-018 FAIL. Последующие fixes не имеют подтверждённой здесь клиентской приёмки. Не переносить эти PASS на 15.0 автоматически и не повторять старые замеры без причины.
 
-## Ближайшая работа
+## 6. Ограничения этого документационного среза
 
-Текущая Alpha 3 — сохранённая контрольная точка. Не начинать новый полный аудит и не переделывать принятый motor. Сначала точечно принять финальный тайминг дробовика, затем экспериментальный шкаф и контейнеры, физику объектов и воспроизводимые остаточные дефекты. См. [PLAN.md](PLAN.md) и [известные проблемы](docs/alpha-known-issues.md).
+Содержимое RAR осмотрено локально: дерево, манифесты, ключевые исходники, схемы, документация и ссылки из кода. Полный semantic review каждой функции не проводился. В RAR отсутствует `fuzz`, хотя Cargo workspace его требует; `.git` — указатель на внешний Windows worktree, не репозиторий. Приватные данные и build artifacts нельзя считать релизным пакетом. Изменения документации не исправляют gameplay и не закрывают Phase 2. Никаких новых тестов/сборок не заявляется.
+
+Дальше: [PLAN](PLAN.md), [owner QA](CLIENT_QA_REQUIRED.md). Историю и оригинальные отчёты см. [History](docs/HISTORY.md).
