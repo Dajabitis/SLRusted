@@ -595,10 +595,7 @@ fn plugin_command(
     args: &[String],
 ) -> Option<String> {
     let (connection_id, player_incarnation) = match sender {
-        Sender::Player(conn) => (
-            Some(*conn),
-            ctx.session.plugin_player_incarnation(*conn),
-        ),
+        Sender::Player(conn) => (Some(*conn), ctx.session.plugin_player_incarnation(*conn)),
         Sender::Console | Sender::Query(_) => (None, 0),
     };
     let mut attempt = sl_plugin_api::PluginCommandAttempt {
