@@ -93,7 +93,9 @@ impl NsHistogram {
         self.max_ns = self.max_ns.max(ns);
     }
 
-    /// Upper bound of the bucket holding the `percent`-th percentile (1..=100).
+    /// Upper bound of the bucket holding the `percent`-th percentile (1..=100): bucket
+    /// `k` covers `[2^k, 2^(k+1))`, so its upper bound is `2^(k+1) - 1`, clamped to the
+    /// observed maximum (the same convention as the `sl-metrics` histograms).
     fn percentile(&self, percent: u64) -> u64 {
         if self.count == 0 {
             return 0;
@@ -106,7 +108,10 @@ impl NsHistogram {
         for (index, &bucket) in self.buckets.iter().enumerate() {
             seen = seen.saturating_add(bucket);
             if seen >= rank {
-                return (1u64 << index.min(62)).max(1);
+                if index >= 32 {
+                    return self.max_ns;
+                }
+                return ((1u64 << (index + 1)) - 1).min(self.max_ns.max(1));
             }
         }
         self.max_ns
@@ -2240,6 +2245,21 @@ mod tests {
         assert_eq!(runtime.metrics().pool.tasks_in_flight, 0);
         assert_eq!(runtime.metrics().fallback_scope, 1);
         assert_eq!(runtime.metrics().owner_assist_chunks, 1);
+    }
+
+    #[test]
+    fn ns_histogram_percentiles_report_bucket_upper_bounds() {
+        let mut histogram = NsHistogram::default();
+        assert_eq!(histogram.percentile(95), 0, "empty histogram reports zero");
+        for _ in 0..100 {
+            histogram.observe(2047);
+        }
+        // Bucket 10 covers [1024, 2048); the reported bound must be 2047, not 1024.
+        assert_eq!(histogram.percentile(50), 2047);
+        assert_eq!(histogram.percentile(99), 2047);
+        let mut overflow = NsHistogram::default();
+        overflow.observe(10_000_000_000);
+        assert_eq!(overflow.percentile(99), 10_000_000_000, "overflow clamps to max");
     }
 
     #[test]

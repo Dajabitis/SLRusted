@@ -2091,7 +2091,9 @@ fn pocket_teleport_radius(
     identity_path: &str,
 ) -> Option<f32> {
     let colliders = file.prefabs.get(&format!("room:{room_prefab}"))?;
-    colliders.iter().find_map(|collider| {
+    // Reverse iteration: with duplicate identities the last collider wins, matching the
+    // previous HashMap-building collection of these radii.
+    colliders.iter().rev().find_map(|collider| {
         if !collider.trigger {
             return None;
         }
@@ -4055,7 +4057,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     collisions = None;
-                    log("collision world thread ended without delivering a world; walls and physics stay unavailable this round");
+                    // The pending pocket teleports can never be resolved now; drop them
+                    // explicitly instead of leaving them dangling for the whole round.
+                    pending_pocket_teleports.clear();
+                    log("collision world thread ended without delivering a world; walls, physics and pocket teleports stay unavailable this round");
                     None
                 }
                 Err(mpsc::TryRecvError::Empty) => None,
@@ -4192,13 +4197,16 @@ fn run() -> Result<(), Box<dyn Error>> {
             let game_tick = game_start.elapsed();
             metrics.record(Probe::GameTick, game_tick);
             // A gameplay block longer than the tick period missed its deadline (the
-            // same definition the telemetry snapshot uses); counted here so the
+            // same definition the telemetry snapshot uses, idle excluded: idle ticks
+            // run on the idle cadence, not the normal tickrate); counted here so the
             // Prometheus surface does not depend on the monitor being enabled.
-            if game_tick > Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate.max(1))) {
+            if !server_info.idle
+                && game_tick > Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate.max(1)))
+            {
                 metrics.missed_deadlines.inc();
             }
             if let Some(telemetry) = monitor_telemetry.as_mut() {
-                telemetry.note_game_tick(game_start.elapsed(), server_info.idle);
+                telemetry.note_game_tick(game_tick, server_info.idle);
             }
         }
         #[cfg(feature = "profiling")]
@@ -4565,6 +4573,9 @@ fn refresh_gauges(
     metrics
         .resident_bytes
         .set(process_resident_bytes().unwrap_or(0));
+    if let Some(logger) = LOGGER.get() {
+        metrics.tcp_console_dropped.set(logger.tcp_dropped());
+    }
 }
 
 /// The process's resident set size, for the memory gauge and reports.

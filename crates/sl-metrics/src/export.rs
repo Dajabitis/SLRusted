@@ -188,6 +188,10 @@ pub fn prometheus(m: &Metrics) -> String {
             "slrusted_reliable_peer_peak_bytes",
             m.reliable_peer_peak_bytes.get(),
         ),
+        (
+            "slrusted_tcp_console_dropped",
+            m.tcp_console_dropped.get(),
+        ),
     ];
     for (name, value) in gauges {
         let _ = writeln!(out, "# TYPE {name} gauge\n{name} {value}");

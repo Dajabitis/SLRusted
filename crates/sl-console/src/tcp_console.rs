@@ -425,6 +425,22 @@ fn send_loop(
                 Err(_) => break,
             }
         }
+        if shared.closing.load(Ordering::Acquire) {
+            // Shutdown: flush whatever is still queued (bounded so a still-producing
+            // logger clone cannot keep the joining thread alive forever), then stop.
+            let mut flushed = 0usize;
+            while flushed < MAX_QUEUED_TEXT {
+                let entry = match control.try_recv().or_else(|_| text.try_recv()) {
+                    Ok(entry) => entry,
+                    Err(_) => break,
+                };
+                flushed += 1;
+                if !write(&entry) {
+                    return;
+                }
+            }
+            break;
+        }
         if progressed {
             continue 'outer;
         }

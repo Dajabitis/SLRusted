@@ -769,7 +769,15 @@ impl QueryServer {
     /// `QueryServer.ReloadConfig`: the live settings (permissions, kick power, timeout,
     /// clock tolerance, client limit). Listeners, password and buffer size are fixed at
     /// start, as in the C# (they are read by the constructor only).
+    ///
+    /// The rights snapshot is cleared synchronously here: until the worker applies the
+    /// reload and republishes (within one pass), `validate_command` rejects queued
+    /// commands instead of executing them with pre-reload privileges. The window is at
+    /// most one worker pass and only follows a config reload — fail-closed by design.
     pub fn reload_config(&self, settings: &QuerySettings) {
+        if let Ok(mut rights) = self.rights.lock() {
+            rights.clear();
+        }
         let _ = self.control.send(Control::Reload {
             permissions: settings.permissions,
             kick_power: settings.kick_power,
@@ -2185,9 +2193,19 @@ mod tests {
         revoked.permissions = 1;
         revoked.kick_power = 2;
         server.reload_config(&revoked);
-        // The worker drains control before receiving users each pass (15 ms loop);
-        // give it several passes so the reload is certainly applied.
-        std::thread::sleep(Duration::from_millis(300));
+        // Poll the revalidation result instead of sleeping a fixed subject to worker
+        // scheduling: the snapshot clears fail-closed on reload and is republished by
+        // the worker on its next pass with the narrowed mask.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match server.validate_command(&first) {
+                Some(current) if current.permissions == 1 && current.kick_power == 2 => break,
+                _ => {
+                    assert!(Instant::now() < deadline, "reload was not applied by the worker");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
 
         client.send_command("second").unwrap();
         let second = wait_command(&server);

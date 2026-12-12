@@ -109,8 +109,14 @@ fn serve(mut stream: TcpStream, metrics: &Metrics) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut buf = [0u8; MAX_REQUEST];
     let mut used = 0;
-    // Read until the end of the headers (or the budget/timeout).
+    // Read until the end of the headers (or the budget/timeout). The deadline is total,
+    // not per-read: a trickling peer must not hold `serve` (and therefore the endpoint's
+    // shutdown `join`) far beyond IO_TIMEOUT.
+    let deadline = std::time::Instant::now() + IO_TIMEOUT;
     loop {
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
         match stream.read(&mut buf[used..]) {
             Ok(0) => break,
             Ok(n) => {

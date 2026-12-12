@@ -316,6 +316,8 @@ pub struct Metrics {
     pub replication_last_batch_bytes: Gauge,
     /// Highest single-peer reliable backlog seen since start (bytes queued plus in flight).
     pub reliable_peer_peak_bytes: Gauge,
+    /// TCP console entries shed because LocalAdmin stopped draining its queues.
+    pub tcp_console_dropped: Gauge,
 }
 
 impl Default for Metrics {
@@ -380,6 +382,7 @@ impl Default for Metrics {
             replication_last_batches: Gauge::default(),
             replication_last_batch_bytes: Gauge::default(),
             reliable_peer_peak_bytes: Gauge::default(),
+            tcp_console_dropped: Gauge::default(),
         }
     }
 }
