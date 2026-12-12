@@ -417,6 +417,17 @@ impl QueryCommand {
     }
 }
 
+/// Rights snapshot shared between the worker (publisher) and the game loop
+/// (revalidator). The generation is bumped synchronously by
+/// [`QueryServer::reload_config`] on the game loop; the worker only publishes rights
+/// whose generation matches, so a worker pass that started before a reload can never
+/// resurrect the cleared pre-reload mask.
+#[derive(Debug, Default)]
+struct RightsSnapshot {
+    generation: u64,
+    rights: HashMap<QueryClientId, (u64, u8)>,
+}
+
 /// What the query thread hands to the game loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryEvent {
@@ -496,7 +507,7 @@ pub struct QueryServer {
     /// Snapshot of current granted rights per client, maintained by the worker thread
     /// (see `Worker::publish_clients`). The game loop consults it before executing a
     /// command so deferred commands never run with revoked or disconnected rights.
-    rights: Arc<Mutex<HashMap<QueryClientId, (u64, u8)>>>,
+    rights: Arc<Mutex<RightsSnapshot>>,
     clients: Arc<Mutex<Vec<String>>>,
     /// Shared with the gameplay side: `subscribe`/`unsubscribe` run on the game loop.
     subscriptions: Arc<Mutex<FeedSubscriptions>>,
@@ -605,7 +616,7 @@ impl QueryServer {
         let dropped_feeds = Arc::new(AtomicUsize::new(0));
         let (event_tx, event_rx) = mpsc::channel();
         let clients = Arc::new(Mutex::new(Vec::new()));
-        let rights = Arc::new(Mutex::new(HashMap::new()));
+        let rights = Arc::new(Mutex::new(RightsSnapshot::default()));
         let subscriptions = Arc::new(Mutex::new(FeedSubscriptions::default()));
         let mut worker = Worker {
             listeners,
@@ -671,7 +682,7 @@ impl QueryServer {
     /// this check itself only takes one short lock and runs once per command.
     pub fn validate_command(&self, command: &QueryCommand) -> Option<QueryCommand> {
         let rights = self.rights.lock().unwrap_or_else(|e| e.into_inner());
-        let &(permissions, kick_power) = rights.get(&command.client)?;
+        let &(permissions, kick_power) = rights.rights.get(&command.client)?;
         let mut validated = command.clone();
         validated.permissions = permissions;
         validated.kick_power = kick_power;
@@ -775,8 +786,13 @@ impl QueryServer {
     /// commands instead of executing them with pre-reload privileges. The window is at
     /// most one worker pass and only follows a config reload — fail-closed by design.
     pub fn reload_config(&self, settings: &QuerySettings) {
-        if let Ok(mut rights) = self.rights.lock() {
-            rights.clear();
+        // Fail-closed synchronously: bump the shared generation and clear the mask.
+        // The worker republishes only once its own generation catches up (see
+        // `Worker::publish_rights`), so a pass that began before this reload cannot
+        // resurrect the pre-reload rights.
+        if let Ok(mut snapshot) = self.rights.lock() {
+            snapshot.generation = snapshot.generation.wrapping_add(1);
+            snapshot.rights.clear();
         }
         let _ = self.control.send(Control::Reload {
             permissions: settings.permissions,
@@ -958,9 +974,10 @@ struct Worker {
     pending_events: usize,
     /// Incremented on every `ReloadConfig`; commands carry the generation at acceptance.
     generation: u64,
-    /// Current granted rights per authenticated, still-connected client. Published for
-    /// the game loop's pre-execution revalidation (see `QueryServer::validate_command`).
-    rights: Arc<Mutex<HashMap<QueryClientId, (u64, u8)>>>,
+    /// Current granted rights per authenticated, still-connected client, with the
+    /// config generation they belong to. Published for the game loop's
+    /// pre-execution revalidation (see `QueryServer::validate_command`).
+    rights: Arc<Mutex<RightsSnapshot>>,
     clients: Arc<Mutex<Vec<String>>>,
     subscriptions: Arc<Mutex<FeedSubscriptions>>,
     dropped_feeds: Arc<AtomicUsize>,
@@ -1022,12 +1039,22 @@ impl Worker {
     /// Refreshes the shared rights snapshot the game loop revalidates commands against.
     /// Only authenticated, not-yet-closed users appear; a disconnected client is absent
     /// and therefore rejected by `QueryServer::validate_command`.
+    ///
+    /// Generation-gated: if the game loop has already bumped the shared generation for
+    /// a reload this worker has not applied yet, publishing is suppressed and the
+    /// cleared snapshot stands (fail-closed). The `Reload` handler adopts the shared
+    /// generation before publishing its recomputed rights.
     fn publish_rights(&self) {
-        if let Ok(mut rights) = self.rights.lock() {
-            rights.clear();
+        if let Ok(mut snapshot) = self.rights.lock() {
+            if snapshot.generation != self.generation {
+                return;
+            }
+            snapshot.rights.clear();
             for user in &self.users {
                 if user.authenticated && !user.closed {
-                    rights.insert(user.id, (user.permissions, user.kick_power));
+                    snapshot
+                        .rights
+                        .insert(user.id, (user.permissions, user.kick_power));
                 }
             }
         }
@@ -1101,7 +1128,11 @@ impl Worker {
                 self.timeout = timeout;
                 self.maximum_time_difference = maximum_time_difference;
                 self.clients_limit = clients_limit;
-                self.generation = self.generation.wrapping_add(1);
+                // Adopt the game loop's generation for this reload (bumped synchronously
+                // in `reload_config`); publishing is gated on it in `publish_rights`.
+                if let Ok(snapshot) = self.rights.lock() {
+                    self.generation = snapshot.generation;
+                }
                 // Security extension over the original (which only updates the statics):
                 // recompute live clients' granted rights from their handshake request so
                 // a narrowed `query_permissions` revokes queued and future commands.

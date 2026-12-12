@@ -406,12 +406,18 @@ fn send_loop(
         }
     };
     'outer: loop {
-        // Drain everything pending, control first, then a batch of text.
+        // Drain pending control first, then a batch of text. Both are count-bounded so
+        // a flooding producer cannot starve the other class or delay shutdown checks.
         let mut progressed = false;
-        while let Ok(entry) = control.try_recv() {
-            progressed = true;
-            if !write(&entry) {
-                return;
+        for _ in 0..MAX_QUEUED_CONTROL {
+            match control.try_recv() {
+                Ok(entry) => {
+                    progressed = true;
+                    if !write(&entry) {
+                        return;
+                    }
+                }
+                Err(_) => break,
             }
         }
         for _ in 0..256 {
@@ -426,10 +432,12 @@ fn send_loop(
             }
         }
         if shared.closing.load(Ordering::Acquire) {
-            // Shutdown: flush whatever is still queued (bounded so a still-producing
-            // logger clone cannot keep the joining thread alive forever), then stop.
+            // Shutdown: flush whatever is still queued, bounded by count AND total
+            // wall time (a trickling peer resets each write timeout, so the count
+            // alone would not bound the join in `Drop`).
+            let flush_deadline = Instant::now() + FLUSH_TIMEOUT;
             let mut flushed = 0usize;
-            while flushed < MAX_QUEUED_TEXT {
+            while flushed < MAX_QUEUED_TEXT && Instant::now() < flush_deadline {
                 let entry = match control.try_recv().or_else(|_| text.try_recv()) {
                     Ok(entry) => entry,
                     Err(_) => break,
@@ -451,8 +459,10 @@ fn send_loop(
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                // `closing` flipped during the sleep: loop back so the closing flush
+                // above drains whatever arrived in the window instead of losing it.
                 if shared.closing.load(Ordering::Acquire) {
-                    break;
+                    continue 'outer;
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
