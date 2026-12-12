@@ -19,6 +19,37 @@ public static class Players
         }
     }
 
+    /// <summary>Number of players in <see cref="List"/> at call time.</summary>
+    public static int Count => List.Count;
+
+    /// <summary>All listed players whose current role type matches. Each match is a separate host read.</summary>
+    public static IReadOnlyList<Player> Get(RoleTypeId role)
+    {
+        var matches = new List<Player>();
+        foreach (var candidate in List)
+            if (candidate.Role.Type == role) matches.Add(candidate);
+        return matches.AsReadOnly();
+    }
+
+    /// <summary>All listed players whose current team matches. Each match is a separate host read.</summary>
+    public static IReadOnlyList<Player> Get(TeamId team)
+    {
+        var matches = new List<Player>();
+        foreach (var candidate in List)
+            if (candidate.Role.Team == team) matches.Add(candidate);
+        return matches.AsReadOnly();
+    }
+
+    /// <summary>All listed players matching the predicate, evaluated in list order.</summary>
+    public static IReadOnlyList<Player> Get(Func<Player, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        var matches = new List<Player>();
+        foreach (var candidate in List)
+            if (predicate(candidate)) matches.Add(candidate);
+        return matches.AsReadOnly();
+    }
+
     public static bool TryGetByPlayerId(int playerId, out Player player)
     {
         foreach (var candidate in List)

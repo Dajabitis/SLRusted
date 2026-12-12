@@ -10,6 +10,8 @@ namespace SLForge.SDK;
 public interface IModuleContext
 {
     IServiceAccess Services { get; }
+    /// <summary>Typed subscriptions bound to the owning plugin instance/generation.</summary>
+    IPluginEvents Events { get; }
 }
 
 public interface IServiceAccess

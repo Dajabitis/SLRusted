@@ -1,0 +1,170 @@
+using System.Reflection;
+using System.Text.Json;
+
+namespace SLForge.SDK;
+
+/// <summary>Scoped, prefixed plugin logger. Writes to the server error log.</summary>
+public sealed class PluginLogger
+{
+    readonly Func<string> prefix;
+    internal PluginLogger(Func<string> prefix) => this.prefix = prefix;
+
+    void Write(string level, string message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        if (message.Length > 4096) message = message[..4096];
+        Console.Error.WriteLine($"[SLForge:{prefix()}] {level}: {message}");
+    }
+
+    public void Debug(string message) => Write("DEBUG", message);
+    public void Info(string message) => Write("INFO", message);
+    public void Warn(string message) => Write("WARN", message);
+    public void Error(string message) => Write("ERROR", message);
+}
+
+/// <summary>A managed plugin instance. The host calls lifecycle methods serially.</summary>
+public abstract class Plugin
+{
+    readonly PluginEventSubscriptions subscriptions = new();
+
+    /// <summary>Scoped services and remote calls, available after the host loads the plugin.</summary>
+    public IModuleContext Context { get; internal set; } = null!;
+    /// <summary>The scoped configuration folder when loaded from a server installation.</summary>
+    public string? ConfigurationDirectory { get; internal set; }
+    /// <summary>The scoped data folder when loaded from a server installation.</summary>
+    public string? DataDirectory { get; internal set; }
+
+    /// <summary>Manifest plugin ID assigned by the host at load; empty before activation.</summary>
+    public string Id { get; internal set; } = string.Empty;
+    /// <summary>Display name. Defaults to the entry assembly name.</summary>
+    public virtual string Name => GetType().Assembly.GetName().Name ?? GetType().Name;
+    /// <summary>Short plugin description. Override to provide one.</summary>
+    public virtual string Description => string.Empty;
+    /// <summary>Plugin author from the entry assembly company attribute, if any.</summary>
+    public virtual string Author =>
+        GetType().Assembly.GetCustomAttribute<AssemblyCompanyAttribute>()?.Company ?? string.Empty;
+    /// <summary>Entry assembly version.</summary>
+    public virtual Version Version => GetType().Assembly.GetName().Version ?? new Version(0, 0, 0);
+
+    /// <summary>Scoped logger prefixed with this plugin's ID.</summary>
+    public PluginLogger Log => new(() => string.IsNullOrEmpty(Id) ? GetType().Name : Id);
+
+    /// <summary>Typed subscriptions bound to this instance/generation. See <see cref="IPluginEvents"/>.</summary>
+    public IPluginEvents Events => subscriptions;
+
+    internal bool HasRoleChangedSubscribers => subscriptions.HasRoleChangedSubscribers;
+
+    internal void DispatchRoleChangedTyped(RoleChangedEvent value) =>
+        subscriptions.DispatchRoleChanged(value, error => Log.Error($"RoleChanged handler failed: {error}"));
+
+    internal void ClearEventSubscriptions() => subscriptions.Clear();
+
+    /// <summary>Reads settings.json, writing the supplied defaults only on first use.</summary>
+    protected T LoadOrCreateConfig<T>(T defaults) where T : class
+    {
+        var directory = ConfigurationDirectory
+            ?? throw new InvalidOperationException("This host did not provide a configuration directory");
+        var file = Path.Combine(directory, "settings.json");
+        if (!File.Exists(file))
+            WriteSettingsFile(file, defaults);
+        return JsonSerializer.Deserialize<T>(File.ReadAllText(file))
+            ?? throw new InvalidDataException($"Invalid plugin settings: {file}");
+    }
+
+    /// <summary>Writes the given value as settings.json in the configuration folder.</summary>
+    protected void SaveConfigFile<T>(T value) where T : class
+    {
+        var directory = ConfigurationDirectory
+            ?? throw new InvalidOperationException("This host did not provide a configuration directory");
+        WriteSettingsFile(Path.Combine(directory, "settings.json"), value);
+    }
+
+    static void WriteSettingsFile(string file, object value)
+    {
+        var directory = Path.GetDirectoryName(file)!;
+        Directory.CreateDirectory(directory);
+        var temporary = Path.Combine(directory, $".settings-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew))
+                JsonSerializer.Serialize(stream, value, new JsonSerializerOptions { WriteIndented = true });
+            File.Move(temporary, file, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    internal OwnerQueue OwnerWork { get; } = new();
+    /// <summary>Queue a synchronous callback for the next available owner-command phase.
+    /// Do not block the server thread waiting for this task, and do not pass an async lambda.
+    /// Background workers may call this; all live SDK operations belong inside action.
+    /// A stopped generation rejects further work. Queue capacity is bounded.</summary>
+    protected Task RunOnServerAsync(Action action, CancellationToken cancellation = default)
+        => OwnerWork.Enqueue(action, cancellation);
+
+    public abstract void OnEnabled();
+    public abstract void OnDisabled();
+
+    /// <summary>A Mirror connection is about to be registered. Cancelling rejects it.</summary>
+    public virtual void OnConnectionOpening(ConnectionOpeningEvent connection) { }
+    /// <summary>A Mirror connection was registered.</summary>
+    public virtual void OnConnectionOpened(ConnectionEvent connection) { }
+    /// <summary>A previously registered Mirror connection was removed.</summary>
+    public virtual void OnConnectionClosed(ConnectionEvent connection) { }
+    /// <summary>A player was added, possibly before authentication. IDs are not durable handles.</summary>
+    public virtual void OnPlayerAdded(PlayerEvent player) { }
+    /// <summary>Called after authentication online, or player creation in offline mode.</summary>
+    public virtual void OnPlayerJoined(PlayerEvent player) { }
+    /// <summary>A previously added real player is about to be removed.</summary>
+    public virtual void OnPlayerLeaving(PlayerEvent player) { }
+    /// <summary>Role assignment finished. Copied identity only; live Game API is unavailable in dispatch.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.RoleChanged"/> handlers.</summary>
+    public virtual void OnRoleChanged(RoleChangedEvent role) { }
+    /// <summary>Runs synchronously before the Rust damage pipeline commits.</summary>
+    public virtual void OnBeforeDamage(BeforeDamageEvent damage) { }
+
+    public override string ToString() => $"{Name} '{Id}' v{Version}";
+}
+
+/// <summary>
+/// Plugin with a typed JSON configuration. The host loads <see cref="Config"/> from
+/// settings.json (creating defaults on first use) before <see cref="OnPluginEnabled"/>
+/// runs; a missing configuration directory or an unreadable file falls back to defaults
+/// with a logged error.
+/// </summary>
+public abstract class Plugin<TConfig> : Plugin where TConfig : class, new()
+{
+    /// <summary>Loaded configuration. Replaced only at activation.</summary>
+    public TConfig Config { get; private set; } = new();
+
+    public sealed override void OnEnabled()
+    {
+        Config = LoadConfig();
+        OnPluginEnabled();
+    }
+
+    /// <summary>Runs after <see cref="Config"/> is loaded.</summary>
+    protected abstract void OnPluginEnabled();
+
+    protected virtual TConfig LoadConfig()
+    {
+        if (ConfigurationDirectory is null) return new TConfig();
+        try { return LoadOrCreateConfig(new TConfig()); }
+        catch (Exception error)
+        {
+            Log.Error($"Failed to load configuration, using defaults: {error.Message}");
+            return new TConfig();
+        }
+    }
+
+    /// <summary>Writes the current <see cref="Config"/> to settings.json.</summary>
+    public void SaveConfig() => SaveConfigFile(Config);
+}
+
+/// <summary>A C# module registers services that other managed plugins can consume.</summary>
+public abstract class SLForgeModule : Plugin
+{
+    public sealed override void OnEnabled() => OnRegister(Context);
+    public sealed override void OnDisabled() => OnUnregister();
+    public abstract void OnRegister(IModuleContext context);
+    public virtual void OnUnregister() { }
+}

@@ -1501,6 +1501,28 @@ fn slforge_role_inventory_effect_lifecycle() {
             .inventory_items(1)
             .contains(&(serial, item::MEDKIT))
     );
+    // Reserve ammo is reported per carried firearm (ReserveAmmoSync), so give a
+    // 9mm firearm first; the reserve amount itself is stored independently.
+    assert!(
+        f.session
+            .plugin_give_item(
+                1,
+                item::GUN_FSP9,
+                0,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.4,
+            )
+            .is_some_and(|serial| serial != 0),
+        "give one FSP-9"
+    );
+    let reserve_before = f
+        .session
+        .reserve_ammo_of(1)
+        .into_iter()
+        .find(|(ammo_type, _)| *ammo_type == item::AMMO_9)
+        .map_or(0, |(_, amount)| amount);
     assert_eq!(
         f.session.plugin_give_item(
             1,
@@ -1513,7 +1535,10 @@ fn slforge_role_inventory_effect_lifecycle() {
         ),
         Some(0)
     );
-    assert!(f.session.reserve_ammo_of(1).contains(&(item::AMMO_9, 10)));
+    assert!(f
+        .session
+        .reserve_ammo_of(1)
+        .contains(&(item::AMMO_9, reserve_before + 10)));
     assert!(
         !f.session.plugin_set_effect(
             1,

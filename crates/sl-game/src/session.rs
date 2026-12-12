@@ -1067,6 +1067,12 @@ impl Session {
     /// connection whose identity/role the task reads, `object` is an optional
     /// net id, and `input_epoch` is supplied by the system that produced the
     /// input snapshot.
+    /// Monotonic per-connection player incarnation for the SLForge host.
+    /// Changes on reconnect/round restart even when the connection ID is reused.
+    pub fn plugin_player_incarnation(&self, conn: ConnectionId) -> u64 {
+        self.player_meta.incarnation(conn).unwrap_or(0)
+    }
+
     pub fn work_epoch(
         &self,
         player: Option<sl_net::ConnectionId>,
@@ -6684,6 +6690,7 @@ impl Session {
                 previous_role,
                 new_role: state.role,
                 spawn_flags,
+                player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
             });
     }
 

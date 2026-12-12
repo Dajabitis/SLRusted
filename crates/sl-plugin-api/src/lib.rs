@@ -281,6 +281,9 @@ pub struct PlayerLeaving {
 
 /// A role assignment completed on the owner thread, including same-role reassignments.
 /// The identity is a copied event value, not a durable handle. Observational only.
+/// `player_incarnation` is the Session player incarnation at commit time: a deferred
+/// owner command must re-check it before acting, because connection IDs are reused
+/// after disconnect and may then belong to a different player.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RoleChangeCompleted {
     pub connection_id: i32,
@@ -289,6 +292,7 @@ pub struct RoleChangeCompleted {
     pub previous_role: i8,
     pub new_role: i8,
     pub spawn_flags: u8,
+    pub player_incarnation: u64,
 }
 
 /// Maximum replacement accepted from a plugin. This is an API safety bound, not a game constant.

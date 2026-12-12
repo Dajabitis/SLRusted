@@ -1,0 +1,43 @@
+using System.Numerics;
+namespace SLForge.SDK;
+
+/// <summary>
+/// Experimental visual-only primitive shown to one player. Identity is the host-issued
+/// round-local visual ID plus the recipient player generation; it is not a network
+/// object handle and cannot be verified without a host call, so destroying it twice
+/// simply reports false the second time. Round-scoped; not a Unity object or a physics
+/// body. Disconnection/scene replacement retires it. Explicitly destroy it before
+/// plugin unload. No automatic per-plugin ownership, visibility groups or persistent
+/// reconnect restoration yet.
+/// </summary>
+public readonly struct ClientVisual : IEquatable<ClientVisual>
+{
+    private readonly PrivateVisualNativeV1 id;
+    public EntityHandle Owner { get; }
+    internal ClientVisual(PrivateVisualNativeV1 value, EntityHandle owner)
+    {
+        id = value;
+        Owner = owner;
+    }
+    public uint NetId => id.NetId;
+    public ulong WorldId => id.WorldId;
+    public bool IsAssigned => id.WorldId != 0 || id.NetId != 0;
+    public bool TryUpdate(ObjectPose pose, Vector4 color) => SlForgeGame.UpdatePrivatePrimitive(id, pose, color);
+    public bool TryDestroy() => SlForgeGame.DestroyPrivatePrimitive(id);
+
+    public bool Equals(ClientVisual other) => Owner.Equals(other.Owner) &&
+        id.WorldId == other.id.WorldId && id.NetId == other.id.NetId && id.RecipientNetId == other.id.RecipientNetId;
+    public override bool Equals(object? obj) => obj is ClientVisual other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(Owner, id.WorldId, id.NetId, id.RecipientNetId);
+    public static bool operator ==(ClientVisual left, ClientVisual right) => left.Equals(right);
+    public static bool operator !=(ClientVisual left, ClientVisual right) => !left.Equals(right);
+    public override string ToString() => $"ClientVisual {NetId} for player {Owner}";
+}
+
+public readonly struct ClientWorld
+{
+    private readonly EntityHandle player;
+    internal ClientWorld(EntityHandle player) => this.player = player;
+    public bool TrySpawnPrimitive(PrimitiveShape shape, ObjectPose pose, Vector4 color, out ClientVisual visual)
+        => SlForgeGame.SpawnPrivatePrimitive(player, new(shape, pose, color, PrimitiveFlags.Visible), out visual);
+}

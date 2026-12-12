@@ -11,6 +11,7 @@ game_records! {
         pub health: f32,
         pub max_health: f32,
         pub current_serial: u32,
+        pub incarnation: u64,
     }
     InventoryEntryV1 {
         pub serial: u32,

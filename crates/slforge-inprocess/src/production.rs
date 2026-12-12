@@ -34,8 +34,22 @@ type Command = unsafe extern "C" fn(i32, *const u8, i32) -> i32;
 type ManagedCommand = unsafe extern "system" fn(i32, *const u8, i32) -> i32;
 type Player = unsafe extern "C" fn(i32, i32, u32, i32) -> i32;
 type ManagedPlayer = unsafe extern "system" fn(i32, i32, u32, i32) -> i32;
-type RoleChanged = unsafe extern "C" fn(i32, u32, i32, i32, i32, u32) -> i32;
-type ManagedRoleChanged = unsafe extern "system" fn(i32, u32, i32, i32, i32, u32) -> i32;
+/// Copied role-change values passed by pointer: the managed-function trait used by the
+/// host loader supports at most six arguments, and a struct keeps the call borrow-scoped.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeRoleChanged {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    previous_role: i32,
+    new_role: i32,
+    flags: u32,
+    incarnation: u64,
+}
+
+type RoleChanged = unsafe extern "C" fn(*const NativeRoleChanged) -> i32;
+type ManagedRoleChanged = unsafe extern "system" fn(*const NativeRoleChanged) -> i32;
 type Connection = unsafe extern "C" fn(i32, i32) -> i32;
 type ManagedConnection = unsafe extern "system" fn(i32, i32) -> i32;
 type ConnectionOpeningFn = unsafe extern "C" fn(*mut NativeConnectionOpening) -> i32;
@@ -460,17 +474,17 @@ impl Host {
             return Ok(());
         };
         let _guard = self.enter_callback()?;
-        // SAFETY: copied scalar values only; no live game pointer crosses this call.
-        let status = unsafe {
-            (callback)(
-                event.connection_id,
-                event.net_id,
-                event.player_id,
-                i32::from(event.previous_role),
-                i32::from(event.new_role),
-                u32::from(event.spawn_flags),
-            )
+        let value = NativeRoleChanged {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            previous_role: i32::from(event.previous_role),
+            new_role: i32::from(event.new_role),
+            flags: u32::from(event.spawn_flags),
+            incarnation: event.player_incarnation,
         };
+        // SAFETY: copied scalar values only; no live game pointer crosses this call.
+        let status = unsafe { (callback)(&value) };
         if status != 0 {
             return Err(format!("managed role event failed: {status}"));
         }
@@ -769,7 +783,7 @@ mod tests {
             std::mem::size_of::<PlayerApiV1>(),
             7 * std::mem::size_of::<usize>()
         );
-        assert_eq!(std::mem::size_of::<PlayerStateV1>(), 44);
+        assert_eq!(std::mem::size_of::<PlayerStateV1>(), 56);
         assert_eq!(std::mem::size_of::<InventoryEntryV1>(), 8);
         assert_eq!(std::mem::size_of::<AmmoEntryV1>(), 8);
     }

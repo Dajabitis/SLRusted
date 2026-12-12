@@ -20,7 +20,7 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     public bool Exists => Players.TryGet(Handle, out _);
 
     /// <summary>Health access for this same player generation.</summary>
-    public PlayerStats Stats => new(Handle);
+    public Stats Stats => new(Handle);
 
     /// <summary>Live health. The host can reject access or report an absent health component.</summary>
     public float Health => Stats.Health;
@@ -89,19 +89,51 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
 
     /// <summary>Requires the negotiated player extension V1 and owner-command context.</summary>
     public string Nickname => SlForgeGame.ReadNickname(Handle);
-    public PlayerRole Role => new(Handle);
-    public PlayerEffects Effects => new(Handle);
-    public bool TryGetRoom(out RoomSnapshot room) => SlForgeGame.TryCurrentRoom(Handle, out room);
+    public Role Role => new(Handle);
+    public Effects Effects => new(Handle);
+    public bool TryGetRoom(out Room room) => SlForgeGame.TryCurrentRoom(Handle, out room);
     public bool TrySetRole(RoleTypeId role, RoleSpawnFlags flags = RoleSpawnFlags.All) => Role.TrySet(role, flags);
     public bool TryHeal(float amount, float maxHealthFraction = 1) => Stats.TryHeal(amount, maxHealthFraction);
     public bool TryKill() => Stats.TryKill();
-    public PlayerInventory Inventory => new(Handle);
-    public PlayerMovement Movement => new(Handle);
+    public Inventory Inventory => new(Handle);
+
+    /// <summary>Shortcut for <c>Inventory.Items</c>.</summary>
+    public IReadOnlyList<Item> Items => Inventory.Items;
+
+    /// <summary>Shortcut for <c>Inventory.CurrentItem</c>; null when nothing is held.</summary>
+    public Item? CurrentItem => Inventory.CurrentItem;
+
+    /// <summary>Shortcut for <c>Effects.TryEnable(effect)</c>.</summary>
+    public bool TryEnableEffect(EffectType effect, float duration = 0) => Effects.TryEnable(effect, duration);
+
+    /// <summary>Shortcut for <c>Effects.TryDisable(effect)</c>.</summary>
+    public bool TryDisableEffect(EffectType effect) => Effects.TryDisable(effect);
+
+    /// <summary>True when the effect is present with non-zero intensity.</summary>
+    public bool HasEffect(EffectType effect) =>
+        Effects.TryGetIntensity(effect, out var intensity) && intensity != 0;
+    public Movement Movement => new(Handle);
     public bool IsAlive => Role.IsAlive;
     public float MaxHealth => Stats.MaxHealth;
     public void SetMaxHealth(float value) => Stats.SetMaxHealth(value);
     public void Teleport(System.Numerics.Vector3 position) => Movement.Teleport(position);
     public PlayerStateSnapshot ReadState() => PlayerStateSnapshot.From(ReadIdentity(), SlForgeGame.ReadPlayerState(Handle));
+
+    /// <summary>Monotonic incarnation of this connection. Changes when the connection ID is reused by a new player.</summary>
+    public ulong Incarnation => ReadState().Incarnation;
+
+    public bool TryReadIncarnation(out ulong incarnation)
+    {
+        try { incarnation = SlForgeGame.ReadPlayerState(Handle).Incarnation; return true; }
+        catch (GameEntityUnavailableException) { incarnation = 0; return false; }
+    }
+
+    public RoleTypeId RoleType => Role.Type;
+    public TeamId Team => Role.Team;
+    public bool IsScp => Role.IsScp;
+
+    /// <summary>The room the stored role pose is currently in, if the host can resolve one.</summary>
+    public Room? CurrentRoom => TryGetRoom(out var room) ? room : null;
 
     public bool TryGetNickname(out string? nickname)
     {

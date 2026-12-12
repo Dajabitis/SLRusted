@@ -774,6 +774,7 @@ unsafe extern "C" fn player_state_v1(ctx: *mut (), handle: Handle, out: *mut Pla
             health: health.as_ref().map_or(0.0, |h| h.health),
             max_health: health.as_ref().map_or(0.0, |h| h.max_health),
             current_serial: u32::from(session.inventory_current(conn)),
+            incarnation: session.plugin_player_incarnation(conn),
         };
         0
     })

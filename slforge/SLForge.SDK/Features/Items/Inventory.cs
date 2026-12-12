@@ -1,0 +1,223 @@
+using System.Runtime.InteropServices;
+
+namespace SLForge.SDK;
+
+/// <summary>Copied inventory entry. Serial numbers are not durable item handles.</summary>
+public readonly partial struct InventoryEntry
+{
+    internal InventoryEntry(uint serial, int itemTypeId) => (Serial, ItemTypeId) = (serial, itemTypeId);
+    public ItemTypeId Type => (ItemTypeId)ItemTypeId;
+}
+
+/// <summary>Copied reserve-ammo entry, not a firearm magazine.</summary>
+public readonly partial struct AmmoEntry
+{
+    internal AmmoEntry(int itemTypeId, uint amount) => (ItemTypeId, Amount) = (itemTypeId, amount);
+    public ItemTypeId Type => (ItemTypeId)ItemTypeId;
+}
+
+/// <summary>
+/// One inventory item instance: the owning player generation plus the inventory serial.
+/// Identity is that pair; a bare serial is reused by the game and proves nothing.
+/// </summary>
+public readonly struct Item : IEquatable<Item>
+{
+    public Player Owner { get; }
+    public ushort Serial { get; }
+
+    internal Item(Player owner, ushort serial)
+    {
+        Owner = owner;
+        Serial = serial;
+    }
+
+    /// <summary>Captures the current copied entry for this serial, if the owner still holds it.</summary>
+    public bool TryReadSnapshot(out InventoryEntry entry)
+    {
+        foreach (var candidate in Owner.Inventory.Snapshots)
+        {
+            if (candidate.Serial == Serial)
+            {
+                entry = candidate;
+                return true;
+            }
+        }
+        entry = default;
+        return false;
+    }
+
+    /// <summary>Captures the current copied entry; throws when the owner no longer holds this serial.</summary>
+    public InventoryEntry ReadSnapshot() => TryReadSnapshot(out var entry) ? entry
+        : throw new GameEntityUnavailableException($"Player {Owner.PlayerId} no longer holds item serial {Serial}");
+
+    public bool Exists => TryReadSnapshot(out _);
+    public ItemTypeId Type => ReadSnapshot().Type;
+    public bool IsCurrent => Owner.Inventory.CurrentSerial == Serial;
+
+    /// <summary>Views this item as a firearm. Validity is checked by the firearm reads themselves.</summary>
+    public Firearm AsFirearm() => new(Owner, Serial);
+
+    public bool TryAsFirearm(out Firearm firearm)
+    {
+        firearm = AsFirearm();
+        return firearm.TryRead(out _);
+    }
+
+    /// <summary>Selects this exact serial. Serial zero in the low-level API means holster; an Item never has serial zero.</summary>
+    public bool TrySelect() => Owner.Inventory.TrySelect(Serial);
+
+    public void Select()
+    {
+        if (!TrySelect())
+            throw new GameEntityUnavailableException($"Item serial {Serial} cannot be selected for this player");
+    }
+
+    public bool Equals(Item other) => Owner.Handle.Equals(other.Owner.Handle) && Serial == other.Serial;
+    public override bool Equals(object? obj) => obj is Item other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(Owner.Handle, Serial);
+    public static bool operator ==(Item left, Item right) => left.Equals(right);
+    public static bool operator !=(Item left, Item right) => !left.Equals(right);
+    public override string ToString() => $"Item serial {Serial} of player {Owner.PlayerId}";
+}
+
+/// <summary>Handle-backed view of one player's inventory.</summary>
+public readonly struct Inventory
+{
+    public EntityHandle Handle { get; }
+    internal Inventory(EntityHandle handle) => Handle = handle;
+
+    private Player Owner => Players.TryGet(Handle, out var player)
+        ? player : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable");
+
+    /// <summary>Live item facades for the copied entries. Serials are captured now; re-read to refresh.</summary>
+    public IReadOnlyList<Item> Items
+    {
+        get
+        {
+            var owner = Owner;
+            var entries = SlForgeGame.ReadInventory(Handle);
+            var items = new Item[entries.Length];
+            for (int i = 0; i < entries.Length; i++)
+                items[i] = new Item(owner, checked((ushort)entries[i].Serial));
+            return Array.AsReadOnly(items);
+        }
+    }
+
+    /// <summary>Copied entries as reported by the host at call time.</summary>
+    public IReadOnlyList<InventoryEntry> Snapshots => Array.AsReadOnly(SlForgeGame.ReadInventory(Handle));
+
+    public IReadOnlyList<AmmoEntry> Ammo => Array.AsReadOnly(SlForgeGame.ReadAmmo(Handle));
+
+    public ushort? CurrentSerial
+    {
+        get
+        {
+            uint serial = SlForgeGame.ReadPlayerState(Handle).CurrentSerial;
+            return serial == 0 ? null : (ushort)serial;
+        }
+    }
+
+    public bool TryGetCurrentItem(out Item item)
+    {
+        var serial = CurrentSerial;
+        if (serial is null)
+        {
+            item = default;
+            return false;
+        }
+        return TryGetItem(serial.Value, out item);
+    }
+
+    /// <summary>The currently held item, or null when nothing is held.</summary>
+    public Item? CurrentItem => TryGetCurrentItem(out var item) ? item : null;
+
+    public bool HasItem(ItemTypeId type) => HasItem((int)type);
+    public bool HasItem(int itemTypeId) => Snapshots.Any(item => item.ItemTypeId == itemTypeId);
+
+    public bool TryGetItem(ushort serial, out Item item)
+    {
+        foreach (var candidate in Items)
+        {
+            if (candidate.Serial == serial)
+            {
+                item = candidate;
+                return true;
+            }
+        }
+        item = default;
+        return false;
+    }
+
+    public Item GetItem(ushort serial) => TryGetItem(serial, out var item) ? item
+        : throw new GameEntityUnavailableException($"Player {Handle} does not hold item serial {serial}");
+
+    /// <summary>First held item of the given type, if any.</summary>
+    public bool TryGetItem(ItemTypeId type, out Item item)
+    {
+        var owner = Owner;
+        foreach (var entry in SlForgeGame.ReadInventory(Handle))
+        {
+            if (entry.Type == type)
+            {
+                item = new Item(owner, checked((ushort)entry.Serial));
+                return true;
+            }
+        }
+        item = default;
+        return false;
+    }
+
+    /// <summary>Gives one non-ammo item via the native admin grant path.</summary>
+    public bool TryGive(ItemTypeId type, out ushort serial) => SlForgeGame.GiveItem(Handle, type, 0, out serial);
+
+    /// <summary>Gives one item and returns its serial; throws when rejected.</summary>
+    public Item Give(ItemTypeId type)
+    {
+        if (!TryGive(type, out var serial))
+            throw new GameEntityUnavailableException($"Item {(int)type} cannot be given to this player");
+        return new Item(Owner, serial);
+    }
+
+    /// <summary>Grants reserve ammo, not magazine rounds.</summary>
+    public bool TryGiveAmmo(ItemTypeId type, ushort amount)
+    {
+        if (amount == 0) throw new ArgumentOutOfRangeException(nameof(amount));
+        return SlForgeGame.GiveItem(Handle, type, amount, out _);
+    }
+
+    /// <summary>Serial zero requests holstering. Native selection restrictions still apply.</summary>
+    public bool TrySelect(ushort serial) => SlForgeGame.SelectItem(Handle, serial);
+
+    public void Select(ushort serial)
+    {
+        if (!TrySelect(serial))
+            throw new GameEntityUnavailableException($"Item serial {serial} cannot be selected for this player");
+    }
+
+    /// <summary>Removes the first owned item of this type, not a specified serial or reserve ammo.</summary>
+    public bool TryRemoveFirst(ItemTypeId type) => SlForgeGame.RemoveFirstItem(Handle, type);
+
+    public void RemoveFirst(ItemTypeId type)
+    {
+        if (!TryRemoveFirst(type))
+            throw new GameEntityUnavailableException($"Player does not hold an item of type {(int)type} to remove");
+    }
+
+    public bool TryClear() => SlForgeGame.Strip(Handle);
+
+    public void Clear()
+    {
+        if (!TryClear())
+            throw new GameEntityUnavailableException("Inventory cannot be cleared for this player");
+    }
+
+    /// <summary>Views a held serial as a firearm.</summary>
+    public bool TryGetFirearm(ushort serial, out Firearm firearm)
+    {
+        firearm = new Firearm(Owner, serial);
+        return firearm.TryRead(out _);
+    }
+
+    public Firearm GetFirearm(ushort serial) => TryGetFirearm(serial, out var firearm) ? firearm
+        : throw new GameEntityUnavailableException($"Item serial {serial} is not a firearm held by this player");
+}

@@ -42,6 +42,7 @@ internal static unsafe partial class Program
             AbsenceAndErrors();
             WrongThread();
             GenerationReuse();
+            PluginTests();
             SlForgeGame.Reset();
             Check(!SlForgeGame.HasPlayerApiV1, "extension reset");
             Check(!SlForgeGame.HasGameplayApiV1, "gameplay reset");
@@ -56,6 +57,49 @@ internal static unsafe partial class Program
             return 1;
         }
         finally { SlForgeGame.Reset(); }
+    }
+
+    static void PluginTests()
+    {
+        var counting = new CountingPlugin();
+        Check(!counting.HasRoleChangedSubscribers, "no role subscribers initially");
+        var order = new List<string>();
+        var low = counting.Events.RoleChanged(_ => order.Add("low"), 0);
+        var high = counting.Events.RoleChanged(_ => order.Add("high"), 10);
+        var mid = counting.Events.RoleChanged(_ => order.Add("mid"), 10);
+        Check(counting.HasRoleChangedSubscribers, "role subscribers registered");
+        var evt = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.None, 7);
+        counting.DispatchRoleChangedTyped(evt);
+        Check(string.Join(",", order) == "high,mid,low", "typed subscribers run by priority then registration order");
+        high.Dispose();
+        order.Clear();
+        counting.DispatchRoleChangedTyped(evt);
+        Check(string.Join(",", order) == "mid,low", "disposed subscription no longer runs");
+        counting.ClearEventSubscriptions();
+        Check(!counting.HasRoleChangedSubscribers, "subscriptions cleared on unload");
+        order.Clear();
+        counting.DispatchRoleChangedTyped(evt);
+        Check(order.Count == 0, "cleared subscriptions are not invoked");
+        low.Dispose(); mid.Dispose();
+
+        var directory = Path.Combine(Path.GetTempPath(), "slforge-sdk-tests-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var configPlugin = new ConfigPlugin { ConfigurationDirectory = directory };
+            configPlugin.OnEnabled();
+            Check(configPlugin.EnabledHook && configPlugin.Config.Value == 3, "Plugin<TConfig> loads defaults");
+            Check(File.Exists(Path.Combine(directory, "settings.json")), "Plugin<TConfig> creates settings file");
+            configPlugin.Config.Value = 9;
+            configPlugin.SaveConfig();
+            var reloaded = new ConfigPlugin { ConfigurationDirectory = directory };
+            reloaded.OnEnabled();
+            Check(reloaded.Config.Value == 9, "Plugin<TConfig> reloads saved config");
+            Check(configPlugin.Name.Length > 0 && configPlugin.Version.ToString().Length > 0, "plugin metadata defaults");
+        }
+        finally
+        {
+            try { Directory.Delete(directory, true); } catch { }
+        }
     }
 
     static void WorldAndQueueTests()
@@ -89,7 +133,7 @@ internal static unsafe partial class Program
     static void ExtensionTests()
     {
         Check(sizeof(PlayerApiNativeV1) == 7 * IntPtr.Size, "extension table layout");
-        Check(sizeof(PlayerStateNativeV1) == 44, "player state layout");
+        Check(sizeof(PlayerStateNativeV1) == 56, "player state layout");
         Check(sizeof(InventoryEntry) == 8 && sizeof(AmmoEntry) == 8, "entry layout");
         Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
         Expect<NotSupportedException>(() => _ = Players.List);
@@ -111,8 +155,21 @@ internal static unsafe partial class Program
         var old = player.ReadState();
         Check(old.Role.Type == RoleTypeId.Scp953 && old.Role.Team == TeamId.Scps && old.Role.IsAlive,
             "15.0 role and team");
-        Check(old.Health == health && old.MaxHealth == maxHealth && old.CurrentItemSerial == 17, "state fields");
-        Check(player.Inventory.TryGetItem(17, out var item) && item.ItemTypeId == 6, "serial lookup");
+        Check(old.Health == health && old.MaxHealth == maxHealth && old.CurrentItemSerial == 17 && old.Incarnation == 7, "state fields");
+        Check(player.Incarnation == 7 && player.TryReadIncarnation(out var incarnation) && incarnation == 7, "player incarnation");
+        var roleEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.All, 7);
+        Check(roleEvent.TryGetPlayer(out var eventPlayer) && eventPlayer == player && eventPlayer.Handle == player.Handle, "role event resolves same incarnation");
+        var staleEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.All, 8);
+        Check(!staleEvent.TryGetPlayer(out _), "role event rejects reused connection incarnation");
+        Expect<GameEntityUnavailableException>(() => staleEvent.GetPlayer());
+        Check(player.Inventory.TryGetItem(17, out var item) && item.Type == (ItemTypeId)6 && item.Serial == 17 && item.Owner == player, "serial lookup");
+        Check(item.Exists && item.IsCurrent && item.ReadSnapshot().ItemTypeId == 6, "item facade reads");
+        Check(player.Inventory.GetItem(18).Type == (ItemTypeId)7, "item by serial");
+        Check(player.Inventory.Items[0] == item, "inventory items are item facades");
+        Check(player.Inventory.CurrentItem == item && player.Inventory.TryGetCurrentItem(out var current) && current == item, "current item");
+        Check(player.Items.Count == 2 && player.CurrentItem == item, "player item shortcuts");
+        Check(Players.Count == 1 && Players.Get(RoleTypeId.Scp953).Count == 1 && Players.Get(TeamId.ChaosInsurgency).Count == 0, "players by role and team");
+        Check(player.Role == RoleTypeId.Scp953 && RoleTypeId.Scp953 == player.Role && (RoleTypeId)player.Role == RoleTypeId.Scp953, "role comparison operators");
         Check(player.Inventory.Items.Count == 2 && player.Inventory.HasItem(6), "inventory list");
         Check(player.Inventory.Ammo.Single().Amount == 45, "reserve ammo");
         player.SetMaxHealth(40);
@@ -185,7 +242,7 @@ internal static unsafe partial class Program
         if (!ValidPlayer(handle)) return 2;
         *output = new PlayerStateNativeV1 { RoleId = 30, TeamId = 0, Alive = 1,
             X = position.X, Y = position.Y, Z = position.Z, Yaw = 90, HasHealth = healthPresent ? 1 : 0,
-            Health = health, MaxHealth = maxHealth, CurrentSerial = 17 };
+            Health = health, MaxHealth = maxHealth, CurrentSerial = 17, Incarnation = 7 };
         return 0;
     }
 
@@ -443,4 +500,22 @@ internal static unsafe partial class Program
         *output = new EntityHandle(NetId, objectGeneration);
         return 0;
     }
+}
+
+sealed class CountingPlugin : Plugin
+{
+    public override void OnEnabled() { }
+    public override void OnDisabled() { }
+}
+
+sealed class TestConfig
+{
+    public int Value { get; set; } = 3;
+}
+
+sealed class ConfigPlugin : Plugin<TestConfig>
+{
+    public bool EnabledHook;
+    protected override void OnPluginEnabled() => EnabledHook = true;
+    public override void OnDisabled() { }
 }

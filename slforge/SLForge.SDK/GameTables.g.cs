@@ -15,6 +15,7 @@ internal partial struct PlayerStateNativeV1
     public float Health;
     public float MaxHealth;
     public uint CurrentSerial;
+    public ulong Incarnation;
 }
 
 [StructLayout(LayoutKind.Sequential)]

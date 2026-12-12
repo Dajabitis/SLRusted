@@ -3,10 +3,10 @@ using System.Numerics;
 namespace SLForge.SDK;
 
 /// <summary>Role-backed position access, not an arbitrary Unity transform.</summary>
-public readonly struct PlayerMovement
+public readonly struct Movement
 {
     public EntityHandle Handle { get; }
-    internal PlayerMovement(EntityHandle handle) => Handle = handle;
+    internal Movement(EntityHandle handle) => Handle = handle;
 
     /// <summary>Stored role pose; not the camera or a valid world pose for every role.</summary>
     public Vector3 StoredPosition => PlayerStateSnapshot.RoleOf(SlForgeGame.ReadPlayerState(Handle)).StoredPosition;

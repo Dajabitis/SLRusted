@@ -49,6 +49,18 @@ public struct NativeConnectionOpening
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeRoleChanged
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public int PreviousRole;
+    public int NewRole;
+    public uint Flags;
+    public ulong Incarnation;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -192,14 +204,14 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int HostRoleChanged(int connection, uint netId, int playerId, int previousRole, int newRole, uint flags)
+    public static int HostRoleChanged(NativeRoleChanged* value)
     {
         try
         {
-            if (previousRole is < -128 or > 127 || newRole is < -128 or > 127 || flags > 255) return 1;
+            if (value == null || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 || value->Flags > 255) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).RoleChanged(
-                new SLForge.SDK.RoleChangedEvent(connection, netId, playerId, (SLForge.SDK.RoleTypeId)previousRole,
-                    (SLForge.SDK.RoleTypeId)newRole, (SLForge.SDK.RoleSpawnFlags)flags));
+                new SLForge.SDK.RoleChangedEvent(value->ConnectionId, value->NetId, value->PlayerId, (SLForge.SDK.RoleTypeId)value->PreviousRole,
+                    (SLForge.SDK.RoleTypeId)value->NewRole, SLForge.SDK.RoleSpawnFlagsWire.FromWireByte((byte)value->Flags), value->Incarnation));
             return 0;
         }
         catch (Exception) { return 2; }

@@ -23,7 +23,7 @@ public static unsafe partial class SlForgeGame
     }
 
     internal static bool SetRole(EntityHandle h, RoleTypeId role, RoleSpawnFlags flags)
-    { EnsureGameplayApi(); return Accepted(gameplayApi.SetRole(Api.Ctx, h, (int)role, (uint)flags)); }
+    { EnsureGameplayApi(); return Accepted(gameplayApi.SetRole(Api.Ctx, h, (int)role, RoleSpawnFlagsWire.ToWireByte(flags))); }
     internal static bool AddHealth(EntityHandle h, float amount, float cap)
     {
         EnsureGameplayApi();
@@ -82,27 +82,27 @@ public static unsafe partial class SlForgeGame
         state = ok ? FirearmSnapshot.From(serial, raw) : default;
         return ok;
     }
-    internal static IReadOnlyList<PickupSnapshot> ReadPickups()
+    internal static IReadOnlyList<Pickup> ReadPickups()
     {
         EnsureGameplayApi();
         var raw = ReadBuffer<PickupStateNativeV1>((p,n,c) => gameplayApi.Pickups(Api.Ctx,p,n,c), MaxPlayerEntries);
-        return Array.AsReadOnly(Array.ConvertAll(raw, PickupSnapshot.From));
+        return Array.AsReadOnly(Array.ConvertAll(raw, Pickup.From));
     }
-    internal static IReadOnlyList<RoomSnapshot> ReadRooms()
+    internal static IReadOnlyList<Room> ReadRooms()
     {
         EnsureGameplayApi();
         var raw = ReadBuffer<RoomStateNativeV1>((p,n,c) => gameplayApi.Rooms(Api.Ctx,p,n,c), MaxPlayerEntries);
-        return Array.AsReadOnly(Array.ConvertAll(raw, RoomSnapshot.From));
+        return Array.AsReadOnly(Array.ConvertAll(raw, Room.From));
     }
-    internal static bool TryCurrentRoom(EntityHandle h, out RoomSnapshot state)
+    internal static bool TryCurrentRoom(EntityHandle h, out Room state)
     {
         EnsureGameplayApi();
         RoomStateNativeV1 raw = default;
         bool ok = Accepted(gameplayApi.CurrentRoom(Api.Ctx, h, &raw));
-        state = ok ? RoomSnapshot.From(raw) : default;
+        state = ok ? Room.From(raw) : default;
         return ok;
     }
-    internal static bool Blackout(RoomSnapshot room, float seconds, out uint lights)
+    internal static bool Blackout(Room room, float seconds, out uint lights)
     {
         EnsureGameplayApi();
         if (!float.IsFinite(seconds) || seconds < 0) throw new ArgumentOutOfRangeException(nameof(seconds));
@@ -111,11 +111,11 @@ public static unsafe partial class SlForgeGame
         lights = ok ? raw : 0;
         return ok;
     }
-    internal static IReadOnlyList<DoorSnapshot> ReadDoors()
+    internal static IReadOnlyList<Door> ReadDoors()
     {
         EnsureGameplayApi();
         var raw = ReadBuffer<DoorStateNativeV1>((p,n,c) => gameplayApi.Doors(Api.Ctx,p,n,c), MaxPlayerEntries);
-        return Array.AsReadOnly(Array.ConvertAll(raw, DoorSnapshot.From));
+        return Array.AsReadOnly(Array.ConvertAll(raw, Door.From));
     }
     internal static bool SetDoorOpen(EntityHandle h, uint component, bool open)
     { EnsureGameplayApi(); return Accepted(gameplayApi.SetDoorOpen(Api.Ctx, h, component, open ? 1 : 0)); }
@@ -138,11 +138,11 @@ public static unsafe partial class SlForgeGame
     }
     internal static bool ForceWave(WaveType wave)
     { EnsureGameplayApi(); return Accepted(gameplayApi.ForceWave(Api.Ctx, (int)wave)); }
-    internal static IReadOnlyList<AdminToySnapshot> ReadToys()
+    internal static IReadOnlyList<AdminToy> ReadToys()
     {
         EnsureGameplayApi();
         var raw = ReadBuffer<ToyStateNativeV1>((p,n,c) => gameplayApi.Toys(Api.Ctx,p,n,c), MaxPlayerEntries);
-        return Array.AsReadOnly(Array.ConvertAll(raw, AdminToySnapshot.From));
+        return Array.AsReadOnly(Array.ConvertAll(raw, AdminToy.From));
     }
     internal static bool TryCombatStats(EntityHandle h, out CombatStatsSnapshot state)
     {

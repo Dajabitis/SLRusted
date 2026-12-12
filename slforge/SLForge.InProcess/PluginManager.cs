@@ -239,7 +239,8 @@ sealed unsafe class PluginManager : IDisposable
         try
         {
             plugin=Activator.CreateInstance(prepared.Type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin");
-            scope=new Context(this,manifest.Id,plugin is SLForgeModule);
+            plugin.Id=manifest.Id;
+            scope=new Context(this,manifest.Id,plugin,plugin is SLForgeModule);
             plugin.Context=scope;
             if(scopes.TryGetValue(Path.GetDirectoryName(dir)!,out var installation))
             {
@@ -249,11 +250,14 @@ sealed unsafe class PluginManager : IDisposable
             }
             scope.Registering=true;
             try { plugin.OnEnabled(); } finally { scope.Registering=false; }
-            plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest));
+            // Fast path: remember whether the legacy virtual is overridden so role events
+            // can skip plugins with neither an override nor typed subscribers.
+            var roleChangedOverride=prepared.Type.GetMethod(nameof(Plugin.OnRoleChanged))?.DeclaringType!=typeof(Plugin);
+            plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest,roleChangedOverride));
         }
         catch
         {
-            if(plugin is not null) { plugin.OwnerWork.Stop(); try { plugin.OnDisabled(); } catch { } }
+            if(plugin is not null) { plugin.OwnerWork.Stop(); plugin.ClearEventSubscriptions(); try { plugin.OnDisabled(); } catch { } }
             if(scope is not null) Remove(scope);
             prepared.Context.Unload();
             throw;
@@ -283,6 +287,7 @@ sealed unsafe class PluginManager : IDisposable
         try { item.Instance.OnDisabled(); }
         finally
         {
+            item.Instance.ClearEventSubscriptions();
             Remove(item.Scope);
             item.Context.Unload();
             if(!retainShadow) RetireShadow(item.Shadow);
@@ -455,8 +460,15 @@ sealed unsafe class PluginManager : IDisposable
         {
             foreach (var id in Ids)
             {
+                var item=plugins[id];
+                if(!item.RoleChangedOverride && !item.Instance.HasRoleChangedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
-                try { plugins[id].Instance.OnRoleChanged(value); }
+                try
+                {
+                    // Typed subscribers (priority order) run before the legacy virtual override.
+                    item.Instance.DispatchRoleChangedTyped(value);
+                    if(item.RoleChangedOverride) item.Instance.OnRoleChanged(value);
+                }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} role changed: {error}"); }
                 finally { Measure(id, "role_changed", started); }
             }
@@ -546,12 +558,13 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed class Context(PluginManager host, string id, bool isModule) : IModuleContext, IServiceAccess
+    sealed class Context(PluginManager host, string id, Plugin plugin, bool isModule) : IModuleContext, IServiceAccess
     {
         internal string Id => id;
         internal bool Active = true;
         internal bool Registering;
         public IServiceAccess Services => this;
+        public IPluginEvents Events => plugin.Events;
         public void Register<T>(T service) where T : class
         {
             host.CheckThread();
@@ -583,7 +596,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride);
 }
 
 sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> shared, string[] dependencies) : AssemblyLoadContext(isCollectible: true)

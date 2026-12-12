@@ -65,17 +65,17 @@ public static unsafe partial class SlForgeGame
         bool ok=Accepted(worldApi.Attachments(Api.Ctx,player,serial,code,&value));
         actual=value; return ok;
     }
-    internal static bool SetDoorLock(DoorSnapshot door, DoorLockReason reason, bool enabled)
+    internal static bool SetDoorLock(Door door, DoorLockReason reason, bool enabled)
     { EnsureWorldApi(); return Accepted(worldApi.DoorLock(Api.Ctx,door.Handle,door.ComponentIndex,(uint)reason,enabled?1:0)); }
-    internal static bool RepairDoor(DoorSnapshot door)
+    internal static bool RepairDoor(Door door)
     { EnsureWorldApi(); return Accepted(worldApi.DoorRepair(Api.Ctx,door.Handle,door.ComponentIndex)); }
-    internal static bool ReadDoorAnimation(DoorSnapshot door, out DoorAnimationSnapshot state)
+    internal static bool ReadDoorAnimation(Door door, out DoorAnimationSnapshot state)
     {
         EnsureWorldApi(); float progress=0, exact=0; int trigger=0;
         bool ok=Accepted(worldApi.DoorAnimation(Api.Ctx,door.Handle,door.ComponentIndex,&progress,&exact,&trigger));
         state=ok?new(progress,exact,trigger!=0):default; return ok;
     }
-    internal static bool SetRoomColor(RoomSnapshot room, Vector4 color)
+    internal static bool SetRoomColor(Room room, Vector4 color)
     {
         EnsureWorldApi(); float* values=stackalloc float[4]{color.X,color.Y,color.Z,color.W};
         return Accepted(worldApi.RoomColor(Api.Ctx,room.WorldId,room.Index,values));
@@ -113,7 +113,7 @@ public static unsafe partial class SlForgeGame
     internal static bool SpawnPrivatePrimitive(EntityHandle player,PrimitiveSettings settings,out ClientVisual visual)
     {
         EnsureWorldApi(); var value=PrimitiveNativeV1.From(settings); PrivateVisualNativeV1 id=default;
-        bool ok=Accepted(worldApi.PrivateSpawn(Api.Ctx,player,&value,&id)); visual=ok?new(id):default; return ok;
+        bool ok=Accepted(worldApi.PrivateSpawn(Api.Ctx,player,&value,&id)); visual=ok?new(id,player):default; return ok;
     }
     internal static bool UpdatePrivatePrimitive(PrivateVisualNativeV1 id,ObjectPose pose,Vector4 color)
     {
