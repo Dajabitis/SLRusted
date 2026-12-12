@@ -1,0 +1,17 @@
+using System.Numerics;
+
+namespace SLForge.SDK;
+
+/// <summary>Values captured within an owner command; no borrowed game pointers or Unity objects.</summary>
+public readonly record struct PlayerStateSnapshot(PlayerIdentity Identity, PlayerRoleSnapshot Role,
+    float? Health, float? MaxHealth, ushort? CurrentItemSerial)
+{
+    internal static PlayerRoleSnapshot RoleOf(PlayerStateNativeV1 value) => new(
+        (RoleTypeId)value.RoleId, (TeamId)value.TeamId, value.Alive != 0,
+        new Vector3(value.X, value.Y, value.Z), value.Yaw);
+
+    internal static PlayerStateSnapshot From(PlayerIdentity identity, PlayerStateNativeV1 value) => new(
+        identity, RoleOf(value), value.HasHealth == 0 ? null : value.Health,
+        value.HasHealth == 0 ? null : value.MaxHealth,
+        value.CurrentSerial == 0 ? null : (ushort)value.CurrentSerial);
+}

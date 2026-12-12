@@ -7,7 +7,7 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     BeforeDamage, Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus,
-    PlayerAdded, PlayerJoined, PlayerLeaving, RegistrationExhausted,
+    PlayerAdded, PlayerJoined, PlayerLeaving, RegistrationExhausted, RoleChangeCompleted,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -34,6 +34,8 @@ type Command = unsafe extern "C" fn(i32, *const u8, i32) -> i32;
 type ManagedCommand = unsafe extern "system" fn(i32, *const u8, i32) -> i32;
 type Player = unsafe extern "C" fn(i32, i32, u32, i32) -> i32;
 type ManagedPlayer = unsafe extern "system" fn(i32, i32, u32, i32) -> i32;
+type RoleChanged = unsafe extern "C" fn(i32, u32, i32, i32, i32, u32) -> i32;
+type ManagedRoleChanged = unsafe extern "system" fn(i32, u32, i32, i32, i32, u32) -> i32;
 type Connection = unsafe extern "C" fn(i32, i32) -> i32;
 type ManagedConnection = unsafe extern "system" fn(i32, i32) -> i32;
 type ConnectionOpeningFn = unsafe extern "C" fn(*mut NativeConnectionOpening) -> i32;
@@ -127,6 +129,50 @@ pub struct GameApi {
     pub object_handle: GameObjectHandleFn,
 }
 
+/// Additive player API, independently versioned from the base managed ABI (2).
+pub const PLAYER_API_VERSION: u32 = 1;
+pub const PLAYER_API_MAX_ENTRIES: i32 = 4096;
+pub const PLAYER_API_MAX_TEXT: i32 = 16384;
+
+macro_rules! game_records {
+    ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {
+        $(
+            #[repr(C)]
+            #[derive(Clone, Copy, Debug, Default)]
+            pub struct $name { $(pub $field: $ty,)* }
+        )*
+    };
+}
+
+include!("abi_records.rs");
+
+/// Buffer calls: null output + capacity 0 queries required count; status 4 means
+/// insufficient capacity (no partial copy); status 0 writes the actual count.
+/// The base GameApi context token is passed to every function.
+macro_rules! game_tables {
+    ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {
+        $(
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct $name { $(pub $field: $ty,)* }
+        )*
+    };
+}
+
+include!("abi_tables.rs");
+
+type SetPlayerApiFn = unsafe extern "C" fn(u32, u32, *const PlayerApiV1) -> i32;
+type ManagedSetPlayerApi = unsafe extern "system" fn(u32, u32, *const PlayerApiV1) -> i32;
+
+type SetGameplayApiFn = unsafe extern "C" fn(u32, u32, *const GameplayApiV1) -> i32;
+type ManagedSetGameplayApi = unsafe extern "system" fn(u32, u32, *const GameplayApiV1) -> i32;
+
+type SetWorldApiFn = unsafe extern "C" fn(u32, u32, *const WorldApiV1) -> i32;
+type ManagedSetWorldApi = unsafe extern "system" fn(u32, u32, *const WorldApiV1) -> i32;
+
+type PendingWorkFn = unsafe extern "C" fn() -> i32;
+type ManagedPendingWork = unsafe extern "system" fn() -> i32;
+
 const MAX_CALL_DEPTH: u8 = 8;
 
 /// Decrements the managed-callback depth even when managed code throws or Rust returns early.
@@ -145,10 +191,15 @@ pub struct Host {
     subscription_lifetime: Mutex<Option<Arc<()>>>,
     command: ManagedFunction<ManagedCommand>,
     player: ManagedFunction<ManagedPlayer>,
+    role_changed: Option<ManagedFunction<ManagedRoleChanged>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
     set_game_api: ManagedFunction<ManagedSetGameApi>,
+    set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
+    set_gameplay_api: Option<ManagedFunction<ManagedSetGameplayApi>>,
+    set_world_api: Option<ManagedFunction<ManagedSetWorldApi>>,
+    pending_work: Option<ManagedFunction<ManagedPendingWork>>,
     stop: ManagedFunction<ManagedStart>,
     managed_service_call: ManagedFunction<ManagedManagedServiceCall>,
     set_cost_sink: Option<ManagedFunction<ManagedSetCostSink>>,
@@ -188,6 +239,12 @@ impl Host {
         let player = loader
             .get_function_with_unmanaged_callers_only::<Player>(name, pdcstr!("HostPlayer"))
             .map_err(|e| e.to_string())?;
+        let role_changed = loader
+            .get_function_with_unmanaged_callers_only::<RoleChanged>(
+                name,
+                pdcstr!("HostRoleChanged"),
+            )
+            .ok();
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -212,6 +269,31 @@ impl Host {
         let set_game_api = loader
             .get_function_with_unmanaged_callers_only::<SetGameApiFn>(name, pdcstr!("SetGameApi"))
             .map_err(|e| e.to_string())?;
+        // Old ABI-2 assemblies may omit the player extension. Never extend the old table in place.
+        let set_player_api = loader
+            .get_function_with_unmanaged_callers_only::<SetPlayerApiFn>(
+                name,
+                pdcstr!("SetPlayerApiV1"),
+            )
+            .ok();
+        let set_gameplay_api = loader
+            .get_function_with_unmanaged_callers_only::<SetGameplayApiFn>(
+                name,
+                pdcstr!("SetGameplayApiV1"),
+            )
+            .ok();
+        let set_world_api = loader
+            .get_function_with_unmanaged_callers_only::<SetWorldApiFn>(
+                name,
+                pdcstr!("SetWorldApiV1"),
+            )
+            .ok();
+        let pending_work = loader
+            .get_function_with_unmanaged_callers_only::<PendingWorkFn>(
+                name,
+                pdcstr!("HostHasPendingWork"),
+            )
+            .ok();
         let managed_service_call = loader
             .get_function_with_unmanaged_callers_only::<ManagedManagedServiceCall>(
                 name,
@@ -275,10 +357,15 @@ impl Host {
             subscription_lifetime: Mutex::new(Some(Arc::new(()))),
             command,
             player,
+            role_changed,
             connection,
             connection_opening,
             damage,
             set_game_api,
+            set_player_api,
+            pending_work,
+            set_world_api,
+            set_gameplay_api,
             stop,
             managed_service_call,
             set_cost_sink,
@@ -325,6 +412,18 @@ impl Host {
         Ok(CallbackGuard(&self.depth))
     }
 
+    /// Optional queue probe. No game state is published while polling.
+    pub fn has_pending_work(&self) -> bool {
+        let Some(probe) = &self.pending_work else {
+            return false;
+        };
+        let Ok(_guard) = self.enter_callback() else {
+            return false;
+        };
+        // SAFETY: matching trusted export, no pointers.
+        unsafe { (probe)() == 1 }
+    }
+
     /// Commands: 1 load directory, 2 unload ID, 3 reload ID.
     pub fn command(&self, command: i32, text: &str) -> Result<(), String> {
         let _guard = self.enter_callback()?;
@@ -352,6 +451,28 @@ impl Host {
         let status = unsafe { (self.player)(kind, connection, net_id, player_id) };
         if status != 0 {
             return Err(format!("managed player event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn role_changed(&self, event: &RoleChangeCompleted) -> Result<(), String> {
+        let Some(callback) = &self.role_changed else {
+            return Ok(());
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalar values only; no live game pointer crosses this call.
+        let status = unsafe {
+            (callback)(
+                event.connection_id,
+                event.net_id,
+                event.player_id,
+                i32::from(event.previous_role),
+                i32::from(event.new_role),
+                u32::from(event.spawn_flags),
+            )
+        };
+        if status != 0 {
+            return Err(format!("managed role event failed: {status}"));
         }
         Ok(())
     }
@@ -459,6 +580,53 @@ impl Host {
         Ok(())
     }
 
+    /// Returns false for a legacy managed host without the optional export.
+    pub fn set_player_api(&self, api: PlayerApiV1) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_player_api else {
+            return Ok(false);
+        };
+        // SAFETY: the managed setter verifies both version and table size before copying.
+        let status = unsafe {
+            (setter)(
+                PLAYER_API_VERSION,
+                std::mem::size_of::<PlayerApiV1>() as u32,
+                &api,
+            )
+        };
+        if status != 0 {
+            return Err(format!("managed player API setup failed: {status}"));
+        }
+        Ok(true)
+    }
+
+    /// Optional gameplay extension, independently negotiated from the player extension.
+    pub fn set_gameplay_api(&self, api: GameplayApiV1) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_gameplay_api else {
+            return Ok(false);
+        };
+        // SAFETY: the managed setter verifies version and size before copying.
+        let status = unsafe { (setter)(1, std::mem::size_of::<GameplayApiV1>() as u32, &api) };
+        if status != 0 {
+            return Err(format!("managed gameplay API setup failed: {status}"));
+        }
+        Ok(true)
+    }
+
+    pub fn set_world_api(&self, api: WorldApiV1) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_world_api else {
+            return Ok(false);
+        };
+        // SAFETY: matching trusted managed assembly validates version and size.
+        let status = unsafe { (setter)(1, std::mem::size_of::<WorldApiV1>() as u32, &api) };
+        if status != 0 {
+            return Err(format!("managed world API setup failed: {status}"));
+        }
+        Ok(true)
+    }
+
     /// Aggregated per-plugin costs accumulated since the last take. Empty when the managed
     /// assembly predates the optional cost-sink export.
     pub fn cost_snapshot(&self) -> Vec<CostSnapshot> {
@@ -548,6 +716,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         e.player_id
     ));
     subscribe!(BeforeDamage, |h: &Host, e: &mut BeforeDamage| h.damage(e));
+    if host.role_changed.is_some() {
+        subscribe!(
+            RoleChangeCompleted,
+            |h: &Host, e: &mut RoleChangeCompleted| h.role_changed(e)
+        );
+    }
     Ok(())
 }
 
@@ -587,6 +761,17 @@ mod tests {
     fn damage_abi_layout() {
         assert_eq!(std::mem::size_of::<NativeDamage>(), 24);
         assert_eq!(std::mem::offset_of!(NativeDamage, damage), 16);
+    }
+
+    #[test]
+    fn player_extension_layout_matches_managed() {
+        assert_eq!(
+            std::mem::size_of::<PlayerApiV1>(),
+            7 * std::mem::size_of::<usize>()
+        );
+        assert_eq!(std::mem::size_of::<PlayerStateV1>(), 44);
+        assert_eq!(std::mem::size_of::<InventoryEntryV1>(), 8);
+        assert_eq!(std::mem::size_of::<AmmoEntryV1>(), 8);
     }
 
     #[test]

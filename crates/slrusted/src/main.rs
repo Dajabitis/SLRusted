@@ -2709,6 +2709,29 @@ fn run() -> Result<(), Box<dyn Error>> {
         // ServerConsole: commands typed while the Facility reloads wait for the new lobby.
         deferred_commands.extend(console.poll_commands());
         if restart_at.is_none() {
+            if let Some(sf) = slforge.as_mut()
+                && sf.has_pending_work()
+            {
+                match tick_runtime
+                    .as_ref()
+                    .map(|runtime| runtime.plugin_command_scope(&runtime_owner))
+                    .transpose()
+                {
+                    Ok(_owner_scope) => {
+                        let now = driver.now();
+                        sf.command_with_game_api(
+                            "slforge drain",
+                            &mut session,
+                            &mut world,
+                            &mut doors,
+                            &mut driver.mirror,
+                            &players,
+                            now,
+                        );
+                    }
+                    Err(err) => log(format!("SLForge owner queue deferred: {err}")),
+                }
+            }
             for line in std::mem::take(&mut deferred_commands) {
                 let trimmed = line.trim();
                 let handled = if trimmed.starts_with("slforge") {
@@ -2732,6 +2755,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             trimmed,
                             &mut session,
                             &mut world,
+                            &mut doors,
                             &mut driver.mirror,
                             &players,
                             now,

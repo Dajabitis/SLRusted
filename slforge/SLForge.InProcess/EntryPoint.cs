@@ -104,6 +104,46 @@ public static unsafe class EntryPoint
         catch (Exception) { return 2; }
     }
 
+    /// Separately versioned, optional player extension. The base ABI-2 table is unchanged.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetPlayerApiV1(uint version, uint size, IntPtr api)
+    {
+        try
+        {
+            if (manager is null || api == IntPtr.Zero || version != 1 ||
+                size != (uint)sizeof(SLForge.SDK.PlayerApiNativeV1)) return 1;
+            SLForge.SDK.SlForgeGame.SetPlayerApi(*(SLForge.SDK.PlayerApiNativeV1*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetGameplayApiV1(uint version, uint size, IntPtr api)
+    {
+        try
+        {
+            if (manager is null || api == IntPtr.Zero || version != 1 ||
+                size != (uint)sizeof(SLForge.SDK.GameplayApiNativeV1)) return 1;
+            SLForge.SDK.SlForgeGame.SetGameplayApi(*(SLForge.SDK.GameplayApiNativeV1*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetWorldApiV1(uint version, uint size, IntPtr api)
+    {
+        try
+        {
+            if (manager is null || api == IntPtr.Zero || version != 1 ||
+                size != (uint)sizeof(SLForge.SDK.WorldApiNativeV1)) return 1;
+            SLForge.SDK.SlForgeGame.SetWorldApi(*(SLForge.SDK.WorldApiNativeV1*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     /// Optional additive export for per-plugin cost attribution. ABI version stays 2.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe int SetCallCostSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> sink)
@@ -119,6 +159,13 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostHasPendingWork()
+    {
+        try { return manager?.HasPendingWork()==true ? 1 : 0; }
+        catch { return 0; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostCommand(int command, byte* text, int length)
     {
         try
@@ -130,6 +177,7 @@ public static unsafe class EntryPoint
             else if (command == 2) host.Unload(arg);
             else if (command == 3) host.Reload(arg);
             else if (command == 5) host.LoadScopes(arg);
+            else if (command == 6) host.DrainOwnerWork();
             else return 1;
             return 0;
         }
@@ -140,6 +188,20 @@ public static unsafe class EntryPoint
     public static int HostPlayer(int kind, int connection, uint netId, int playerId)
     {
         try { (manager ?? throw new InvalidOperationException("Host is not started")).Player(kind, connection, netId, playerId); return 0; }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostRoleChanged(int connection, uint netId, int playerId, int previousRole, int newRole, uint flags)
+    {
+        try
+        {
+            if (previousRole is < -128 or > 127 || newRole is < -128 or > 127 || flags > 255) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).RoleChanged(
+                new SLForge.SDK.RoleChangedEvent(connection, netId, playerId, (SLForge.SDK.RoleTypeId)previousRole,
+                    (SLForge.SDK.RoleTypeId)newRole, (SLForge.SDK.RoleSpawnFlags)flags));
+            return 0;
+        }
         catch (Exception) { return 2; }
     }
 

@@ -134,64 +134,244 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    internal void Load(string directory)
+    // Immutable shadow generations allow the installed DLL to be replaced on Windows.
+    // Retired directories can remain locked by a live ALC; bound the retained set rather than
+    // forcing collection or deleting code still in use. No filesystem watcher in this slice.
+    readonly HashSet<string> retiredShadows = new(StringComparer.Ordinal);
+    readonly Dictionary<string,List<WeakReference>> shadowContexts = new(StringComparer.Ordinal);
+    const int ShadowFileLimit=2048;
+    const long ShadowByteLimit=256L*1024*1024;
+    const int RetiredShadowLimit=32;
+
+    void RetireShadow(string path)
     {
-        CheckLifecycle();
-        var dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        var manifest = ReadManifest(dir);
-        if (manifest.ApiVersion != 1 || plugins.ContainsKey(manifest.Id)) throw new InvalidOperationException("Unsupported API version or duplicate ID");
-        var dependencies = manifest.Dependencies ?? [];
-        foreach (var id in dependencies) if (!plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing plugin dependency: {id}");
-        if (!IsDllName(manifest.EntryAssembly)) throw new InvalidDataException("Entry assembly must be a DLL file name");
-        var path = Path.Combine(dir, manifest.EntryAssembly);
-        scopes.TryGetValue(Path.GetDirectoryName(dir)!, out var installation);
-        var dependencyDirectories = installation?.Dependencies ?? [];
-        var context = new PluginLoadContext(path, LoadShared(dir, dependencyDirectories, manifest.SharedAssemblies ?? []), dependencyDirectories);
-        Plugin? plugin = null;
-        Context? scope = null;
+        // Do not remove files from underneath a surviving collectible context (including on Linux).
+        if ((shadowContexts.TryGetValue(path,out var contexts) && contexts.Any(c=>c.IsAlive)) ||
+            shared.Values.Any(s=>s.Assembly.Location.StartsWith(path+Path.DirectorySeparatorChar,StringComparison.Ordinal)))
+        { retiredShadows.Add(path); return; }
+        try { if(Directory.Exists(path)) Directory.Delete(path,true); retiredShadows.Remove(path); shadowContexts.Remove(path); }
+        catch(IOException) { retiredShadows.Add(path); }
+        catch(UnauthorizedAccessException) { retiredShadows.Add(path); }
+    }
+
+    string CopyShadow(string directory)
+    {
+        foreach(var path in retiredShadows.ToArray()) RetireShadow(path);
+        if(retiredShadows.Count>=RetiredShadowLimit)
+            throw new InvalidOperationException("Too many retained plugin generations; restart required");
+        var shadow=Path.Combine(Path.GetTempPath(),"SLForge",Environment.ProcessId.ToString(),Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(shadow);
         try
         {
-            var assembly = context.LoadFromAssemblyPath(path);
-            var type = assembly.GetType(manifest.EntryType, throwOnError: true)!;
-            plugin = Activator.CreateInstance(type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin");
-            scope = new Context(this, manifest.Id, plugin is SLForgeModule);
-            plugin.Context = scope;
-            if (installation is not null)
+            int count=0;
+            long bytes=0;
+            var pending=new Stack<(string Source,string Target)>();
+            pending.Push((directory,shadow));
+            while(pending.TryPop(out var entry))
             {
-                var name = Path.GetFileName(dir);
-                plugin.ConfigurationDirectory = Path.GetFullPath(Path.Combine(installation.Configs, name));
-                plugin.DataDirectory = Path.GetFullPath(Path.Combine(installation.Data, name));
+                if((File.GetAttributes(entry.Source)&FileAttributes.ReparsePoint)!=0)
+                    throw new InvalidDataException("Plugin package contains a reparse point");
+                foreach(var source in Directory.EnumerateFileSystemEntries(entry.Source))
+                {
+                    var attrs=File.GetAttributes(source);
+                    if((attrs&FileAttributes.ReparsePoint)!=0 || ++count>ShadowFileLimit)
+                        throw new InvalidDataException("Plugin package exceeds file limit or contains a reparse point");
+                    var dest=Path.Combine(entry.Target,Path.GetFileName(source));
+                    if((attrs&FileAttributes.Directory)!=0) { Directory.CreateDirectory(dest); pending.Push((source,dest)); }
+                    else
+                    {
+                        using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read);
+                        long size=input.Length;
+                        bytes=checked(bytes+size);
+                        if(bytes>ShadowByteLimit) throw new InvalidDataException("Plugin package exceeds byte limit");
+                        using var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                        var buffer=new byte[64*1024];
+                        long remaining=size;
+                        while(remaining>0)
+                        {
+                            int read=input.Read(buffer,0,(int)Math.Min(buffer.Length,remaining));
+                            if(read==0) throw new IOException("Plugin package shrank while staging");
+                            output.Write(buffer,0,read); remaining-=read;
+                        }
+                        if(input.ReadByte()!=-1) throw new IOException("Plugin package grew while staging");
+                    }
+                }
             }
-            scope.Registering = true;
-            try { plugin.OnEnabled(); } finally { scope.Registering = false; }
-            plugins.Add(manifest.Id, new Loaded(context, plugin, scope, dependencies, dir));
+            return shadow;
+        }
+        catch { RetireShadow(shadow); throw; }
+    }
+
+    sealed record Prepared(PluginLoadContext Context,Type Type,Manifest Manifest,string Directory,string Shadow);
+
+    Prepared Prepare(string directory,string shadow,string? replacing)
+    {
+        var manifest=ReadManifest(shadow);
+        if(manifest.ApiVersion!=1 || (replacing is null?plugins.ContainsKey(manifest.Id):manifest.Id!=replacing))
+            throw new InvalidOperationException("Unsupported API version or plugin identity");
+        foreach(var id in manifest.Dependencies??[])
+            if(id==manifest.Id || !plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing or cyclic dependency: {id}");
+        if(!IsDllName(manifest.EntryAssembly)) throw new InvalidDataException("Entry assembly must be a DLL file name");
+        scopes.TryGetValue(Path.GetDirectoryName(directory)!,out var installation);
+        var dependencyDirectories=installation?.Dependencies??[];
+        var path=Path.Combine(shadow,manifest.EntryAssembly);
+        // Shared contracts are deliberately process-lifetime and cannot be hot replaced.
+        var context=new PluginLoadContext(path,LoadShared(shadow,dependencyDirectories,manifest.SharedAssemblies??[]),dependencyDirectories);
+        if(!shadowContexts.TryGetValue(shadow,out var contexts)) shadowContexts[shadow]=contexts=new();
+        contexts.Add(new WeakReference(context));
+        try
+        {
+            var assembly=context.LoadFromAssemblyPath(path);
+            var type=assembly.GetType(manifest.EntryType,throwOnError:true)!;
+            if(!typeof(Plugin).IsAssignableFrom(type) || type.IsAbstract || type.ContainsGenericParameters || type.GetConstructor(Type.EmptyTypes) is null)
+                throw new InvalidDataException("Entry type must be a concrete SDK plugin with a public parameterless constructor");
+            return new(context,type,manifest,directory,shadow);
+        }
+        catch { context.Unload(); throw; }
+    }
+
+    void Activate(Prepared prepared)
+    {
+        var manifest=prepared.Manifest;
+        var dir=prepared.Directory;
+        Plugin? plugin=null;
+        Context? scope=null;
+        try
+        {
+            plugin=Activator.CreateInstance(prepared.Type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin");
+            scope=new Context(this,manifest.Id,plugin is SLForgeModule);
+            plugin.Context=scope;
+            if(scopes.TryGetValue(Path.GetDirectoryName(dir)!,out var installation))
+            {
+                var name=Path.GetFileName(dir);
+                plugin.ConfigurationDirectory=Path.GetFullPath(Path.Combine(installation.Configs,name));
+                plugin.DataDirectory=Path.GetFullPath(Path.Combine(installation.Data,name));
+            }
+            scope.Registering=true;
+            try { plugin.OnEnabled(); } finally { scope.Registering=false; }
+            plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest));
         }
         catch
         {
-            if (plugin is not null) try { plugin.OnDisabled(); } catch { }
-            if (scope is not null) Remove(scope);
-            context.Unload();
+            if(plugin is not null) { plugin.OwnerWork.Stop(); try { plugin.OnDisabled(); } catch { } }
+            if(scope is not null) Remove(scope);
+            prepared.Context.Unload();
             throw;
+        }
+    }
+
+    internal void Load(string directory)
+    {
+        CheckLifecycle();
+        var dir=Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var shadow=CopyShadow(dir);
+        try { Activate(Prepare(dir,shadow,null)); }
+        catch { RetireShadow(shadow); throw; }
+    }
+
+    void EnsureNoDependents(string id)
+    {
+        var dependent=plugins.FirstOrDefault(p=>p.Value.Dependencies.Contains(id,StringComparer.Ordinal)).Key;
+        if(dependent is not null) throw new InvalidOperationException($"Plugin {dependent} depends on {id}");
+    }
+
+    void UnloadCore(string id,bool retainShadow)
+    {
+        EnsureNoDependents(id);
+        if(!plugins.Remove(id,out var item)) throw new KeyNotFoundException("Plugin is not loaded");
+        item.Instance.OwnerWork.Stop();
+        try { item.Instance.OnDisabled(); }
+        finally
+        {
+            Remove(item.Scope);
+            item.Context.Unload();
+            if(!retainShadow) RetireShadow(item.Shadow);
         }
     }
 
     internal void Unload(string id)
     {
-        CheckLifecycle();
-        var dependent = plugins.FirstOrDefault(p => p.Value.Dependencies.Contains(id, StringComparer.Ordinal)).Key;
-        if (dependent is not null) throw new InvalidOperationException($"Plugin {dependent} depends on {id}");
-        if (!plugins.Remove(id, out var item)) throw new KeyNotFoundException("Plugin is not loaded");
-        try { item.Instance.OnDisabled(); }
-        finally { Remove(item.Scope); item.Context.Unload(); }
+        CheckLifecycle(); UnloadCore(id,false);
     }
 
     internal void Reload(string id)
     {
         CheckLifecycle();
-        if (!plugins.TryGetValue(id, out var item)) throw new KeyNotFoundException("Plugin is not loaded");
-        var directory = item.Directory;
-        Unload(id);
-        Load(directory);
+        if(!plugins.TryGetValue(id,out var old)) throw new KeyNotFoundException("Plugin is not loaded");
+        EnsureNoDependents(id);
+        var shadow=CopyShadow(old.Directory);
+        Prepared candidate;
+        try
+        {
+            var manifest=ReadManifest(shadow);
+            // Dependency graph and process-lifetime shared contracts are fixed during a reload.
+            if(!(manifest.Dependencies??[]).SequenceEqual(old.Manifest.Dependencies??[],StringComparer.Ordinal)
+                || !(manifest.SharedAssemblies??[]).SequenceEqual(old.Manifest.SharedAssemblies??[],StringComparer.Ordinal))
+                throw new InvalidDataException("Changing dependency/shared contract lists requires explicit unload/load");
+            candidate=Prepare(old.Directory,shadow,id);
+        }
+        catch { RetireShadow(shadow); throw; }
+        // Candidate assembly/type validated; the original is still active until this point.
+        // OnDisabled and OnEnabled can have irreversible side effects: rollback is a fresh
+        // activation of old code, NOT a restoration of arbitrary world or plugin state.
+        bool activateAttempted=false;
+        try
+        {
+            UnloadCore(id,true);
+            activateAttempted=true;
+            Activate(candidate);
+        }
+        catch(Exception failure)
+        {
+            if(!activateAttempted) candidate.Context.Unload();
+            RetireShadow(shadow);
+            try
+            {
+                if(!plugins.ContainsKey(id)) Activate(Prepare(old.Directory,old.Shadow,null));
+            }
+            catch(Exception rollback)
+            {
+                RetireShadow(old.Shadow);
+                throw new AggregateException("Reload and old-code reactivation both failed",failure,rollback);
+            }
+            throw new InvalidOperationException("Reload failed; previous code reactivated (state not restored)",failure);
+        }
+        RetireShadow(old.Shadow);
+    }
+
+    internal bool HasPendingWork()
+    {
+        CheckThread();
+        return dispatchDepth == 0 && plugins.Values.Any(p => p.Instance.OwnerWork.HasPending);
+    }
+
+    // Round-robin, at most eight callbacks and a cooperative 0.5ms start budget per drain.
+    // One callback may exceed the budget; it cannot safely be preempted in-process.
+    int nextOwnerPlugin;
+    internal void DrainOwnerWork()
+    {
+        CheckLifecycle();
+        var ids=Ids;
+        if(ids.Length==0) return;
+        dispatchDepth++;
+        try
+        {
+            var start=System.Diagnostics.Stopwatch.GetTimestamp();
+            int executed=0, idle=0;
+            while(executed<8 && idle<ids.Length && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds<0.5)
+            {
+                int index=nextOwnerPlugin % ids.Length;
+                nextOwnerPlugin=(index+1)%ids.Length;
+                var id=ids[index];
+                var started=System.Diagnostics.Stopwatch.GetTimestamp();
+                if(plugins[id].Instance.OwnerWork.DrainOne())
+                {
+                    executed++; idle=0; Measure(id,"owner_work",started);
+                }
+                else idle++;
+            }
+        }
+        finally { dispatchDepth--; }
     }
 
     internal void Connection(int kind, int connectionId)
@@ -262,6 +442,23 @@ sealed unsafe class PluginManager : IDisposable
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player event: {error}"); }
                 finally { Measure(id, kind switch { 1 => "player_added", 2 => "player_joined", 3 => "player_leaving", _ => "player_event" }, started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void RoleChanged(RoleChangedEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            foreach (var id in Ids)
+            {
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try { plugins[id].Instance.OnRoleChanged(value); }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} role changed: {error}"); }
+                finally { Measure(id, "role_changed", started); }
             }
         }
         finally { dispatchDepth--; }
@@ -386,7 +583,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest);
 }
 
 sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> shared, string[] dependencies) : AssemblyLoadContext(isCollectible: true)

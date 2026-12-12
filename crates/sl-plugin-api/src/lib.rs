@@ -279,6 +279,18 @@ pub struct PlayerLeaving {
     pub player_id: i32,
 }
 
+/// A role assignment completed on the owner thread, including same-role reassignments.
+/// The identity is a copied event value, not a durable handle. Observational only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RoleChangeCompleted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub previous_role: i8,
+    pub new_role: i8,
+    pub spawn_flags: u8,
+}
+
 /// Maximum replacement accepted from a plugin. This is an API safety bound, not a game constant.
 pub const MAX_PLUGIN_DAMAGE: f32 = 1_000_000.0;
 

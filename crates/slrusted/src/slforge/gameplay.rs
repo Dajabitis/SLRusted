@@ -1,0 +1,700 @@
+//! Additional typed game operations. All pointers are borrowed exclusively during an
+//! owner-command call; never retain them across dispatch, ticks or round replacement.
+use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_api};
+use sl_game::{respawn::Wave, session::Session};
+use slforge_inprocess::production::{
+    CombatStatsV1, DoorStateV1, FirearmStateV1, GameplayApiV1, Handle, PLAYER_API_MAX_ENTRIES,
+    PickupStateV1, RoomStateV1, RoundStateV1, ToyStateV1, WarheadStateV1, WaveStateV1,
+};
+
+fn accepted(value: bool) -> i32 {
+    if value { 0 } else { 2 }
+}
+
+/// The pointer must be a readable ABI buffer for this synchronous call.
+unsafe fn text(ptr: *const u8, len: i32) -> Option<String> {
+    if ptr.is_null() || !(1..=256).contains(&len) {
+        return None;
+    }
+    let value =
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len as usize) }).ok()?;
+    if value.contains('\0') || value.trim() != value {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+pub(super) fn resolve_object(api: &mut GameApiContext, handle: Handle) -> bool {
+    api.observe_world();
+    // SAFETY: called only with the live owner-command permit.
+    (unsafe { (&*api.world).get(handle.id).is_some() })
+        && api.handles.objects.get(&handle.id) == Some(&handle.generation)
+}
+
+pub(super) fn object_handle(api: &mut GameApiContext, net_id: u32) -> Option<Handle> {
+    // SAFETY: the owner-command context and permit are held.
+    unsafe {
+        (&*api.world).get(net_id)?;
+    }
+    let generation = api.handles.object(net_id)?;
+    Some(Handle {
+        id: net_id,
+        generation,
+    })
+}
+
+unsafe extern "C" fn set_role(ctx: *mut (), handle: Handle, role: i32, flags: u32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let (Ok(role), Ok(flags)) = (i8::try_from(role), u8::try_from(flags)) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_set_role(
+            conn,
+            role,
+            flags,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn add_health(ctx: *mut (), handle: Handle, amount: f32, cap: f32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !amount.is_finite() || amount < 0.0 || !(0.0..=1.0).contains(&cap) {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        // A healing API must not lower health when the cap is below the current value.
+        let Some(h) = (&*api.session).health(conn) else {
+            return 2;
+        };
+        if h.health >= h.max_health * cap {
+            return 0;
+        }
+        accepted((&mut *api.session).add_health(
+            conn,
+            amount,
+            cap,
+            &*api.players,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn kill(ctx: *mut (), handle: Handle) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).admin_kill(
+            conn,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn give_item(
+    ctx: *mut (),
+    handle: Handle,
+    item: i32,
+    amount: u32,
+    out: *mut u32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out.is_null() || item < 0 {
+            return 3;
+        }
+        let Ok(amount) = u16::try_from(amount) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some(serial) = (&mut *api.session).plugin_give_item(
+            conn,
+            item,
+            amount,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ) else {
+            return 2;
+        };
+        *out = u32::from(serial);
+        0
+    })
+}
+
+unsafe extern "C" fn select_item(ctx: *mut (), handle: Handle, serial: u32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let session = &mut *api.session;
+        if session.inventories().is_none() || !session.role(conn).is_some_and(|r| r.is_alive()) {
+            return 2;
+        }
+        if serial != 0
+            && !session
+                .inventory_items(conn)
+                .iter()
+                .any(|&(s, _)| s == serial)
+        {
+            return 2;
+        }
+        session.select_inventory_item(
+            conn,
+            serial,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        );
+        accepted(session.inventory_current(conn) == serial)
+    })
+}
+
+unsafe extern "C" fn remove_first_item(ctx: *mut (), handle: Handle, item: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if item < 0 {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let session = &mut *api.session;
+        // Deliberately excludes reserve ammo. This is the existing first-of-type removal path.
+        if !session
+            .inventory_items(conn)
+            .iter()
+            .any(|&(_, t)| t == item)
+        {
+            return 2;
+        }
+        accepted(session.remove_inventory_item(
+            conn,
+            item,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn strip(ctx: *mut (), handle: Handle) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).strip(
+            conn,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn effect_intensity(
+    ctx: *mut (),
+    handle: Handle,
+    name: *const u8,
+    len: i32,
+    out: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(name) = text(name, len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some(value) = (&*api.session).plugin_effect_intensity(conn, &name) else {
+            return 2;
+        };
+        *out = i32::from(value);
+        0
+    })
+}
+
+unsafe extern "C" fn set_effect(
+    ctx: *mut (),
+    handle: Handle,
+    name: *const u8,
+    len: i32,
+    intensity: u32,
+    duration: f32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(name) = text(name, len) else {
+            return 3;
+        };
+        let Ok(intensity) = u8::try_from(intensity) else {
+            return 3;
+        };
+        if !duration.is_finite() || duration < 0.0 {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_set_effect(
+            conn,
+            &name,
+            intensity,
+            duration,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn clear_effects(ctx: *mut (), handle: Handle) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        (&mut *api.session).clear_effects(conn, &*api.players, &mut *api.world);
+        0
+    })
+}
+
+unsafe extern "C" fn firearm(
+    ctx: *mut (),
+    handle: Handle,
+    serial: u32,
+    out: *mut FirearmStateV1,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        if out.is_null() || serial == 0 {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some(inv) = (&*api.session).inventories() else {
+            return 2;
+        };
+        // Serial alone is not identity. Require current ownership on every read.
+        if inv.owner_of(serial) != Some(conn) {
+            return 2;
+        }
+        let Some(gun) = inv.firearms.get(serial) else {
+            return 2;
+        };
+        *out = FirearmStateV1 {
+            item_type: gun.item_type,
+            magazine: gun.magazine_ammo(),
+            chambered: gun.chambered(),
+            cocked: i32::from(gun.cocked()),
+            busy: i32::from(gun.busy()),
+            equipped: i32::from(gun.equipped),
+            personal: i32::from(gun.personal),
+            attachment_code: gun.code,
+        };
+        0
+    })
+}
+
+unsafe extern "C" fn pickups(
+    ctx: *mut (),
+    out: *mut PickupStateV1,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        api.observe_world();
+        let mut views = (&*api.session).pickup_views(&*api.world);
+        if views.len() > PLAYER_API_MAX_ENTRIES as usize {
+            return 3;
+        }
+        views.sort_unstable_by_key(|v| v.net_id);
+        let mut result = Vec::with_capacity(views.len());
+        for p in views {
+            let Some(handle) = object_handle(api, p.net_id) else {
+                return 2;
+            };
+            result.push(PickupStateV1 {
+                handle,
+                item_type: p.item_type,
+                serial: u32::from(p.serial),
+                position: p.position,
+                rotation: p.rotation,
+                locked: i32::from(p.locked),
+                saved_ammo: p.saved_ammo.map_or(-1, i32::from),
+            });
+        }
+        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+fn room_state(session: &Session, room: usize) -> Option<RoomStateV1> {
+    Some(RoomStateV1 {
+        world_id: session.world_id(),
+        index: u32::try_from(room).ok()?,
+        name: session.room_name(room)?,
+        zone: session.room_zone(room),
+        has_light: i32::from(session.room_has_light(room)),
+        position: session.room_position(room)?,
+        reserved: 0,
+    })
+}
+
+unsafe extern "C" fn rooms(ctx: *mut (), out: *mut RoomStateV1, cap: i32, count: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let session = &*api.session;
+        if session.room_count() > PLAYER_API_MAX_ENTRIES as usize {
+            return 3;
+        }
+        let Some(result) = (0..session.room_count())
+            .map(|i| room_state(session, i))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return 2;
+        };
+        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+unsafe extern "C" fn current_room(ctx: *mut (), handle: Handle, out: *mut RoomStateV1) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let session = &*api.session;
+        let Some(state) = session
+            .current_room(conn)
+            .and_then(|i| room_state(session, i))
+        else {
+            return 2;
+        };
+        *out = state;
+        0
+    })
+}
+
+unsafe extern "C" fn room_blackout(
+    ctx: *mut (),
+    world_id: u64,
+    index: u32,
+    seconds: f32,
+    out: *mut u32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out.is_null() || !seconds.is_finite() || seconds < 0.0 {
+            return 3;
+        }
+        let session = &mut *api.session;
+        if session.world_id() != world_id || index as usize >= session.room_count() {
+            return 2;
+        }
+        let count = session.blackout(Some(index as usize), seconds, &mut *api.world);
+        let Ok(count) = u32::try_from(count) else {
+            return 3;
+        };
+        *out = count;
+        0
+    })
+}
+
+unsafe extern "C" fn doors(ctx: *mut (), out: *mut DoorStateV1, cap: i32, count: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if api.doors.is_null() {
+            return 1;
+        }
+        api.observe_world();
+        let views = (&*api.doors).ra_doors(&*api.world);
+        if views.len() > PLAYER_API_MAX_ENTRIES as usize {
+            return 3;
+        }
+        let mut result = Vec::with_capacity(views.len());
+        for d in views {
+            let Some(handle) = object_handle(api, d.net_id) else {
+                return 2;
+            };
+            let Ok(component) = u32::try_from(d.component) else {
+                return 3;
+            };
+            let room = match d.room {
+                Some(index) => match i32::try_from(index) {
+                    Ok(i) => i,
+                    Err(_) => return 3,
+                },
+                None => -1,
+            };
+            result.push(DoorStateV1 {
+                handle,
+                component,
+                room,
+                open: i32::from(d.open),
+                locks: u32::from(d.locks),
+                card_required: i32::from(d.card_required),
+                damageable: i32::from(d.damageable),
+                position: d.position,
+            });
+        }
+        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+unsafe extern "C" fn set_door_open(ctx: *mut (), handle: Handle, component: u32, open: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !(0..=1).contains(&open) {
+            return 3;
+        }
+        if api.doors.is_null() {
+            return 1;
+        }
+        if !resolve_object(api, handle) {
+            return 2;
+        }
+        let doors = &mut *api.doors;
+        let world = &mut *api.world;
+        let key = (handle.id, component as usize);
+        // Multiple door components may share one net object (checkpoint doors).
+        if !doors
+            .ra_doors(world)
+            .iter()
+            .any(|d| (d.net_id, d.component) == key)
+        {
+            return 2;
+        }
+        doors.set_component_open(world, key, open != 0);
+        // As with RA, normal owner tick updates animation, collision and replication.
+        0
+    })
+}
+
+unsafe extern "C" fn round(ctx: *mut (), out: *mut RoundStateV1) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let s = &*api.session;
+        let length = s.round_length(api.now);
+        *out = RoundStateV1 {
+            started: i32::from(s.round_started()),
+            summary_active: i32::from(s.round_summary_active()),
+            locked: i32::from(s.round_locked()),
+            has_length: i32::from(length.is_some()),
+            length: length.unwrap_or_default(),
+        };
+        0
+    })
+}
+
+unsafe extern "C" fn round_lock(ctx: *mut (), locked: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !(0..=1).contains(&locked) {
+            return 3;
+        }
+        accepted((&mut *api.session).set_round_locked(locked != 0))
+    })
+}
+
+unsafe extern "C" fn force_start(ctx: *mut ()) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        accepted((&mut *api.session).force_start(&mut *api.world, api.now))
+    })
+}
+
+unsafe extern "C" fn waves(ctx: *mut (), out: *mut WaveStateV1, cap: i32, count: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let values = (&*api.session).wave_status();
+        if values.len() != Wave::ALL.len() {
+            return 3;
+        }
+        let result: Vec<_> = values
+            .into_iter()
+            .zip(Wave::ALL)
+            .map(|(v, wave)| WaveStateV1 {
+                wave: wave as i32,
+                tokens: v.tokens,
+                influence: v.influence,
+                threshold: v.threshold,
+                time_left: v.time_left,
+                paused: i32::from(v.paused),
+            })
+            .collect();
+        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+unsafe extern "C" fn force_wave(ctx: *mut (), wave: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(wave) = Wave::ALL.into_iter().find(|&v| v as i32 == wave) else {
+            return 3;
+        };
+        accepted((&mut *api.session).force_wave(wave))
+    })
+}
+
+unsafe extern "C" fn toys(ctx: *mut (), out: *mut ToyStateV1, cap: i32, count: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        api.observe_world();
+        let mut ids = (&*api.session).admin_toy_ids();
+        if ids.len() > PLAYER_API_MAX_ENTRIES as usize {
+            return 3;
+        }
+        ids.sort_unstable();
+        let mut result = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(handle) = object_handle(api, id) else {
+                return 2;
+            };
+            let Some((position, rotation, scale)) =
+                (&*api.session).admin_toy_world_pose(id, &*api.world)
+            else {
+                return 2;
+            };
+            result.push(ToyStateV1 {
+                handle,
+                position,
+                rotation,
+                scale,
+            });
+        }
+        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+unsafe extern "C" fn warhead(ctx: *mut (), out: *mut WarheadStateV1) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let s = &*api.session;
+        let Some(w) = s.warhead() else {
+            return 2;
+        };
+        *out = WarheadStateV1 {
+            enabled: i32::from(s.warhead_enabled()),
+            in_progress: i32::from(w.in_progress()),
+            detonated: i32::from(w.detonated()),
+            deadman_started: i32::from(w.deadman_started()),
+            remaining: if w.in_progress() {
+                w.remaining(api.now)
+            } else {
+                0.0
+            },
+        };
+        0
+    })
+}
+
+unsafe extern "C" fn combat_stats(ctx: *mut (), handle: Handle, out: *mut CombatStatsV1) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some(health) = (&*api.session).health(conn) else {
+            return 2;
+        };
+        *out = CombatStatsV1 {
+            health: health.health,
+            max_health: health.max_health,
+            hume_shield: health.hume_shield,
+            artificial_health: health.ahp.value(),
+        };
+        0
+    })
+}
+
+pub(super) fn table() -> GameplayApiV1 {
+    GameplayApiV1 {
+        set_role,
+        add_health,
+        kill,
+        give_item,
+        select_item,
+        remove_first_item,
+        strip,
+        effect_intensity,
+        set_effect,
+        clear_effects,
+        firearm,
+        pickups,
+        rooms,
+        current_room,
+        room_blackout,
+        doors,
+        set_door_open,
+        round,
+        round_lock,
+        force_start,
+        waves,
+        force_wave,
+        toys,
+        warhead,
+        combat_stats,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gameplay_layouts_and_null_context() {
+        assert_eq!(
+            std::mem::size_of::<GameplayApiV1>(),
+            25 * std::mem::size_of::<usize>()
+        );
+        assert_eq!(std::mem::size_of::<FirearmStateV1>(), 32);
+        assert_eq!(std::mem::size_of::<PickupStateV1>(), 52);
+        assert_eq!(std::mem::size_of::<RoomStateV1>(), 40);
+        assert_eq!(std::mem::size_of::<DoorStateV1>(), 44);
+        assert_eq!(std::mem::size_of::<RoundStateV1>(), 24);
+        assert_eq!(std::mem::size_of::<WaveStateV1>(), 24);
+        assert_eq!(std::mem::size_of::<ToyStateV1>(), 48);
+        assert_eq!(std::mem::size_of::<WarheadStateV1>(), 24);
+        assert_eq!(std::mem::size_of::<CombatStatsV1>(), 16);
+        let api = table();
+        let mut state = RoundStateV1::default();
+        // No live runtime exists. Guard must reject without dereferencing any game pointer.
+        let status = unsafe { (api.round)(std::ptr::null_mut(), &mut state) };
+        assert!(matches!(status, 1 | 2));
+    }
+
+    #[test]
+    fn effect_name_validation() {
+        assert_eq!(
+            unsafe { text(b"Bleeding".as_ptr(), 8) }.as_deref(),
+            Some("Bleeding")
+        );
+        assert!(unsafe { text(b"\xff".as_ptr(), 1) }.is_none());
+        assert!(unsafe { text(c"x".as_ptr().cast(), 2) }.is_none());
+        assert!(unsafe { text(std::ptr::null(), 0) }.is_none());
+    }
+}

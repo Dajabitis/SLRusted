@@ -1,0 +1,446 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using SLForge.SDK;
+
+// Standalone managed regression harness. The six callbacks model the current ABI 2;
+// no game assets, native Rust server, CoreCLR hosting, or external test packages required.
+// This does not substitute for the real owner-command / host integration fixture.
+internal static unsafe partial class Program
+{
+    const int ConnectionId = 0; // A legitimate connection ID; default is distinguished by generation.
+    const uint NetId = 17;
+    const int PlayerId = 42;
+    static uint playerGeneration = 1;
+    static uint objectGeneration = 2;
+    static bool contextReady = true;
+    static bool playerPresent = true;
+    static bool objectPresent = true;
+    static bool healthPresent = true;
+    static bool infoExists = true;
+    static bool objectVisible = true;
+    static int forcedStatus;
+    static float health = 80;
+    static int nativeCalls;
+    static int assertions;
+
+    static int Main()
+    {
+        try
+        {
+            Check(sizeof(EntityHandle) == 8, "handle ABI size");
+            Check(sizeof(PlayerInfoNative) == 16, "player info ABI size");
+            Check(sizeof(GameApiNative) == 7 * IntPtr.Size, "ABI 2 game table size");
+            Check(!default(EntityHandle).IsAssigned, "default handle");
+            ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGet(0, out _));
+            Expect<ArgumentException>(() => SlForgeGame.SetApi(default));
+            SlForgeGame.SetApi(CreateTable());
+            Expect<ArgumentException>(() => SlForgeGame.SetApi(default)); // do not replace good table
+            LookupAndStats();
+            ExtensionTests();
+            GameplayTests();
+            WorldAndQueueTests();
+            AbsenceAndErrors();
+            WrongThread();
+            GenerationReuse();
+            SlForgeGame.Reset();
+            Check(!SlForgeGame.HasPlayerApiV1, "extension reset");
+            Check(!SlForgeGame.HasGameplayApiV1, "gameplay reset");
+            Check(!SlForgeGame.HasWorldApiV1, "world extension reset");
+            ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGet(0, out _));
+            Console.WriteLine($"PASS: {assertions} managed assertions (simulated ABI 2 + optional player extension)");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+        finally { SlForgeGame.Reset(); }
+    }
+
+    static void WorldAndQueueTests()
+    {
+        Check(sizeof(WorldApiNativeV1)==15*IntPtr.Size,"world extension table size");
+        Check(sizeof(PoseNativeV1)==40 && sizeof(PrimitiveNativeV1)==64 && sizeof(PrivateVisualNativeV1)==16,"world ABI payload sizes");
+        Check(!SlForgeGame.HasWorldApiV1,"old host lacks world extension");
+        Expect<ArgumentException>(()=>SlForgeGame.SetWorldApi(default));
+        var queue=new OwnerQueue();
+        int called=0;
+        var task=queue.Enqueue(()=>called++,default);
+        Check(queue.HasPending && called==0 && !task.IsCompleted,"queue deferred");
+        Check(queue.DrainOne() && called==1 && task.IsCompletedSuccessfully,"queue owner execution");
+        using var cts=new CancellationTokenSource();
+        var canceled=queue.Enqueue(()=>called++,cts.Token);
+        cts.Cancel();
+        Check(queue.DrainOne() && canceled.IsCanceled && called==1,"canceled task not invoked");
+        var pending=Enumerable.Range(0,64).Select(_=>queue.Enqueue(()=>called++,default)).ToArray();
+        Check(queue.Enqueue(()=>called++,default).IsFaulted,"bounded queue");
+        queue.Stop();
+        Check(pending.All(t=>t.IsCanceled) && !queue.HasPending && !queue.DrainOne(),"stop retires queued work");
+        Check(queue.Enqueue(()=>called++,default).IsCanceled && called==1,"retired queue cannot execute");
+    }
+
+    static float maxHealth = 100;
+    static bool teleportSupported = true;
+    static System.Numerics.Vector3 position = new(1, 2, 3);
+    static bool growListOnce;
+    static bool invalidListCount;
+
+    static void ExtensionTests()
+    {
+        Check(sizeof(PlayerApiNativeV1) == 7 * IntPtr.Size, "extension table layout");
+        Check(sizeof(PlayerStateNativeV1) == 44, "player state layout");
+        Check(sizeof(InventoryEntry) == 8 && sizeof(AmmoEntry) == 8, "entry layout");
+        Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
+        Expect<NotSupportedException>(() => _ = Players.List);
+        Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
+        var table = new PlayerApiNativeV1
+        {
+            List = &ListHandles, State = &State, Nickname = &Nickname,
+            Inventory = &Inventory, Ammo = &Ammo, SetMaxHealth = &SetMaxHealth, Teleport = &Teleport,
+        };
+        SlForgeGame.SetPlayerApi(table);
+        Check(SlForgeGame.HasPlayerApiV1, "extension negotiated");
+        Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
+        var player = Player.Get(ConnectionId);
+        Check(Players.List.Count == 1 && Players.List[0] == player, "list uses real generation");
+        Check(Players.TryGetByPlayerId(PlayerId, out var byId) && byId == player, "RA ID lookup");
+        Check(Players.TryGetByNetId(NetId, out var byNet) && byNet == player, "net ID lookup");
+        Check(!Players.TryGetByPlayerId(999, out _), "missing player ID");
+        Check(player.Nickname == "Тест" && Players.FindByNickname("Тест").Single() == player, "UTF-8 nickname");
+        var old = player.ReadState();
+        Check(old.Role.Type == RoleTypeId.Scp953 && old.Role.Team == TeamId.Scps && old.Role.IsAlive,
+            "15.0 role and team");
+        Check(old.Health == health && old.MaxHealth == maxHealth && old.CurrentItemSerial == 17, "state fields");
+        Check(player.Inventory.TryGetItem(17, out var item) && item.ItemTypeId == 6, "serial lookup");
+        Check(player.Inventory.Items.Count == 2 && player.Inventory.HasItem(6), "inventory list");
+        Check(player.Inventory.Ammo.Single().Amount == 45, "reserve ammo");
+        player.SetMaxHealth(40);
+        Check(player.MaxHealth == 40 && player.Health == 40 && old.MaxHealth == 100, "max health clamp and immutable snapshot");
+        Expect<ArgumentOutOfRangeException>(() => player.SetMaxHealth(float.NaN));
+        player.Teleport(new(3, 5, 7));
+        Check(player.Movement.StoredPosition == new System.Numerics.Vector3(3, 5, 7), "teleport delegates");
+        teleportSupported = false;
+        Check(!player.Movement.TryTeleport(new(4, 5, 6)), "unsupported teleport");
+        Expect<GameEntityUnavailableException>(() => player.Teleport(new(4, 5, 6)));
+        Expect<ArgumentOutOfRangeException>(() => player.Teleport(new(float.PositiveInfinity, 0, 0)));
+        teleportSupported = true;
+        healthPresent = false;
+        Check(player.ReadState().Health is null && player.ReadState().MaxHealth is null, "absent health not zero");
+        Expect<GameEntityUnavailableException>(() => _ = player.MaxHealth);
+        healthPresent = true;
+        contextReady = false;
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = Players.List);
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = player.Role.Type);
+        contextReady = true;
+        int before = nativeCalls;
+        Exception? workerError = null;
+        var worker = new Thread(() =>
+        {
+            try { _ = player.Inventory.Items; }
+            catch (Exception error) { workerError = error; }
+        });
+        worker.Start(); worker.Join();
+        Check(workerError is GameApiUnavailableException { Reason: GameApiUnavailableReason.WrongThread } && before == nativeCalls,
+            "extension rejects worker before FFI");
+        growListOnce = true;
+        Check(Players.List.Count == 1, "bounded buffer retry");
+        invalidListCount = true;
+        Expect<GameApiCallException>(() => _ = Players.List);
+        invalidListCount = false;
+        playerGeneration += 2;
+        Expect<GameEntityUnavailableException>(() => _ = player.Role.Type);
+        Check(!player.TryGetNickname(out _) && !player.Movement.TryTeleport(default), "stale extension handle");
+        Expect<GameEntityUnavailableException>(() => player.SetMaxHealth(1));
+        Check(Player.Get(ConnectionId).MaxHealth == 40, "stale setter cannot change new player");
+        SlForgeGame.SetApi(CreateTable());
+        Check(!SlForgeGame.HasPlayerApiV1, "base reconfiguration clears extension");
+        Expect<NotSupportedException>(() => _ = Players.List);
+        health = 55; maxHealth = 100;
+    }
+
+    // Managed fixture emulates the ABI, not the actual Rust game implementation.
+    static int Copy<T>(T[] data, T* output, int capacity, int* count) where T : unmanaged
+    {
+        *count = data.Length;
+        if (output == null && capacity == 0) return 0;
+        if (capacity < data.Length) return 4;
+        for (int i = 0; i < data.Length; i++) output[i] = data[i];
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int ListHandles(IntPtr ctx, EntityHandle* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (invalidListCount) { *count = int.MaxValue; return 0; }
+        if (growListOnce && output != null) { growListOnce = false; *count = capacity + 1; return 4; }
+        return Copy(playerPresent ? new[] { new EntityHandle((uint)ConnectionId, playerGeneration) } : Array.Empty<EntityHandle>(), output, capacity, count);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int State(IntPtr ctx, EntityHandle handle, PlayerStateNativeV1* output)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        *output = new PlayerStateNativeV1 { RoleId = 30, TeamId = 0, Alive = 1,
+            X = position.X, Y = position.Y, Z = position.Z, Yaw = 90, HasHealth = healthPresent ? 1 : 0,
+            Health = health, MaxHealth = maxHealth, CurrentSerial = 17 };
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Nickname(IntPtr ctx, EntityHandle handle, byte* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        return Copy(System.Text.Encoding.UTF8.GetBytes("Тест"), output, capacity, count);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Inventory(IntPtr ctx, EntityHandle handle, InventoryEntry* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        return Copy(new[] { new InventoryEntry(17, 6), new InventoryEntry(18, 7) }, output, capacity, count);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Ammo(IntPtr ctx, EntityHandle handle, AmmoEntry* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        return Copy(new[] { new AmmoEntry(20, 45) }, output, capacity, count);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int SetMaxHealth(IntPtr ctx, EntityHandle handle, float value)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!float.IsFinite(value) || value < 0) return 3;
+        if (!ValidPlayer(handle) || !healthPresent) return 2;
+        maxHealth = value; health = Math.Min(health, value); return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Teleport(IntPtr ctx, EntityHandle handle, float x, float y, float z)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z)) return 3;
+        if (!ValidPlayer(handle) || !teleportSupported) return 2;
+        position = new(x, y, z); return 0;
+    }
+
+    static void LookupAndStats()
+    {
+        var player = Player.Get(ConnectionId);
+        Check(player.Handle.IsAssigned && player.Handle.Id == 0, "connection zero is valid");
+        Check(player.ConnectionId == ConnectionId && player.NetId == NetId && player.PlayerId == PlayerId,
+            "captured identity");
+        Check(Players.Get(player.Handle) == player, "handle lookup equality");
+        Check(SlForgeGame.TryGetPlayer(ConnectionId, out var oldApi) && oldApi == player,
+            "legacy API compatibility");
+        Check(!Players.TryGet(PlayerId, out var absent) && !absent.Handle.IsAssigned,
+            "player ID is not a connection ID");
+        Check(player.Exists && player.Identity == player.ReadIdentity(), "identity revalidation");
+        Check(player.TryReadIdentity(out var identity) && identity == player.Identity, "try identity");
+        Check(player.Health == 80 && player.Stats.Health == 80, "legacy and grouped health");
+        Check(player.Stats.TryGetHealth(out var hp) && hp == 80, "try health");
+        var snapshot = player.ReadSnapshot();
+        Check(snapshot.Identity == identity && snapshot.Health == 80, "limited snapshot");
+        player.Stats.SetHealth(150); // The real Session setter clamps at max health.
+        Check(player.Health == 100 && snapshot.Health == 80, "native clamp and immutable snapshot");
+        player.SetHealth(55);
+        Check(player.TryReadSnapshot(out var later) && later.Health == 55, "legacy setter and new snapshot");
+        var obj = player.GetGameObject();
+        Check(obj.Exists && obj.NetId == NetId, "linked network object");
+        Check(obj.Handle != player.Handle, "object and player have different handles");
+        Check(GameObject.Get(NetId) == obj && player.TryGetGameObject(out var linked) && linked == obj,
+            "object lookup and equality");
+        // Legacy public constructor is retained; metadata is not authority for live operations.
+        var staleMetadata = new Player(player.Handle, 999, 999, 999);
+        Check(staleMetadata == player && staleMetadata.GetHashCode() == player.GetHashCode(), "handle identity");
+        Check(staleMetadata.ReadIdentity() == player.Identity && staleMetadata.GetGameObject() == obj,
+            "live lookup ignores fabricated cached metadata");
+    }
+
+    static void AbsenceAndErrors()
+    {
+        var player = Players.Get(ConnectionId);
+        Expect<GameApiArgumentException>(() => player.SetHealth(float.NaN));
+        Expect<ArgumentException>(() => player.SetHealth(-1));
+        Expect<ArgumentException>(() => Players.TryGet(-1, out _));
+        Expect<ArgumentException>(() => GameObjects.TryGet(0, out _));
+        Expect<GameEntityUnavailableException>(() => Players.Get(123));
+        Expect<KeyNotFoundException>(() => GameObjects.Get(123));
+        healthPresent = false;
+        Check(player.Exists && !player.Stats.TryGetHealth(out var hp) && hp == 0, "entity without health");
+        Check(!player.TryReadSnapshot(out var snapshot) && !snapshot.Handle.IsAssigned, "missing health snapshot");
+        Expect<GameEntityUnavailableException>(() => _ = player.Health);
+        Expect<GameEntityUnavailableException>(() => player.SetHealth(10));
+        healthPresent = true;
+        infoExists = false;
+        Check(!Players.TryGet(player.Handle, out var absent) && !absent.Handle.IsAssigned, "exists=0 output cleared");
+        infoExists = true;
+        objectVisible = false;
+        Check(!GameObjects.TryGet(NetId, out var missing) && !missing.Handle.IsAssigned, "object false output cleared");
+        objectVisible = true;
+        contextReady = false;
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => Players.TryGet(ConnectionId, out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = player.Exists);
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.TryReadSnapshot(out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.Stats.TryGetHealth(out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.TryGetGameObject(out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.SetHealth(10));
+        contextReady = true;
+        forcedStatus = 91;
+        var error = Expect<GameApiCallException>(() => Players.TryGet(ConnectionId, out _));
+        Check(error.NativeStatus == 91, "unknown status retained");
+        forcedStatus = 0;
+    }
+
+    static void WrongThread()
+    {
+        var player = Players.Get(ConnectionId);
+        var snapshot = player.ReadSnapshot();
+        int before = nativeCalls;
+        Exception? error = null;
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                // Copied values are safe; live operations are not.
+                if (snapshot.Health != 55 || snapshot.PlayerId != PlayerId)
+                    throw new Exception("snapshot values changed");
+                _ = player.Health;
+            }
+            catch (Exception caught) { error = caught; }
+        });
+        worker.Start();
+        worker.Join();
+        Check(error is GameApiUnavailableException { Reason: GameApiUnavailableReason.WrongThread },
+            "worker rejected before native dispatch");
+        Check(nativeCalls == before, "no native call from worker");
+    }
+
+    static void GenerationReuse()
+    {
+        var old = Player.Get(ConnectionId);
+        var oldObject = old.GetGameObject();
+        playerPresent = false;
+        objectPresent = false;
+        Check(!old.Exists && !oldObject.Exists, "disconnect invalidates old handles");
+        Check(!old.TryReadIdentity(out var identity) && !identity.Handle.IsAssigned, "stale identity");
+        Check(!old.TryGetGameObject(out var absent) && !absent.Handle.IsAssigned, "stale association");
+        playerGeneration += 2;
+        objectGeneration += 2;
+        playerPresent = true;
+        objectPresent = true;
+        health = 90;
+        var current = Player.Get(ConnectionId);
+        Check(current.ConnectionId == old.ConnectionId && current.NetId == old.NetId && current != old,
+            "same IDs, different generation");
+        Check(!old.Exists && !oldObject.Exists && current.Exists, "generation not rebound");
+        Expect<GameEntityUnavailableException>(() => old.SetHealth(1));
+        Expect<GameEntityUnavailableException>(() => old.GetGameObject());
+        Check(current.Health == 90 && current.GetGameObject() != oldObject, "stale write cannot affect replacement");
+    }
+
+    static void Check(bool condition, string name)
+    {
+        if (!condition) throw new Exception("Assertion failed: " + name);
+        assertions++;
+    }
+
+    static T Expect<T>(Action action) where T : Exception
+    {
+        try { action(); }
+        catch (T error) { assertions++; return error; }
+        throw new Exception("Expected " + typeof(T).Name);
+    }
+
+    static void ExpectReason(GameApiUnavailableReason reason, Action action) =>
+        Check(Expect<GameApiUnavailableException>(action).Reason == reason, "unavailable reason " + reason);
+
+    static GameApiNative CreateTable() => new()
+    {
+        Ctx = IntPtr.Zero,
+        PlayerInfo = &Info,
+        PlayerGetHealth = &ReadHealth,
+        PlayerSetHealth = &WriteHealth,
+        ObjectExists = &Exists,
+        PlayerHandle = &ResolvePlayer,
+        ObjectHandle = &ResolveObject,
+    };
+
+    static int Status()
+    {
+        nativeCalls++;
+        return forcedStatus != 0 ? forcedStatus : contextReady ? 0 : 1;
+    }
+
+    static bool ValidPlayer(EntityHandle handle) => playerPresent &&
+        handle.Id == (uint)ConnectionId && handle.Generation == playerGeneration;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Info(IntPtr ctx, EntityHandle handle, PlayerInfoNative* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        *output = new PlayerInfoNative { ConnectionId = ConnectionId, NetId = NetId, PlayerId = PlayerId, Exists = infoExists ? 1 : 0 };
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int ReadHealth(IntPtr ctx, EntityHandle handle, float* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (!ValidPlayer(handle) || !healthPresent) return 2;
+        *output = health;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WriteHealth(IntPtr ctx, EntityHandle handle, float value)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (!float.IsFinite(value) || value < 0) return 3;
+        if (!ValidPlayer(handle) || !healthPresent) return 2;
+        health = Math.Clamp(value, 0, 100);
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Exists(IntPtr ctx, EntityHandle handle, int* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        *output = objectPresent && objectVisible && handle.Id == NetId && handle.Generation == objectGeneration ? 1 : 0;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int ResolvePlayer(IntPtr ctx, int connection, EntityHandle* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (connection < 0) return 3;
+        if (!playerPresent || connection != ConnectionId) return 2;
+        *output = new EntityHandle((uint)ConnectionId, playerGeneration);
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int ResolveObject(IntPtr ctx, uint netId, EntityHandle* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (netId == 0) return 3;
+        if (!objectPresent || netId != NetId) return 2;
+        *output = new EntityHandle(NetId, objectGeneration);
+        return 0;
+    }
+}

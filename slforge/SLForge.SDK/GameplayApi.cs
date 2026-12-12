@@ -1,0 +1,163 @@
+using System.Text;
+
+namespace SLForge.SDK;
+
+public static unsafe partial class SlForgeGame
+{
+    // Status 2 means stale/missing/declined by the game. Do not mask context or ABI errors.
+    private static bool Accepted(int status)
+    {
+        if (status == 2) return false;
+        Check(status);
+        return true;
+    }
+
+    private static byte[] EffectName(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (name.Contains('\0') || name.Trim() != name)
+            throw new ArgumentException("Expected an exact effect name", nameof(name));
+        var bytes = new UTF8Encoding(false, true).GetBytes(name);
+        if (bytes.Length > 256) throw new ArgumentOutOfRangeException(nameof(name));
+        return bytes;
+    }
+
+    internal static bool SetRole(EntityHandle h, RoleTypeId role, RoleSpawnFlags flags)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.SetRole(Api.Ctx, h, (int)role, (uint)flags)); }
+    internal static bool AddHealth(EntityHandle h, float amount, float cap)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(amount) || amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
+        if (!float.IsFinite(cap) || cap < 0 || cap > 1) throw new ArgumentOutOfRangeException(nameof(cap));
+        return Accepted(gameplayApi.AddHealth(Api.Ctx, h, amount, cap));
+    }
+    internal static bool Kill(EntityHandle h)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.Kill(Api.Ctx, h)); }
+    internal static bool GiveItem(EntityHandle h, ItemTypeId item, ushort ammo, out ushort serial)
+    {
+        EnsureGameplayApi();
+        if ((int)item < 0) throw new ArgumentOutOfRangeException(nameof(item));
+        uint raw = 0;
+        bool ok = Accepted(gameplayApi.GiveItem(Api.Ctx, h, (int)item, ammo, &raw));
+        if (ok && raw > ushort.MaxValue) throw new GameApiCallException(3);
+        serial = ok ? (ushort)raw : (ushort)0;
+        return ok;
+    }
+    internal static bool SelectItem(EntityHandle h, ushort serial)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.SelectItem(Api.Ctx, h, serial)); }
+    internal static bool RemoveFirstItem(EntityHandle h, ItemTypeId item)
+    {
+        EnsureGameplayApi();
+        if ((int)item < 0) throw new ArgumentOutOfRangeException(nameof(item));
+        return Accepted(gameplayApi.RemoveFirstItem(Api.Ctx, h, (int)item));
+    }
+    internal static bool Strip(EntityHandle h)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.Strip(Api.Ctx, h)); }
+    internal static bool TryEffectIntensity(EntityHandle h, string name, out byte intensity)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = EffectName(name);
+        int raw = 0;
+        bool ok;
+        fixed (byte* p = bytes) ok = Accepted(gameplayApi.EffectIntensity(Api.Ctx, h, p, bytes.Length, &raw));
+        if (ok && raw is < 0 or > 255) throw new GameApiCallException(3);
+        intensity = ok ? (byte)raw : (byte)0;
+        return ok;
+    }
+    internal static bool SetEffect(EntityHandle h, string name, byte intensity, float duration)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(duration) || duration < 0) throw new ArgumentOutOfRangeException(nameof(duration));
+        byte[] bytes = EffectName(name);
+        fixed (byte* p = bytes) return Accepted(gameplayApi.SetEffect(Api.Ctx, h, p, bytes.Length, intensity, duration));
+    }
+    internal static bool ClearEffects(EntityHandle h)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.ClearEffects(Api.Ctx, h)); }
+    internal static bool TryFirearm(EntityHandle h, ushort serial, out FirearmSnapshot state)
+    {
+        EnsureGameplayApi();
+        if (serial == 0) throw new ArgumentOutOfRangeException(nameof(serial));
+        FirearmStateNativeV1 raw = default;
+        bool ok = Accepted(gameplayApi.Firearm(Api.Ctx, h, serial, &raw));
+        state = ok ? FirearmSnapshot.From(serial, raw) : default;
+        return ok;
+    }
+    internal static IReadOnlyList<PickupSnapshot> ReadPickups()
+    {
+        EnsureGameplayApi();
+        var raw = ReadBuffer<PickupStateNativeV1>((p,n,c) => gameplayApi.Pickups(Api.Ctx,p,n,c), MaxPlayerEntries);
+        return Array.AsReadOnly(Array.ConvertAll(raw, PickupSnapshot.From));
+    }
+    internal static IReadOnlyList<RoomSnapshot> ReadRooms()
+    {
+        EnsureGameplayApi();
+        var raw = ReadBuffer<RoomStateNativeV1>((p,n,c) => gameplayApi.Rooms(Api.Ctx,p,n,c), MaxPlayerEntries);
+        return Array.AsReadOnly(Array.ConvertAll(raw, RoomSnapshot.From));
+    }
+    internal static bool TryCurrentRoom(EntityHandle h, out RoomSnapshot state)
+    {
+        EnsureGameplayApi();
+        RoomStateNativeV1 raw = default;
+        bool ok = Accepted(gameplayApi.CurrentRoom(Api.Ctx, h, &raw));
+        state = ok ? RoomSnapshot.From(raw) : default;
+        return ok;
+    }
+    internal static bool Blackout(RoomSnapshot room, float seconds, out uint lights)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(seconds) || seconds < 0) throw new ArgumentOutOfRangeException(nameof(seconds));
+        uint raw = 0;
+        bool ok = Accepted(gameplayApi.RoomBlackout(Api.Ctx, room.WorldId, room.Index, seconds, &raw));
+        lights = ok ? raw : 0;
+        return ok;
+    }
+    internal static IReadOnlyList<DoorSnapshot> ReadDoors()
+    {
+        EnsureGameplayApi();
+        var raw = ReadBuffer<DoorStateNativeV1>((p,n,c) => gameplayApi.Doors(Api.Ctx,p,n,c), MaxPlayerEntries);
+        return Array.AsReadOnly(Array.ConvertAll(raw, DoorSnapshot.From));
+    }
+    internal static bool SetDoorOpen(EntityHandle h, uint component, bool open)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.SetDoorOpen(Api.Ctx, h, component, open ? 1 : 0)); }
+    internal static RoundSnapshot ReadRound()
+    {
+        EnsureGameplayApi();
+        RoundStateNativeV1 raw = default;
+        Check(gameplayApi.Round(Api.Ctx, &raw));
+        return RoundSnapshot.From(raw);
+    }
+    internal static bool SetRoundLocked(bool locked)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.RoundLock(Api.Ctx, locked ? 1 : 0)); }
+    internal static bool ForceStart()
+    { EnsureGameplayApi(); return Accepted(gameplayApi.ForceStart(Api.Ctx)); }
+    internal static IReadOnlyList<WaveSnapshot> ReadWaves()
+    {
+        EnsureGameplayApi();
+        var raw = ReadBuffer<WaveStateNativeV1>((p,n,c) => gameplayApi.Waves(Api.Ctx,p,n,c), MaxPlayerEntries);
+        return Array.AsReadOnly(Array.ConvertAll(raw, WaveSnapshot.From));
+    }
+    internal static bool ForceWave(WaveType wave)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.ForceWave(Api.Ctx, (int)wave)); }
+    internal static IReadOnlyList<AdminToySnapshot> ReadToys()
+    {
+        EnsureGameplayApi();
+        var raw = ReadBuffer<ToyStateNativeV1>((p,n,c) => gameplayApi.Toys(Api.Ctx,p,n,c), MaxPlayerEntries);
+        return Array.AsReadOnly(Array.ConvertAll(raw, AdminToySnapshot.From));
+    }
+    internal static bool TryCombatStats(EntityHandle h, out CombatStatsSnapshot state)
+    {
+        EnsureGameplayApi();
+        CombatStatsNativeV1 raw = default;
+        bool ok = Accepted(gameplayApi.CombatStats(Api.Ctx, h, &raw));
+        state = ok ? new(raw.Health, raw.MaxHealth, raw.HumeShield, raw.ArtificialHealth) : default;
+        return ok;
+    }
+    internal static bool TryWarhead(out WarheadSnapshot state)
+    {
+        EnsureGameplayApi();
+        WarheadStateNativeV1 raw = default;
+        bool ok = Accepted(gameplayApi.Warhead(Api.Ctx, &raw));
+        state = ok ? WarheadSnapshot.From(raw) : default;
+        return ok;
+    }
+}

@@ -58,6 +58,48 @@ public sealed class Fixture : Plugin
         if (!SlForgeGame.TryGetPlayer(int.Parse(current[0]), out var player) ||
             !SlForgeGame.TryGetObject(uint.Parse(current[1]), out var obj))
             throw new System.InvalidOperationException("Could not resolve current handles");
+        // The new facade must agree with the legacy ABI inside the real owner command.
+        if (Player.Get(player.Handle) != player || Player.Get(player.ConnectionId) != player ||
+            !player.TryReadIdentity(out var identity) || identity != player.Identity ||
+            !player.Exists || !player.TryGetGameObject(out var linked) || linked != obj ||
+            GameObjects.Get(obj.NetId) != obj)
+            throw new System.InvalidOperationException("Player facade disagrees with the host handles");
+        // Spectators may have no health component. Do not treat absence as zero or mutate state.
+        bool hasHealth = player.Stats.TryGetHealth(out var health);
+        bool hasSnapshot = player.TryReadSnapshot(out var snapshot);
+        if (hasHealth != hasSnapshot || (hasSnapshot &&
+            (snapshot.Identity != identity || snapshot.Health != health)))
+            throw new System.InvalidOperationException("Player facade snapshot disagrees with host state");
+        if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_PLAYER_API_V1") == "1")
+        {
+            if (!SlForgeGame.HasPlayerApiV1 || !Players.List.Contains(player) ||
+                !Players.TryGetByPlayerId(player.PlayerId, out var byId) || byId != player ||
+                !Players.TryGetByNetId(player.NetId, out var byNet) || byNet != player)
+                throw new System.InvalidOperationException("Player extension list disagrees with host identity");
+            var state = player.ReadState();
+            if (state.Identity != identity || state.Health.HasValue != hasHealth ||
+                (hasHealth && state.Health != health))
+                throw new System.InvalidOperationException("Player extension state disagrees with ABI-2 health");
+            _ = player.Inventory.Items;
+            _ = player.Inventory.Ammo;
+            _ = player.TryGetNickname(out _);
+            Write("player-api-v1-read-ok");
+        }
+        if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_GAMEPLAY_API_V1") == "1")
+        {
+            if (!SlForgeGame.HasGameplayApiV1)
+                throw new System.InvalidOperationException("Gameplay API extension unavailable");
+            _ = Round.State;
+            _ = Respawn.Waves;
+            _ = Facility.Rooms;
+            _ = Doors.List;
+            _ = Pickups.List;
+            _ = AdminToys.List;
+            _ = Warhead.TryRead(out _);
+            _ = player.TryGetRoom(out _);
+            _ = player.Stats.TryReadCombat(out _);
+            Write("gameplay-api-v1-read-ok");
+        }
         System.IO.File.WriteAllText(savedPath, $"{player.Handle.Id},{player.Handle.Generation},{obj.Handle.Id},{obj.Handle.Generation}");
         Write("handles-captured");
     }
@@ -81,6 +123,13 @@ public sealed class Fixture : Plugin
     public override void OnPlayerLeaving(PlayerEvent player)
     {
         Write("leaving:" + player.ConnectionId);
+    }
+    public override void OnRoleChanged(RoleChangedEvent role)
+    {
+        if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_GAMEPLAY_API_V1") != "1") return;
+        Write($"role-changed:{role.ConnectionId}:{(int)role.PreviousRole}:{(int)role.NewRole}:{(byte)role.SpawnFlags}");
+        try { Player.Get(role.ConnectionId); Write("role-event-game-api-fail"); }
+        catch (System.InvalidOperationException) { Write("role-event-game-api-unavailable"); }
     }
     public override void OnBeforeDamage(BeforeDamageEvent damage)
     {

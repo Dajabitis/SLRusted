@@ -1393,3 +1393,168 @@ fn spawn_without_spawnpoint_preserves_yaw_and_pitch() {
         );
     }
 }
+
+/// Real-data regression of the same Session paths that the new ABI invokes.
+#[test]
+fn slforge_role_inventory_effect_lifecycle() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    let previous = f.session.role(1).unwrap().role;
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = events.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
+            observed.lock().unwrap().push(*event);
+        })
+        .unwrap();
+    assert!(f.session.plugin_set_role(
+        1,
+        role::CLASS_D,
+        SPAWN_USE_SPAWNPOINT,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0
+    ));
+    let event = events.lock().unwrap()[0];
+    assert_eq!(event.connection_id, 1);
+    assert_eq!(event.net_id, f.players.get(1).unwrap().net_id);
+    assert_eq!(event.previous_role, previous);
+    assert_eq!(event.new_role, role::CLASS_D);
+    assert_eq!(event.spawn_flags, SPAWN_USE_SPAWNPOINT);
+    assert_eq!(f.session.role(1).unwrap().role, role::CLASS_D);
+    assert!(!f.session.plugin_set_role(
+        1,
+        role::SCP_953,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.1
+    ));
+    assert!(!f.session.plugin_set_role(
+        1,
+        role::DRIVABLE_CHAOS_CAR,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.1
+    ));
+    assert_eq!(events.lock().unwrap().len(), 1);
+    assert!(
+        f.session
+            .strip(1, &f.players, &mut f.world, &mut f.server, 2.2)
+    );
+    assert!(
+        f.session
+            .plugin_give_item(1, 9999, 0, &f.players, &mut f.world, &mut f.server, 2.3)
+            .is_none()
+    );
+    assert!(
+        f.session
+            .plugin_give_item(
+                1,
+                item::AMMO_9,
+                0,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.3
+            )
+            .is_none()
+    );
+    assert!(
+        f.session
+            .plugin_give_item(
+                1,
+                item::MEDKIT,
+                10,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.3
+            )
+            .is_none()
+    );
+    let serial = f
+        .session
+        .plugin_give_item(
+            1,
+            item::MEDKIT,
+            0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.4,
+        )
+        .expect("give one medkit");
+    assert!(
+        f.session
+            .inventory_items(1)
+            .contains(&(serial, item::MEDKIT))
+    );
+    assert_eq!(
+        f.session.plugin_give_item(
+            1,
+            item::AMMO_9,
+            10,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.4
+        ),
+        Some(0)
+    );
+    assert!(f.session.reserve_ammo_of(1).contains(&(item::AMMO_9, 10)));
+    assert!(
+        !f.session.plugin_set_effect(
+            1,
+            "Bleed",
+            1,
+            5.0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.5
+        ),
+        "reject prefix aliases"
+    );
+    assert!(!f.session.plugin_set_effect(
+        1,
+        "MovementBoost",
+        10,
+        f32::NAN,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.5
+    ));
+    assert!(f.session.plugin_set_effect(
+        1,
+        "MovementBoost",
+        10,
+        5.0,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.5
+    ));
+    assert_eq!(
+        f.session.plugin_effect_intensity(1, "MovementBoost"),
+        Some(10)
+    );
+    assert_eq!(f.session.plugin_effect_intensity(1, "not-an-effect"), None);
+    f.session.clear_effects(1, &f.players, &mut f.world);
+    assert_eq!(
+        f.session.plugin_effect_intensity(1, "MovementBoost"),
+        Some(0)
+    );
+}

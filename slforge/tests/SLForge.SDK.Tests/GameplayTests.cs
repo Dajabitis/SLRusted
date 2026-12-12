@@ -1,0 +1,143 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using SLForge.SDK;
+
+// Synthetic unmanaged callbacks test marshaling and facade semantics, not game parity.
+internal static unsafe partial class Program
+{
+    static int lastRole, lastFlags;
+    static byte effectValue;
+    static bool doorOpen, roundLocked;
+    static ulong roomWorld = 42;
+    static EntityHandle DoorHandle => new(90, 123);
+    static RoomStateNativeV1 RoomRow => new() { WorldId = roomWorld, Index = 1, Name = 2, Zone = 4, HasLight = 1, PositionX = 7 };
+
+    static void GameplayTests()
+    {
+        Check(sizeof(GameplayApiNativeV1) == 25 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(FirearmStateNativeV1) == 32 && sizeof(PickupStateNativeV1) == 52 &&
+              sizeof(RoomStateNativeV1) == 40 && sizeof(DoorStateNativeV1) == 44 &&
+              sizeof(RoundStateNativeV1) == 24 && sizeof(WaveStateNativeV1) == 24 &&
+              sizeof(ToyStateNativeV1) == 48 && sizeof(WarheadStateNativeV1) == 24 &&
+              sizeof(CombatStatsNativeV1) == 16, "gameplay data layouts");
+        Check(!SlForgeGame.HasGameplayApiV1, "legacy host capability");
+        Expect<NotSupportedException>(() => _ = Round.State);
+        Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
+        SlForgeGame.SetGameplayApi(new GameplayApiNativeV1
+        {
+            SetRole = &GRole, AddHealth = &GHeal, Kill = &GKill, GiveItem = &GGive,
+            SelectItem = &GSelect, RemoveFirstItem = &GRemove, Strip = &GSimple,
+            EffectIntensity = &GEffectRead, SetEffect = &GEffectSet, ClearEffects = &GClear,
+            Firearm = &GFirearm, Pickups = &GPickups, Rooms = &GRooms, CurrentRoom = &GCurrentRoom,
+            RoomBlackout = &GBlackout, Doors = &GDoors, SetDoorOpen = &GDoorOpen,
+            Round = &GRound, RoundLock = &GRoundLock, ForceStart = &GStart, Waves = &GWaves,
+            ForceWave = &GWave, Toys = &GToys, Warhead = &GWarhead, CombatStats = &GCombat,
+        });
+        Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
+        Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
+        var p = Player.Get(ConnectionId);
+        Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
+            && lastRole == 6 && lastFlags == 5, "role flags passed unchanged");
+        Check(!p.TrySetRole(RoleTypeId.CustomRole), "native rejection propagated");
+        Check(p.TryHeal(100, 0.8f) && health == 80, "heal delegates cap");
+        Expect<ArgumentOutOfRangeException>(() => p.TryHeal(float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => p.TryHeal(1, 1.1f));
+        Check(p.Stats.ReadCombat().HumeShield == 35 && p.Stats.ArtificialHealth == 20, "combat snapshot");
+        Check(p.Inventory.TryGive(ItemTypeId.Medkit, out var serial) && serial == 99, "item grant serial");
+        Check(p.Inventory.TryGiveAmmo(ItemTypeId.Ammo9, 20), "reserve ammo grant");
+        Expect<ArgumentOutOfRangeException>(() => p.Inventory.TryGiveAmmo(ItemTypeId.Ammo9, 0));
+        Check(!p.Inventory.TryGive(ItemTypeId.Ammo9, out _), "ammo cannot masquerade as item");
+        Check(p.Inventory.TrySelect(99) && !p.Inventory.TrySelect(100), "selection outcome");
+        Check(p.Inventory.TryRemoveFirst(ItemTypeId.Medkit) && p.Inventory.TryClear(), "remove/strip delegate");
+        Check(p.Effects.TrySet("MovementBoost", 10, 5) && p.Effects.GetIntensity("MovementBoost") == 10, "effect mutation and read");
+        Check(!p.Effects.TryGetIntensity("NotAnEffect", out _), "unknown effect not fabricated zero");
+        Check(p.Effects.TryDisable("MovementBoost") && !p.Effects.IsEnabled("MovementBoost") && p.Effects.TryClear(), "effect disable and clear");
+        Expect<ArgumentException>(() => p.Effects.TrySet("MovementBoost\0", 1));
+        Expect<ArgumentOutOfRangeException>(() => p.Effects.TrySet("MovementBoost", 1, float.PositiveInfinity));
+        Check(p.Inventory.TryReadFirearm(17, out var gun) && gun.MagazineAmmo == 14 && gun.ChamberedAmmo == 1 && gun.IsBusy, "firearm snapshot");
+        Check(!p.Inventory.TryReadFirearm(18, out _), "no fabricated firearm");
+        Check(Pickups.List.Single().SavedAmmo == null, "nullable pickup ammo");
+        var room = Facility.Rooms.Single();
+        Check(p.TryGetRoom(out var current) && current == room && room.Position.X == 7, "room snapshot");
+        Check(Facility.TryBlackout(room, 2, out var lights) && lights == 1, "room blackout");
+        roomWorld++;
+        Check(!Facility.TryBlackout(room, 2, out _), "stale round room rejected");
+        var door = Doors.List.Single();
+        Check(door.ComponentIndex == 2 && !door.TargetOpen && door.Locks == 4, "door component identity");
+        Check(Doors.TrySetOpen(door, true) && Doors.List.Single().TargetOpen, "door target update");
+        Check(!Doors.TrySetOpen(door with { ComponentIndex = 99 }, false), "invalid door component");
+        Check(!Round.State.IsLocked && Round.State.ElapsedSeconds == null, "round nullable elapsed");
+        Check(Round.TrySetLocked(true) && Round.State.IsLocked && Round.TryForceStart(), "round operations");
+        Check(Respawn.Waves.Single().Tokens == 3 && Respawn.TryRequestWave(WaveType.Ntf), "wave observation and request");
+        Check(AdminToys.List.Single().Scale.X == 2 && Warhead.TryRead(out var warhead) && warhead.IsEnabled, "toy and warhead observation");
+        contextReady = false;
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = Doors.List);
+        contextReady = true;
+        int before = nativeCalls;
+        Exception? error = null;
+        var worker = new Thread(() => { try { _ = Round.State; } catch (Exception e) { error = e; } });
+        worker.Start(); worker.Join();
+        Check(error is GameApiUnavailableException { Reason: GameApiUnavailableReason.WrongThread } && before == nativeCalls,
+            "gameplay foreign thread rejected before ABI");
+        playerGeneration++;
+        Check(!p.TrySetRole(RoleTypeId.ClassD) && !p.TryKill(), "stale player mutation rejected");
+        Check(Player.Get(ConnectionId).TryKill(), "current player kill delegate");
+        SlForgeGame.SetApi(CreateTable());
+        Check(!SlForgeGame.HasGameplayApiV1, "base reconfiguration clears gameplay extension");
+        Expect<NotSupportedException>(() => _ = Round.State);
+        health = 55; maxHealth = 100;
+    }
+
+    static int GPlayer(EntityHandle h) { int status = Status(); return status != 0 ? status : ValidPlayer(h) ? 0 : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRole(IntPtr c, EntityHandle h, int r, uint f) { int s = GPlayer(h); if (s != 0) return s; if (r == 17) return 2; lastRole = r; lastFlags = (int)f; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GHeal(IntPtr c, EntityHandle h, float a, float cap) { int s = GPlayer(h); if (s == 0) health = Math.Max(health, Math.Min(health+a, maxHealth*cap)); return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GKill(IntPtr c, EntityHandle h) => GPlayer(h);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGive(IntPtr c, EntityHandle h, int item, uint amount, uint* serial) { int s = GPlayer(h); if (s != 0) return s; if (item == 29 && amount > 0) { *serial = 0; return 0; } if (item == 14 && amount == 0) { *serial = 99; return 0; } return 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSelect(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); return s != 0 ? s : serial == 99 ? 0 : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRemove(IntPtr c, EntityHandle h, int item) { int s = GPlayer(h); return s != 0 ? s : item == 14 ? 0 : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSimple(IntPtr c, EntityHandle h) => GPlayer(h);
+    static bool GName(byte* p, int len) => System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)) == "MovementBoost";
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectRead(IntPtr c, EntityHandle h, byte* p, int len, int* value) { int s = GPlayer(h); if (s != 0) return s; if (!GName(p,len)) return 2; *value = effectValue; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectSet(IntPtr c, EntityHandle h, byte* p, int len, uint value, float d) { int s = GPlayer(h); if (s != 0) return s; if (!GName(p,len)) return 2; effectValue = (byte)value; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GClear(IntPtr c, EntityHandle h) { int s = GPlayer(h); if (s == 0) effectValue = 0; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GFirearm(IntPtr c, EntityHandle h, uint serial, FirearmStateNativeV1* o) { int s = GPlayer(h); if (s != 0) return s; if (serial != 17) return 2; *o = new() { ItemType = 41, Magazine = 14, Chambered = 1, Busy = 1 }; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPickups(IntPtr c, PickupStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new PickupStateNativeV1 { Handle = new(70, 8), ItemType = 14, Serial = 1, SavedAmmo = -1 } }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRooms(IntPtr c, RoomStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { RoomRow }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCurrentRoom(IntPtr c, EntityHandle h, RoomStateNativeV1* o) { int s = GPlayer(h); if (s == 0) *o = RoomRow; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GBlackout(IntPtr c, ulong world, uint i, float t, uint* n) { int s = Status(); if (s != 0) return s; if (world != roomWorld || i != 1) return 2; *n = 1; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDoors(IntPtr c, DoorStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new DoorStateNativeV1 { Handle = DoorHandle, Component = 2, Room = 1, Open = doorOpen ? 1 : 0, Locks = 4 } }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDoorOpen(IntPtr c, EntityHandle h, uint i, int open) { int s = Status(); if (s != 0) return s; if (h != DoorHandle || i != 2) return 2; doorOpen = open != 0; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRound(IntPtr c, RoundStateNativeV1* o) { int s = Status(); if (s == 0) *o = new() { Locked = roundLocked ? 1 : 0 }; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRoundLock(IntPtr c, int value) { int s = Status(); if (s == 0) roundLocked = value != 0; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GStart(IntPtr c) => Status();
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWaves(IntPtr c, WaveStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new WaveStateNativeV1 { Wave = 0, Tokens = 3 } }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWave(IntPtr c, int wave) { int s = Status(); return s != 0 ? s : wave == 0 ? 0 : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GToys(IntPtr c, ToyStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new ToyStateNativeV1 { Handle = new(100, 10), ScaleX = 2 } }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWarhead(IntPtr c, WarheadStateNativeV1* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1 }; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCombat(IntPtr c, EntityHandle h, CombatStatsNativeV1* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
+}

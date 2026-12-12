@@ -35,6 +35,14 @@ public abstract class Plugin
             ?? throw new InvalidDataException($"Invalid plugin settings: {file}");
     }
 
+    internal OwnerQueue OwnerWork { get; } = new();
+    /// <summary>Queue a synchronous callback for the next available owner-command phase.
+    /// Do not block the server thread waiting for this task, and do not pass an async lambda.
+    /// Background workers may call this; all live SDK operations belong inside action.
+    /// A stopped generation rejects further work. Queue capacity is bounded.</summary>
+    protected Task RunOnServerAsync(Action action, CancellationToken cancellation = default)
+        => OwnerWork.Enqueue(action, cancellation);
+
     public abstract void OnEnabled();
     public abstract void OnDisabled();
 
@@ -50,6 +58,8 @@ public abstract class Plugin
     public virtual void OnPlayerJoined(PlayerEvent player) { }
     /// <summary>A previously added real player is about to be removed.</summary>
     public virtual void OnPlayerLeaving(PlayerEvent player) { }
+    /// <summary>Role assignment finished. Copied identity only; live Game API is unavailable in dispatch.</summary>
+    public virtual void OnRoleChanged(RoleChangedEvent role) { }
     /// <summary>Runs synchronously before the Rust damage pipeline commits.</summary>
     public virtual void OnBeforeDamage(BeforeDamageEvent damage) { }
 }

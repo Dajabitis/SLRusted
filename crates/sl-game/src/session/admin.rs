@@ -60,6 +60,108 @@ pub const SYNC_MUTE_MESSAGE: &str = "VoiceChat.VoiceChatMuteIndicator+SyncMuteMe
 const ADMIN_FLAGS_SYNC_ID: u8 = 3;
 
 impl Session {
+    /// Trusted plugin role assignment: same lifecycle as RA, not a direct field write.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_set_role(
+        &mut self,
+        conn: ConnectionId,
+        role: i8,
+        flags: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !self.roles.contains_key(&conn)
+            || !crate::roles::is_supported(role)
+            || (role == crate::roles::role::SCP_953 && !self.scp953_available())
+            || (role == crate::roles::role::DRIVABLE_CHAOS_CAR && !self.chaoscar_available())
+        {
+            return false;
+        }
+        self.set_role_with_flags_and_context(
+            conn,
+            role,
+            flags,
+            players,
+            world,
+            server,
+            now,
+            &mut rand::thread_rng(),
+            "slforge",
+            "plugin",
+        );
+        self.role(conn).is_some_and(|state| state.role == role)
+    }
+
+    /// Exact class or GameObject name, unlike the RA prefix lookup.
+    fn plugin_effect(name: &str) -> Option<crate::effects::Effect> {
+        crate::effects::ALL.into_iter().find(|e| {
+            e.name().eq_ignore_ascii_case(name)
+                || e.script().eq_ignore_ascii_case(name)
+                || e.script()
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        })
+    }
+
+    pub fn plugin_effect_intensity(&self, conn: ConnectionId, name: &str) -> Option<u8> {
+        self.roles.get(&conn)?;
+        Some(self.effects.intensity(conn, Self::plugin_effect(name)?))
+    }
+
+    /// Reuse RA's special PocketCorroding / Hypothermia paths. Success means the request
+    /// was accepted, not that game rules allowed every requested intensity or duration.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_set_effect(
+        &mut self,
+        conn: ConnectionId,
+        name: &str,
+        intensity: u8,
+        duration: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !duration.is_finite() || duration < 0.0 || !self.roles.contains_key(&conn) {
+            return false;
+        }
+        let Some(effect) = Self::plugin_effect(name) else {
+            return false;
+        };
+        self.set_effect(
+            conn, effect, intensity, duration, now, players, world, server,
+        );
+        true
+    }
+
+    /// One item, or explicit reserve ammo amount. Preserve inventory and firearm lifecycle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_give_item(
+        &mut self,
+        conn: ConnectionId,
+        item: i32,
+        ammo: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u16> {
+        if !self.role(conn).is_some_and(|r| r.is_alive())
+            || item < 0
+            || self.schema.enum_name("ItemType", i64::from(item)).is_none()
+        {
+            return None;
+        }
+        let inv = self.inventories.as_mut()?;
+        if inv.is_ammo(item) != (ammo > 0) {
+            return None;
+        }
+        inv.give(conn, item, ammo, players, world, server, now)
+    }
+
     /// `NicknameSync.MyNick`.
     pub fn nickname(&self, conn: ConnectionId) -> Option<&str> {
         self.nicknames.get(&conn).map(String::as_str)

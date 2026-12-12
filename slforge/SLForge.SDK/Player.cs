@@ -1,0 +1,119 @@
+namespace SLForge.SDK;
+
+/// <summary>
+/// A handle-backed player facade, not a live Unity object. IDs are captured at resolution;
+/// use <see cref="ReadIdentity"/> to revalidate them. Live reads and writes require the
+/// host's owner-command context. The handle can expire on disconnect or world reset.
+/// </summary>
+public readonly struct Player(EntityHandle handle, int connectionId, uint netId, int playerId) : IEquatable<Player>
+{
+    public EntityHandle Handle { get; } = handle;
+    public ClientWorld ClientWorld => new(Handle);
+    public int ConnectionId { get; } = connectionId;
+    public uint NetId { get; } = netId;
+    public int PlayerId { get; } = playerId;
+
+    /// <summary>Captured identity, not a fresh lookup or proof of authentication.</summary>
+    public PlayerIdentity Identity => new(Handle, ConnectionId, NetId, PlayerId);
+
+    /// <summary>Checks the player handle, not merely its connection ID or network object.</summary>
+    public bool Exists => Players.TryGet(Handle, out _);
+
+    /// <summary>Health access for this same player generation.</summary>
+    public PlayerStats Stats => new(Handle);
+
+    /// <summary>Live health. The host can reject access or report an absent health component.</summary>
+    public float Health => Stats.Health;
+
+    /// <summary>Uses the authoritative host health setter; not a damage or healing event.</summary>
+    public void SetHealth(float value) => Stats.SetHealth(value);
+
+    public static Player Get(EntityHandle handle) => Players.Get(handle);
+    public static Player Get(int connectionId) => Players.Get(connectionId);
+    public static bool TryGet(EntityHandle handle, out Player player) => Players.TryGet(handle, out player);
+    public static bool TryGet(int connectionId, out Player player) => Players.TryGet(connectionId, out player);
+
+    /// <summary>Refreshes metadata only if the same generation still exists.</summary>
+    public PlayerIdentity ReadIdentity() => Players.Get(Handle).Identity;
+
+    public bool TryReadIdentity(out PlayerIdentity identity)
+    {
+        if (Players.TryGet(Handle, out var current))
+        {
+            identity = current.Identity;
+            return true;
+        }
+        identity = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Captures the ABI-2 identity and health in the current owner-command context.
+    /// This is a limited value snapshot, not an atomic native batch or full player state.
+    /// </summary>
+    public PlayerSnapshot ReadSnapshot()
+    {
+        var current = Players.Get(Handle);
+        return new PlayerSnapshot(current.Identity, current.Health);
+    }
+
+    /// <summary>False for missing player or health; context and native errors still throw.</summary>
+    public bool TryReadSnapshot(out PlayerSnapshot snapshot)
+    {
+        if (Players.TryGet(Handle, out var current) && current.Stats.TryGetHealth(out var health))
+        {
+            snapshot = new PlayerSnapshot(current.Identity, health);
+            return true;
+        }
+        snapshot = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Resolves the associated network object with its own generation. Never converts
+    /// a player handle into an object handle or trusts the cached NetId on a stale player.
+    /// </summary>
+    public GameObject GetGameObject()
+    {
+        var current = Players.Get(Handle);
+        return GameObjects.Get(current.NetId);
+    }
+
+    public bool TryGetGameObject(out GameObject obj)
+    {
+        if (Players.TryGet(Handle, out var current))
+            return GameObjects.TryGet(current.NetId, out obj);
+        obj = default;
+        return false;
+    }
+
+    /// <summary>Requires the negotiated player extension V1 and owner-command context.</summary>
+    public string Nickname => SlForgeGame.ReadNickname(Handle);
+    public PlayerRole Role => new(Handle);
+    public PlayerEffects Effects => new(Handle);
+    public bool TryGetRoom(out RoomSnapshot room) => SlForgeGame.TryCurrentRoom(Handle, out room);
+    public bool TrySetRole(RoleTypeId role, RoleSpawnFlags flags = RoleSpawnFlags.All) => Role.TrySet(role, flags);
+    public bool TryHeal(float amount, float maxHealthFraction = 1) => Stats.TryHeal(amount, maxHealthFraction);
+    public bool TryKill() => Stats.TryKill();
+    public PlayerInventory Inventory => new(Handle);
+    public PlayerMovement Movement => new(Handle);
+    public bool IsAlive => Role.IsAlive;
+    public float MaxHealth => Stats.MaxHealth;
+    public void SetMaxHealth(float value) => Stats.SetMaxHealth(value);
+    public void Teleport(System.Numerics.Vector3 position) => Movement.Teleport(position);
+    public PlayerStateSnapshot ReadState() => PlayerStateSnapshot.From(ReadIdentity(), SlForgeGame.ReadPlayerState(Handle));
+
+    public bool TryGetNickname(out string? nickname)
+    {
+        try { nickname = Nickname; return true; }
+        catch (GameEntityUnavailableException) { nickname = null; return false; }
+    }
+
+    // Equality is identity, not a comparison of potentially stale captured metadata.
+    public bool Equals(Player other) => Handle.Equals(other.Handle);
+    public override bool Equals(object? obj) => obj is Player other && Equals(other);
+    public override int GetHashCode() => Handle.GetHashCode();
+    public static bool operator ==(Player left, Player right) => left.Equals(right);
+    public static bool operator !=(Player left, Player right) => !left.Equals(right);
+    public override string ToString() => $"Player {PlayerId} ({Handle})";
+}

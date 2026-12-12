@@ -1637,6 +1637,69 @@ impl Session {
         count
     }
 
+    /// Spawn a normal, unlocked pickup with a fresh serial and extracted weight.
+    pub fn plugin_spawn_pickup(
+        &mut self,
+        item_type: i32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u32> {
+        let (_, weight) = self.searches.template(item_type)?;
+        let pickup = sl_mapgen::pickups::SpawnedPickup {
+            item_type,
+            position,
+            rotation,
+            weight: *weight,
+            locked: false,
+            source: sl_mapgen::pickups::PickupSource::Spawnpoint("SLForge".to_owned()),
+            deferred: None,
+        };
+        self.place_pickup(&pickup, world, server, now).ok()
+    }
+
+    /// Explicit item retirement uses the same item state, locker, pocket and body cleanup as RA.
+    pub fn plugin_destroy_pickup(
+        &mut self,
+        net_id: u32,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let inventories = &mut self.inventories;
+        let lockers = &mut self.lockers;
+        let pocket = &mut self.pocket_dimension;
+        let removed =
+            self.searches
+                .destroy_one_retiring(net_id, world, server, now, |id, serial| {
+                    Self::retire_pickup_state(inventories, lockers, pocket, id, serial);
+                });
+        if let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) {
+            self.searches.remove_bodies(dynamics);
+        }
+        removed
+    }
+
+    /// Uses the normal held-firearm attachment path, including ammo bank and sync outbox.
+    /// A trusted server override, not a forged workstation request. Busy guns are refused.
+    pub fn plugin_set_attachments(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        code: u32,
+    ) -> Option<u32> {
+        let inv = self.inventories.as_mut()?;
+        if inv.owner_of(serial) != Some(conn) || inv.firearms.get(serial)?.busy() {
+            return None;
+        }
+        if !inv.on_workstation_attachment_change(conn, serial, code) {
+            return None;
+        }
+        Some(inv.firearms.get(serial)?.code)
+    }
+
     fn retire_pickup_state(
         inventories: &mut Option<Inventories>,
         lockers: &mut crate::lockers::Lockers,
@@ -3069,6 +3132,34 @@ impl Session {
                 .add_toy(sync_id, pose.camera, label, vertical, horizontal, zoom);
         }
         Ok(net_id)
+    }
+
+    pub fn plugin_spawn_primitive(
+        &mut self,
+        spec: crate::admin_toys::PluginPrimitive,
+        recipient: Option<ConnectionId>,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u32> {
+        self.admin_toys.spawn_plugin_primitive(
+            spec,
+            recipient,
+            self.physics.as_mut(),
+            world,
+            &mut self.waypoints,
+            server,
+            now,
+        )
+    }
+
+    pub fn plugin_update_private_primitive(
+        &mut self,
+        id: u32,
+        spec: crate::admin_toys::PluginPrimitive,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.update_private_primitive(id, spec, world)
     }
 
     /// The `CommandName` of a spawned toy.
@@ -6135,6 +6226,7 @@ impl Session {
         source: &'static str,
         reason: &'static str,
     ) {
+        let previous_role = self.role(conn).map_or(role::NONE, |state| state.role);
         // `RoleSpawnpointManager.SetPosition` / `InventoryItemProvider.RoleChanged`:
         // each named bit gates exactly one effect, independently of the others.
         let use_spawnpoint = spawn_flags & crate::roles::spawn_flags::USE_SPAWNPOINT != 0;
@@ -6583,6 +6675,16 @@ impl Session {
         if r == crate::scp3114::ROLE {
             self.spawn_scp3114_initial_ragdolls(conn, players, world, server, now);
         }
+        server
+            .plugin_events()
+            .dispatch(&mut sl_plugin_api::RoleChangeCompleted {
+                connection_id: conn,
+                net_id: target.net_id,
+                player_id: target.player_id,
+                previous_role,
+                new_role: state.role,
+                spawn_flags,
+            });
     }
 
     fn reset_medicine(
