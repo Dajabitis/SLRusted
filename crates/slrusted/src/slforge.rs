@@ -1605,7 +1605,7 @@ impl Runtime {
             // need game state fail per-call) and say why, throttled to ~10 s.
             static DRAIN_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if skipped % 1200 == 0 {
+            if skipped.is_multiple_of(1200) {
                 crate::log(
                     "SLForge drain running without published game state (publication failed or borrowed)",
                 );
