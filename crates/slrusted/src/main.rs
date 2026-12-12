@@ -2649,8 +2649,19 @@ fn run() -> Result<(), Box<dyn Error>> {
             sl_profiling::scopes::FRAME.with_deadline(milliseconds.saturating_mul(1_000_000))
         });
 
+    let mut previous_frame_start: Option<Instant> = None;
     loop {
         let frame_start = Instant::now();
+        // Start-to-start frame interval (jitter): the Frame probe measures work
+        // duration only; this pair exposes sleep overshoot and long stalls between
+        // iterations. One Instant subtraction per frame.
+        if let Some(previous) = previous_frame_start {
+            metrics.record(
+                sl_metrics::Probe::FrameInterval,
+                frame_start.saturating_duration_since(previous),
+            );
+        }
+        previous_frame_start = Some(frame_start);
         server_info.tps = measured_tps.rate(frame_start);
         #[cfg(feature = "profiling")]
         let _profile_frame = sl_profiling::begin(frame_scope);
@@ -4178,7 +4189,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         if gameplay_due {
             measured_tps.record(Instant::now());
-            metrics.record(Probe::GameTick, game_start.elapsed());
+            let game_tick = game_start.elapsed();
+            metrics.record(Probe::GameTick, game_tick);
+            // A gameplay block longer than the tick period missed its deadline (the
+            // same definition the telemetry snapshot uses); counted here so the
+            // Prometheus surface does not depend on the monitor being enabled.
+            if game_tick > Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate.max(1))) {
+                metrics.missed_deadlines.inc();
+            }
             if let Some(telemetry) = monitor_telemetry.as_mut() {
                 telemetry.note_game_tick(game_start.elapsed(), server_info.idle);
             }

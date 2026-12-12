@@ -185,9 +185,13 @@ pub enum Probe {
     Preauth,
     /// One round rebuild (`build_round`).
     RoundBuild,
+    /// Start-to-start interval between consecutive owner-loop frames. Together with
+    /// `Frame` (work duration) this exposes scheduling jitter and sleep overshoot,
+    /// which duration-only probes cannot show.
+    FrameInterval,
 }
 
-pub const PROBES: [Probe; 7] = [
+pub const PROBES: [Probe; 8] = [
     Probe::Frame,
     Probe::NetPoll,
     Probe::Events,
@@ -195,6 +199,7 @@ pub const PROBES: [Probe; 7] = [
     Probe::NetSend,
     Probe::Preauth,
     Probe::RoundBuild,
+    Probe::FrameInterval,
 ];
 
 impl Probe {
@@ -207,6 +212,7 @@ impl Probe {
             Probe::NetSend => "net_send",
             Probe::Preauth => "preauth",
             Probe::RoundBuild => "round_build",
+            Probe::FrameInterval => "frame_interval",
         }
     }
 }
@@ -240,7 +246,7 @@ pub struct Metrics {
     pub network_thread_in_flight_commands: Gauge,
     pub network_thread_in_flight_bytes: Gauge,
     network_thread: std::sync::Mutex<Option<NetworkThreadSnapshot>>,
-    histograms: [Histogram; 7],
+    histograms: [Histogram; 8],
     // Network counters.
     pub datagrams_in: Counter,
     pub datagrams_out: Counter,
@@ -266,6 +272,8 @@ pub struct Metrics {
     pub connections: Counter,
     pub disconnections: Counter,
     pub round_restarts: Counter,
+    /// Gameplay blocks whose duration exceeded the tick period (missed deadlines).
+    pub missed_deadlines: Counter,
     pub rate_limited: Counter,
     // Replication, accumulated once per Mirror send tick from `last_send_stats` and the prepared
     // tick plan. A cumulative counter and a per-tick gauge are both reported: the counter is
@@ -342,6 +350,7 @@ impl Default for Metrics {
             connections: Counter::default(),
             disconnections: Counter::default(),
             round_restarts: Counter::default(),
+            missed_deadlines: Counter::default(),
             rate_limited: Counter::default(),
             replication_ticks: Counter::default(),
             replication_states: Counter::default(),
