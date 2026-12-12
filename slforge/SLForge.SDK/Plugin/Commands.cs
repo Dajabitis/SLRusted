@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Plugin;
 
 /// <summary>Where a plugin command was invoked from.</summary>
 public enum CommandSenderKind

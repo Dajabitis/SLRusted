@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Plugin;
 
 /// <summary>One queue per plugin instance/generation. Only immutable captured data should cross
 /// threads; live SDK access takes place inside the synchronous owner callback. Not a sandbox.</summary>

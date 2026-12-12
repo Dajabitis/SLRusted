@@ -575,6 +575,9 @@ impl World {
         self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
         self.objects.clear();
         self.players = HashMap::new();
+        self.next_spawn_list_overrides.clear();
+        self.deferred_pickups.clear();
+        self.deferred_pickup_assets.clear();
         self.spawn_writer = NetworkWriter::new();
         self.ready_scratch = Vec::new();
         self.tick_time = None;

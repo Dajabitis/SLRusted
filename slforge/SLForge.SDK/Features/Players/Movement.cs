@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Players;
 
 /// <summary>Role-backed position access, not an arbitrary Unity transform.</summary>
 public readonly struct Movement : IEquatable<Movement>

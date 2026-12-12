@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Effects;
 
 /// <summary>SDK effect identifiers, not network ordinals. Mapping is explicit.</summary>
 public enum EffectType

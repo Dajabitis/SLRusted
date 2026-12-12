@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.World;
 
 /// <summary>Captured door component state. TargetOpen is the commanded state, not the animation pose.</summary>
 public readonly record struct DoorSnapshot(EntityHandle Handle, uint ComponentIndex, int? RoomIndex,
@@ -8,7 +8,7 @@ public readonly record struct DoorSnapshot(EntityHandle Handle, uint ComponentIn
 {
     public uint NetId => Handle.Id;
     public DoorLockReason ActiveLocks => (DoorLockReason)Locks;
-    internal static DoorSnapshot From(DoorStateNativeV1 raw) => new(raw.Handle, raw.Component,
+    internal static DoorSnapshot From(DoorStateNative raw) => new(raw.Handle, raw.Component,
         raw.Room < 0 ? null : raw.Room, raw.Open != 0, raw.Locks, raw.CardRequired != 0,
         raw.Damageable != 0, new(raw.PositionX, raw.PositionY, raw.PositionZ));
 }

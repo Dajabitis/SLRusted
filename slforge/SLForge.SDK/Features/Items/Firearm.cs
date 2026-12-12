@@ -1,10 +1,10 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Items;
 
 /// <summary>A copied firearm state. Serial is not a permanent item identity. No magazine writes or invented firing commands.</summary>
 public readonly record struct FirearmSnapshot(ushort Serial, ItemTypeId Type, int MagazineAmmo,
     int ChamberedAmmo, bool IsCocked, bool IsBusy, bool IsEquipped, bool IsPersonal, uint AttachmentCode)
 {
-    internal static FirearmSnapshot From(ushort serial, FirearmStateNativeV1 raw) => new(serial,
+    internal static FirearmSnapshot From(ushort serial, FirearmStateNative raw) => new(serial,
         (ItemTypeId)raw.ItemType, raw.Magazine, raw.Chambered, raw.Cocked != 0, raw.Busy != 0,
         raw.Equipped != 0, raw.Personal != 0, raw.AttachmentCode);
 }

@@ -1,7 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Plugin;
 
 /// <summary>Scoped, prefixed plugin logger. Writes to the server error log.</summary>
 public sealed class PluginLogger

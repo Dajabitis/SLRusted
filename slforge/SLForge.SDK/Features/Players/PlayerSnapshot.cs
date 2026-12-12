@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Players;
 
 /// <summary>Captured IDs and handle. Safe to copy, but not proof that the player is still present.</summary>
 public readonly record struct PlayerIdentity(EntityHandle Handle, int ConnectionId, uint NetId, int PlayerId);

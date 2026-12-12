@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 [assembly: InternalsVisibleTo("SLForge.InProcess")]
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Plugin;
 
 public interface IModuleContext
 {

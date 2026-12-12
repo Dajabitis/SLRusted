@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Effects;
 
 /// <summary>
 /// One effect instance on one player: the player generation plus the exact server
@@ -59,7 +59,7 @@ public readonly struct Effects : IEquatable<Effects>
         Handle = owner.Handle;
     }
 
-    private Player Owner => carriedOwner ?? (Players.TryGet(Handle, out var player)
+    private Player Owner => carriedOwner ?? (global::SLForge.SDK.Features.Players.Players.TryGet(Handle, out var player)
         ? player : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable"));
 
     public Effect this[string name] => new(Owner, name);

@@ -1,6 +1,15 @@
 using System;
 using System.IO;
 using SLForge.SDK;
+using SLForge.SDK.Exceptions;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Effects;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
+using SLForge.SDK.Native;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
 
 /// Exercises the generated player and gameplay tables from an ordinary managed plugin.
 public sealed class RoundTrip : Plugin

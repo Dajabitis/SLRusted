@@ -1,12 +1,12 @@
 using System.Numerics;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.World;
 
 /// <summary>Captured observation of a real server toy: handle plus transform at capture time. The host does not report toy kind/shape/color/text back — those are write-only.</summary>
 public readonly record struct AdminToySnapshot(EntityHandle Handle, Vector3 Position, Quaternion Rotation, Vector3 Scale)
 {
     public uint NetId => Handle.Id;
-    internal static AdminToySnapshot From(ToyStateNativeV1 raw) => new(raw.Handle,
+    internal static AdminToySnapshot From(ToyStateNative raw) => new(raw.Handle,
         new(raw.PositionX, raw.PositionY, raw.PositionZ), new(raw.RotationX, raw.RotationY, raw.RotationZ, raw.RotationW),
         new(raw.ScaleX, raw.ScaleY, raw.ScaleZ));
 }

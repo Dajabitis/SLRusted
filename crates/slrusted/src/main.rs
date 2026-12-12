@@ -288,7 +288,10 @@ type LoadedConfig = (
 /// so the command line always wins).
 fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    // Everything after a literal "--" is passthrough for the wrapper's child
+    // (LocalAdmin forwards it verbatim); it is never ours to parse.
+    let passthrough_at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    if args[..passthrough_at].iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         std::process::exit(0);
     }
@@ -299,16 +302,28 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
     let mut ours = Vec::new();
     let mut official = args.into_iter();
     while let Some(arg) = official.next() {
+        if arg == "--" {
+            break;
+        }
         if arg.starts_with("--") || !arg.starts_with('-') {
             ours.push(arg);
         } else if OFFICIAL_ARGS_WITH_VALUE.contains(&arg.as_str()) {
             official.next();
         }
     }
+    const KNOWN_VALUE_FLAGS: &[&str] = &[
+        "--config", "--bind", "--port", "--slots", "--tickrate", "--data", "--seed", "--title",
+    ];
     let mut it = ours.into_iter();
     while let Some(arg) = it.next() {
         if arg == "--offline" {
             overrides.push((arg, String::new()));
+            continue;
+        }
+        if !KNOWN_VALUE_FLAGS.contains(&arg.as_str()) {
+            // Unknown flag or stray value token: warn and skip instead of failing
+            // startup (wrapper passthrough shapes must not crash-loop the server).
+            eprintln!("warning: ignoring unrecognized argument '{arg}'");
             continue;
         }
         let value = it
@@ -2734,7 +2749,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             for line in std::mem::take(&mut deferred_commands) {
                 let trimmed = line.trim();
-                let handled = if trimmed.starts_with("slforge") {
+                let is_slforge = trimmed
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|first| first.eq_ignore_ascii_case("slforge"));
+                let handled = if is_slforge {
                     if let Some(sf) = slforge.as_mut() {
                         let _owner_scope = match tick_runtime
                             .as_ref()

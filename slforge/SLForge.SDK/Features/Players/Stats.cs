@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Players;
 
 /// <summary>Handle-backed view of the currently supported player statistics.</summary>
 public readonly struct Stats : IEquatable<Stats>

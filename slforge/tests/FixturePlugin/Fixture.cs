@@ -1,4 +1,13 @@
 using SLForge.SDK;
+using SLForge.SDK.Exceptions;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Effects;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
+using SLForge.SDK.Native;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
 using System.Linq;
 
 public sealed class Fixture : Plugin

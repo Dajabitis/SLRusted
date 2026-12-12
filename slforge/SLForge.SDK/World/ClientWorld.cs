@@ -1,5 +1,5 @@
 using System.Numerics;
-namespace SLForge.SDK;
+namespace SLForge.SDK.World;
 
 /// <summary>
 /// Experimental visual-only primitive shown to one player. Identity is the host-issued
@@ -12,9 +12,9 @@ namespace SLForge.SDK;
 /// </summary>
 public readonly struct ClientVisual : IEquatable<ClientVisual>
 {
-    private readonly PrivateVisualNativeV1 id;
+    private readonly PrivateVisualNative id;
     public EntityHandle Owner { get; }
-    internal ClientVisual(PrivateVisualNativeV1 value, EntityHandle owner)
+    internal ClientVisual(PrivateVisualNative value, EntityHandle owner)
     {
         id = value;
         Owner = owner;
@@ -25,10 +25,12 @@ public readonly struct ClientVisual : IEquatable<ClientVisual>
     public bool TryUpdate(ObjectPose pose, Vector4 color) => SlForgeGame.UpdatePrivatePrimitive(id, pose, color);
     public bool TryDestroy() => SlForgeGame.DestroyPrivatePrimitive(id);
 
+    // Identity is (owner generation, world, visual id). RecipientNetId is a host
+    // routing detail already implied by Owner, so it stays out of equality.
     public bool Equals(ClientVisual other) => Owner.Equals(other.Owner) &&
-        id.WorldId == other.id.WorldId && id.NetId == other.id.NetId && id.RecipientNetId == other.id.RecipientNetId;
+        id.WorldId == other.id.WorldId && id.NetId == other.id.NetId;
     public override bool Equals(object? obj) => obj is ClientVisual other && Equals(other);
-    public override int GetHashCode() => HashCode.Combine(Owner, id.WorldId, id.NetId, id.RecipientNetId);
+    public override int GetHashCode() => HashCode.Combine(Owner, id.WorldId, id.NetId);
     public static bool operator ==(ClientVisual left, ClientVisual right) => left.Equals(right);
     public static bool operator !=(ClientVisual left, ClientVisual right) => !left.Equals(right);
     public override string ToString() => $"ClientVisual {NetId} for player {Owner}";

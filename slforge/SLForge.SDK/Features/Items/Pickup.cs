@@ -1,13 +1,13 @@
 using System.Numerics;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Items;
 
 /// <summary>Captured pickup observation. The item serial alone is not an identity and may be reused.</summary>
 public readonly record struct PickupSnapshot(EntityHandle Handle, ItemTypeId Type, ushort Serial,
     Vector3 Position, Quaternion Rotation, bool IsLocked, ushort? SavedAmmo)
 {
     public uint NetId => Handle.Id;
-    internal static PickupSnapshot From(PickupStateNativeV1 raw) => new(raw.Handle, (ItemTypeId)raw.ItemType,
+    internal static PickupSnapshot From(PickupStateNative raw) => new(raw.Handle, (ItemTypeId)raw.ItemType,
         checked((ushort)raw.Serial), new(raw.PositionX, raw.PositionY, raw.PositionZ),
         new(raw.RotationX, raw.RotationY, raw.RotationZ, raw.RotationW), raw.Locked != 0,
         raw.SavedAmmo < 0 ? null : checked((ushort)raw.SavedAmmo));

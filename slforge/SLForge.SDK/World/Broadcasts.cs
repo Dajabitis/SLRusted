@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.World;
 
 /// <summary>
 /// Top-of-screen broadcast banners (the game's <c>Broadcast</c> component on the host

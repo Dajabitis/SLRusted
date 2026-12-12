@@ -1,12 +1,12 @@
 using System.Numerics;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.World;
 
 /// <summary>Captured room observation. Room and zone IDs are the raw 15.0 schema identifiers.</summary>
 public readonly record struct RoomSnapshot(ulong WorldId, uint Index, int RoomNameId, int ZoneId,
     Vector3 Position, bool HasLight)
 {
-    internal static RoomSnapshot From(RoomStateNativeV1 raw) => new(raw.WorldId, raw.Index, raw.Name, raw.Zone,
+    internal static RoomSnapshot From(RoomStateNative raw) => new(raw.WorldId, raw.Index, raw.Name, raw.Zone,
         new(raw.PositionX, raw.PositionY, raw.PositionZ), raw.HasLight != 0);
 }
 
@@ -34,7 +34,7 @@ public readonly struct Room : IEquatable<Room>
         get
         {
             var doors = new List<Door>();
-            foreach (var door in SLForge.SDK.Doors.List)
+            foreach (var door in global::SLForge.SDK.World.Doors.List)
                 if (door.RoomIndex == Index) doors.Add(door);
             return doors.AsReadOnly();
         }

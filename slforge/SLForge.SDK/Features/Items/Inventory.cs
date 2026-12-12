@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Items;
 
 /// <summary>Copied inventory entry. Serial numbers are not durable item handles.</summary>
 public readonly partial struct InventoryEntry
@@ -92,7 +92,7 @@ public readonly struct Inventory : IEquatable<Inventory>
         Handle = owner.Handle;
     }
 
-    private Player Owner => carriedOwner ?? (Players.TryGet(Handle, out var player)
+    private Player Owner => carriedOwner ?? (global::SLForge.SDK.Features.Players.Players.TryGet(Handle, out var player)
         ? player : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable"));
 
     /// <summary>Live item facades for the copied entries. Serials are captured now; re-read to refresh.</summary>

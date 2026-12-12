@@ -1,5 +1,6 @@
 using SLForge.Counter;
 using SLForge.SDK;
+using SLForge.SDK.Plugin;
 using Weather.Contracts;
 
 namespace UnifiedPlugin;

@@ -97,6 +97,21 @@ pub type CostSinkFn = unsafe extern "C" fn(usize, *const u8, i32, *const u8, i32
 type SetCostSink = unsafe extern "C" fn(usize, CostSinkFn) -> i32;
 type ManagedSetCostSink = unsafe extern "system" fn(usize, CostSinkFn) -> i32;
 
+/// Managed interest bit: any loaded plugin overrides the damage virtual.
+pub const INTEREST_DAMAGE: u32 = 1;
+static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
+    // SAFETY: ctx is the address of EVENT_INTEREST, registered by Host::start.
+    unsafe {
+        (*(ctx as *const std::sync::atomic::AtomicU32)).store(interest, Ordering::Relaxed);
+    }
+}
+
+type InterestSinkFn = unsafe extern "C" fn(*mut (), u32);
+type SetEventInterest = unsafe extern "C" fn(*mut (), InterestSinkFn) -> i32;
+type ManagedSetEventInterest = unsafe extern "system" fn(*mut (), InterestSinkFn) -> i32;
+
 extern "C" fn no_cost_sink(
     _token: usize,
     _plugin: *const u8,
@@ -250,6 +265,7 @@ pub struct Host {
     stop: ManagedFunction<ManagedStart>,
     managed_service_call: ManagedFunction<ManagedManagedServiceCall>,
     set_cost_sink: Option<ManagedFunction<ManagedSetCostSink>>,
+    interest_gated: bool,
     cost_sink_token: usize,
     costs: Arc<CostRegistry>,
 }
@@ -381,6 +397,34 @@ impl Host {
                 ));
             }
         }
+        // Optional interest sink: lets the managed host tell us nobody overrides the
+        // damage virtual, so the hottest event never crosses into the CLR. Absent on
+        // legacy hosts, which keep the always-cross behaviour.
+        let set_interest = loader
+            .get_function_with_unmanaged_callers_only::<SetEventInterest>(
+                name,
+                pdcstr!("SetEventInterestSink"),
+            )
+            .ok();
+        let mut interest_gated = false;
+        if let Some(setter) = &set_interest {
+            EVENT_INTEREST.store(0, Ordering::Relaxed);
+            // SAFETY: ctx is the address of the static EVENT_INTEREST atomic.
+            let status = unsafe {
+                (setter)(
+                    std::ptr::addr_of!(EVENT_INTEREST) as *mut (),
+                    interest_sink as InterestSinkFn,
+                )
+            };
+            if status != 0 {
+                let stop_status = unsafe { stop() };
+                cost::release_sink(cost_sink_token);
+                return Err(format!(
+                    "managed interest sink setup failed: {status}; cleanup: {stop_status}"
+                ));
+            }
+            interest_gated = true;
+        }
         if let Some((call, drain, ctx)) = service_call {
             // SAFETY: caller guarantees the function pointer and context remain valid.
             let status =
@@ -429,6 +473,7 @@ impl Host {
             stop,
             managed_service_call,
             set_cost_sink,
+            interest_gated,
             cost_sink_token,
             costs,
         }))
@@ -641,6 +686,11 @@ impl Host {
     }
 
     fn damage(&self, event: &mut BeforeDamage) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_DAMAGE == 0
+        {
+            return Ok(());
+        }
         let _guard = self.enter_callback()?;
         let original = event.damage();
         let mut value = NativeDamage {
@@ -801,6 +851,7 @@ impl Host {
             // is a valid function pointer for the duration of this synchronous call.
             let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
         }
+        EVENT_INTEREST.store(0, Ordering::Relaxed);
         cost::release_sink(self.cost_sink_token);
         self.active.store(false, Ordering::Release);
         *self
@@ -946,6 +997,11 @@ mod tests {
             std::env::var_os("SLFORGE_INPROCESS_PLUGIN"),
             std::env::var_os("SLFORGE_TEST_LOG"),
         ) else {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "managed fixture env missing under SLRUSTED_STRICT_FIXTURES=1"
+            );
             eprintln!("skipped: configure the managed fixture");
             return;
         };

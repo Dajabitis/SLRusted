@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.World;
 
 /// <summary>Handle to an authoritative network object; not a Unity GameObject.</summary>
 public readonly struct GameObject(EntityHandle handle) : IEquatable<GameObject>

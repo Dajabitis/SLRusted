@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Events;
 
 public sealed record ConnectionEvent(int ConnectionId);
 

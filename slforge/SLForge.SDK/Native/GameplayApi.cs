@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Native;
 
 public static unsafe partial class SlForgeGame
 {
@@ -77,7 +77,7 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         if (serial == 0) throw new ArgumentOutOfRangeException(nameof(serial));
-        FirearmStateNativeV1 raw = default;
+        FirearmStateNative raw = default;
         bool ok = Accepted(gameplayApi.Firearm(Api.Ctx, h, serial, &raw));
         state = ok ? FirearmSnapshot.From(serial, raw) : default;
         return ok;
@@ -85,19 +85,19 @@ public static unsafe partial class SlForgeGame
     internal static IReadOnlyList<Pickup> ReadPickups()
     {
         EnsureGameplayApi();
-        var raw = ReadBuffer<PickupStateNativeV1>((p,n,c) => gameplayApi.Pickups(Api.Ctx,p,n,c), MaxPlayerEntries);
+        var raw = ReadBuffer<PickupStateNative>((p,n,c) => gameplayApi.Pickups(Api.Ctx,p,n,c), MaxPlayerEntries);
         return Array.AsReadOnly(Array.ConvertAll(raw, s => new Pickup(PickupSnapshot.From(s))));
     }
     internal static IReadOnlyList<Room> ReadRooms()
     {
         EnsureGameplayApi();
-        var raw = ReadBuffer<RoomStateNativeV1>((p,n,c) => gameplayApi.Rooms(Api.Ctx,p,n,c), MaxPlayerEntries);
+        var raw = ReadBuffer<RoomStateNative>((p,n,c) => gameplayApi.Rooms(Api.Ctx,p,n,c), MaxPlayerEntries);
         return Array.AsReadOnly(Array.ConvertAll(raw, s => new Room(RoomSnapshot.From(s))));
     }
     internal static bool TryCurrentRoom(EntityHandle h, out Room state)
     {
         EnsureGameplayApi();
-        RoomStateNativeV1 raw = default;
+        RoomStateNative raw = default;
         bool ok = Accepted(gameplayApi.CurrentRoom(Api.Ctx, h, &raw));
         state = ok ? new Room(RoomSnapshot.From(raw)) : default;
         return ok;
@@ -114,7 +114,7 @@ public static unsafe partial class SlForgeGame
     internal static IReadOnlyList<Door> ReadDoors()
     {
         EnsureGameplayApi();
-        var raw = ReadBuffer<DoorStateNativeV1>((p,n,c) => gameplayApi.Doors(Api.Ctx,p,n,c), MaxPlayerEntries);
+        var raw = ReadBuffer<DoorStateNative>((p,n,c) => gameplayApi.Doors(Api.Ctx,p,n,c), MaxPlayerEntries);
         return Array.AsReadOnly(Array.ConvertAll(raw, s => new Door(DoorSnapshot.From(s))));
     }
     internal static bool SetDoorOpen(EntityHandle h, uint component, bool open)
@@ -122,7 +122,7 @@ public static unsafe partial class SlForgeGame
     internal static RoundSnapshot ReadRound()
     {
         EnsureGameplayApi();
-        RoundStateNativeV1 raw = default;
+        RoundStateNative raw = default;
         Check(gameplayApi.Round(Api.Ctx, &raw));
         return RoundSnapshot.From(raw);
     }
@@ -133,7 +133,7 @@ public static unsafe partial class SlForgeGame
     internal static IReadOnlyList<WaveSnapshot> ReadWaves()
     {
         EnsureGameplayApi();
-        var raw = ReadBuffer<WaveStateNativeV1>((p,n,c) => gameplayApi.Waves(Api.Ctx,p,n,c), MaxPlayerEntries);
+        var raw = ReadBuffer<WaveStateNative>((p,n,c) => gameplayApi.Waves(Api.Ctx,p,n,c), MaxPlayerEntries);
         return Array.AsReadOnly(Array.ConvertAll(raw, WaveSnapshot.From));
     }
     internal static bool ForceWave(WaveType wave)
@@ -141,13 +141,13 @@ public static unsafe partial class SlForgeGame
     internal static IReadOnlyList<AdminToy> ReadToys()
     {
         EnsureGameplayApi();
-        var raw = ReadBuffer<ToyStateNativeV1>((p,n,c) => gameplayApi.Toys(Api.Ctx,p,n,c), MaxPlayerEntries);
+        var raw = ReadBuffer<ToyStateNative>((p,n,c) => gameplayApi.Toys(Api.Ctx,p,n,c), MaxPlayerEntries);
         return Array.AsReadOnly(Array.ConvertAll(raw, s => new AdminToy(AdminToySnapshot.From(s))));
     }
     internal static bool TryCombatStats(EntityHandle h, out CombatStatsSnapshot state)
     {
         EnsureGameplayApi();
-        CombatStatsNativeV1 raw = default;
+        CombatStatsNative raw = default;
         bool ok = Accepted(gameplayApi.CombatStats(Api.Ctx, h, &raw));
         state = ok ? new(raw.Health, raw.MaxHealth, raw.HumeShield, raw.ArtificialHealth) : default;
         return ok;
@@ -189,7 +189,7 @@ public static unsafe partial class SlForgeGame
     internal static bool TryWarhead(out WarheadSnapshot state)
     {
         EnsureGameplayApi();
-        WarheadStateNativeV1 raw = default;
+        WarheadStateNative raw = default;
         bool ok = Accepted(gameplayApi.Warhead(Api.Ctx, &raw));
         state = ok ? WarheadSnapshot.From(raw) : default;
         return ok;

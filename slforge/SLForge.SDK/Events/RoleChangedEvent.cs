@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Events;
 
 /// <summary>
 /// Completed role assignment, including same-role reassignment. Carries copied identity

@@ -2,11 +2,11 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Native;
 
 public static unsafe partial class SlForgeGame
 {
-    private static PlayerApiNativeV1 playerApi;
+    private static PlayerApiNative playerApi;
     private static int playerApiReady;
     internal const int MaxPlayerEntries = 4096;
     internal const int MaxPlayerText = 16384;
@@ -14,7 +14,7 @@ public static unsafe partial class SlForgeGame
     /// <summary>Negotiated extension availability, not permission to access live state.</summary>
     public static bool HasPlayerApiV1 => System.Threading.Volatile.Read(ref playerApiReady) != 0;
 
-    internal static void SetPlayerApi(PlayerApiNativeV1 api)
+    internal static void SetPlayerApi(PlayerApiNative api)
     {
         Ensure();
         if (api.List == null || api.State == null || api.Nickname == null || api.Inventory == null ||
@@ -83,11 +83,11 @@ public static unsafe partial class SlForgeGame
     }
 
     /// <summary>False when the player generation is gone; context/thread errors still throw.</summary>
-    internal static bool TryReadPlayerState(EntityHandle handle, out PlayerStateNativeV1 value)
+    internal static bool TryReadPlayerState(EntityHandle handle, out PlayerStateNative value)
     {
         EnsurePlayerApi();
         value = default;
-        var result = default(PlayerStateNativeV1);
+        var result = default(PlayerStateNative);
         int status = playerApi.State(Api.Ctx, handle, &result);
         if (status == 2) return false;
         Check(status);
@@ -97,7 +97,7 @@ public static unsafe partial class SlForgeGame
         return true;
     }
 
-    internal static PlayerStateNativeV1 ReadPlayerState(EntityHandle handle) =>
+    internal static PlayerStateNative ReadPlayerState(EntityHandle handle) =>
         TryReadPlayerState(handle, out var value) ? value
         : throw new GameEntityUnavailableException($"Player handle {handle} is unavailable");
 

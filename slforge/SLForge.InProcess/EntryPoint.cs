@@ -116,7 +116,7 @@ public static unsafe class EntryPoint
     {
         try
         {
-            SLForge.SDK.SlForgeNative.Configure(call, drain, context);
+            SLForge.SDK.Plugin.SlForgeNative.Configure(call, drain, context);
             return 0;
         }
         catch (Exception) { return 2; }
@@ -128,8 +128,8 @@ public static unsafe class EntryPoint
         try
         {
             if (api == IntPtr.Zero || version != 1 ||
-                size != (uint)sizeof(SLForge.SDK.GameApiNative)) return 1;
-            SLForge.SDK.SlForgeGame.SetApi(*(SLForge.SDK.GameApiNative*)api);
+                size != (uint)sizeof(SLForge.SDK.Native.GameApiNative)) return 1;
+            SLForge.SDK.Native.SlForgeGame.SetApi(*(SLForge.SDK.Native.GameApiNative*)api);
             return 0;
         }
         catch (Exception) { return 2; }
@@ -142,8 +142,8 @@ public static unsafe class EntryPoint
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size != (uint)sizeof(SLForge.SDK.PlayerApiNativeV1)) return 1;
-            SLForge.SDK.SlForgeGame.SetPlayerApi(*(SLForge.SDK.PlayerApiNativeV1*)api);
+                size != (uint)sizeof(SLForge.SDK.Native.PlayerApiNative)) return 1;
+            SLForge.SDK.Native.SlForgeGame.SetPlayerApi(*(SLForge.SDK.Native.PlayerApiNative*)api);
             return 0;
         }
         catch (Exception) { return 2; }
@@ -155,8 +155,8 @@ public static unsafe class EntryPoint
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size != (uint)sizeof(SLForge.SDK.GameplayApiNativeV1)) return 1;
-            SLForge.SDK.SlForgeGame.SetGameplayApi(*(SLForge.SDK.GameplayApiNativeV1*)api);
+                size != (uint)sizeof(SLForge.SDK.Native.GameplayApiNative)) return 1;
+            SLForge.SDK.Native.SlForgeGame.SetGameplayApi(*(SLForge.SDK.Native.GameplayApiNative*)api);
             return 0;
         }
         catch (Exception) { return 2; }
@@ -168,8 +168,23 @@ public static unsafe class EntryPoint
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size != (uint)sizeof(SLForge.SDK.WorldApiNativeV1)) return 1;
-            SLForge.SDK.SlForgeGame.SetWorldApi(*(SLForge.SDK.WorldApiNativeV1*)api);
+                size != (uint)sizeof(SLForge.SDK.Native.WorldApiNative)) return 1;
+            SLForge.SDK.Native.SlForgeGame.SetWorldApi(*(SLForge.SDK.Native.WorldApiNative*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// Optional additive export: the managed host reports an event-interest bitmask
+    /// (bit 1 = damage) so the Rust side can skip CLR crossings nobody listens to.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int SetEventInterestSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, uint, void> sink)
+    {
+        try
+        {
+            var host = manager ?? throw new InvalidOperationException("Host is not started");
+            if (context == IntPtr.Zero || sink == null) host.ClearInterestSink();
+            else host.SetInterestSink(context, sink);
             return 0;
         }
         catch (Exception) { return 2; }
@@ -229,8 +244,8 @@ public static unsafe class EntryPoint
         {
             if (value == null || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 || value->Flags > 255) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).RoleChanged(
-                new SLForge.SDK.RoleChangedEvent(value->ConnectionId, value->NetId, value->PlayerId, (SLForge.SDK.RoleTypeId)value->PreviousRole,
-                    (SLForge.SDK.RoleTypeId)value->NewRole, SLForge.SDK.RoleSpawnFlagsWire.FromWireByte((byte)value->Flags), value->Incarnation));
+                new SLForge.SDK.Events.RoleChangedEvent(value->ConnectionId, value->NetId, value->PlayerId, (SLForge.SDK.Features.Roles.RoleTypeId)value->PreviousRole,
+                    (SLForge.SDK.Features.Roles.RoleTypeId)value->NewRole, SLForge.SDK.Features.Roles.RoleSpawnFlagsWire.FromWireByte((byte)value->Flags), value->Incarnation));
             return 0;
         }
         catch (Exception) { return 2; }
@@ -332,7 +347,7 @@ public static unsafe class EntryPoint
                 ? 2
                 : WriteAbiError(args->OutPtr, args->OutLen, args->OutWritten, "not_found", error.Message);
         }
-        catch (SLForge.SDK.ServiceCallException error)
+        catch (SLForge.SDK.Plugin.ServiceCallException error)
         {
             return args == null || args->OutWritten == null
                 ? 2
@@ -348,7 +363,7 @@ public static unsafe class EntryPoint
 
     static int WriteAbiError(byte* outPtr, int outLen, int* outWritten, string code, string message)
     {
-        var w = new SLForge.SDK.AbiWriter();
+        var w = new SLForge.SDK.Plugin.AbiWriter();
         w.String(code);
         w.String(message);
         return WriteOut(outPtr, outLen, outWritten, w.ToArray(), 1);
@@ -377,9 +392,10 @@ public static unsafe class EntryPoint
             // Rust token alive for a retry, and callbacks may still measure costs.
             host.Dispose();
             host.ClearCostSink();
+            host.ClearInterestSink();
             manager = null;
-            SLForge.SDK.SlForgeNative.Reset();
-            SLForge.SDK.SlForgeGame.Reset();
+            SLForge.SDK.Plugin.SlForgeNative.Reset();
+            SLForge.SDK.Native.SlForgeGame.Reset();
             return 0;
         }
         catch (Exception) { return 2; }

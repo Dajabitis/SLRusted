@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Players;
 
 /// <summary>
 /// A handle-backed player facade, not a live Unity object. IDs are captured at resolution;
@@ -90,7 +90,7 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     /// <summary>Requires the negotiated player extension V1 and owner-command context.</summary>
     public string Nickname => SlForgeGame.ReadNickname(Handle);
     public Role Role => new(Handle);
-    public Effects Effects => new(this);
+    public global::SLForge.SDK.Features.Effects.Effects Effects => new(this);
     /// <summary>Shows a broadcast banner to this player only. See <see cref="Broadcasts"/>.</summary>
     public bool TrySendBroadcast(string text, float seconds = 5f, BroadcastFlags flags = BroadcastFlags.Normal) =>
         SlForgeGame.TargetBroadcast(Handle, text, seconds, flags);

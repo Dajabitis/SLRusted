@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Exceptions;
 
 /// <summary>Managed classification of unavailable contexts; ABI status 1 is intentionally coarse.</summary>
 public enum GameApiUnavailableReason

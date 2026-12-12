@@ -178,6 +178,13 @@ unsafe extern "C" fn pickup_spawn(
             return 2;
         };
         let Some(handle) = object_handle(api, id) else {
+            // Roll back the spawn: never leak a live object the plugin cannot address.
+            let _ = (&mut *api.session).plugin_destroy_pickup(
+                id,
+                &mut *api.world,
+                &mut *api.server,
+                api.now,
+            );
             return 2;
         };
         *out = handle;
@@ -219,6 +226,12 @@ unsafe extern "C" fn primitive_spawn(
             return 2;
         };
         let Some(handle) = object_handle(api, id) else {
+            let _ = (&mut *api.session).destroy_admin_toy(
+                id,
+                &mut *api.world,
+                &mut *api.server,
+                api.now,
+            );
             return 2;
         };
         *out = handle;

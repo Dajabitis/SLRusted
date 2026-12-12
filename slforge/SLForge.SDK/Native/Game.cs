@@ -1,21 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace SLForge.SDK;
-
-[StructLayout(LayoutKind.Sequential)]
-public readonly struct EntityHandle(uint id, uint generation) : IEquatable<EntityHandle>
-{
-    public uint Id { get; } = id;
-    public uint Generation { get; } = generation;
-    public bool Equals(EntityHandle other) => Id == other.Id && Generation == other.Generation;
-    public override bool Equals(object? obj) => obj is EntityHandle other && Equals(other);
-    public override int GetHashCode() => HashCode.Combine(Id, Generation);
-    public override string ToString() => $"{Id}:{Generation}";
-    /// <summary>A generation was assigned; this does not prove that the entity still exists.</summary>
-    public bool IsAssigned => Generation != 0;
-    public static bool operator ==(EntityHandle left, EntityHandle right) => left.Equals(right);
-    public static bool operator !=(EntityHandle left, EntityHandle right) => !left.Equals(right);
-}
+namespace SLForge.SDK.Native;
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct PlayerInfoNative
@@ -54,24 +39,24 @@ public static unsafe partial class SlForgeGame
                 throw new ArgumentException($"ABI layout mismatch for {typeof(T).Name}: {sizeof(T)} != {expected}");
         }
         Size<PlayerInfoNative>(16);
-        Size<PlayerStateNativeV1>(56);
+        Size<PlayerStateNative>(56);
         Size<InventoryEntry>(8);
         Size<AmmoEntry>(8);
-        Size<FirearmStateNativeV1>(32);
-        Size<PickupStateNativeV1>(52);
-        Size<RoomStateNativeV1>(40);
-        Size<DoorStateNativeV1>(44);
-        Size<RoundStateNativeV1>(24);
-        Size<WaveStateNativeV1>(24);
-        Size<ToyStateNativeV1>(48);
-        Size<WarheadStateNativeV1>(24);
-        Size<CombatStatsNativeV1>(16);
-        Size<PoseNativeV1>(40);
-        Size<PrimitiveNativeV1>(64);
-        Size<PrivateVisualNativeV1>(16);
-        if (System.Runtime.InteropServices.Marshal.OffsetOf<PlayerStateNativeV1>(nameof(PlayerStateNativeV1.Incarnation)) != 48 ||
-            System.Runtime.InteropServices.Marshal.OffsetOf<RoundStateNativeV1>(nameof(RoundStateNativeV1.Length)) != 16 ||
-            System.Runtime.InteropServices.Marshal.OffsetOf<WarheadStateNativeV1>(nameof(WarheadStateNativeV1.Remaining)) != 16)
+        Size<FirearmStateNative>(32);
+        Size<PickupStateNative>(52);
+        Size<RoomStateNative>(40);
+        Size<DoorStateNative>(44);
+        Size<RoundStateNative>(24);
+        Size<WaveStateNative>(24);
+        Size<ToyStateNative>(48);
+        Size<WarheadStateNative>(24);
+        Size<CombatStatsNative>(16);
+        Size<PoseNative>(40);
+        Size<PrimitiveNative>(64);
+        Size<PrivateVisualNative>(16);
+        if (System.Runtime.InteropServices.Marshal.OffsetOf<PlayerStateNative>(nameof(PlayerStateNative.Incarnation)) != 48 ||
+            System.Runtime.InteropServices.Marshal.OffsetOf<RoundStateNative>(nameof(RoundStateNative.Length)) != 16 ||
+            System.Runtime.InteropServices.Marshal.OffsetOf<WarheadStateNative>(nameof(WarheadStateNative.Remaining)) != 16)
             throw new ArgumentException("ABI field offset mismatch");
     }
 

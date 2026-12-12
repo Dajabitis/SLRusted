@@ -646,7 +646,8 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
             return 3;
         }
         let world = &*api.world;
-        if world.get(net_id).is_none() {
+        if world.get(net_id).is_none() || world.private_visual_recipient(net_id).is_some() {
+            // Private visuals are not generic network objects: never mint handles for them.
             return 2;
         }
         api.observe_world();
@@ -1482,14 +1483,15 @@ impl Runtime {
 
     pub fn command(&self, command: &str) -> bool {
         let mut words = command.split_whitespace();
-        if words.next() != Some("slforge") {
+        if !words.next().is_some_and(|first| first.eq_ignore_ascii_case("slforge")) {
             return false;
         }
         if self.shutdown {
             crate::log("SLForge: runtime is shut down");
             return true;
         }
-        let request = match (words.next(), words.next(), words.next()) {
+        let subcommand = words.next().map(str::to_ascii_lowercase);
+        let request = match (subcommand.as_deref(), words.next(), words.next()) {
             (Some("costs"), None, None) => {
                 let costs = self.take_cost_snapshot();
                 if costs.is_empty() {
@@ -1565,7 +1567,13 @@ impl Runtime {
                 game_api.doors = doors;
             }
         }
-        if !published && command == "slforge drain" {
+        let is_drain = {
+            let mut parts = command.split_whitespace();
+            parts.next().is_some_and(|f| f.eq_ignore_ascii_case("slforge"))
+                && parts.next().is_some_and(|s| s.eq_ignore_ascii_case("drain"))
+                && parts.next().is_none()
+        };
+        if !published && is_drain {
             // Never silently swallow a drain: run it unpublished (callbacks that
             // need game state fail per-call) and say why, throttled to ~10 s.
             static DRAIN_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1931,7 +1939,35 @@ mod tests {
             "managed plugin command did not claim the attempt"
         );
         assert_eq!(attempt.response.as_deref(), Some("hello world"));
+        // After unload the generation's registrations are gone: same attempt is unclaimed.
+        host.command(2, "roundtrip").unwrap();
+        let mut after_unload = sl_plugin_api::PluginCommandAttempt {
+            name: "roundtrip-hello".into(),
+            args: vec!["world".into()],
+            sender_kind: sl_plugin_api::command_sender::SERVER_CONSOLE,
+            connection_id: None,
+            player_incarnation: 0,
+            permissions: u64::MAX,
+            handled: false,
+            response: None,
+        };
+        server.plugin_events().dispatch(&mut after_unload);
+        assert!(!after_unload.handled, "unloaded plugin still claimed a command");
         runtime.shutdown();
+    }
+
+    #[test]
+    fn disabled_runtime_starts_no_host_and_claims_nothing() {
+        let _test_guard = TEST_RUNTIME_LOCK.lock().unwrap();
+        let settings = SlForgeSettings {
+            enabled: false,
+            ..SlForgeSettings::default()
+        };
+        let mut server = MirrorServer::new(Default::default());
+        assert!(Runtime::start(&settings, Vec::new(), &mut server).is_none());
+        // Nothing was claimed: a later enabled start can still take the claim.
+        assert!(claim_runtime());
+        release_runtime();
     }
 
     #[test]
@@ -1941,6 +1977,11 @@ mod tests {
             std::env::var_os("SLFORGE_INPROCESS_DIR"),
             std::env::var_os("SLFORGE_NETHOST"),
         ) else {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "managed fixture env missing under SLRUSTED_STRICT_FIXTURES=1"
+            );
             eprintln!("skipped: configure the managed fixture");
             return;
         };

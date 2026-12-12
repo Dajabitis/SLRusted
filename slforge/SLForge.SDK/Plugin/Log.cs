@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Plugin;
 
 /// <summary>
 /// Process-wide SLForge logger for library code and plugins without a scoped logger.

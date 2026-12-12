@@ -3,6 +3,14 @@ using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text.Json;
 using SLForge.SDK;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Effects;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
+using SLForge.SDK.Native;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
 
 namespace SLForge.InProcess;
 
@@ -25,7 +33,37 @@ sealed unsafe class PluginManager : IDisposable
     int dispatchDepth;
     IntPtr costContext;
     delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> costSink;
-    internal string[] Ids => plugins.Keys.Order(StringComparer.Ordinal).ToArray();
+    IntPtr interestContext;
+    delegate* unmanaged[Cdecl]<IntPtr, uint, void> interestSink;
+    string[] idsCache = [];
+    long loadSequence;
+
+    internal string[] Ids => idsCache;
+
+    void RebuildIds()
+    {
+        idsCache = plugins.Keys.Order(StringComparer.Ordinal).ToArray();
+        // Publish damage interest: bit 1 while any loaded plugin overrides OnBeforeDamage.
+        var anyDamage = plugins.Values.Any(p => p.DamageOverride);
+        var sink = interestSink;
+        if (sink != null) sink(interestContext, anyDamage ? 1u : 0u);
+    }
+
+    internal void SetInterestSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, uint, void> sink)
+    {
+        CheckThread();
+        if (dispatchDepth != 0) throw new InvalidOperationException("Interest sink setup during a callback is not allowed");
+        interestContext = context;
+        interestSink = sink;
+        RebuildIds();
+    }
+
+    internal void ClearInterestSink()
+    {
+        CheckThread();
+        interestContext = IntPtr.Zero;
+        interestSink = null;
+    }
 
     internal void SetCostSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> sink)
     {
@@ -87,6 +125,14 @@ sealed unsafe class PluginManager : IDisposable
             ?? throw new InvalidDataException("Empty manifest");
         if (!IsValidId(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType))
             throw new InvalidDataException("Invalid manifest");
+        var dependencies = manifest.Dependencies ?? [];
+        if (dependencies.Any(d => !IsValidId(d)) ||
+            dependencies.Distinct(StringComparer.Ordinal).Count() != dependencies.Length)
+            throw new InvalidDataException($"Invalid or duplicate dependencies in plugin {manifest.Id}");
+        var shared = manifest.SharedAssemblies ?? [];
+        if (shared.Any(f => f is null || !IsDllName(f)) ||
+            shared.Distinct(StringComparer.OrdinalIgnoreCase).Count() != shared.Length)
+            throw new InvalidDataException($"Invalid or duplicate sharedAssemblies in plugin {manifest.Id}");
         return manifest;
     }
 
@@ -267,7 +313,9 @@ sealed unsafe class PluginManager : IDisposable
             bool Overrides(string name)=>prepared.Type.GetMethod(name)?.DeclaringType!=typeof(Plugin);
             var roleChangedOverride=Overrides(nameof(Plugin.OnRoleChanged));
             plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest,roleChangedOverride,generationTag,
-                Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving))));
+                Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving)),
+                ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage))));
+            RebuildIds();
         }
         catch
         {
@@ -297,6 +345,7 @@ sealed unsafe class PluginManager : IDisposable
     {
         EnsureNoDependents(id);
         if(!plugins.Remove(id,out var item)) throw new KeyNotFoundException("Plugin is not loaded");
+        RebuildIds();
         item.Instance.OwnerWork.Stop();
         item.Instance.CancelLifetime();
         try { WithTag(item.GenerationTag,item.Instance.OnDisabled); }
@@ -527,8 +576,10 @@ sealed unsafe class PluginManager : IDisposable
         dispatchDepth++;
         try
         {
-            foreach (var id in Ids)
+            // First loaded plugin claiming the name wins (load sequence, not ID order).
+            foreach (var item in plugins.Values.OrderBy(p => p.Sequence))
             {
+                var id = item.Scope.Id;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 bool handled = false;
                 string? capturedResponse = null;
@@ -537,12 +588,12 @@ sealed unsafe class PluginManager : IDisposable
                     if (mode == 1)
                     {
                         // Permission query: claim lookup only, handler never runs.
-                        handled = plugins[id].Instance.TryGetCommandPermission(context.Name, out var permission);
+                        handled = item.Instance.TryGetCommandPermission(context.Name, out var permission);
                         capturedResponse = permission;
                     }
                     else
                     {
-                        WithTag(plugins[id].GenerationTag,()=>handled = plugins[id].Instance.TryDispatchCommand(context, out capturedResponse));
+                        WithTag(item.GenerationTag,()=>handled = item.Instance.TryDispatchCommand(context, out capturedResponse));
                     }
                     response = capturedResponse;
                 }
@@ -689,7 +740,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

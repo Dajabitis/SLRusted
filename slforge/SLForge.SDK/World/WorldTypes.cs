@@ -1,5 +1,5 @@
 using System.Numerics;
-namespace SLForge.SDK;
+namespace SLForge.SDK.World;
 
 public readonly record struct ObjectPose(Vector3 Position, Quaternion Rotation, Vector3 Scale)
 {

@@ -1,6 +1,15 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.SDK;
+using SLForge.SDK.Exceptions;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Effects;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
+using SLForge.SDK.Native;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
 
 // Standalone managed regression harness. The six callbacks model the current ABI 2;
 // no game assets, native Rust server, CoreCLR hosting, or external test packages required.
@@ -159,8 +168,8 @@ internal static unsafe partial class Program
 
     static void WorldAndQueueTests()
     {
-        Check(sizeof(WorldApiNativeV1)==15*IntPtr.Size,"world extension table size");
-        Check(sizeof(PoseNativeV1)==40 && sizeof(PrimitiveNativeV1)==64 && sizeof(PrivateVisualNativeV1)==16,"world ABI payload sizes");
+        Check(sizeof(WorldApiNative)==15*IntPtr.Size,"world extension table size");
+        Check(sizeof(PoseNative)==40 && sizeof(PrimitiveNative)==64 && sizeof(PrivateVisualNative)==16,"world ABI payload sizes");
         Check(!SlForgeGame.HasWorldApiV1,"old host lacks world extension");
         Expect<ArgumentException>(()=>SlForgeGame.SetWorldApi(default));
         var queue=new OwnerQueue();
@@ -187,13 +196,13 @@ internal static unsafe partial class Program
 
     static void ExtensionTests()
     {
-        Check(sizeof(PlayerApiNativeV1) == 7 * IntPtr.Size, "extension table layout");
-        Check(sizeof(PlayerStateNativeV1) == 56, "player state layout");
+        Check(sizeof(PlayerApiNative) == 7 * IntPtr.Size, "extension table layout");
+        Check(sizeof(PlayerStateNative) == 56, "player state layout");
         Check(sizeof(InventoryEntry) == 8 && sizeof(AmmoEntry) == 8, "entry layout");
         Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
         Expect<NotSupportedException>(() => _ = Players.List);
         Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
-        var table = new PlayerApiNativeV1
+        var table = new PlayerApiNative
         {
             List = &ListHandles, State = &State, Nickname = &Nickname,
             Inventory = &Inventory, Ammo = &Ammo, SetMaxHealth = &SetMaxHealth, Teleport = &Teleport,
@@ -299,11 +308,11 @@ internal static unsafe partial class Program
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int State(IntPtr ctx, EntityHandle handle, PlayerStateNativeV1* output)
+    static int State(IntPtr ctx, EntityHandle handle, PlayerStateNative* output)
     {
         int status = Status(); if (status != 0) return status;
         if (!ValidPlayer(handle)) return 2;
-        *output = new PlayerStateNativeV1 { RoleId = 30, TeamId = 0, Alive = 1,
+        *output = new PlayerStateNative { RoleId = 30, TeamId = 0, Alive = 1,
             X = position.X, Y = position.Y, Z = position.Z, Yaw = 90, HasHealth = healthPresent ? 1 : 0,
             Health = health, MaxHealth = maxHealth, CurrentSerial = 17, Incarnation = 7 };
         return 0;

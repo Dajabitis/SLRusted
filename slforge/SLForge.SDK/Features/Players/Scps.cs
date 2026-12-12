@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Players;
 
 /// <summary>Convenience queries over the authoritative team and role API. Not an ability controller.</summary>
 public static class Scps

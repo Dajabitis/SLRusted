@@ -2,32 +2,32 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Native;
 
-internal partial struct PoseNativeV1
+internal partial struct PoseNative
 {
-    internal static PoseNativeV1 From(ObjectPose value) => new() {
+    internal static PoseNative From(ObjectPose value) => new() {
         X=value.Position.X, Y=value.Position.Y, Z=value.Position.Z,
         Qx=value.Rotation.X, Qy=value.Rotation.Y, Qz=value.Rotation.Z, Qw=value.Rotation.W,
         Sx=value.Scale.X, Sy=value.Scale.Y, Sz=value.Scale.Z
     };
 }
 
-internal partial struct PrimitiveNativeV1
+internal partial struct PrimitiveNative
 {
-    internal static PrimitiveNativeV1 From(PrimitiveSettings value) => new() {
-        Pose=PoseNativeV1.From(value.Pose), R=value.Color.X, G=value.Color.Y, B=value.Color.Z,
+    internal static PrimitiveNative From(PrimitiveSettings value) => new() {
+        Pose=PoseNative.From(value.Pose), R=value.Color.X, G=value.Color.Y, B=value.Color.Z,
         A=value.Color.W, Shape=(int)value.Shape, Flags=(uint)value.Flags
     };
 }
 
 public static unsafe partial class SlForgeGame
 {
-    private static WorldApiNativeV1 worldApi;
+    private static WorldApiNative worldApi;
     private static int worldApiReady;
     public static bool HasWorldApiV1 => System.Threading.Volatile.Read(ref worldApiReady) != 0;
 
-    internal static void SetWorldApi(WorldApiNativeV1 api)
+    internal static void SetWorldApi(WorldApiNative api)
     {
         Ensure();
         if (api.Attachments == null ||
@@ -75,30 +75,53 @@ public static unsafe partial class SlForgeGame
         bool ok=Accepted(worldApi.DoorAnimation(Api.Ctx,door.Handle,door.ComponentIndex,&progress,&exact,&trigger));
         state=ok?new(progress,exact,trigger!=0):default; return ok;
     }
+    static void Finite(float value, string name)
+    {
+        if (!float.IsFinite(value)) throw new ArgumentOutOfRangeException(name);
+    }
+    static void Finite(Vector3 value, string name)
+    {
+        Finite(value.X, name); Finite(value.Y, name); Finite(value.Z, name);
+    }
+    static void Finite(Vector4 value, string name)
+    {
+        Finite(value.X, name); Finite(value.Y, name); Finite(value.Z, name); Finite(value.W, name);
+    }
+    static void Finite(ObjectPose pose, string name)
+    {
+        Finite(pose.Position, name); Finite(pose.Scale, name);
+        Finite(pose.Rotation.X, name); Finite(pose.Rotation.Y, name);
+        Finite(pose.Rotation.Z, name); Finite(pose.Rotation.W, name);
+        if (pose.Rotation.LengthSquared() <= 0)
+            throw new ArgumentOutOfRangeException(name, "Rotation quaternion must be non-zero");
+    }
     internal static bool SetRoomColor(RoomSnapshot room, Vector4 color)
     {
-        EnsureWorldApi(); float* values=stackalloc float[4]{color.X,color.Y,color.Z,color.W};
+        EnsureWorldApi(); Finite(color, nameof(color)); float* values=stackalloc float[4]{color.X,color.Y,color.Z,color.W};
         return Accepted(worldApi.RoomColor(Api.Ctx,room.WorldId,room.Index,values));
     }
     internal static bool SpawnPickup(ItemTypeId type, Vector3 position, Quaternion rotation, out GameObject obj)
     {
-        EnsureWorldApi(); var pose=PoseNativeV1.From(new(position,rotation,Vector3.One)); EntityHandle handle=default;
+        EnsureWorldApi();
+        if ((int)type < 0) throw new ArgumentOutOfRangeException(nameof(type));
+        Finite(new ObjectPose(position, rotation, Vector3.One), nameof(position));
+        var pose=PoseNative.From(new(position,rotation,Vector3.One)); EntityHandle handle=default;
         bool ok=Accepted(worldApi.PickupSpawn(Api.Ctx,(int)type,&pose,&handle)); obj=ok?new(handle):default; return ok;
     }
     internal static bool DestroyPickup(EntityHandle handle)
     { EnsureWorldApi(); return Accepted(worldApi.PickupDestroy(Api.Ctx,handle)); }
     internal static bool SpawnPrimitive(PrimitiveSettings settings, out GameObject obj)
     {
-        EnsureWorldApi(); var value=PrimitiveNativeV1.From(settings); EntityHandle handle=default;
+        EnsureWorldApi(); Finite(settings.Pose, nameof(settings)); Finite(settings.Color, nameof(settings)); var value=PrimitiveNative.From(settings); EntityHandle handle=default;
         bool ok=Accepted(worldApi.PrimitiveSpawn(Api.Ctx,&value,&handle)); obj=ok?new(handle):default; return ok;
     }
     internal static bool TransformToy(EntityHandle handle,ObjectPose pose)
-    { EnsureWorldApi(); var value=PoseNativeV1.From(pose); return Accepted(worldApi.ToyTransform(Api.Ctx,handle,&value)); }
+    { EnsureWorldApi(); Finite(pose, nameof(pose)); var value=PoseNative.From(pose); return Accepted(worldApi.ToyTransform(Api.Ctx,handle,&value)); }
     internal static bool DestroyToy(EntityHandle handle)
     { EnsureWorldApi(); return Accepted(worldApi.ToyDestroy(Api.Ctx,handle)); }
     internal static bool ColorToy(EntityHandle handle,Vector4 color)
     {
-        EnsureWorldApi(); float* values=stackalloc float[4]{color.X,color.Y,color.Z,color.W};
+        EnsureWorldApi(); Finite(color, nameof(color)); float* values=stackalloc float[4]{color.X,color.Y,color.Z,color.W};
         return Accepted(worldApi.ToyColor(Api.Ctx,handle,values));
     }
     internal static bool TextToy(EntityHandle handle,string text)
@@ -112,14 +135,14 @@ public static unsafe partial class SlForgeGame
     }
     internal static bool SpawnPrivatePrimitive(EntityHandle player,PrimitiveSettings settings,out ClientVisual visual)
     {
-        EnsureWorldApi(); var value=PrimitiveNativeV1.From(settings); PrivateVisualNativeV1 id=default;
+        EnsureWorldApi(); Finite(settings.Pose, nameof(settings)); Finite(settings.Color, nameof(settings)); var value=PrimitiveNative.From(settings); PrivateVisualNative id=default;
         bool ok=Accepted(worldApi.PrivateSpawn(Api.Ctx,player,&value,&id)); visual=ok?new(id,player):default; return ok;
     }
-    internal static bool UpdatePrivatePrimitive(PrivateVisualNativeV1 id,ObjectPose pose,Vector4 color)
+    internal static bool UpdatePrivatePrimitive(PrivateVisualNative id,ObjectPose pose,Vector4 color)
     {
-        EnsureWorldApi(); var value=PoseNativeV1.From(pose); float* values=stackalloc float[4]{color.X,color.Y,color.Z,color.W};
+        EnsureWorldApi(); Finite(pose, nameof(pose)); Finite(color, nameof(color)); var value=PoseNative.From(pose); float* values=stackalloc float[4]{color.X,color.Y,color.Z,color.W};
         return Accepted(worldApi.PrivateUpdate(Api.Ctx,id,&value,values));
     }
-    internal static bool DestroyPrivatePrimitive(PrivateVisualNativeV1 id)
+    internal static bool DestroyPrivatePrimitive(PrivateVisualNative id)
     { EnsureWorldApi(); return Accepted(worldApi.PrivateDestroy(Api.Ctx,id)); }
 }

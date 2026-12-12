@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Roles;
 
 /// <summary>Role identifiers from the 15.0 server. Unknown future IDs remain representable.</summary>
 public enum RoleTypeId

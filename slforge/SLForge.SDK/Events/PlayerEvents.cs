@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Events;
 
 /// <summary>
 /// Player lifecycle identity as copied IDs. <see cref="PlayerIncarnation"/> distinguishes

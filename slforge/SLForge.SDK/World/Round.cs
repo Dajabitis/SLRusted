@@ -1,8 +1,8 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.World;
 
 public readonly record struct RoundSnapshot(bool IsStarted, bool IsSummaryActive, bool IsLocked, double? ElapsedSeconds)
 {
-    internal static RoundSnapshot From(RoundStateNativeV1 raw) => new(raw.Started != 0,
+    internal static RoundSnapshot From(RoundStateNative raw) => new(raw.Started != 0,
         raw.SummaryActive != 0, raw.Locked != 0, raw.HasLength == 0 ? null : raw.Length);
 }
 
@@ -19,7 +19,7 @@ public enum WaveType { Ntf = 0, Chaos = 1, NtfMini = 2, ChaosMini = 3 }
 public readonly record struct WaveSnapshot(WaveType Type, int Tokens, float Influence, float Threshold,
     float SecondsRemaining, bool IsForcePaused)
 {
-    internal static WaveSnapshot From(WaveStateNativeV1 raw) => new((WaveType)raw.Wave, raw.Tokens,
+    internal static WaveSnapshot From(WaveStateNative raw) => new((WaveType)raw.Wave, raw.Tokens,
         raw.Influence, raw.Threshold, raw.TimeLeft, raw.Paused != 0);
 }
 

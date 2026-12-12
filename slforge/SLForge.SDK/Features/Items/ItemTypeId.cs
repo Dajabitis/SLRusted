@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Items;
 
 /// <summary>15.0 server item constants. Unknown values may exist in later schema versions.</summary>
 public enum ItemTypeId

@@ -1,14 +1,14 @@
 using System.Runtime.InteropServices;
 
-namespace SLForge.SDK;
+namespace SLForge.SDK.Native;
 
 public static unsafe partial class SlForgeGame
 {
-    private static GameplayApiNativeV1 gameplayApi;
+    private static GameplayApiNative gameplayApi;
     private static int gameplayApiReady;
     public static bool HasGameplayApiV1 => System.Threading.Volatile.Read(ref gameplayApiReady) != 0;
 
-    internal static void SetGameplayApi(GameplayApiNativeV1 api)
+    internal static void SetGameplayApi(GameplayApiNative api)
     {
         Ensure();
         if (api.SetRole == null ||

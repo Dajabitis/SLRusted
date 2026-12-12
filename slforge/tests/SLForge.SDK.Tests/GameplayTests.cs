@@ -1,6 +1,15 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.SDK;
+using SLForge.SDK.Exceptions;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Effects;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
+using SLForge.SDK.Native;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
 
 // Synthetic unmanaged callbacks test marshaling and facade semantics, not game parity.
 internal static unsafe partial class Program
@@ -13,20 +22,20 @@ internal static unsafe partial class Program
     static bool doorOpen, roundLocked;
     static ulong roomWorld = 42;
     static EntityHandle DoorHandle => new(90, 123);
-    static RoomStateNativeV1 RoomRow => new() { WorldId = roomWorld, Index = 1, Name = 2, Zone = 4, HasLight = 1, PositionX = 7 };
+    static RoomStateNative RoomRow => new() { WorldId = roomWorld, Index = 1, Name = 2, Zone = 4, HasLight = 1, PositionX = 7 };
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNativeV1) == 27 * IntPtr.Size, "gameplay table layout");
-        Check(sizeof(FirearmStateNativeV1) == 32 && sizeof(PickupStateNativeV1) == 52 &&
-              sizeof(RoomStateNativeV1) == 40 && sizeof(DoorStateNativeV1) == 44 &&
-              sizeof(RoundStateNativeV1) == 24 && sizeof(WaveStateNativeV1) == 24 &&
-              sizeof(ToyStateNativeV1) == 48 && sizeof(WarheadStateNativeV1) == 24 &&
-              sizeof(CombatStatsNativeV1) == 16, "gameplay data layouts");
+        Check(sizeof(GameplayApiNative) == 27 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
+              sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
+              sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
+              sizeof(ToyStateNative) == 48 && sizeof(WarheadStateNative) == 24 &&
+              sizeof(CombatStatsNative) == 16, "gameplay data layouts");
         Check(!SlForgeGame.HasGameplayApiV1, "legacy host capability");
         Expect<NotSupportedException>(() => _ = Round.State);
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
-        SlForgeGame.SetGameplayApi(new GameplayApiNativeV1
+        SlForgeGame.SetGameplayApi(new GameplayApiNative
         {
             SetRole = &GRole, AddHealth = &GHeal, Kill = &GKill, GiveItem = &GGive,
             SelectItem = &GSelect, RemoveFirstItem = &GRemove, Strip = &GSimple,
@@ -138,35 +147,35 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GClear(IntPtr c, EntityHandle h) { int s = GPlayer(h); if (s == 0) effectValue = 0; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GFirearm(IntPtr c, EntityHandle h, uint serial, FirearmStateNativeV1* o) { int s = GPlayer(h); if (s != 0) return s; if (serial != 17) return 2; *o = new() { ItemType = 41, Magazine = 14, Chambered = 1, Busy = 1 }; return 0; }
+    static int GFirearm(IntPtr c, EntityHandle h, uint serial, FirearmStateNative* o) { int s = GPlayer(h); if (s != 0) return s; if (serial != 17) return 2; *o = new() { ItemType = 41, Magazine = 14, Chambered = 1, Busy = 1 }; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GPickups(IntPtr c, PickupStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new PickupStateNativeV1 { Handle = new(70, 8), ItemType = 14, Serial = 1, SavedAmmo = -1 } }, o, cap, n); }
+    static int GPickups(IntPtr c, PickupStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new PickupStateNative { Handle = new(70, 8), ItemType = 14, Serial = 1, SavedAmmo = -1 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GRooms(IntPtr c, RoomStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { RoomRow }, o, cap, n); }
+    static int GRooms(IntPtr c, RoomStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { RoomRow }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GCurrentRoom(IntPtr c, EntityHandle h, RoomStateNativeV1* o) { int s = GPlayer(h); if (s == 0) *o = RoomRow; return s; }
+    static int GCurrentRoom(IntPtr c, EntityHandle h, RoomStateNative* o) { int s = GPlayer(h); if (s == 0) *o = RoomRow; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GBlackout(IntPtr c, ulong world, uint i, float t, uint* n) { int s = Status(); if (s != 0) return s; if (world != roomWorld || i != 1) return 2; *n = 1; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GDoors(IntPtr c, DoorStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new DoorStateNativeV1 { Handle = DoorHandle, Component = 2, Room = 1, Open = doorOpen ? 1 : 0, Locks = 4 } }, o, cap, n); }
+    static int GDoors(IntPtr c, DoorStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new DoorStateNative { Handle = DoorHandle, Component = 2, Room = 1, Open = doorOpen ? 1 : 0, Locks = 4 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GDoorOpen(IntPtr c, EntityHandle h, uint i, int open) { int s = Status(); if (s != 0) return s; if (h != DoorHandle || i != 2) return 2; doorOpen = open != 0; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GRound(IntPtr c, RoundStateNativeV1* o) { int s = Status(); if (s == 0) *o = new() { Locked = roundLocked ? 1 : 0 }; return s; }
+    static int GRound(IntPtr c, RoundStateNative* o) { int s = Status(); if (s == 0) *o = new() { Locked = roundLocked ? 1 : 0 }; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GRoundLock(IntPtr c, int value) { int s = Status(); if (s == 0) roundLocked = value != 0; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GStart(IntPtr c) => Status();
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GWaves(IntPtr c, WaveStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new WaveStateNativeV1 { Wave = 0, Tokens = 3 } }, o, cap, n); }
+    static int GWaves(IntPtr c, WaveStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new WaveStateNative { Wave = 0, Tokens = 3 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GWave(IntPtr c, int wave) { int s = Status(); return s != 0 ? s : wave == 0 ? 0 : 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GToys(IntPtr c, ToyStateNativeV1* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new ToyStateNativeV1 { Handle = new(100, 10), ScaleX = 2 } }, o, cap, n); }
+    static int GToys(IntPtr c, ToyStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new ToyStateNative { Handle = new(100, 10), ScaleX = 2 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GWarhead(IntPtr c, WarheadStateNativeV1* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1 }; return s; }
+    static int GWarhead(IntPtr c, WarheadStateNative* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1 }; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GCombat(IntPtr c, EntityHandle h, CombatStatsNativeV1* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
+    static int GCombat(IntPtr c, EntityHandle h, CombatStatsNative* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GBroadcast(IntPtr c, byte* p, int len, int duration, uint flags) { int s = Status(); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

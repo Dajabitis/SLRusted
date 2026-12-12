@@ -1,4 +1,4 @@
-namespace SLForge.SDK;
+namespace SLForge.SDK.Features.Players;
 
 /// <summary>
 /// Player queries over the authoritative ABI. ID spaces are never interchangeable:

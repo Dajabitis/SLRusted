@@ -59,6 +59,12 @@ fn fixture(start_round: bool) -> Option<Fixture> {
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
     if paths.iter().any(|p| !p.exists()) {
+        // Strict mode must fail, never silently pass the whole file.
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
+        );
         eprintln!("skipped: extracted data missing");
         return None;
     }
