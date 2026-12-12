@@ -1,5 +1,7 @@
 # SLRusted
 
+> **[Alpha 5 preview](https://github.com/klo344343/SLRusted/releases/tag/alpha5-pre)** targets the 15.0 public beta. See the [current roadmap](https://github.com/klo344343/SLRusted/blob/feature/alpha5-gameplay-fixes/PLAN.md) and [verification status](https://github.com/klo344343/SLRusted/blob/feature/alpha5-gameplay-fixes/STATUS.md). The instructions below describe this branch.
+
 SLRusted is an independent Rust dedicated server targeting SCP: Secret Laboratory 14.2.9.
 The `0.1.0-alpha.1` release candidate targets Windows and Linux x86_64.
 See the [installation guide](docs/alpha-install.md) for private data extraction,

@@ -1,5 +1,7 @@
 # CLIENT_QA_REQUIRED — SCP-127 voice events
 
+> **[Alpha 5 client checklist](https://github.com/klo344343/SLRusted/blob/feature/alpha5-gameplay-fixes/CLIENT_QA_REQUIRED.md)** covers two-client joins, SCP-953, DisplayKit, Surface and ChaosCar. Record the client build and server revision separately for each run. The scenarios below belong to this branch.
+
 Server-side event selection and delivery are covered by automated tests. The official client must
 confirm the audible and visual result: SLRusted sends only the original 14.2.9 Autosync RPCs and
 translation ids from `data/world/items.json`; it does not generate voice or replace it with chat
