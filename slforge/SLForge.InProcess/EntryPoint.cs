@@ -74,6 +74,8 @@ public unsafe struct NativePluginCommand
     public byte* ResponsePtr;
     public int ResponseCap;
     public int* ResponseLen;
+    public ulong Permissions;
+    public int Mode;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -243,7 +245,7 @@ public static unsafe class EntryPoint
         {
             if (value == null || value->Handled == null || value->ResponseLen == null ||
                 value->NameLen < 0 || value->NameLen > 128 || value->ArgsLen < 0 || value->ArgsLen > 65536 ||
-                value->SenderKind is < 0 or > 3 || (value->NameLen > 0 && value->NamePtr == null) ||
+                value->SenderKind is < 0 or > 3 || value->Mode is < 0 or > 1 || (value->NameLen > 0 && value->NamePtr == null) ||
                 (value->ArgsLen > 0 && value->ArgsPtr == null) || value->ResponseCap < 0 ||
                 (value->ResponseCap > 0 && value->ResponsePtr == null))
                 return 1;
@@ -254,7 +256,7 @@ public static unsafe class EntryPoint
             string[] args = value->ArgsLen == 0 ? [] :
                 StrictUtf8.GetString(new ReadOnlySpan<byte>(value->ArgsPtr, value->ArgsLen)).Split('\0');
             bool handled = (manager ?? throw new InvalidOperationException("Host is not started"))
-                .PluginCommand(name, args, value->SenderKind, value->ConnectionId, value->Incarnation, out var response);
+                .PluginCommand(name, args, value->SenderKind, value->ConnectionId, value->Incarnation, value->Permissions, value->Mode, out var response);
             *value->Handled = handled ? 1 : 0;
             if (response is not null && value->ResponseCap > 0)
             {

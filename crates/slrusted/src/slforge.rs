@@ -1921,6 +1921,7 @@ mod tests {
             sender_kind: sl_plugin_api::command_sender::SERVER_CONSOLE,
             connection_id: None,
             player_incarnation: 0,
+            permissions: u64::MAX,
             handled: false,
             response: None,
         };

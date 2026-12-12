@@ -601,12 +601,14 @@ fn plugin_command(
         Sender::Player(conn) => (Some(*conn), ctx.session.plugin_player_incarnation(*conn)),
         Sender::Console | Sender::Query(_) => (None, 0),
     };
+    let permissions = ctx.permissions(sender);
     let mut attempt = sl_plugin_api::PluginCommandAttempt {
         name: name.to_owned(),
         args: args.to_vec(),
         sender_kind: kind,
         connection_id,
         player_incarnation,
+        permissions,
         handled: false,
         response: None,
     };

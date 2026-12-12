@@ -68,11 +68,15 @@ public interface IPluginCommands
     /// token (letters, digits, '_', '-', '.'). Registering the same name twice in one
     /// plugin throws. The returned token unregisters; everything is also removed on
     /// unload/reload. Across plugins, the first loaded plugin claiming a name wins.
+    /// <paramref name="permission"/> is a built-in Remote Admin permission name
+    /// (for example "KickPlayers" or "Broadcasting"); senders without that bit —
+    /// including client-console players — are denied before the handler runs.
+    /// Unknown permission names fail closed.
     /// </summary>
-    IDisposable Register(string name, Func<PluginCommandContext, string?> handler);
+    IDisposable Register(string name, Func<PluginCommandContext, string?> handler, string? permission = null);
 
-    /// <summary>Registers a command plus aliases under the same rules as <see cref="Register(string, Func{PluginCommandContext, string})"/>.</summary>
-    IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler);
+    /// <summary>Registers a command plus aliases under the same rules as <see cref="Register(string, Func{PluginCommandContext, string}, string)"/>.</summary>
+    IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler, string? permission = null);
 }
 
 internal sealed class PluginCommandRegistry : IPluginCommands
@@ -81,7 +85,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     readonly List<Entry> entries = new();
     bool stopped;
 
-    sealed record Entry(string[] Names, Func<PluginCommandContext, string?> Handler);
+    sealed record Entry(string[] Names, Func<PluginCommandContext, string?> Handler, string? Permission);
 
     static string Normalize(string name)
     {
@@ -92,13 +96,16 @@ internal sealed class PluginCommandRegistry : IPluginCommands
         return name.ToLowerInvariant();
     }
 
-    public IDisposable Register(string name, Func<PluginCommandContext, string?> handler) =>
-        Register(name, [], handler);
+    public IDisposable Register(string name, Func<PluginCommandContext, string?> handler, string? permission = null) =>
+        Register(name, [], handler, permission);
 
-    public IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler)
+    public IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler, string? permission = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentNullException.ThrowIfNull(aliases);
+        if (permission is not null &&
+            (permission.Length is 0 or > 64 || permission.Any(char.IsWhiteSpace) || permission.Any(char.IsControl)))
+            throw new ArgumentException($"Invalid permission name '{permission}'", nameof(permission));
         var names = new[] { Normalize(name) }.Concat(aliases.Select(Normalize)).Distinct().ToArray();
         Entry entry;
         lock (gate)
@@ -110,7 +117,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
                     throw new InvalidOperationException(
                         $"Command '{name}' or one of its aliases is already registered by this plugin");
             }
-            entry = new Entry(names, handler);
+            entry = new Entry(names, handler, permission);
             entries.Add(entry);
         }
         return new Subscription(this, entry);
@@ -131,6 +138,25 @@ internal sealed class PluginCommandRegistry : IPluginCommands
         }
         response = entry.Handler(context);
         return true;
+    }
+
+    /// <summary>Permission query without invoking the handler. True when this registry claims the name.</summary>
+    internal bool TryGetPermission(string name, out string? permission)
+    {
+        string lowered = name.ToLowerInvariant();
+        lock (gate)
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.Names.Contains(lowered, StringComparer.Ordinal))
+                {
+                    permission = entry.Permission;
+                    return true;
+                }
+            }
+        }
+        permission = null;
+        return false;
     }
 
     internal void Clear()

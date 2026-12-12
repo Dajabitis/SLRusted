@@ -65,6 +65,12 @@ struct NativePluginCommand {
     response_ptr: *mut u8,
     response_cap: i32,
     response_len: *mut i32,
+    /// Sender effective permission mask (mode 0 enforcement happens host-side in
+    /// phase 1; the mask travels for logging/future checks).
+    permissions: u64,
+    /// 0 = execute, 1 = permission query (response carries the required permission
+    /// name, handled reports whether a plugin claims the name at all).
+    mode: i32,
 }
 
 type ManagedPluginCommand = unsafe extern "system" fn(*const NativePluginCommand) -> i32;
@@ -544,6 +550,39 @@ impl Host {
             return Ok(());
         }
         let args_joined = event.args.join("\0");
+        let _guard = self.enter_callback()?;
+        // Phase 1: ask which permission (if any) the claiming command requires.
+        // The handler itself runs only in phase 2, after the host-side check.
+        let (claimed, required) = self.call_plugin_command(callback, event, &args_joined, 1)?;
+        if !claimed {
+            return Ok(());
+        }
+        if !required.is_empty() {
+            let permitted = sl_admin::permissions::permission_value(&required)
+                .is_some_and(|bit| sl_admin::PermissionsHandler::is_permitted(event.permissions, bit));
+            if !permitted {
+                event.handled = true;
+                event.response = Some(
+                    "You do not have permission to execute this command.".to_owned(),
+                );
+                return Ok(());
+            }
+        }
+        let (handled, response) = self.call_plugin_command(callback, event, &args_joined, 0)?;
+        if handled {
+            event.handled = true;
+            event.response = Some(response);
+        }
+        Ok(())
+    }
+
+    fn call_plugin_command(
+        &self,
+        callback: &ManagedFunction<ManagedPluginCommand>,
+        event: &PluginCommandAttempt,
+        args_joined: &str,
+        mode: i32,
+    ) -> Result<(bool, String), String> {
         let mut handled = 0i32;
         let mut response_len = 0i32;
         let mut buffer = vec![0u8; 8192];
@@ -559,19 +598,19 @@ impl Host {
             response_ptr: buffer.as_mut_ptr(),
             response_cap: buffer.len() as i32,
             response_len: &mut response_len,
+            permissions: event.permissions,
+            mode,
         };
-        let _guard = self.enter_callback()?;
         // SAFETY: borrowed strings and the response buffer are valid for this synchronous call.
         let status = unsafe { (callback)(&value) };
         if status != 0 {
             return Err(format!("managed plugin command failed: {status}"));
         }
-        if handled != 0 {
-            let shown = usize::try_from(response_len).unwrap_or(0).min(buffer.len());
-            event.handled = true;
-            event.response = Some(String::from_utf8_lossy(&buffer[..shown]).into_owned());
-        }
-        Ok(())
+        let shown = usize::try_from(response_len).unwrap_or(0).min(buffer.len());
+        Ok((
+            handled != 0,
+            String::from_utf8_lossy(&buffer[..shown]).into_owned(),
+        ))
     }
 
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {

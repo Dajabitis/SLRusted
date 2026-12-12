@@ -331,6 +331,9 @@ pub struct PluginCommandAttempt {
     /// Session player incarnation for player senders; 0 otherwise. Deferred work must
     /// re-check it before acting on a resolved player.
     pub player_incarnation: u64,
+    /// Effective permission mask of the sender (console = all bits, player = group
+    /// permissions masked by any ExecuteAs mask, query = handshake mask).
+    pub permissions: u64,
     pub handled: bool,
     pub response: Option<String>,
 }

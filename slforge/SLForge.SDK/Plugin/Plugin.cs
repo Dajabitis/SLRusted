@@ -89,6 +89,9 @@ public abstract class Plugin
         }
     }
 
+    internal bool TryGetCommandPermission(string name, out string? permission) =>
+        commands.TryGetPermission(name, out permission);
+
     internal void ClearCommandRegistrations() => commands.Clear();
 
     internal bool HasRoleChangedSubscribers => subscriptions.HasRoleChangedSubscribers;

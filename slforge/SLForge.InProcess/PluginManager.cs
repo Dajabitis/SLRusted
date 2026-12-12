@@ -516,11 +516,12 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
-    internal bool PluginCommand(string name, string[] args, int senderKind, int connectionId, ulong incarnation, out string? response)
+    internal bool PluginCommand(string name, string[] args, int senderKind, int connectionId, ulong incarnation, ulong permissions, int mode, out string? response)
     {
         CheckThread();
         response = null;
         if (senderKind is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(senderKind));
+        if (mode is < 0 or > 1) throw new ArgumentOutOfRangeException(nameof(mode));
         var context = new PluginCommandContext(name, args, (CommandSenderKind)senderKind,
             connectionId >= 0 ? connectionId : null, incarnation);
         dispatchDepth++;
@@ -531,7 +532,20 @@ sealed unsafe class PluginManager : IDisposable
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 bool handled = false;
                 string? capturedResponse = null;
-                try { WithTag(plugins[id].GenerationTag,()=>handled = plugins[id].Instance.TryDispatchCommand(context, out capturedResponse)); response = capturedResponse; }
+                try
+                {
+                    if (mode == 1)
+                    {
+                        // Permission query: claim lookup only, handler never runs.
+                        handled = plugins[id].Instance.TryGetCommandPermission(context.Name, out var permission);
+                        capturedResponse = permission;
+                    }
+                    else
+                    {
+                        WithTag(plugins[id].GenerationTag,()=>handled = plugins[id].Instance.TryDispatchCommand(context, out capturedResponse));
+                    }
+                    response = capturedResponse;
+                }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} command: {error}"); }
                 finally { Measure(id, "plugin_command", started); }
                 if (handled) return true;

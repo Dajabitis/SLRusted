@@ -757,7 +757,15 @@ impl PermissionsHandler {
     /// plugins). Registered permissions survive [`Self::reload`] (the C# loses them whenever the
     /// handler is recreated).
     pub fn register_permission(&mut self, name: &str, remote_admin: bool, refresh: bool) -> u64 {
-        self.last_perm = self.last_perm.wrapping_shl(1);
+        if let Some((_, bit)) = self.permissions.iter().find(|(n, _)| n == name) {
+            return *bit;
+        }
+        let next = self.last_perm.wrapping_shl(1);
+        if next == 0 {
+            // Bit space exhausted: fail closed instead of wrapping to a dead zero bit.
+            return 0;
+        }
+        self.last_perm = next;
         self.full_perm |= self.last_perm;
         self.permissions.push((name.to_owned(), self.last_perm));
         if remote_admin {

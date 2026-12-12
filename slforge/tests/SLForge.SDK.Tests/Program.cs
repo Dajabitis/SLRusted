@@ -96,6 +96,13 @@ internal static unsafe partial class Program
         Expect<ArgumentException>(() => commandPlugin.Commands.Register("/leading", _ => null));
         registration.Dispose();
         Check(!commandPlugin.TryDispatchCommand(commandContext, out _), "disposed command registration removed");
+        var permPlugin = new CountingPlugin();
+        permPlugin.Commands.Register("kickme", _ => "kicked", "KickPlayers");
+        Check(permPlugin.TryGetCommandPermission("kickme", out var required) && required == "KickPlayers",
+            "permission query returns required permission without invoking handler");
+        Check(!permPlugin.TryGetCommandPermission("absent", out var none) && none is null,
+            "permission query for unclaimed name");
+        Expect<ArgumentException>(() => permPlugin.Commands.Register("badperm", _ => null, "has space"));
         commandPlugin.Commands.Register("boom", _ => throw new InvalidOperationException("handler failed"));
         Check(commandPlugin.TryDispatchCommand(
             new PluginCommandContext("boom", [], CommandSenderKind.Query, null, 0), out var failure) && failure!.Contains("failed"),
