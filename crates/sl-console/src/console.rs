@@ -270,7 +270,7 @@ impl Console {
 /// Lines typed on stdin, without their line ending.
 fn spawn_stdin_reader() -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("Server console input".into())
         .spawn(move || {
             let stdin = io::stdin();
@@ -282,7 +282,13 @@ fn spawn_stdin_reader() -> mpsc::Receiver<String> {
                 }
                 line.clear();
             }
-        });
+        })
+    {
+        // The console has no logger of its own here; stderr is the visible channel and
+        // a dead stdin reader must not fail silently (the owner would just never see
+        // typed commands again, with no diagnostic).
+        eprintln!("could not start the stdin console reader: {e}");
+    }
     rx
 }
 

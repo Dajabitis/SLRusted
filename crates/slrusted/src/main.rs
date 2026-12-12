@@ -211,7 +211,7 @@ fn load_collisions(
     }
     let chopper_path = path.parent().map(|p| p.join("chopper.json"));
     let (tx, rx) = mpsc::channel();
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("Collision world".into())
         .spawn(move || {
         let started = Instant::now();
@@ -270,7 +270,13 @@ fn load_collisions(
             }
             Err(e) => log(format!("collision world not loaded: {e}")),
         }
-        });
+        })
+    {
+        log(format!(
+            "could not start the collision world thread: {e}; walls and physics are unavailable this round"
+        ));
+        return None;
+    }
     Some(rx)
 }
 
@@ -1286,7 +1292,7 @@ fn spawn_key_refresh(
 ) -> mpsc::Receiver<TokenKey> {
     use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("Central Server key refresh".into())
         .spawn(move || {
             // Consecutive failures back off 30 s, 60 s, 120 s... up to REFRESH_INTERVAL.
@@ -1343,7 +1349,12 @@ fn spawn_key_refresh(
                     }
                 }
             }
-        });
+        })
+    {
+        log(format!(
+            "could not start the Central Server key refresh thread: {e}; the cached token key will be used"
+        ));
+    }
     rx
 }
 
@@ -2279,18 +2290,19 @@ fn run() -> Result<(), Box<dyn Error>> {
     metrics.set_enabled(config.metrics.enabled);
     driver.set_transport_metrics(metrics.clone())?;
     driver.mirror.set_metrics(metrics.clone());
-    let mut metrics_endpoint = None;
+    // Stoppable endpoint: dropping it when `run` returns (any exit path) signals the
+    // accept loop and joins the thread instead of abandoning a detached listener.
+    let mut _metrics_endpoint = None;
     if !config.metrics.prometheus_bind.is_empty() {
         let addr: SocketAddr = config.metrics.prometheus_bind.parse()?;
-        match sl_metrics::http::spawn(addr, metrics.clone()) {
-            Ok((bound, _handle)) => {
-                log(format!("metrics endpoint on http://{bound}/metrics"));
-                metrics_endpoint = Some(bound);
+        match sl_metrics::http::spawn_endpoint(addr, metrics.clone()) {
+            Ok(endpoint) => {
+                log(format!("metrics endpoint on http://{}/metrics", endpoint.addr()));
+                _metrics_endpoint = Some(endpoint);
             }
             Err(e) => log(format!("metrics endpoint not started: {e}")),
         }
     }
-    let _ = metrics_endpoint;
     let mut last_metrics_report = Instant::now();
     let mut replication_tick = sl_net::server::SendTickStats::default().tick;
 
@@ -2501,6 +2513,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut auth = Authentication::new(auth_settings, token_key.clone());
     let mut listing = central_listing::Registration::start(&config)?;
     let mut listing_failed = false;
+    // One-shot log when the key-refresh channel disconnects (thread died or failed to
+    // start): distinct from a merely empty channel, and logged once, not per frame.
+    let mut key_refresh_gone = false;
     auth.report_to_central = listing.is_some();
     auth.metrics = Some(metrics.clone());
     let mut preauth = Preauth::new(
@@ -2603,9 +2618,21 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "profiling")]
         let _profile_frame = sl_profiling::begin(frame_scope);
         if let Some(rx) = &key_updates {
-            while let Ok(key) = rx.try_recv() {
-                preauth.central_key = Some(key.key.clone());
-                auth.token_key = Some(key.key);
+            loop {
+                match rx.try_recv() {
+                    Ok(key) => {
+                        preauth.central_key = Some(key.key.clone());
+                        auth.token_key = Some(key.key);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if !key_refresh_gone {
+                            key_refresh_gone = true;
+                            log("Central Server key refresh thread ended; the token key will not be refreshed");
+                        }
+                        break;
+                    }
+                }
             }
         }
         if let Some(listing) = listing.as_mut() {
@@ -3968,9 +3995,25 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log(l);
             }
         }
-        if let Some((physics, walls, colliders, chopper)) =
-            collisions.as_ref().and_then(|c| c.try_recv().ok())
-        {
+        // Distinguish "not ready yet" (Empty) from "the build thread died" (Disconnected):
+        // the latter is logged once and clears the receiver instead of polling a dead
+        // channel every frame (which the old `.ok()` hid entirely).
+        let arrived_collisions = match collisions.as_ref() {
+            Some(rx) => match rx.try_recv() {
+                Ok(world) => {
+                    collisions = None;
+                    Some(world)
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    collisions = None;
+                    log("collision world thread ended without delivering a world; walls and physics stay unavailable this round");
+                    None
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            },
+            None => None,
+        };
+        if let Some((physics, walls, colliders, chopper)) = arrived_collisions {
             session.set_admin_toy_colliders(Some(colliders));
             session.set_physics(physics, &world);
             if let Some(file) = chopper {
