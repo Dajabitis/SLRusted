@@ -291,7 +291,10 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
     // Everything after a literal "--" is passthrough for the wrapper's child
     // (LocalAdmin forwards it verbatim); it is never ours to parse.
     let passthrough_at = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    if args[..passthrough_at].iter().any(|a| a == "--help" || a == "-h") {
+    if args[..passthrough_at]
+        .iter()
+        .any(|a| a == "--help" || a == "-h")
+    {
         println!("{USAGE}");
         std::process::exit(0);
     }
@@ -312,7 +315,14 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
         }
     }
     const KNOWN_VALUE_FLAGS: &[&str] = &[
-        "--config", "--bind", "--port", "--slots", "--tickrate", "--data", "--seed", "--title",
+        "--config",
+        "--bind",
+        "--port",
+        "--slots",
+        "--tickrate",
+        "--data",
+        "--seed",
+        "--title",
     ];
     let mut it = ours.into_iter();
     while let Some(arg) = it.next() {

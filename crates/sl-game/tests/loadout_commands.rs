@@ -1723,7 +1723,11 @@ fn plugin_broadcast_and_target_broadcast_send() {
     let mut found_all = false;
     let mut found_target = false;
     while let Some(tx) = f.server.poll_transmit() {
-        if tx.data.windows(b"hello all".len()).any(|w| w == b"hello all") {
+        if tx
+            .data
+            .windows(b"hello all".len())
+            .any(|w| w == b"hello all")
+        {
             found_all = true;
         }
         if tx.data.windows(b"only you".len()).any(|w| w == b"only you") {
@@ -1731,5 +1735,8 @@ fn plugin_broadcast_and_target_broadcast_send() {
         }
     }
     assert!(found_all, "broadcast-to-all payload never reached the wire");
-    assert!(found_target, "targeted broadcast payload never reached the wire");
+    assert!(
+        found_target,
+        "targeted broadcast payload never reached the wire"
+    );
 }

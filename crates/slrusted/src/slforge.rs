@@ -390,10 +390,14 @@ impl GameApiContext {
             unsafe {
                 let players = &*self.players;
                 let world = &*self.world;
+                self.handles.players.retain(|conn, (net_id, _)| {
+                    players
+                        .get(*conn as i32)
+                        .is_some_and(|p| p.net_id == *net_id)
+                });
                 self.handles
-                    .players
-                    .retain(|conn, (net_id, _)| players.get(*conn as i32).is_some_and(|p| p.net_id == *net_id));
-                self.handles.objects.retain(|id, _| world.get(*id).is_some());
+                    .objects
+                    .retain(|id, _| world.get(*id).is_some());
             }
         }
     }
@@ -1384,9 +1388,9 @@ impl Runtime {
         // keeps working on the base table, but operators must see what is missing.
         match host.set_player_api(player_api_v1()) {
             Ok(true) => {}
-            Ok(false) => {
-                crate::log("SLForge: managed host has no PlayerApiV1 extension; inventory/role APIs are unavailable")
-            }
+            Ok(false) => crate::log(
+                "SLForge: managed host has no PlayerApiV1 extension; inventory/role APIs are unavailable",
+            ),
             Err(error) => {
                 crate::log(format!("SLForge disabled: {error}"));
                 invalidate_tokens();
@@ -1397,9 +1401,9 @@ impl Runtime {
         }
         match host.set_gameplay_api(gameplay::table()) {
             Ok(true) => {}
-            Ok(false) => {
-                crate::log("SLForge: managed host has no GameplayApiV1 extension; gameplay APIs are unavailable")
-            }
+            Ok(false) => crate::log(
+                "SLForge: managed host has no GameplayApiV1 extension; gameplay APIs are unavailable",
+            ),
             Err(error) => {
                 crate::log(format!("SLForge disabled: {error}"));
                 invalidate_tokens();
@@ -1410,9 +1414,9 @@ impl Runtime {
         }
         match host.set_world_api(world_api::table()) {
             Ok(true) => {}
-            Ok(false) => {
-                crate::log("SLForge: managed host has no WorldApiV1 extension; world APIs are unavailable")
-            }
+            Ok(false) => crate::log(
+                "SLForge: managed host has no WorldApiV1 extension; world APIs are unavailable",
+            ),
             Err(error) => {
                 crate::log(format!("SLForge disabled: {error}"));
                 invalidate_tokens();
@@ -1499,7 +1503,10 @@ impl Runtime {
 
     pub fn command(&self, command: &str) -> bool {
         let mut words = command.split_whitespace();
-        if !words.next().is_some_and(|first| first.eq_ignore_ascii_case("slforge")) {
+        if !words
+            .next()
+            .is_some_and(|first| first.eq_ignore_ascii_case("slforge"))
+        {
             return false;
         }
         if self.shutdown {
@@ -1585,8 +1592,12 @@ impl Runtime {
         }
         let is_drain = {
             let mut parts = command.split_whitespace();
-            parts.next().is_some_and(|f| f.eq_ignore_ascii_case("slforge"))
-                && parts.next().is_some_and(|s| s.eq_ignore_ascii_case("drain"))
+            parts
+                .next()
+                .is_some_and(|f| f.eq_ignore_ascii_case("slforge"))
+                && parts
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("drain"))
                 && parts.next().is_none()
         };
         if !published && is_drain {
@@ -1595,7 +1606,9 @@ impl Runtime {
             static DRAIN_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if skipped % 1200 == 0 {
-                crate::log("SLForge drain running without published game state (publication failed or borrowed)");
+                crate::log(
+                    "SLForge drain running without published game state (publication failed or borrowed)",
+                );
             }
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
@@ -1971,7 +1984,10 @@ mod tests {
             response: None,
         };
         server.plugin_events().dispatch(&mut after_unload);
-        assert!(!after_unload.handled, "unloaded plugin still claimed a command");
+        assert!(
+            !after_unload.handled,
+            "unloaded plugin still claimed a command"
+        );
         runtime.shutdown();
     }
 
@@ -2120,7 +2136,10 @@ mod tests {
     fn pending_service_response_cannot_be_replayed_or_replaced() {
         let mut ctx = ServiceContext::default();
         let key = service_key("s", 1, "m", b"args");
-        assert!(matches!(begin_service_request(&mut ctx, 1, &key, false), Ok(None)));
+        assert!(matches!(
+            begin_service_request(&mut ctx, 1, &key, false),
+            Ok(None)
+        ));
         let mut written = 0;
         let mut buffer = [0u8; 1];
         assert_eq!(
@@ -2140,7 +2159,9 @@ mod tests {
         );
         assert!(begin_service_request(&mut ctx, 2, &key, false).is_err());
         assert!(begin_service_request(&mut ctx, 1, b"different", false).is_err());
-        let (status, bytes) = begin_service_request(&mut ctx, 1, &key, false).unwrap().unwrap();
+        let (status, bytes) = begin_service_request(&mut ctx, 1, &key, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(status, 0);
         assert_eq!(bytes, b"abc");
         let mut output = [0u8; 3];
@@ -2160,13 +2181,22 @@ mod tests {
             0
         );
         assert!(begin_service_request(&mut ctx, 1, &key, false).is_err());
-        assert!(matches!(begin_service_request(&mut ctx, 2, &key, false), Ok(None)));
+        assert!(matches!(
+            begin_service_request(&mut ctx, 2, &key, false),
+            Ok(None)
+        ));
         // Service-call semantics: a newer monotonic ID abandons the pending entry
         // instead of wedging later requests behind a response nobody retries.
         let mut ctx = ServiceContext::default();
-        assert!(matches!(begin_service_request(&mut ctx, 1, &key, true), Ok(None)));
+        assert!(matches!(
+            begin_service_request(&mut ctx, 1, &key, true),
+            Ok(None)
+        ));
         ctx.pending = Some((1, key.clone(), 0, b"abc".to_vec()));
-        assert!(matches!(begin_service_request(&mut ctx, 2, &key, true), Ok(None)));
+        assert!(matches!(
+            begin_service_request(&mut ctx, 2, &key, true),
+            Ok(None)
+        ));
         assert!(ctx.pending.is_none());
     }
     #[test]

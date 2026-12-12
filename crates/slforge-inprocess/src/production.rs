@@ -554,7 +554,8 @@ impl Host {
     ) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: all fields are plain values and the signature matches the managed entry.
-        let status = unsafe { (self.player)(kind, connection, net_id, player_id, player_incarnation) };
+        let status =
+            unsafe { (self.player)(kind, connection, net_id, player_id, player_incarnation) };
         if status != 0 {
             return Err(format!("managed player event failed: {status}"));
         }
@@ -603,13 +604,14 @@ impl Host {
             return Ok(());
         }
         if !required.is_empty() {
-            let permitted = sl_admin::permissions::permission_value_ci(&required)
-                .is_some_and(|bit| sl_admin::PermissionsHandler::is_permitted(event.permissions, bit));
+            let permitted =
+                sl_admin::permissions::permission_value_ci(&required).is_some_and(|bit| {
+                    sl_admin::PermissionsHandler::is_permitted(event.permissions, bit)
+                });
             if !permitted {
                 event.handled = true;
-                event.response = Some(
-                    "You do not have permission to execute this command.".to_owned(),
-                );
+                event.response =
+                    Some("You do not have permission to execute this command.".to_owned());
                 return Ok(());
             }
         }
@@ -686,9 +688,7 @@ impl Host {
     }
 
     fn damage(&self, event: &mut BeforeDamage) -> Result<(), String> {
-        if self.interest_gated
-            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_DAMAGE == 0
-        {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_DAMAGE == 0 {
             return Ok(());
         }
         let _guard = self.enter_callback()?;
@@ -1062,12 +1062,14 @@ mod tests {
         bus.dispatch(&mut PlayerAdded {
             connection_id: 7,
             net_id: 12,
-            player_id: 3, player_incarnation: 0,
+            player_id: 3,
+            player_incarnation: 0,
         });
         bus.dispatch(&mut PlayerJoined {
             connection_id: 7,
             net_id: 12,
-            player_id: 3, player_incarnation: 0,
+            player_id: 3,
+            player_incarnation: 0,
         });
         // A later plugin that writes an invalid value must not erase an earlier valid mutation.
         let corrupt_dir =
@@ -1101,7 +1103,8 @@ mod tests {
         bus.dispatch(&mut PlayerLeaving {
             connection_id: 7,
             net_id: 12,
-            player_id: 3, player_incarnation: 0,
+            player_id: 3,
+            player_incarnation: 0,
         });
         let other = Arc::clone(&host);
         assert!(
@@ -1137,7 +1140,8 @@ mod tests {
         bus.dispatch(&mut PlayerAdded {
             connection_id: 9,
             net_id: 14,
-            player_id: 5, player_incarnation: 0,
+            player_id: 5,
+            player_incarnation: 0,
         });
         let after_probe = host
             .cost_snapshot()

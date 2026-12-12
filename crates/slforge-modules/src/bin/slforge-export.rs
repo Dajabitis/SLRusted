@@ -307,22 +307,33 @@ fn game_bindings() -> String {
                 "InventoryEntry" | "AmmoEntry" => "public readonly",
                 _ => "internal",
             };
-            code.push_str(&format!("\n[StructLayout(LayoutKind.Sequential)]\n{access} partial struct {name}\n{{\n"));
+            code.push_str(&format!(
+                "\n[StructLayout(LayoutKind.Sequential)]\n{access} partial struct {name}\n{{\n"
+            ));
         }};
     }
     macro_rules! emit_field {
         ($name:expr, $field:ident, $ty:ty) => {{
-            let field = stringify!($field).split('_').map(upper_first).collect::<String>();
+            let field = stringify!($field)
+                .split('_')
+                .map(upper_first)
+                .collect::<String>();
             let ty = stringify!($ty).replace(' ', "");
             let fields = match ($name, field.as_str(), ty.as_str()) {
-                ("PlayerStateNative" | "PoseNative", "Position", "[f32;3]") => "float X, Y, Z".into(),
+                ("PlayerStateNative" | "PoseNative", "Position", "[f32;3]") => {
+                    "float X, Y, Z".into()
+                }
                 ("PoseNative", "Rotation", "[f32;4]") => "float Qx, Qy, Qz, Qw".into(),
                 ("PoseNative", "Scale", "[f32;3]") => "float Sx, Sy, Sz".into(),
                 ("PrimitiveNative", "Color", "[f32;4]") => "float R, G, B, A".into(),
                 (_, _, "[f32;3]") => format!("float {field}X, {field}Y, {field}Z"),
                 (_, _, "[f32;4]") => format!("float {field}X, {field}Y, {field}Z, {field}W"),
-                ("InventoryEntry" | "AmmoEntry", "ItemType", _) => format!("readonly {} ItemTypeId", managed_type(&ty)),
-                ("InventoryEntry" | "AmmoEntry", _, _) => format!("readonly {} {field}", managed_type(&ty)),
+                ("InventoryEntry" | "AmmoEntry", "ItemType", _) => {
+                    format!("readonly {} ItemTypeId", managed_type(&ty))
+                }
+                ("InventoryEntry" | "AmmoEntry", _, _) => {
+                    format!("readonly {} {field}", managed_type(&ty))
+                }
                 _ => format!("{} {field}", managed_type(&ty)),
             };
             code.push_str(&format!("    public {fields};\n"));
