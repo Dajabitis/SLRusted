@@ -152,5 +152,92 @@ Worker копирует `permissions/kick_power/flags` в команду при 
 - **Двойной синхронный парсинг `colliders.json` при рестарте**: `pocket_teleport_triggers` на owner-потоке (`main.rs:2037`) + повторно в collision-потоке (`:236`). Окно `FAST_RESTART_DELAY=3.2с` перед рестартом при этом простаивает (тик не заблокирован, owner почти idle) — неиспользованный ресурс.
 - **Collision arrival недетерминирован**: применяется в середине gameplay после частичного первого тика; до готовности `physics=None` и movement берёт клиентскую позицию; старый поток не отменяется (на быстром рестарте два билда конкурируют за CPU), ошибки потока не различают `Empty`/`Disconnected`.
 - **`server_only` не фильтруется в `prepare_tick`** (`world.rs:973-978`): объект с observers и dirty может получить EntityState без Spawn; legacy-модель differential-теста повторяет тот же пропуск — паритет тестами не доказан.
-- **Worker-pool контеншн**: один `Mutex<State>` + steal-попытки crossbeam **под ним** (`runtime.rs:821-942`) аннулируют lock-free выгод
-...[truncated 11005 chars]
+- **Worker-pool контеншн**: один `Mutex<State>` + steal-попытки crossbeam **под ним** (`runtime.rs:821-942`) аннулируют lock-free выгоду деки; `notify_all` ×18 — thundering herd. Перестройка пула — отдельный проект с A/B-замерами (§11), в этой ветке не трогалась.
+- **SCP-953** не исправляется (отдельная gameplay-задача Phase 2 по прямому указанию владельца).
+- **Collision arrival** частично смягчён generation-guard и явным Disconnected в этой ветке; окно без физики в начале раунда осталось архитектурным свойством background-загрузки.
+
+## 8. Статус исправлений (эта ветка, `feature/alpha5-concurrency-runtime`)
+
+Коммиты: `96754f6` query revalidation · `cfe5713` server_only · `6b544a5` TCP bounds + lifecycle · `b04fc0a` collision once+generation · `6ef4c7b` thread transport + CI · `c331335` инструментация · `5d82d89` + `d1c1163` review fixes · `412241d` clippy.
+
+| Дефект | Статус | Как закрыт |
+|---|---|---|
+| D2 query stale rights | ✅ закрыт | Shared rights-снапшот с generation; reload пересчитывает права живых клиентов (`global & requested`, осознанное security-расширение поверх ванили — ваниль фиксирует права на handshake, сверено с `Northwood.SCPSL.dll` 15.0: `QueryUser` handshake AND + `ReloadConfig` только статики); owner ревалидирует каждую команду перед исполнением; reload чистит снапшот синхронно (fail-closed), публикация generation-gated |
+| `server_only` в `prepare_tick` | ✅ закрыт | Пропуск `server_only` до слота; differential legacy-модель исправлена синхронно; регрессия `server_only_object_never_sends_entity_state` |
+| D3 detached spawn | ✅ закрыт | Spawn-ошибки логируются (collision/key/stdin); `Disconnected` ≠ `Empty` на приёме (одноразовый лог); metrics endpoint останавливаемый (RAII + join) |
+| D4 TCP console | ✅ закрыт | Bounded text (shed+counter→gauge `tcp_console_dropped`), приоритетная control-очередь для heartbeat/exit, bounded cmd-канал с backpressure на reader, write-timeout с connect; shutdown-flush ограничен count+wall-time |
+| D1 thread transport | ✅ закрыт | `Disconnect{key,data}`, bytes-учёт payload, пустой disconnect-data при ошибке reliable send (= sequential); фича компилируется, тесты живы; CI-gate экспериментальных фич. **По умолчанию выключена** |
+| Двойной парсинг colliders | ✅ закрыт | Pocket-телепорты разрешаются из `Arc<ColliderFile>` фонового билда в точке применения; owner больше не парсит файл в `build_round` |
+| Collision stale builds | ✅ смягчено | Monotonic generation: поток проверяет перед дорогой работой и перед send; payload несёт generation, приём сверяет |
+| SCP-953 terminal | ❌ не трогался | Отдельная задача Phase 2 (указание владельца) |
+| Worker-pool Mutex<State> | ❌ не трогался | Измерения не показали упора именно в пул на целевых сценариях; перестройка — после A/B-прототипа |
+
+Остаточные (подтверждены ревью, приняты как известные): pocket-телепорты отсутствуют весь раунд при гибели collision-билда (pending чистится с логом); pending при `collisions=None` остаётся инертным до рестарта; TCP control может обгонять text в пределах writer-пасса (wire-фрейминг не меняется, порядок внутри класса FIFO).
+
+## 9. Измерения (фактические прогоны этой ветки)
+
+Окружение: release `--jobs 2`, машина владельца (Windows, 6C/12T по детекту capacity), данные 15.0 из локального `data/`, seed бенчей фиксированы харнессами. **По одному прогону на конфигурацию** (шум присутствует; цифры — ориентир, не приёмка). Синтетика не выдаётся за производительность полного сервера.
+
+### 9.1. Полная сессия (`runtime_session`, scenario=session, physics)
+
+| Конфиг | frame mean | frame p95 | game_tick p95 | Примечание |
+|---|---|---|---|---|
+| 100 игроков, 60 TPS, seq | 2777 µs | 4096 µs | 4096 µs | baseline |
+| 100 игроков, 60 TPS, workers=4, motor≥2 | 2259 µs (−19%) | 2896 µs (−29%) | 2896 µs | motor_sweeps 60000/60000 accepted, position_pack работал; barrier p95 262 µs |
+| 100 игроков, 60 TPS, workers=2 | 2986 µs | 5792 µs | 4096 µs | motor не запустился (quota), шум |
+| 100 игроков, 120 TPS, seq | 5118 µs | 8192 µs | 8192 µs | бюджет 8.33 мс на грани p95 |
+| 100 игроков, 120 TPS, workers=4 | 2498 µs | 4096 µs | 2896 µs | motor не запустился, работал position_pack |
+| 40 игроков, 60 TPS, без физики, seq/workers | ~355→~310 µs mean | 724→362 µs | — | ни одна препарация не достигнута по порогам (prep=0 по всем) |
+
+Наблюдение: batched bytes между seq и workers=4 различались на ~0.3% в синтетическом сценарии при 100% acceptance моторов — дифференциальный soak на одинаковых входах обязателен перед включением параллелизма в прод-профиль.
+
+### 9.2. PACK (`runtime_packing`, 950 объектов × 40 observers, payload 32 Б, dirty 100%)
+
+| Workers | p50 | p95 | p99 |
+|---|---|---|---|
+| 0 | 10.2 мс | 15.1 мс | 17.4 мс |
+| 2 | 12.1 мс | 19.1 мс | 22.6 мс |
+| 4 | 10.5 мс | 11.5 мс | 13.2 мс |
+
+Checksum identical in all modes (1c11594c77374420). Payload 32 B: memcpy-bound, gains only on p95 at 4 workers within noise. Default packing thresholds stay off.
+
+### 9.3. Rapier (`physics_bench round4`, grid 200 тел, 111 active)
+
+| Режим | step mean | step p95 | fingerprint |
+|---|---|---|---|
+| seq | 518 µs | 1373 µs | `eaff0610d853cff1` |
+| par:4 | 624 µs | 1196 µs | тот же |
+| par:2 | 1235 µs | 4197 µs | тот же |
+
+Fingerprint seq/par бит-идентичен на этой сцене. Mean при 200 телах параллелью не улучшается (overhead пула). **Вывод: `rapier-parallel` по умолчанию не включать; адаптивный порог 48 awake на этой сцене выбрал бы parallel без выигрыша — перед включением адаптивности нужен замер на больших сценах.**
+
+### 9.4. Рекомендуемая конфигурация (до отдельных замеров)
+
+Production defaults **не изменены** (Sequential). Кандидат для стендового профиля при ≥60 игроках с физикой: `mode=fixed, workers=4, motor_min_players=2, physics_min_queries=16` (как `runtime_session`), `packing_*` и `hitboxes_min_players` оставить 0 до целевых замеров на стрельбе. Rapier — sequential.
+
+## 10. Контракт для будущих Rust-плагинов SLForge (AnacondaFullRP)
+
+Не реализуется в этой ветке и не вмешивается в SLForge другого агента; фиксирует целевой контракт поверх существующих примитивов (`resources.rs` inert-каркас уже есть: `ResourceGate`, `PluginEpochs`, `CommandQueue`, `BackgroundResults`):
+
+- **CPU-задачи:** только на общем worker-pool ядра (не свой ThreadPool плагинов — oversubscription с Rapier/transport). Вход — immutable snapshot (owned bytes + epoch), выход — `ResourceCommand` в bounded owner-affine `CommandQueue`.
+- **Epoch/генерации:** каждая задача несёт `PluginEpoch` + world-epoch + handle-generation; `complete`/`drain_ready` отбрасывают stale (тройная проверка уже есть в `BackgroundResults`). Отмена при retire плагина — `discard_epoch` до drain.
+- **Детерминизм:** owner применяет команды в `Commit`-фазе строго по sequence; параллельный расчёт урона/баллистики/брони/медицины допустим только как plan от снапшота (геометрия, пре-transform), применение — owner-only в legacy-порядке (см. §5 аудита: death-save пробы, плагин-хуки, AHP-порядок).
+- **Бюджеты:** bounded ingress (pending/bytes, как `CommandQueue` defaults 256/1MiB/4MiB), per-tick drain budget (сейчас `drain_for_commit` сливает всё — перед подключением нужен бюджет), отказ при переполнении — счётчик, не блокировка owner.
+- **Транспорт/физика транспорта:** персональная репликация — через существующий `World::send_target_rpc`/visual overlay контракт SLForge; vehicle physics как snapshot-job с owner-apply позы (не параллельный `advance`).
+- **Измерение:** задачи плагинов обязаны проходить через cost-реестр; новые p50/p95 гистограммы TickRuntime — образец для plugin-job метрик.
+
+## 11. Ревью и проверки
+
+- **Круг 1** (3 независимых агента): найдены percentile-граница, idle в missed_deadlines, TCP closing-drain, query stale-окно, metrics serve trickle, pocket-degradation — исправлено в `5d82d89`.
+- **Круг 2** (2 независимых агента): подтверждена одна остаточная race (query resurrection republish) — исправлено generation-gate в `d1c1163`; TCP/pocket остатки закрыты или задокументированы выше.
+- **Тесты:** `sl-console` 42 ✓, `sl-metrics` 8 ✓, `sl-net` с `network-thread-experiment` 58 lib + интеграционные ✓, `slrusted --bin` 42 ✓, `fmt --check` ✓, clippy затронутых компонентов (вкл. experimental features) `-D warnings` ✓.
+- **Полный workspace**: прогон прерван по таймауту инструмента во время выполнения (вывод не получен) — **не заявляется как PASS**; требуется отдельный полный strict-прогон на целевой машине перед интеграцией в Alpha 5.
+- Heads срезов на момент аудита: миграция `d99c2e7`, `codex/slforge-plugin-api` `4bfad9b` (+грязный), `feature/alpha5-scp096-scp106-parity` `ae7184f` — не затрагивались.
+
+## 12. Приоритетный план дальнейших работ
+
+1. Полный strict workspace + clippy на целевой машине; soak seq-vs-parallel wire equality (§9.1 наблюдение 0.3%).
+2. Включение cost-gate (`BatchCost`) в production-путь после валидации на стрельбе/визоне сценариях; один scope на независимые препарации только после доказательства независимости снапшотов.
+3. Config candidate load вне owner (паттерн collision/key) — после замеров длительности reload на owner.
+4. Worker-pool: A/B прототип выноса steal из-под `Mutex<State>` отдельной веткой с бенчами пула.
+5. Classication ветки: experimental network thread — только после дифференциального loopback-теста seq/threaded (сейчас гейт в CI есть; production default не менять).
