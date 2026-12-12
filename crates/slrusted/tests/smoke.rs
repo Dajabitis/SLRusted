@@ -10,12 +10,17 @@ use std::time::{Duration, Instant};
 
 // Each test spawns a server and loads the extracted map. Running them at once can starve the
 // 5-second LiteNetLib inactivity timeout, which looks like a protocol failure in the reload test.
+// The mutex serializes this binary's threads; `LiveServerLock` also serializes against the
+// `server_ops` binary, whose live servers otherwise starve this one's sockets.
 static SERVER_TEST: Mutex<()> = Mutex::new(());
 
-fn server_test_guard() -> std::sync::MutexGuard<'static, ()> {
-    SERVER_TEST
+fn server_test_guard() -> (LiveServerLock, std::sync::MutexGuard<'static, ()>) {
+    let mutex = SERVER_TEST
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Tuple drops in order: the lock directory goes away before the mutex wakes the
+    // next thread, which would otherwise race `create_dir` against `remove_dir`.
+    (LiveServerLock::acquire(), mutex)
 }
 
 use litenet::{Config, DataReader, DataWriter, DeliveryMethod, Event, UdpHost};
@@ -26,12 +31,13 @@ use mirror_proto::{
 
 #[path = "support/graceful_server.rs"]
 mod graceful_server;
-use graceful_server::Server;
+use graceful_server::{LiveServerLock, Server};
 
 /// `CustomLiteNetLib4MirrorTransport`'s request: client type, version, challenge id and reply.
 fn request(challenge: Option<(i32, &[u8])>) -> Vec<u8> {
     let mut w = DataWriter::new();
-    w.put_u8(0).put_u8(14).put_u8(2).put_u8(9).put_bool(false);
+    // `PreauthConfig`'s current version (15.0.0); 14.2.9 is version-rejected.
+    w.put_u8(0).put_u8(15).put_u8(0).put_u8(0).put_bool(false);
     match challenge {
         None => {
             w.put_i32(0);
@@ -335,7 +341,9 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
                     assert_eq!(NetworkReader::new(payload).read_i32().unwrap(), 12345);
                 } else if id == restart_id {
                     assert!(dimmed && !restart);
-                    assert_eq!(payload, [1]); // RoundRestartType.FastRestart
+                    // 15.0 `RoundRestartType.RegularRestart` (0) carries no delay byte;
+                    // 14.2.9's FastRestart (1) no longer exists.
+                    assert_eq!(payload, [0]);
                     restart = true;
                     // A queued Ready/AddPlayer for the old scene cannot republish it.
                     client
@@ -675,6 +683,10 @@ fn client_joins_the_server_binary() {
                         continue;
                     }
                     assert_eq!(r.read_i8().unwrap(), expected);
+                    // `PlayerRoleBase.Serialize` writes the spawn-flags byte to the owner
+                    // ahead of the role spawn data; `/forceclass` without a flags argument
+                    // defaults to `RoleSpawnFlags.All` (255), as in vanilla ForceRoleCommand.
+                    assert_eq!(r.read_u8().unwrap(), 255, "spawn flags");
                     if expected == 2 {
                         assert_eq!(r.read_u8().unwrap(), 0, "no death screen");
                     } else {

@@ -14,13 +14,17 @@ use sl_console::query::{QueryMessage, encrypt_packet, password_key};
 
 #[path = "support/graceful_server.rs"]
 mod graceful_server;
-use graceful_server::Server;
+use graceful_server::{LiveServerLock, Server};
 
-fn server_ops_guard() -> MutexGuard<'static, ()> {
+// Serializes this binary's threads, and (via `LiveServerLock`) against the `smoke`
+// binary's live servers, which otherwise starve this one's query/game sockets.
+fn server_ops_guard() -> (LiveServerLock, MutexGuard<'static, ()>) {
     static SERVER_OPS: Mutex<()> = Mutex::new(());
-    SERVER_OPS
+    let mutex = SERVER_OPS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // See `server_test_guard`: release the directory lock before the mutex.
+    (LiveServerLock::acquire(), mutex)
 }
 
 fn reserve_game_port() -> (u16, UdpSocket, TcpListener) {
@@ -38,7 +42,8 @@ fn reserve_game_port() -> (u16, UdpSocket, TcpListener) {
 
 fn request(challenge: Option<(i32, &[u8])>) -> Vec<u8> {
     let mut w = DataWriter::new();
-    w.put_u8(0).put_u8(14).put_u8(2).put_u8(9).put_bool(false);
+    // `PreauthConfig`'s current version (15.0.0); 14.2.9 is version-rejected.
+    w.put_u8(0).put_u8(15).put_u8(0).put_u8(0).put_bool(false);
     match challenge {
         None => {
             w.put_i32(0);

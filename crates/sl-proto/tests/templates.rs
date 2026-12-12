@@ -22,14 +22,22 @@ fn load() -> Option<(Schema, Templates)> {
 
 #[test]
 fn every_template_builds_and_serializes() {
-    let Some((_, templates)) = load() else { return };
+    let Some((schema, templates)) = load() else {
+        return;
+    };
     assert_eq!(templates.scene.len(), 8);
     let player = templates
         .prefabs
         .values()
         .find(|p| p.object == "Player")
         .expect("player prefab");
-    assert_eq!(player.behaviours.len(), 25);
+    // The 15.0 Player prefab drops 14.2.9's `FastRoundRestartController` behaviour
+    // (the class no longer exists in Northwood.SCPSL 15.0): 24 behaviours, not 25.
+    let is_15 = schema
+        .game_version
+        .as_deref()
+        .is_some_and(|v| v.starts_with("15."));
+    assert_eq!(player.behaviours.len(), if is_15 { 24 } else { 25 });
     assert!(player.behaviours.iter().any(|b| b.script == "ReferenceHub"));
 
     let mut custom = std::collections::BTreeSet::new();
