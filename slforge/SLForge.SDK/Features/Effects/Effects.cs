@@ -68,7 +68,8 @@ public readonly struct Effects : IEquatable<Effects>
     public bool TryGetIntensity(string name, out byte intensity) => SlForgeGame.TryEffectIntensity(Handle, name, out intensity);
     public byte GetIntensity(string name) => TryGetIntensity(name, out var intensity) ? intensity
         : throw new GameEntityUnavailableException("Player or effect is unavailable");
-    public bool IsEnabled(string name) => GetIntensity(name) != 0;
+    public bool IsEnabled(string name) =>
+        TryGetIntensity(name, out var intensity) && intensity != 0;
 
     /// <summary>Requests a native effect. Its own restrictions and clamping still apply. Zero duration uses server semantics.</summary>
     public bool TrySet(string name, byte intensity, float duration = 0) => SlForgeGame.SetEffect(Handle, name, intensity, duration);

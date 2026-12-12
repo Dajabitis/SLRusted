@@ -78,9 +78,14 @@ public static unsafe class SlForgeNative
 
     /// <summary>Generation tag stamped on subscriptions made during host dispatch.
     /// Set by PluginManager around plugin callbacks; subscriptions made here inherit
-    /// it and are removed when that generation unloads, even if the token is dropped.</summary>
-    [System.ThreadStatic]
-    internal static object? SubscriptionTag;
+    /// it and are removed when that generation unloads, even if the token is dropped.
+    /// AsyncLocal so the tag flows across awaits and Task.Run started inside a callback.</summary>
+    static readonly System.Threading.AsyncLocal<object?> subscriptionTag = new();
+    internal static object? SubscriptionTag
+    {
+        get => subscriptionTag.Value;
+        set => subscriptionTag.Value = value;
+    }
 
     internal static void RemoveHandlersTagged(object tag)
     {

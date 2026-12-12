@@ -161,6 +161,9 @@ public abstract class Plugin
     {
         ArgumentNullException.ThrowIfNull(work);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Unload cancels the returned task even if the work itself never finishes.
+        var lifetimeRegistration = LifetimeToken.Register(() => completion.TrySetCanceled(LifetimeToken));
+        _ = completion.Task.ContinueWith(_ => lifetimeRegistration.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         var queued = OwnerWork.Enqueue(() =>
         {
             Task task;
@@ -220,7 +223,8 @@ public abstract class Plugin
                     }, cts.Token);
                 }
             }
-            catch (OperationCanceledException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+            finally { cts.Dispose(); }
         }, cts.Token);
         return new CTSRegistration(cts);
     }
@@ -243,17 +247,19 @@ public abstract class Plugin
                     catch (Exception error) { Log.Error($"Delayed action failed: {error}"); }
                 }, cts.Token);
             }
-            catch (OperationCanceledException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+            finally { cts.Dispose(); }
         }, cts.Token);
         return new CTSRegistration(cts);
     }
 
     sealed class CTSRegistration(CancellationTokenSource source) : IDisposable
     {
+        // Cancel only: the loop owns disposal in its finally, so a dispose racing
+        // WaitForNextTickAsync cannot surface ObjectDisposedException there.
         public void Dispose()
         {
             try { source.Cancel(); } catch (ObjectDisposedException) { }
-            source.Dispose();
         }
     }
 

@@ -27,8 +27,10 @@ unsafe fn text(ptr: *const u8, len: i32) -> Option<String> {
 pub(super) fn resolve_object(api: &mut GameApiContext, handle: Handle) -> bool {
     api.observe_world();
     // SAFETY: called only with the live owner-command permit.
-    (unsafe { (&*api.world).get(handle.id).is_some() })
-        && api.handles.objects.get(&handle.id) == Some(&handle.generation)
+    (unsafe {
+        let world = &*api.world;
+        world.get(handle.id).is_some() && world.private_visual_recipient(handle.id).is_none()
+    }) && api.handles.objects.get(&handle.id) == Some(&handle.generation)
 }
 
 pub(super) fn object_handle(api: &mut GameApiContext, net_id: u32) -> Option<Handle> {
@@ -37,7 +39,12 @@ pub(super) fn object_handle(api: &mut GameApiContext, net_id: u32) -> Option<Han
     api.observe_world();
     // SAFETY: the owner-command context and permit are held.
     unsafe {
-        (&*api.world).get(net_id)?;
+        let world = &*api.world;
+        world.get(net_id)?;
+        // Private visuals are never generic objects (same guard as the base ABI path).
+        if world.private_visual_recipient(net_id).is_some() {
+            return None;
+        }
     }
     let generation = api.handles.object(net_id)?;
     Some(Handle {

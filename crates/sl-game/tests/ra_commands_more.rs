@@ -2431,6 +2431,11 @@ fn managed_plugin_changes_real_session_damage() {
         std::env::var_os("SLFORGE_NETHOST"),
         std::env::var_os("SLFORGE_INPROCESS_PLUGIN"),
     ) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "managed fixture env missing under SLRUSTED_STRICT_FIXTURES=1"
+        );
         eprintln!("skipped: configure the managed in-process fixture");
         return;
     };

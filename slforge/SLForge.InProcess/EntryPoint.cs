@@ -388,7 +388,9 @@ public static unsafe class EntryPoint
         {
             var host = manager;
             if (host is null) return 1;
-            // Clear the sink only after a successful stop: a refused stop keeps the
+            // Detach the static first: a throwing Dispose must not brick the next StartHost.
+            manager = null;
+            // Clear the sinks only after a successful stop: a refused stop keeps the
             // Rust token alive for a retry, and callbacks may still measure costs.
             host.Dispose();
             host.ClearCostSink();

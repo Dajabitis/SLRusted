@@ -106,8 +106,8 @@ internal static unsafe partial class Program
         registration.Dispose();
         Check(!commandPlugin.TryDispatchCommand(commandContext, out _), "disposed command registration removed");
         var permPlugin = new CountingPlugin();
-        permPlugin.Commands.Register("kickme", _ => "kicked", "KickPlayers");
-        Check(permPlugin.TryGetCommandPermission("kickme", out var required) && required == "KickPlayers",
+        permPlugin.Commands.Register("kickme", _ => "kicked", "KickingAndShortTermBanning");
+        Check(permPlugin.TryGetCommandPermission("kickme", out var required) && required == "KickingAndShortTermBanning",
             "permission query returns required permission without invoking handler");
         Check(!permPlugin.TryGetCommandPermission("absent", out var none) && none is null,
             "permission query for unclaimed name");

@@ -31,17 +31,22 @@ public readonly struct Item : IEquatable<Item>
         Serial = serial;
     }
 
-    /// <summary>Captures the current copied entry for this serial, if the owner still holds it.</summary>
+    /// <summary>Captures the current copied entry for this serial, if the owner still holds it.
+    /// False when the owner is gone; context/thread errors still throw.</summary>
     public bool TryReadSnapshot(out InventoryEntry entry)
     {
-        foreach (var candidate in Owner.Inventory.Snapshots)
+        try
         {
-            if (candidate.Serial == Serial)
+            foreach (var candidate in Owner.Inventory.Snapshots)
             {
-                entry = candidate;
-                return true;
+                if (candidate.Serial == Serial)
+                {
+                    entry = candidate;
+                    return true;
+                }
             }
         }
+        catch (GameEntityUnavailableException) { }
         entry = default;
         return false;
     }
@@ -52,7 +57,14 @@ public readonly struct Item : IEquatable<Item>
 
     public bool Exists => TryReadSnapshot(out _);
     public ItemTypeId Type => ReadSnapshot().Type;
-    public bool IsCurrent => Owner.Inventory.CurrentSerial == Serial;
+    public bool IsCurrent
+    {
+        get
+        {
+            try { return Owner.Inventory.CurrentSerial == Serial; }
+            catch (GameEntityUnavailableException) { return false; }
+        }
+    }
 
     /// <summary>Views this item as a firearm. Validity is checked by the firearm reads themselves.</summary>
     public Firearm AsFirearm() => new(Owner, Serial);
@@ -125,7 +137,9 @@ public readonly struct Inventory : IEquatable<Inventory>
 
     public bool TryGetCurrentItem(out Item item)
     {
-        var serial = CurrentSerial;
+        ushort? serial;
+        try { serial = CurrentSerial; }
+        catch (GameEntityUnavailableException) { item = default; return false; }
         if (serial is null)
         {
             item = default;
@@ -138,18 +152,28 @@ public readonly struct Inventory : IEquatable<Inventory>
     public Item? CurrentItem => TryGetCurrentItem(out var item) ? item : null;
 
     public bool HasItem(ItemTypeId type) => HasItem((int)type);
-    public bool HasItem(int itemTypeId) => Snapshots.Any(item => item.ItemTypeId == itemTypeId);
+
+    /// <summary>False when the player is gone; context/thread errors still throw.</summary>
+    public bool HasItem(int itemTypeId)
+    {
+        try { return Snapshots.Any(item => item.ItemTypeId == itemTypeId); }
+        catch (GameEntityUnavailableException) { return false; }
+    }
 
     public bool TryGetItem(ushort serial, out Item item)
     {
-        foreach (var candidate in Items)
+        try
         {
-            if (candidate.Serial == serial)
+            foreach (var candidate in Items)
             {
-                item = candidate;
-                return true;
+                if (candidate.Serial == serial)
+                {
+                    item = candidate;
+                    return true;
+                }
             }
         }
+        catch (GameEntityUnavailableException) { }
         item = default;
         return false;
     }
@@ -157,18 +181,22 @@ public readonly struct Inventory : IEquatable<Inventory>
     public Item GetItem(ushort serial) => TryGetItem(serial, out var item) ? item
         : throw new GameEntityUnavailableException($"Player {Handle} does not hold item serial {serial}");
 
-    /// <summary>First held item of the given type, if any.</summary>
+    /// <summary>First held item of the given type, if any. False when the player is gone.</summary>
     public bool TryGetItem(ItemTypeId type, out Item item)
     {
-        var owner = Owner;
-        foreach (var entry in SlForgeGame.ReadInventory(Handle))
+        try
         {
-            if (entry.Type == type)
+            var owner = Owner;
+            foreach (var entry in SlForgeGame.ReadInventory(Handle))
             {
-                item = new Item(owner, checked((ushort)entry.Serial));
-                return true;
+                if (entry.Type == type)
+                {
+                    item = new Item(owner, checked((ushort)entry.Serial));
+                    return true;
+                }
             }
         }
+        catch (GameEntityUnavailableException) { }
         item = default;
         return false;
     }
@@ -200,14 +228,18 @@ public readonly struct Inventory : IEquatable<Inventory>
     /// <summary>Reserve amount for an ammo type (0 when none is reported).</summary>
     public bool TryGetAmmo(ItemTypeId type, out uint amount)
     {
-        foreach (var entry in Ammo)
+        try
         {
-            if (entry.Type == type)
+            foreach (var entry in Ammo)
             {
-                amount = entry.Amount;
-                return true;
+                if (entry.Type == type)
+                {
+                    amount = entry.Amount;
+                    return true;
+                }
             }
         }
+        catch (GameEntityUnavailableException) { }
         amount = 0;
         return false;
     }

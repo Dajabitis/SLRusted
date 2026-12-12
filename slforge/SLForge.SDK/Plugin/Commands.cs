@@ -21,13 +21,14 @@ public enum CommandSenderKind
 public sealed class PluginCommandContext
 {
     internal PluginCommandContext(string name, IReadOnlyList<string> args,
-        CommandSenderKind senderKind, int? connectionId, ulong playerIncarnation)
+        CommandSenderKind senderKind, int? connectionId, ulong playerIncarnation, ulong permissions = 0)
     {
         Name = name;
         Args = args;
         SenderKind = senderKind;
         ConnectionId = connectionId;
         PlayerIncarnation = playerIncarnation;
+        Permissions = permissions;
     }
 
     /// <summary>Command name exactly as typed by the sender.</summary>
@@ -39,6 +40,9 @@ public sealed class PluginCommandContext
     public int? ConnectionId { get; }
     /// <summary>Session incarnation for player senders; 0 otherwise.</summary>
     public ulong PlayerIncarnation { get; }
+
+    /// <summary>Effective permission mask of the sender (console = all bits).</summary>
+    public ulong Permissions { get; }
 
     /// <summary>Resolves the sending player, requiring owner-command context and a matching incarnation.</summary>
     public bool TryGetPlayer(out Player player)
@@ -69,8 +73,11 @@ public interface IPluginCommands
     /// plugin throws. The returned token unregisters; everything is also removed on
     /// unload/reload. Across plugins, the first loaded plugin claiming a name wins.
     /// <paramref name="permission"/> is a built-in Remote Admin permission name
-    /// (for example "KickPlayers" or "Broadcasting"); senders without that bit —
-    /// including client-console players — are denied before the handler runs.
+    /// (for example "KickingAndShortTermBanning" or "Broadcasting", matched
+    /// ASCII-case-insensitively); senders without that bit — including
+    /// client-console players — are denied before the handler runs.
+    /// Without a permission the command is callable by any sender on every
+    /// surface, including the client console: set one for admin commands.
     /// Unknown permission names fail closed.
     /// </summary>
     IDisposable Register(string name, Func<PluginCommandContext, string?> handler, string? permission = null);

@@ -244,6 +244,9 @@ static NEXT_HANDLE_GENERATION: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Default)]
 struct HandleTable {
+    /// Session world identity this table was minted under. Net IDs restart with a
+    /// new World, so a table must never validate handles across worlds.
+    world_id: u64,
     epoch: Option<u64>,
     players: HashMap<u32, (u32, u32)>, // connection -> (network ID, generation)
     objects: HashMap<u32, u32>,
@@ -329,6 +332,12 @@ impl GameApiContext {
         self.gate
             .set_phase(DispatchPhase::OwnerCommand)
             .map_err(|_| ())?;
+        if self.handles.world_id != session.world_id() {
+            self.handles = HandleTable {
+                world_id: session.world_id(),
+                ..HandleTable::default()
+            };
+        }
         self.session = session as *mut Session;
         self.world = world as *mut World;
         self.server = server as *mut MirrorServer;
@@ -414,7 +423,8 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -453,7 +463,7 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
         };
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f32) -> i32 {
@@ -462,7 +472,8 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -500,7 +511,7 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
         *out = stats.health;
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32) -> i32 {
@@ -509,7 +520,8 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -549,7 +561,7 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
         }
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
@@ -558,7 +570,8 @@ unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) 
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -581,7 +594,7 @@ unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) 
         );
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut Handle) -> i32 {
@@ -590,7 +603,8 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -621,7 +635,7 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
         *out = Handle { id, generation };
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) -> i32 {
@@ -630,7 +644,8 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -660,7 +675,7 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
         };
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 // Player extension V1. Each operation runs under the same owner-command gate as ABI 2.
@@ -674,7 +689,8 @@ fn with_player_api(
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -688,7 +704,7 @@ fn with_player_api(
         };
         call(&mut api)
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 /// Only called with the owner-command context and resource permit held.
@@ -1632,6 +1648,9 @@ impl Drop for Runtime {
             // leaked manager cannot brick every later start until process restart;
             // retire tokens so no stale callback can reach game state afterwards.
             crate::log("SLForge: managed host refused shutdown; force-releasing runtime claim");
+            if let Some(host) = self.host.as_ref() {
+                host.force_detach();
+            }
             invalidate_tokens();
             self.host = None;
             self.service_ctx = None;

@@ -1126,6 +1126,11 @@ fn ra_forcerole_scp953_requires_the_disguise_registry() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let disguises_path = root.join("world/disguises.json");
     if !disguises_path.exists() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required disguises.json missing under SLRUSTED_STRICT_FIXTURES=1"
+        );
         return;
     }
     let disguises = serde_json::from_str::<serde_json::Value>(
@@ -1639,15 +1644,29 @@ fn plugin_command_attempt_dispatches_on_miss_only() {
         f.run(&Sender::Console, "nosuchcommandzz", 3.3).as_deref(),
         Some("Unknown command!")
     );
+    // Player Remote Admin sender: kind + connection propagate.
+    let response = f.run(&Sender::Player(1), "hellotest ra", 3.35);
+    assert_eq!(response.as_deref(), Some("hello ra"));
+    // Client console (.command) reaches plugins with the client kind.
+    f.with_ctx(
+        3.36,
+        |ctx, _| admin::process_game_console_query(ctx, 1, "hellotest client"),
+        &Sender::Player(1),
+    );
     // Built-ins win and never reach subscribers.
     let before = seen.lock().unwrap().len();
     assert!(f.run(&Sender::Console, "tps", 3.4).is_some());
     assert_eq!(seen.lock().unwrap().len(), before);
     let seen = seen.lock().unwrap();
-    assert!(seen.iter().all(|(_, kind, conn)| *kind
-        == sl_plugin_api::command_sender::SERVER_CONSOLE
+    assert!(seen.iter().any(|(name, kind, conn)| name == "hellotest"
+        && *kind == sl_plugin_api::command_sender::SERVER_CONSOLE
         && conn.is_none()));
-    assert!(seen.iter().any(|(name, _, _)| name == "hellotest"));
+    assert!(seen.iter().any(|(_, kind, conn)| *kind
+        == sl_plugin_api::command_sender::REMOTE_ADMIN
+        && *conn == Some(1)));
+    assert!(seen.iter().any(|(_, kind, conn)| *kind
+        == sl_plugin_api::command_sender::CLIENT_CONSOLE
+        && *conn == Some(1)));
 }
 
 /// Plugin broadcasts use the host player's Broadcast component like RA `broadcast`.
@@ -1699,4 +1718,18 @@ fn plugin_broadcast_and_target_broadcast_send() {
         &mut f.server,
         4.3,
     ));
+    // Both accepted broadcasts actually reach the wire (payload carries the text).
+    f.server.flush(4.4);
+    let mut found_all = false;
+    let mut found_target = false;
+    while let Some(tx) = f.server.poll_transmit() {
+        if tx.data.windows(b"hello all".len()).any(|w| w == b"hello all") {
+            found_all = true;
+        }
+        if tx.data.windows(b"only you".len()).any(|w| w == b"only you") {
+            found_target = true;
+        }
+    }
+    assert!(found_all, "broadcast-to-all payload never reached the wire");
+    assert!(found_target, "targeted broadcast payload never reached the wire");
 }

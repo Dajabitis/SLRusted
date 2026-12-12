@@ -1,5 +1,6 @@
 param([Parameter(Mandatory = $true)][string]$Nethost)
-$ErrorActionPreference = 'Stop'
+# PS 5.1 turns native stderr into terminating errors under 'Stop'; rely on explicit LASTEXITCODE checks.
+$ErrorActionPreference = 'Continue'
 Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../..'))
 $previous = @{}
 foreach ($name in 'SLFORGE_NETHOST', 'SLFORGE_GAMEPLAY_HOST', 'SLFORGE_GAMEPLAY_FIXTURE', 'SLRUSTED_STRICT_FIXTURES') {

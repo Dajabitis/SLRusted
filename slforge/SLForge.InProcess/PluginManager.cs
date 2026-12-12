@@ -80,6 +80,11 @@ sealed unsafe class PluginManager : IDisposable
         costSink = null;
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> MeasureBytes = new();
+
+    static byte[] Utf8Cached(string value) =>
+        MeasureBytes.GetOrAdd(value, static v => System.Text.Encoding.UTF8.GetBytes(v));
+
     void Measure(string id, string operation, long started)
     {
         var sink = costSink;
@@ -88,8 +93,8 @@ sealed unsafe class PluginManager : IDisposable
         {
             long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - started;
             ulong nanos = elapsed <= 0 ? 0 : (ulong)((elapsed * 1_000_000_000L) / System.Diagnostics.Stopwatch.Frequency);
-            var pluginBytes = System.Text.Encoding.UTF8.GetBytes(id);
-            var operationBytes = System.Text.Encoding.UTF8.GetBytes(operation);
+            var pluginBytes = Utf8Cached(id);
+            var operationBytes = Utf8Cached(operation);
             fixed (byte* plugin = pluginBytes, name = operationBytes)
                 sink(costContext, plugin, pluginBytes.Length, name, operationBytes.Length, nanos);
         }
@@ -292,12 +297,17 @@ sealed unsafe class PluginManager : IDisposable
         var dir=prepared.Directory;
         Plugin? plugin=null;
         Context? scope=null;
-        object? generationTag=null;
+        var generationTag=new object();
+        bool enabledEntered=false;
         try
         {
-            plugin=Activator.CreateInstance(prepared.Type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin");
+            // Tag exists before construction so even ctor-time subscriptions are bound.
+            Plugin? created=null;
+            WithTag(generationTag,()=>created=Activator.CreateInstance(prepared.Type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin"));
+            plugin=created!;
             plugin.Id=manifest.Id;
             scope=new Context(this,manifest.Id,plugin);
+            scope.GenerationTag=generationTag;
             plugin.Attach(scope);
             if(scopes.TryGetValue(Path.GetDirectoryName(dir)!,out var installation))
             {
@@ -305,8 +315,8 @@ sealed unsafe class PluginManager : IDisposable
                 plugin.ConfigurationDirectory=Path.GetFullPath(Path.Combine(installation.Configs,name));
                 plugin.DataDirectory=Path.GetFullPath(Path.Combine(installation.Data,name));
             }
-            generationTag=new object();
             scope.Registering=true;
+            enabledEntered=true;
             try { WithTag(generationTag,plugin.OnEnabled); } finally { scope.Registering=false; }
             // Fast path: remember whether the legacy virtuals are overridden so events
             // can skip plugins with neither an override nor typed subscribers.
@@ -319,7 +329,20 @@ sealed unsafe class PluginManager : IDisposable
         }
         catch
         {
-            if(plugin is not null) { plugin.OwnerWork.Stop(); plugin.CancelLifetime(); plugin.ClearEventSubscriptions(); plugin.ClearCommandRegistrations(); if(generationTag is not null) SlForgeNative.RemoveHandlersTagged(generationTag); try { WithTag(generationTag,plugin.OnDisabled); } catch { } }
+            if(plugin is not null)
+            {
+                plugin.OwnerWork.Stop();
+                plugin.CancelLifetime();
+                plugin.ClearEventSubscriptions();
+                plugin.ClearCommandRegistrations();
+                if(enabledEntered)
+                {
+                    try { WithTag(generationTag,plugin.OnDisabled); }
+                    catch(Exception cleanup) { Console.Error.WriteLine($"Plugin {manifest.Id} cleanup OnDisabled: {cleanup}"); }
+                }
+                // After OnDisabled, mirroring UnloadCore: anything it subscribed dies too.
+                SlForgeNative.RemoveHandlersTagged(generationTag);
+            }
             if(scope is not null) Remove(scope);
             prepared.Context.Unload();
             throw;
@@ -572,7 +595,7 @@ sealed unsafe class PluginManager : IDisposable
         if (senderKind is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(senderKind));
         if (mode is < 0 or > 1) throw new ArgumentOutOfRangeException(nameof(mode));
         var context = new PluginCommandContext(name, args, (CommandSenderKind)senderKind,
-            connectionId >= 0 ? connectionId : null, incarnation);
+            connectionId >= 0 ? connectionId : null, incarnation, permissions);
         dispatchDepth++;
         try
         {
@@ -615,6 +638,8 @@ sealed unsafe class PluginManager : IDisposable
             var staged = value;
             foreach (var id in Ids)
             {
+                // Non-overriders cannot mutate staged damage; skip alloc + Measure.
+                if (!plugins[id].DamageOverride) continue;
                 var args = new BeforeDamageEvent(staged.Victim, staged.HasAttacker != 0 ? staged.Attacker : null, staged.Damage, staged.Cancelled != 0);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
@@ -646,8 +671,12 @@ sealed unsafe class PluginManager : IDisposable
         if (!abiServices.TryGetValue((serviceId, version), out var entry) || !entry.Owner.Active)
             throw new KeyNotFoundException("service not found");
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        try { return entry.Service.Call(method, args); }
-        finally { Measure(entry.Owner.Id, "abi_service", started); }
+        byte[] result = null!;
+        var argsCopy = args.ToArray();
+        dispatchDepth++;
+        try { WithTag(entry.Owner.GenerationTag,()=>result = entry.Service.Call(method, argsCopy)); }
+        finally { dispatchDepth--; Measure(entry.Owner.Id, "abi_service", started); }
+        return result;
     }
 
     internal static bool IsDllName(string file) =>
@@ -706,6 +735,7 @@ sealed unsafe class PluginManager : IDisposable
         internal string Id => id;
         internal bool Active = true;
         internal bool Registering;
+        internal object? GenerationTag;
         public IServiceAccess Services => this;
         public IPluginEvents Events => plugin.Events;
         public IPluginCommands Commands => plugin.Commands;

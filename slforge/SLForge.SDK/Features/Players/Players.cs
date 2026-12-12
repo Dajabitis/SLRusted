@@ -15,9 +15,14 @@ public static class Players
         get
         {
             var handles = SlForgeGame.ReadPlayerHandles();
-            var players = new Player[handles.Length];
-            for (int i = 0; i < handles.Length; i++) players[i] = Get(handles[i]);
-            return Array.AsReadOnly(players);
+            var players = new List<Player>(handles.Length);
+            foreach (var handle in handles)
+            {
+                // A player can disconnect between the list read and the lookup;
+                // skipped, not fatal (context/thread errors still throw).
+                if (TryGet(handle, out var player)) players.Add(player);
+            }
+            return players.AsReadOnly();
         }
     }
 

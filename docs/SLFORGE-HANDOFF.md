@@ -2,7 +2,7 @@
 
 ## Начни здесь
 
-Работай в **D:\SLRusted-alpha3**, ветка **codex/slforge-plugin-api**, базовый HEAD **d99c2e763db6bc3880656c25bcc6204095354a8c**. Цель ветки — SCP:SL 15.0.0 Public Beta / Alpha 5. В D:\SLRusted-new-main другой checkout.
+Работай в **D:\SLRusted-alpha3**, ветка **codex/slforge-plugin-api**; базовый HEAD для отсчёта — `d99c2e7`, текущий уточняй `git rev-parse HEAD` (после checkpoint — несколько локальных коммитов, см. «Что реально проверено»). Цель ветки — SCP:SL 15.0.0 Public Beta / Alpha 5. В D:\SLRusted-new-main другой checkout.
 
 **Реализация находится только в рабочей директории.** Коммита, push и тега нет. При переключении на эту ветку в другом checkout код не появится. Сначала выполни команды ниже. Учитывай новые файлы, которые не показывает обычный git diff. Если их нет, запроси исходный рабочий каталог. Не распаковывай v4 поверх текущей реализации, не запускай reset/clean.
 
@@ -35,20 +35,20 @@ Get-PSDrive C,D
 
 | Где | Что смотреть |
 |---|---|
-| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 15 структур и 47 функций в PlayerApiV1, GameplayApiV1, WorldApiV1. Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
+| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 15 структур и 49 функций в PlayerApiV1 (7), GameplayApiV1 (27), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
 | crates/slforge-modules/src/bin/slforge-export.rs | Режим --game-tables создаёт slforge/SLForge.SDK/GameTables.g.cs. Не редактируй результат вручную. Тест managed_game_tables_match_host сверяет текст генерации. Базовые вызовы, часть событий и enum ещё описаны вручную. |
-| crates/slrusted/src/slforge.rs, slforge/gameplay.rs, slforge/world_api.rs, main.rs | Runtime, выдача и очистка контекста в command_with_game_api, проверки handles, Rust-операции и обработка очереди. Живой доступ только в разрешённой фазе. |
+| crates/slrusted/src/slforge.rs, crates/slrusted/src/slforge/gameplay.rs, crates/slrusted/src/slforge/world_api.rs, main.rs | Runtime, выдача и очистка контекста в command_with_game_api, проверки handles, Rust-операции и обработка очереди. Живой доступ только в разрешённой фазе. |
 | crates/sl-game/src/session.rs, session/admin.rs, admin_toys.rs, pickups.rs, crates/sl-net/src/world.rs | Изменения v4 в игровых операциях и адресной репликации. Отдельно проверить очистку объектов и поведение без плагинов. |
 | crates/sl-plugin-api/src/lib.rs, crates/slforge-inprocess/src/resources.rs | Rust EventBus, RoleChangeCompleted, группы подписок, PluginEpochs, ResourceGate. Полного общего жизненного цикла двух языков пока нет. |
 | slforge/SLForge.InProcess/PluginManager.cs, EntryPoint.cs | Загрузка из теневой копии, проверка кандидата, unload/reload, попытка повторной активации старого кода при ошибке. Состояние и побочные эффекты автоматически не откатываются. |
 | slforge/SLForge.SDK/Plugin/Plugin.cs, Plugin/OwnerQueue.cs, Plugin/Commands.cs | Виртуальные обработчики, Plugin<TConfig> (метаданные Name/Author/Version, scoped Log, конфиг), RunOnServerAsync(Action). Очередь на экземпляр, максимум 64 задания. Stop отменяет ожидающие задания. Не блокируй owner-thread ожиданием задачи, не передавай async void. Фоновые задачи целиком не контролируются. Команды: Context.Commands/Plugin.Commands, регистрация привязана к экземпляру/поколению. |
-| slforge/SLForge.SDK/ (папки Features/Players, Features/Roles, Features/Items, Features/Effects, World, Events, Plugin, Native, Exceptions; namespace везде один `SLForge.SDK`, GameTables.g.cs в корне) | Player с Role/Stats/Inventory/Effects/Movement, Item/Firearm/Effect фасады, Door/Pickup/AdminToy/Room — объект и снимок в одном типе. ClientWorld и World API требуют дополнительных проверок; специализированные роли и перезарядка — только при появлении ABI. |
-| Команды (LocalAdmin-интеграция, SLFORGE.md §7.4) | Rust: PluginCommandAttempt на EventBus; miss-dispatch в RA/server-console/client-console (`crates/sl-game/src/admin/mod.rs`, helper `plugin_command`). Managed: HostPluginCommand + PluginManager.PluginCommand, built-in всегда выигрывает, первый загруженный плагин выигрывает среди плагинов. Permission bits для плагин-команд ещё не подключены. |
+| slforge/SLForge.SDK/ (папки Features/Players, Features/Roles, Features/Items, Features/Effects, World, Events, Plugin, Native, Exceptions; namespace по папке `SLForge.SDK.<Folder>`, EntityHandle в корне, GameTables.g.cs в корне SDK) | Player с Role/Stats/Inventory/Effects/Movement, Item/Firearm/Effect фасады, Door/Pickup/AdminToy/Room — identity-фасады поверх *Snapshot. ClientWorld и World API требуют дополнительных проверок; специализированные роли и перезарядка — только при появлении ABI. |
+| Команды (LocalAdmin-интеграция, SLFORGE.md §7.4) | Rust: PluginCommandAttempt на EventBus; miss-dispatch в RA/server-console/client-console/Query (`crates/sl-game/src/admin/mod.rs`, helper `plugin_command`). Managed: HostPluginCommand + PluginManager.PluginCommand, built-in всегда выигрывает, первый загруженный плагин выигрывает среди плагинов. Permission-гейт подключён (builtin-имя, unknown=fail-closed). |
 | tools/slforge/ | local_admin.py и test_local_admin.py пришли из пакета. В этом проходе не проверялись. |
 
 ## Что реально проверено на Windows
 
-- Коммиты этой ветки: `67c3234` checkpoint v4, `14bb571` переработка объектной модели и папок (RoleSpawnFlags int/-1 с wire-конверсией, incarnation игрока в PlayerStateV1 и RoleChangeCompleted, Plugin<TConfig>, типизированные подписки RoleChanged с fast-path), `6be1e50` команды плагинов на всех поверхностях + тесты. Push не делался.
+- Коммиты этой ветки: `67c3234` checkpoint v4, `14bb571` переработка объектной модели и папок, `6be1e50` команды плагинов, `e8a223f`+`4bfad9b`+`082bf5e`+`4f32cd9` — два круга ревью: incarnation/хэндлы/ABI-handshake/service-pending/shared/shutdown (круг 1), identity-фасады, Try-контракт, scheduler/LifetimeToken, broadcast, PlayerEvent incarnation, permissions-гейт, namespace-split и переименование NativeV1→Native (круг 2 в работе). Push не делался.
 - **Проверено на этой машине:** 200 утверждений SDK на имитации ABI (`dotnet run slforge/tests/SLForge.SDK.Tests`); `managed_game_tables_match_host`; LiteNetLib interop 2 passed с `SL_MANAGED` на Dedicated 15.0; `cargo fmt --check`; адресные sl-game тесты (`spawn_flags`, `slforge_role_inventory_effect_lifecycle` — в тесте исправлена проверка резерва: сначала выдаётся FSP-9, т.к. `reserve_ammo_of` видит только переносимые стволы; `plugin_command_attempt_dispatches_on_miss_only`). Полный workspace и строгий Clippy ещё не перезапускались на этом HEAD — не объявлять зелёным.
 - **Сквозной тест прошёл повторно** — `managed_gameplay_round_trip` (ручной эквивалент run-gameplay.ps1, т.к. PS 5.1 ломается на stderr cargo): pending work при reload/unload/load, C# назначает Scientist, одно событие роли, здоровье 73, затем Rust dispatch команды `roundtrip-hello` до C# handler'а с ответом. Офлайн; клиентскую репликацию и все операции World API не доказывает.
 - Примеры Weather/Unified требуют генерацию Counter SDK (`$(SLForgeCounterSdk)`, шаг run-unified.ps1) — без неё не собираются, к SDK-перемещениям отношения не имеет.
@@ -57,10 +57,10 @@ Get-PSDrive C,D
 
 ## Ближайшие шаги в порядке выполнения
 
-1. **Команды: права и help.** Подключить `PermissionsHandler::register_permission` к регистрации плагин-команд (имя права в SDK API), проставлять plugin-команды в help/дамп команд. Сейчас любая RA-доступная поверхность может вызывать любую плагин-команду — для следующего среза это ограничение, не фича.
+1. **Команды: help и динамические права.** Permission-гейт уже подключён (builtin-имена, fail-closed). Осталось: записи плагин-команд в help/дамп команд и подключение `register_permission` для кастомных имён (аллокатор ужесточён, но не подключён к resolver'у).
 2. **Plugin-manager операторская поверхность.** Структурные `slforge list/info` через host ABI (сейчас list печатается в stderr), enable/disable с персистентностью, metadata.json по scope с SHA-256 (локальная установка/удаление; онлайн — только с подтверждением в духе LocalAdmin). См. SLFORGE.md §7.4.
 3. **Логи плагинов.** Sink из managed в Rust Logger + файлы `SLForge/logs/<port>/`, `log tail`, ротация/Retention ServerLogs. Сейчас Plugin.Log пишет в Console.Error мимо Rust-логгера.
-4. **Следующие события по реестру.** Damage (уже есть BeforeDamage виртуалкой — добавить типизированную подписку), затем Player lifecycle типизированно; каждая вертикаль — Rust точка, managed args, тест. Не делать Firearm/Role-специализации без ABI-подпитки.
+4. **Следующие события по реестру.** Player lifecycle и RoleChanged уже типизированы; осталась типизированная подписка BeforeDamage (сейчас virtual-only) и новые семейства (Item/Damage/Door/Round) — каждая вертикаль: Rust точка, managed args, тест. Не делать Firearm/Role-специализации без ABI-подпитки.
 5. **Общий жизненный цикл C# и Rust.** Согласовать PluginEpochs, группы EventBus, отмену задач и очистку ресурсов при ошибке, выгрузке и замене. Публичный Rust SDK и горячая замена нативного кода остаются незавершёнными; границу нативной загрузки — по §7 до реализации.
 6. **Закрыть проверки.** Полный strict workspace + Clippy на финальном HEAD, отключённый SLForge (нет CLR/фоновой работы), reload round-trip с двойными подписками/командами, reconnect incarnation в RoundTrip. После каждого этапа актуализировать STATUS и SLFORGE.md; клиентские сценарии — в CLIENT_QA_REQUIRED.md.
 

@@ -603,7 +603,7 @@ impl Host {
             return Ok(());
         }
         if !required.is_empty() {
-            let permitted = sl_admin::permissions::permission_value(&required)
+            let permitted = sl_admin::permissions::permission_value_ci(&required)
                 .is_some_and(|bit| sl_admin::PermissionsHandler::is_permitted(event.permissions, bit));
             if !permitted {
                 event.handled = true;
@@ -859,6 +859,24 @@ impl Host {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         Ok(())
+    }
+
+    /// Last-resort detach after the managed host refused StopHost: release every
+    /// host-side claim (cost sink token, interest, subscriptions) so a later start
+    /// is not bricked by this leaked generation. Managed callbacks are disabled
+    /// via `active=false` before tokens are dropped.
+    pub fn force_detach(&self) {
+        EVENT_INTEREST.store(0, Ordering::Relaxed);
+        self.active.store(false, Ordering::Release);
+        if let Some(setter) = &self.set_cost_sink {
+            // SAFETY: zero context forgets the sink; the managed side may already be gone.
+            let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
+        }
+        cost::release_sink(self.cost_sink_token);
+        *self
+            .subscription_lifetime
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 }
 
