@@ -7,7 +7,8 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     BeforeDamage, Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus,
-    PlayerAdded, PlayerJoined, PlayerLeaving, RegistrationExhausted, RoleChangeCompleted,
+    PlayerAdded, PlayerJoined, PlayerLeaving, PluginCommandAttempt, RegistrationExhausted,
+    RoleChangeCompleted,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -47,6 +48,26 @@ struct NativeRoleChanged {
     flags: u32,
     incarnation: u64,
 }
+
+/// Borrowed strings plus caller-owned response buffer for one plugin command call.
+/// The handler runs exactly once inside the call; responses longer than the buffer
+/// are truncated by the managed side and reported with their actual length.
+#[repr(C)]
+struct NativePluginCommand {
+    name_ptr: *const u8,
+    name_len: i32,
+    args_ptr: *const u8,
+    args_len: i32,
+    sender_kind: i32,
+    connection_id: i32,
+    incarnation: u64,
+    handled: *mut i32,
+    response_ptr: *mut u8,
+    response_cap: i32,
+    response_len: *mut i32,
+}
+
+type ManagedPluginCommand = unsafe extern "system" fn(*const NativePluginCommand) -> i32;
 
 type RoleChanged = unsafe extern "C" fn(*const NativeRoleChanged) -> i32;
 type ManagedRoleChanged = unsafe extern "system" fn(*const NativeRoleChanged) -> i32;
@@ -206,6 +227,7 @@ pub struct Host {
     command: ManagedFunction<ManagedCommand>,
     player: ManagedFunction<ManagedPlayer>,
     role_changed: Option<ManagedFunction<ManagedRoleChanged>>,
+    plugin_command: Option<ManagedFunction<ManagedPluginCommand>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -257,6 +279,12 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<RoleChanged>(
                 name,
                 pdcstr!("HostRoleChanged"),
+            )
+            .ok();
+        let plugin_command = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPluginCommand>(
+                name,
+                pdcstr!("HostPluginCommand"),
             )
             .ok();
         let connection = loader
@@ -372,6 +400,7 @@ impl Host {
             command,
             player,
             role_changed,
+            plugin_command,
             connection,
             connection_opening,
             damage,
@@ -487,6 +516,46 @@ impl Host {
         let status = unsafe { (callback)(&value) };
         if status != 0 {
             return Err(format!("managed role event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn plugin_command(&self, event: &mut PluginCommandAttempt) -> Result<(), String> {
+        let Some(callback) = &self.plugin_command else {
+            return Ok(());
+        };
+        if event.args.iter().any(|arg| arg.contains('\0')) {
+            return Ok(());
+        }
+        let args_joined = event.args.join("\0");
+        let mut handled = 0i32;
+        let mut response_len = 0i32;
+        let mut buffer = vec![0u8; 8192];
+        let value = NativePluginCommand {
+            name_ptr: event.name.as_ptr(),
+            name_len: event.name.len() as i32,
+            args_ptr: args_joined.as_ptr(),
+            args_len: args_joined.len() as i32,
+            sender_kind: event.sender_kind,
+            connection_id: event.connection_id.unwrap_or(-1),
+            incarnation: event.player_incarnation,
+            handled: &mut handled,
+            response_ptr: buffer.as_mut_ptr(),
+            response_cap: buffer.len() as i32,
+            response_len: &mut response_len,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: borrowed strings and the response buffer are valid for this synchronous call.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed plugin command failed: {status}"));
+        }
+        if handled != 0 {
+            let shown = usize::try_from(response_len)
+                .unwrap_or(0)
+                .min(buffer.len());
+            event.handled = true;
+            event.response = Some(String::from_utf8_lossy(&buffer[..shown]).into_owned());
         }
         Ok(())
     }
@@ -734,6 +803,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(
             RoleChangeCompleted,
             |h: &Host, e: &mut RoleChangeCompleted| h.role_changed(e)
+        );
+    }
+    if host.plugin_command.is_some() {
+        subscribe!(
+            PluginCommandAttempt,
+            |h: &Host, e: &mut PluginCommandAttempt| h.plugin_command(e)
         );
     }
     Ok(())

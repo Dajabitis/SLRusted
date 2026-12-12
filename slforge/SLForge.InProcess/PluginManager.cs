@@ -257,7 +257,7 @@ sealed unsafe class PluginManager : IDisposable
         }
         catch
         {
-            if(plugin is not null) { plugin.OwnerWork.Stop(); plugin.ClearEventSubscriptions(); try { plugin.OnDisabled(); } catch { } }
+            if(plugin is not null) { plugin.OwnerWork.Stop(); plugin.ClearEventSubscriptions(); plugin.ClearCommandRegistrations(); try { plugin.OnDisabled(); } catch { } }
             if(scope is not null) Remove(scope);
             prepared.Context.Unload();
             throw;
@@ -288,6 +288,7 @@ sealed unsafe class PluginManager : IDisposable
         finally
         {
             item.Instance.ClearEventSubscriptions();
+            item.Instance.ClearCommandRegistrations();
             Remove(item.Scope);
             item.Context.Unload();
             if(!retainShadow) RetireShadow(item.Shadow);
@@ -476,6 +477,30 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal bool PluginCommand(string name, string[] args, int senderKind, int connectionId, ulong incarnation, out string? response)
+    {
+        CheckThread();
+        response = null;
+        if (senderKind is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(senderKind));
+        var context = new PluginCommandContext(name, args, (CommandSenderKind)senderKind,
+            connectionId >= 0 ? connectionId : null, incarnation);
+        dispatchDepth++;
+        try
+        {
+            foreach (var id in Ids)
+            {
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool handled = false;
+                try { handled = plugins[id].Instance.TryDispatchCommand(context, out response); }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} command: {error}"); }
+                finally { Measure(id, "plugin_command", started); }
+                if (handled) return true;
+            }
+            return false;
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -565,6 +590,7 @@ sealed unsafe class PluginManager : IDisposable
         internal bool Registering;
         public IServiceAccess Services => this;
         public IPluginEvents Events => plugin.Events;
+        public IPluginCommands Commands => plugin.Commands;
         public void Register<T>(T service) where T : class
         {
             host.CheckThread();

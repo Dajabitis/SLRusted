@@ -12,6 +12,8 @@ public interface IModuleContext
     IServiceAccess Services { get; }
     /// <summary>Typed subscriptions bound to the owning plugin instance/generation.</summary>
     IPluginEvents Events { get; }
+    /// <summary>Plugin commands bound to the owning plugin instance/generation.</summary>
+    IPluginCommands Commands { get; }
 }
 
 public interface IServiceAccess

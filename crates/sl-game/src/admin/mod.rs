@@ -538,6 +538,18 @@ pub fn console_command_as(ctx: &mut Ctx, line: &str, sender: &Sender) {
     };
     ctx.invoked_as = first.clone();
     let Some(command) = ctx.handlers.game_console.get(first) else {
+        let kind = match sender {
+            Sender::Console => sl_plugin_api::command_sender::SERVER_CONSOLE,
+            Sender::Player(_) => sl_plugin_api::command_sender::REMOTE_ADMIN,
+            Sender::Query(_) => sl_plugin_api::command_sender::QUERY,
+        };
+        if let Some(response) = plugin_command(ctx, sender, kind, first, &args[1..]) {
+            let response = text::close_all_rich_text_tags(&response);
+            if !response.trim().is_empty() {
+                print_to(ctx, sender, &response, true);
+            }
+            return;
+        }
         print_to(
             ctx,
             sender,
@@ -572,6 +584,36 @@ fn print_to(ctx: &mut Ctx, sender: &Sender, text: &str, success: bool) {
     }
 }
 
+/// Offers a built-in command miss to plugin subscribers. Returns the plugin response
+/// when a subscriber claimed the command. Runs synchronously on the owner thread;
+/// plugins get no Game API context here, exactly like other dispatch-time callbacks.
+fn plugin_command(
+    ctx: &mut Ctx,
+    sender: &Sender,
+    kind: i32,
+    name: &str,
+    args: &[String],
+) -> Option<String> {
+    let (connection_id, player_incarnation) = match sender {
+        Sender::Player(conn) => (
+            Some(*conn as i32),
+            ctx.session.plugin_player_incarnation(*conn),
+        ),
+        Sender::Console | Sender::Query(_) => (None, 0),
+    };
+    let mut attempt = sl_plugin_api::PluginCommandAttempt {
+        name: name.to_owned(),
+        args: args.to_vec(),
+        sender_kind: kind,
+        connection_id,
+        player_incarnation,
+        handled: false,
+        response: None,
+    };
+    ctx.server.plugin_events().dispatch(&mut attempt);
+    attempt.handled.then(|| attempt.response.unwrap_or_default())
+}
+
 /// The command half of `CommandProcessor.ProcessQuery`; the console calls it directly.
 /// Returns the response text (`null` for none).
 pub fn execute_command(ctx: &mut Ctx, sender: &Sender, query: &str) -> Option<String> {
@@ -595,8 +637,24 @@ pub fn execute_command(ctx: &mut Ctx, sender: &Sender, query: &str) -> Option<St
             Some(response)
         }
         None => {
-            ctx.reply(sender, "SYSTEM#Unknown command!", false, true, "");
-            Some("Unknown command!".to_owned())
+            let kind = match sender {
+                Sender::Console => sl_plugin_api::command_sender::SERVER_CONSOLE,
+                Sender::Player(_) => sl_plugin_api::command_sender::REMOTE_ADMIN,
+                Sender::Query(_) => sl_plugin_api::command_sender::QUERY,
+            };
+            match plugin_command(ctx, sender, kind, first, &args[1..]) {
+                Some(response) => {
+                    let response = text::close_all_rich_text_tags(&response);
+                    if !response.is_empty() {
+                        ctx.reply(sender, &format!("{name}#{response}"), true, true, "");
+                    }
+                    Some(response)
+                }
+                None => {
+                    ctx.reply(sender, "SYSTEM#Unknown command!", false, true, "");
+                    Some("Unknown command!".to_owned())
+                }
+            }
         }
     }
 }
@@ -634,6 +692,17 @@ pub fn process_game_console_query(ctx: &mut Ctx, conn: ConnectionId, query: &str
     };
     ctx.invoked_as = first.clone();
     let Some(command) = ctx.handlers.client.get(first) else {
+        if let Some(response) = plugin_command(
+            ctx,
+            &Sender::Player(conn),
+            sl_plugin_api::command_sender::CLIENT_CONSOLE,
+            first,
+            &args[1..],
+        ) {
+            let response = text::close_all_rich_text_tags(&response);
+            ctx.game_console(conn, &response, "green");
+            return;
+        }
         ctx.game_console(conn, "Command not found.", "red");
         return;
     };
@@ -678,6 +747,19 @@ pub fn console_command(ctx: &mut Ctx, line: &str) {
     };
     ctx.invoked_as = first.clone();
     let Some(command) = ctx.handlers.game_console.get(first) else {
+        if let Some(response) = plugin_command(
+            ctx,
+            &sender,
+            sl_plugin_api::command_sender::SERVER_CONSOLE,
+            first,
+            &args[1..],
+        ) {
+            let response = text::close_all_rich_text_tags(&response);
+            if !response.trim().is_empty() {
+                ctx.log_color(response, LogColor::Green);
+            }
+            return;
+        }
         ctx.log_color(
             format!("Command {first} does not exist!"),
             LogColor::DarkYellow,

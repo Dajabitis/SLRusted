@@ -295,6 +295,33 @@ pub struct RoleChangeCompleted {
     pub player_incarnation: u64,
 }
 
+/// Sender kinds for a plugin command attempt. Values cross to the managed host.
+pub mod command_sender {
+    pub const SERVER_CONSOLE: i32 = 0;
+    pub const REMOTE_ADMIN: i32 = 1;
+    pub const QUERY: i32 = 2;
+    pub const CLIENT_CONSOLE: i32 = 3;
+}
+
+/// A built-in command miss offered to plugins on the owner thread, synchronously.
+/// The first subscriber to set `handled` claims the command; `response` (bounded by
+/// the host ABI buffer) is printed to the sender by the caller's normal reply path.
+/// Built-in commands always win: plugins only see names the server does not have.
+#[derive(Clone, Debug, Default)]
+pub struct PluginCommandAttempt {
+    /// Command name exactly as typed (case preserved; matching is the host's job).
+    pub name: String,
+    /// Arguments after the name, split by the caller's normal query splitter.
+    pub args: Vec<String>,
+    pub sender_kind: i32,
+    pub connection_id: Option<i32>,
+    /// Session player incarnation for player senders; 0 otherwise. Deferred work must
+    /// re-check it before acting on a resolved player.
+    pub player_incarnation: u64,
+    pub handled: bool,
+    pub response: Option<String>,
+}
+
 /// Maximum replacement accepted from a plugin. This is an API safety bound, not a game constant.
 pub const MAX_PLUGIN_DAMAGE: f32 = 1_000_000.0;
 

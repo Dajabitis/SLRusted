@@ -1,0 +1,146 @@
+namespace SLForge.SDK;
+
+/// <summary>Where a plugin command was invoked from.</summary>
+public enum CommandSenderKind
+{
+    ServerConsole = 0,
+    RemoteAdmin = 1,
+    Query = 2,
+    ClientConsole = 3,
+}
+
+/// <summary>
+/// One plugin command invocation. Live Game API is unavailable while the handler runs;
+/// resolve the sender with <see cref="TryGetPlayer"/> from an owner command instead
+/// (for example queued through <c>RunOnServerAsync</c>), which re-checks the incarnation.
+/// Return a response string to print it to the sender, or null for no output.
+/// Built-in server commands always win: plugin commands only run for names the
+/// server does not already have, on every command surface (server console does not
+/// take a leading '/', Remote Admin takes the bare name, client console is bare too).
+/// </summary>
+public sealed class PluginCommandContext
+{
+    internal PluginCommandContext(string name, IReadOnlyList<string> args,
+        CommandSenderKind senderKind, int? connectionId, ulong playerIncarnation)
+    {
+        Name = name;
+        Args = args;
+        SenderKind = senderKind;
+        ConnectionId = connectionId;
+        PlayerIncarnation = playerIncarnation;
+    }
+
+    /// <summary>Command name exactly as typed by the sender.</summary>
+    public string Name { get; }
+    /// <summary>Arguments after the name, split by the server's query splitter.</summary>
+    public IReadOnlyList<string> Args { get; }
+    public CommandSenderKind SenderKind { get; }
+    /// <summary>Player connection for player senders; null for console/query senders.</summary>
+    public int? ConnectionId { get; }
+    /// <summary>Session incarnation for player senders; 0 otherwise.</summary>
+    public ulong PlayerIncarnation { get; }
+
+    /// <summary>Resolves the sending player, requiring owner-command context and a matching incarnation.</summary>
+    public bool TryGetPlayer(out Player player)
+    {
+        if (ConnectionId is null || !Players.TryGet(ConnectionId.Value, out player))
+        {
+            player = default;
+            return false;
+        }
+        if (!player.TryReadIncarnation(out var incarnation) || incarnation != PlayerIncarnation)
+        {
+            player = default;
+            return false;
+        }
+        return true;
+    }
+
+    public Player GetPlayer() => TryGetPlayer(out var player) ? player
+        : throw new GameEntityUnavailableException("Command sender is no longer the player who invoked it");
+}
+
+/// <summary>Plugin command registration, bound to the plugin instance/generation.</summary>
+public interface IPluginCommands
+{
+    /// <summary>
+    /// Registers a command. Names are matched case-insensitively and must be a single
+    /// token (letters, digits, '_', '-', '.'). Registering the same name twice in one
+    /// plugin throws. The returned token unregisters; everything is also removed on
+    /// unload/reload. Across plugins, the first loaded plugin claiming a name wins.
+    /// </summary>
+    IDisposable Register(string name, Func<PluginCommandContext, string?> handler);
+
+    /// <summary>Registers a command plus aliases under the same rules as <see cref="Register(string, Func{PluginCommandContext, string})"/>.</summary>
+    IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler);
+}
+
+internal sealed class PluginCommandRegistry : IPluginCommands
+{
+    readonly object gate = new();
+    readonly List<Entry> entries = new();
+
+    sealed record Entry(string[] Names, Func<PluginCommandContext, string?> Handler);
+
+    static string Normalize(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (name.Length > 64 || name.Any(char.IsWhiteSpace) || name.Any(char.IsControl) ||
+            name[0] is '/' or '!' or '@' or '$')
+            throw new ArgumentException($"Invalid command name '{name}'", nameof(name));
+        return name.ToLowerInvariant();
+    }
+
+    public IDisposable Register(string name, Func<PluginCommandContext, string?> handler) =>
+        Register(name, [], handler);
+
+    public IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        ArgumentNullException.ThrowIfNull(aliases);
+        var names = new[] { Normalize(name) }.Concat(aliases.Select(Normalize)).Distinct().ToArray();
+        Entry entry;
+        lock (gate)
+        {
+            foreach (var existing in entries)
+            {
+                if (existing.Names.Intersect(names).Any())
+                    throw new InvalidOperationException(
+                        $"Command '{name}' or one of its aliases is already registered by this plugin");
+            }
+            entry = new Entry(names, handler);
+            entries.Add(entry);
+        }
+        return new Subscription(this, entry);
+    }
+
+    internal bool TryDispatch(PluginCommandContext context, out string? response)
+    {
+        Entry? entry;
+        lock (gate)
+        {
+            entry = entries.FirstOrDefault(e =>
+                e.Names.Contains(context.Name.ToLowerInvariant(), StringComparer.Ordinal));
+        }
+        if (entry is null)
+        {
+            response = null;
+            return false;
+        }
+        response = entry.Handler(context);
+        return true;
+    }
+
+    internal void Clear()
+    {
+        lock (gate) entries.Clear();
+    }
+
+    sealed class Subscription(PluginCommandRegistry owner, Entry entry) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner.gate) owner.entries.Remove(entry);
+        }
+    }
+}

@@ -1583,3 +1583,55 @@ fn slforge_role_inventory_effect_lifecycle() {
         Some(0)
     );
 }
+
+/// Plugin command attempts: built-in misses reach subscribers on every surface,
+/// claimed responses use the normal reply path, unclaimed names stay unknown.
+#[test]
+fn plugin_command_attempt_dispatches_on_miss_only() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PluginCommandAttempt>(move |attempt| {
+            observed
+                .lock()
+                .unwrap()
+                .push((attempt.name.clone(), attempt.sender_kind, attempt.connection_id));
+            if attempt.name.eq_ignore_ascii_case("hellotest") {
+                attempt.handled = true;
+                attempt.response = Some(format!("hello {}", attempt.args.join(" ")));
+            }
+        })
+        .unwrap();
+
+    // Server console (bare name) reaches the plugin.
+    let logs = f.console("hellotest world", 3.0);
+    assert!(logs.iter().any(|line| line.contains("hello world")), "{logs:?}");
+    // Remote Admin path returns the plugin response.
+    let response = f.run(&Sender::Console, "hellotest again", 3.1);
+    assert_eq!(response.as_deref(), Some("hello again"));
+    // Unclaimed names keep the built-in unknown behaviour on both paths.
+    let logs = f.console("nosuchcommandzz", 3.2);
+    assert!(logs.iter().any(|line| line.contains("does not exist")), "{logs:?}");
+    assert_eq!(
+        f.run(&Sender::Console, "nosuchcommandzz", 3.3).as_deref(),
+        Some("Unknown command!")
+    );
+    // Built-ins win and never reach subscribers.
+    let before = seen.lock().unwrap().len();
+    assert!(f.run(&Sender::Console, "tps", 3.4).is_some());
+    assert_eq!(seen.lock().unwrap().len(), before);
+    let seen = seen.lock().unwrap();
+    assert!(seen
+        .iter()
+        .all(|(_, kind, conn)| *kind == sl_plugin_api::command_sender::SERVER_CONSOLE && conn.is_none()));
+    assert!(seen.iter().any(|(name, _, _)| name == "hellotest"));
+}

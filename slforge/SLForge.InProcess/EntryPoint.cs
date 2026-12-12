@@ -61,6 +61,22 @@ public struct NativeRoleChanged
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativePluginCommand
+{
+    public byte* NamePtr;
+    public int NameLen;
+    public byte* ArgsPtr;
+    public int ArgsLen;
+    public int SenderKind;
+    public int ConnectionId;
+    public ulong Incarnation;
+    public int* Handled;
+    public byte* ResponsePtr;
+    public int ResponseCap;
+    public int* ResponseLen;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -212,6 +228,44 @@ public static unsafe class EntryPoint
             (manager ?? throw new InvalidOperationException("Host is not started")).RoleChanged(
                 new SLForge.SDK.RoleChangedEvent(value->ConnectionId, value->NetId, value->PlayerId, (SLForge.SDK.RoleTypeId)value->PreviousRole,
                     (SLForge.SDK.RoleTypeId)value->NewRole, SLForge.SDK.RoleSpawnFlagsWire.FromWireByte((byte)value->Flags), value->Incarnation));
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// <summary>Optional plugin-command export. Args cross NUL-joined; the response is
+    /// copied once into the caller buffer (truncated, length still reported).</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPluginCommand(NativePluginCommand* value)
+    {
+        try
+        {
+            if (value == null || value->Handled == null || value->ResponseLen == null ||
+                value->NameLen < 0 || value->NameLen > 128 || value->ArgsLen < 0 || value->ArgsLen > 65536 ||
+                value->SenderKind is < 0 or > 3 || (value->NameLen > 0 && value->NamePtr == null) ||
+                (value->ArgsLen > 0 && value->ArgsPtr == null) || value->ResponseCap < 0 ||
+                (value->ResponseCap > 0 && value->ResponsePtr == null))
+                return 1;
+            *value->Handled = 0;
+            *value->ResponseLen = 0;
+            var name = value->NameLen == 0 ? string.Empty
+                : StrictUtf8.GetString(new ReadOnlySpan<byte>(value->NamePtr, value->NameLen));
+            string[] args = value->ArgsLen == 0 ? [] :
+                StrictUtf8.GetString(new ReadOnlySpan<byte>(value->ArgsPtr, value->ArgsLen)).Split('\0');
+            bool handled = (manager ?? throw new InvalidOperationException("Host is not started"))
+                .PluginCommand(name, args, value->SenderKind, value->ConnectionId, value->Incarnation, out var response);
+            *value->Handled = handled ? 1 : 0;
+            if (response is not null && value->ResponseCap > 0)
+            {
+                var bytes = StrictUtf8.GetBytes(response);
+                *value->ResponseLen = bytes.Length;
+                bytes.AsSpan(0, Math.Min(bytes.Length, value->ResponseCap))
+                    .CopyTo(new Span<byte>(value->ResponsePtr, value->ResponseCap));
+            }
+            else if (response is not null)
+            {
+                *value->ResponseLen = StrictUtf8.GetByteCount(response);
+            }
             return 0;
         }
         catch (Exception) { return 2; }

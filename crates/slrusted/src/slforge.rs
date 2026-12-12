@@ -1821,6 +1821,19 @@ mod tests {
             std::fs::read_to_string(root.join("data/roundtrip/verified")).unwrap(),
             "verified"
         );
+        // A built-in miss offered on the event bus reaches the managed command handler.
+        let mut attempt = sl_plugin_api::PluginCommandAttempt {
+            name: "roundtrip-hello".into(),
+            args: vec!["world".into()],
+            sender_kind: sl_plugin_api::command_sender::SERVER_CONSOLE,
+            connection_id: None,
+            player_incarnation: 0,
+            handled: false,
+            response: None,
+        };
+        server.plugin_events().dispatch(&mut attempt);
+        assert!(attempt.handled, "managed plugin command did not claim the attempt");
+        assert_eq!(attempt.response.as_deref(), Some("hello world"));
         runtime.shutdown();
     }
 

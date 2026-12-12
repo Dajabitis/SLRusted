@@ -82,6 +82,29 @@ internal static unsafe partial class Program
         Check(order.Count == 0, "cleared subscriptions are not invoked");
         low.Dispose(); mid.Dispose();
 
+        var commandPlugin = new CountingPlugin();
+        var registration = commandPlugin.Commands.Register("hello", ["hi"], ctx =>
+            ctx.Args.Count == 0 ? "hello" : $"hello {ctx.Args[0]}");
+        var commandContext = new PluginCommandContext("HI", ["world"], CommandSenderKind.ServerConsole, null, 0);
+        Check(commandPlugin.TryDispatchCommand(commandContext, out var commandResponse) && commandResponse == "hello world",
+            "plugin command dispatch by alias, case-insensitive");
+        Check(!commandPlugin.TryDispatchCommand(
+            new PluginCommandContext("absent", [], CommandSenderKind.ServerConsole, null, 0), out _),
+            "unknown plugin command not handled");
+        Expect<InvalidOperationException>(() => commandPlugin.Commands.Register("hi", _ => null));
+        Expect<ArgumentException>(() => commandPlugin.Commands.Register("bad name", _ => null));
+        Expect<ArgumentException>(() => commandPlugin.Commands.Register("/leading", _ => null));
+        registration.Dispose();
+        Check(!commandPlugin.TryDispatchCommand(commandContext, out _), "disposed command registration removed");
+        commandPlugin.Commands.Register("boom", _ => throw new InvalidOperationException("handler failed"));
+        Check(commandPlugin.TryDispatchCommand(
+            new PluginCommandContext("boom", [], CommandSenderKind.Query, null, 0), out var failure) && failure!.Contains("failed"),
+            "throwing command handler is claimed with failure response");
+        commandPlugin.ClearCommandRegistrations();
+        Check(!commandPlugin.TryDispatchCommand(
+            new PluginCommandContext("boom", [], CommandSenderKind.Query, null, 0), out _),
+            "command registrations cleared on unload");
+
         var directory = Path.Combine(Path.GetTempPath(), "slforge-sdk-tests-" + Guid.NewGuid().ToString("N"));
         try
         {

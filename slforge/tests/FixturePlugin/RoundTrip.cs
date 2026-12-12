@@ -7,7 +7,11 @@ public sealed class RoundTrip : Plugin
 {
     private int roleChanges;
 
-    public override void OnEnabled() => _ = RunOnServerAsync(Verify);
+    public override void OnEnabled()
+    {
+        Commands.Register("roundtrip-hello", ctx => $"hello {string.Join(" ", ctx.Args)}");
+        _ = RunOnServerAsync(Verify);
+    }
     public override void OnDisabled() { }
 
     public override void OnRoleChanged(RoleChangedEvent change)

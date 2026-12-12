@@ -26,6 +26,7 @@ public sealed class PluginLogger
 public abstract class Plugin
 {
     readonly PluginEventSubscriptions subscriptions = new();
+    readonly PluginCommandRegistry commands = new();
 
     /// <summary>Scoped services and remote calls, available after the host loads the plugin.</summary>
     public IModuleContext Context { get; internal set; } = null!;
@@ -51,6 +52,25 @@ public abstract class Plugin
 
     /// <summary>Typed subscriptions bound to this instance/generation. See <see cref="IPluginEvents"/>.</summary>
     public IPluginEvents Events => subscriptions;
+
+    /// <summary>Plugin commands bound to this instance/generation. See <see cref="IPluginCommands"/>.</summary>
+    public IPluginCommands Commands => commands;
+
+    internal bool TryDispatchCommand(PluginCommandContext context, out string? response)
+    {
+        try
+        {
+            return commands.TryDispatch(context, out response);
+        }
+        catch (Exception error)
+        {
+            Log.Error($"Command '{context.Name}' handler failed: {error}");
+            response = $"Command '{context.Name}' failed.";
+            return true;
+        }
+    }
+
+    internal void ClearCommandRegistrations() => commands.Clear();
 
     internal bool HasRoleChangedSubscribers => subscriptions.HasRoleChangedSubscribers;
 
