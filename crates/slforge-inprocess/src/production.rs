@@ -110,7 +110,6 @@ unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
 
 type InterestSinkFn = unsafe extern "C" fn(*mut (), u32);
 type SetEventInterest = unsafe extern "C" fn(*mut (), InterestSinkFn) -> i32;
-type ManagedSetEventInterest = unsafe extern "system" fn(*mut (), InterestSinkFn) -> i32;
 
 extern "C" fn no_cost_sink(
     _token: usize,

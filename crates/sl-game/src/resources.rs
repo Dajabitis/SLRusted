@@ -565,6 +565,7 @@ impl RuntimeScratch {
 const MAX_RETIRED_IDENTITIES: usize = 4096;
 
 /// Player-owned metadata that does not belong to roles, health or movement.
+#[derive(Default)]
 pub struct PlayerIdentityResources {
     pub(crate) display_names: HashMap<ConnectionId, String>,
     pub(crate) custom_infos: HashMap<ConnectionId, String>,
@@ -578,21 +579,6 @@ pub struct PlayerIdentityResources {
     /// Session recreation (round restart) either.
     incarnation: HashMap<ConnectionId, u64>,
     retired_incarnations: HashMap<u32, u64>,
-}
-
-impl Default for PlayerIdentityResources {
-    fn default() -> Self {
-        Self {
-            display_names: HashMap::new(),
-            custom_infos: HashMap::new(),
-            vc_privacy: HashMap::new(),
-            player_identities: HashMap::new(),
-            retired_identities: HashMap::new(),
-            death_screens: HashMap::new(),
-            incarnation: HashMap::new(),
-            retired_incarnations: HashMap::new(),
-        }
-    }
 }
 
 impl PlayerIdentityResources {

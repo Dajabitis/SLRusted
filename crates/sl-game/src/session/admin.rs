@@ -164,6 +164,7 @@ impl Session {
 
     /// `Broadcast.RpcAddElement` for everyone, via the host player's Broadcast component
     /// (the same path the RA `broadcast` command uses). Duration is whole seconds.
+    #[allow(clippy::too_many_arguments)]
     pub fn plugin_broadcast(
         &mut self,
         text: &str,
@@ -197,6 +198,7 @@ impl Session {
     }
 
     /// `Broadcast.TargetAddElement` for one connection.
+    #[allow(clippy::too_many_arguments)]
     pub fn plugin_target_broadcast(
         &mut self,
         conn: ConnectionId,
