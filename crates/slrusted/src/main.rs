@@ -3857,6 +3857,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 if toys > 0 {
                     log(format!("round restart removed {toys} admin toys"));
                 }
+                let visuals = world.destroy_all_private_visuals(&mut driver.mirror, now);
+                if visuals > 0 {
+                    log(format!("round restart removed {visuals} private visuals"));
+                }
                 for &conn in &join_order {
                     if let Some(handle) = players.get(conn) {
                         driver

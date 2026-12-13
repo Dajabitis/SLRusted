@@ -768,6 +768,22 @@ impl World {
         self.objects.get(&net_id)?.private_visual_recipient
     }
 
+    /// Destroys every scoped visual (round restart): recipients get an explicit
+    /// destroy instead of relying solely on client scene-reload teardown.
+    pub fn destroy_all_private_visuals(&mut self, server: &mut MirrorServer, now: f64) -> usize {
+        let ids: Vec<u32> = self
+            .objects
+            .iter()
+            .filter(|(_, object)| object.private_visual_recipient.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            self.destroy(server, id, now);
+        }
+        count
+    }
+
     /// Retire a scoped visual without touching ordinary network identities.
     pub fn destroy_private_visual(
         &mut self,
@@ -2017,6 +2033,10 @@ mod tests {
                 .any(|m| matches!(m, Message::Spawn(s) if s.net_id == id))
         );
         assert!(!world.destroy_private_visual(&mut server, id, 2, 4.0));
+        // Round-restart sweep removes every private visual explicitly.
+        assert_eq!(world.destroy_all_private_visuals(&mut server, 4.0), 1);
+        assert!(world.get(id).is_none());
+        assert_eq!(world.destroy_all_private_visuals(&mut server, 4.0), 0);
         world.on_disconnected(&mut server, 1, 4.0);
         assert!(world.get(id).is_none());
     }
