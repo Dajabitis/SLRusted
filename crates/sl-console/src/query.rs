@@ -148,6 +148,14 @@ pub struct QuerySettings {
     pub maximum_time_difference: i32,
     /// `query_clients_limit` (10, at least 1).
     pub clients_limit: i32,
+    /// Extended permissions mode (`query_permissions_extended`, false): when false
+    /// (Strict Vanilla, the default) a live client's granted mask stays fixed at its
+    /// handshake value exactly like the original — `ReloadConfig` only moves the
+    /// global statics for future handshakes. When true, a reload recomputes live
+    /// clients' masks (`global & requested`) so narrowed permissions revoke queued
+    /// commands and feed subscriptions without a reconnect. Disconnected clients are
+    /// rejected in both modes.
+    pub extended_permissions: bool,
 }
 
 impl Default for QuerySettings {
@@ -168,6 +176,7 @@ impl Default for QuerySettings {
             timeout_ms: 10000,
             maximum_time_difference: 120,
             clients_limit: 10,
+            extended_permissions: false,
         }
     }
 }
@@ -466,6 +475,8 @@ enum Control {
         /// the message (not adopted from shared state) so two rapid reloads cannot
         /// publish the earlier mask under the later generation.
         generation: u64,
+        /// Extended mode: recompute live clients' masks (see `QuerySettings`).
+        extended: bool,
         permissions: u64,
         kick_power: u8,
         timeout: u16,
@@ -809,6 +820,7 @@ impl QueryServer {
         };
         let _ = self.control.send(Control::Reload {
             generation,
+            extended: settings.extended_permissions,
             permissions: settings.permissions,
             kick_power: settings.kick_power,
             timeout: settings.timeout_ms.max(MIN_TIMEOUT_MS),
@@ -1157,6 +1169,7 @@ impl Worker {
             }
             Control::Reload {
                 generation,
+                extended,
                 permissions,
                 kick_power,
                 timeout,
@@ -1169,23 +1182,26 @@ impl Worker {
                 self.maximum_time_difference = maximum_time_difference;
                 self.clients_limit = clients_limit;
                 self.generation = generation;
-                // Security extension over the original (which only updates the statics):
-                // recompute live clients' granted rights from their handshake request so
-                // a narrowed `query_permissions` revokes queued and future commands.
-                // Publishing is gated on the *message* generation matching the shared
-                // snapshot: a superseded reload (a newer one already bumped the shared
-                // generation) applies its settings above but must not publish its mask.
-                for user in &mut self.users {
-                    if user.authenticated && !user.closed {
-                        user.permissions = permissions & user.requested_permissions;
-                        user.kick_power = kick_power.min(user.requested_kick_power);
+                if extended {
+                    // Extended mode (opt-in): recompute live clients' granted rights
+                    // from their handshake request so a narrowed `query_permissions`
+                    // revokes queued/future commands. Publishing is gated on the
+                    // *message* generation in `publish_rights`.
+                    for user in &mut self.users {
+                        if user.authenticated && !user.closed && !user.disconnect {
+                            user.permissions = permissions & user.requested_permissions;
+                            user.kick_power = kick_power.min(user.requested_kick_power);
+                        }
                     }
                 }
+                // Strict Vanilla (default): live clients keep their handshake mask;
+                // only the globals above move, for future handshakes.
                 self.publish_rights();
-                // Prune feed subscriptions the new mask no longer permits, so a revoked
-                // client stops receiving live logs/console instead of only losing
-                // command execution.
-                {
+                // Extended only: prune feed subscriptions the new mask no longer
+                // permits, so a revoked client stops receiving live logs/console
+                // instead of only losing command execution. Strict Vanilla keeps
+                // subscriptions (masks never move for live clients there).
+                if extended {
                     let mut subscriptions =
                         self.subscriptions.lock().unwrap_or_else(|e| e.into_inner());
                     for user in &self.users {
@@ -2289,6 +2305,7 @@ mod tests {
         // Narrow the global mask: keep only bit 1, kick power 2.
         let mut revoked = settings(0);
         revoked.permissions = 1;
+        revoked.extended_permissions = true;
         revoked.kick_power = 2;
         server.reload_config(&revoked);
         // Poll the revalidation result instead of sleeping a fixed subject to worker
@@ -2340,6 +2357,7 @@ mod tests {
         // Revoke down to bit 1 / kick 2: revalidation must narrow the queued command.
         let mut revoked = settings(0);
         revoked.permissions = 1;
+        revoked.extended_permissions = true;
         revoked.kick_power = 2;
         server.reload_config(&revoked);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2656,6 +2674,7 @@ mod tests {
 
         let mut revoked = settings(0);
         revoked.permissions = 1;
+        revoked.extended_permissions = true;
         revoked.kick_power = 2;
         server.reload_config(&revoked);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2672,6 +2691,51 @@ mod tests {
                 }
             }
         }
+        server.stop();
+    }
+
+    /// Strict Vanilla (default mode): a reload must NOT change a live client's granted
+    /// mask — rights stay fixed at handshake, exactly like the original
+    /// (`QueryUser` rights are set once; `ReloadConfig` moves only the statics).
+    /// Disconnect rejection must still apply in this mode.
+    #[test]
+    fn strict_vanilla_keeps_handshake_rights_across_reload_but_rejects_disconnected() {
+        let server = start();
+        let addr = server.local_addrs()[0];
+        let granted = permissions::SERVER_CONSOLE_COMMANDS | permissions::SERVER_LOG_LIVE_FEED | 1;
+        let mut client = QueryClient::connect(
+            addr,
+            PASSWORD,
+            ClientFlags::NONE,
+            Some((granted, 5)),
+            Some("bot"),
+        )
+        .unwrap();
+        client.read_message().unwrap();
+        client.send_command("first").unwrap();
+        let first = wait_command(&server);
+        assert_eq!(first.permissions, granted);
+
+        // Narrow the global mask to nothing. Strict Vanilla: the live client keeps
+        // its handshake rights; only future handshakes see the new mask.
+        let mut narrowed = settings(0);
+        narrowed.permissions = 0;
+        narrowed.kick_power = 0;
+        assert!(!narrowed.extended_permissions);
+        server.reload_config(&narrowed);
+
+        client.send_command("second").unwrap();
+        let second = wait_command(&server);
+        assert_eq!(second.permissions, granted);
+        assert_eq!(second.kick_power, 5);
+        assert_eq!(
+            server.validate_command(&first).map(|c| c.permissions),
+            Some(granted)
+        );
+
+        // Disconnect rejection applies in Strict Vanilla too.
+        server.disconnect(second.client);
+        assert!(server.validate_command(&second).is_none());
         server.stop();
     }
 
@@ -2694,6 +2758,7 @@ mod tests {
 
         let mut revoked = settings(0);
         revoked.permissions = 0;
+        revoked.extended_permissions = true;
         server.reload_config(&revoked);
         // Wait until the worker has applied the reload (snapshot republished).
         let deadline = Instant::now() + Duration::from_secs(5);
