@@ -4,7 +4,8 @@ use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_a
 use sl_game::{respawn::Wave, session::Session};
 use slforge_inprocess::production::{
     CombatStatsV1, DoorStateV1, FirearmStateV1, GameplayApiV1, Handle, PLAYER_API_MAX_ENTRIES,
-    PickupStateV1, RoomStateV1, RoundStateV1, ToyStateV1, WarheadStateV1, WaveStateV1,
+    PickupStateV1, RaycastHitV1, RoomStateV1, RoundStateV1, ToyStateV1, WarheadStateV1,
+    WaveStateV1,
 };
 
 fn accepted(value: bool) -> i32 {
@@ -719,6 +720,101 @@ unsafe extern "C" fn target_broadcast(
     })
 }
 
+unsafe extern "C" fn damage(
+    ctx: *mut (),
+    victim: Handle,
+    attacker: Handle,
+    amount: f32,
+    translation: i32,
+    died_out: *mut i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if died_out.is_null()
+            || !amount.is_finite()
+            || amount < 0.0
+            || !(0..=255).contains(&translation)
+        {
+            return 3;
+        }
+        let Some(victim_conn) = resolve_player_v1(api, victim) else {
+            return 2;
+        };
+        let attacker_conn = if attacker.generation == 0 {
+            None
+        } else {
+            match resolve_player_v1(api, attacker) {
+                Some(conn) => Some(conn),
+                None => return 2,
+            }
+        };
+        let Some(died) = (&mut *api.session).plugin_damage(
+            victim_conn,
+            amount,
+            attacker_conn,
+            translation as u8,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ) else {
+            return 2;
+        };
+        *died_out = i32::from(died);
+        0
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn raycast(
+    ctx: *mut (),
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    max_distance: f32,
+    mask: u32,
+    out: *mut RaycastHitV1,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null()
+            || ![ox, oy, oz, dx, dy, dz, max_distance]
+                .iter()
+                .all(|v| v.is_finite())
+            || max_distance < 0.0
+            || max_distance > 4096.0
+        {
+            return 3;
+        }
+        match (&*api.session).plugin_raycast(
+            [ox, oy, oz],
+            [dx, dy, dz],
+            max_distance,
+            mask,
+        ) {
+            Some(hit) => {
+                *out = RaycastHitV1 {
+                    position: hit.point,
+                    normal: hit.normal,
+                    distance: hit.distance,
+                    hit: 1,
+                    layer: i32::from(hit.layer),
+                    group: hit.group,
+                };
+                0
+            }
+            None => {
+                *out = RaycastHitV1 {
+                    hit: 0,
+                    ..Default::default()
+                };
+                0
+            }
+        }
+    })
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -748,6 +844,8 @@ pub(super) fn table() -> GameplayApiV1 {
         combat_stats,
         broadcast,
         target_broadcast,
+        damage,
+        raycast,
     }
 }
 
@@ -759,8 +857,9 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            27 * std::mem::size_of::<usize>()
+            29 * std::mem::size_of::<usize>()
         );
+        assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<FirearmStateV1>(), 32);
         assert_eq!(std::mem::size_of::<PickupStateV1>(), 52);
         assert_eq!(std::mem::size_of::<RoomStateV1>(), 40);

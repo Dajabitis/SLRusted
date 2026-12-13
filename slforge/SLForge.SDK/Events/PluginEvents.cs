@@ -19,6 +19,13 @@ public interface IPluginEvents
 
     /// <summary>Subscribes to players about to be removed. Same rules as <see cref="PlayerAdded"/>.</summary>
     IDisposable PlayerLeaving(Action<PlayerEvent> handler, int priority = 0);
+
+    /// <summary>
+    /// Subscribes before damage commits, with the same staged mutation rules as the
+    /// legacy virtual: handlers of one plugin share one args instance in priority
+    /// order, then the virtual runs; invalid mutations discard only that plugin's step.
+    /// </summary>
+    IDisposable BeforeDamage(Action<BeforeDamageEvent> handler, int priority = 0);
 }
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
@@ -28,8 +35,14 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly List<PlayerEntry> playerAdded = new();
     readonly List<PlayerEntry> playerJoined = new();
     readonly List<PlayerEntry> playerLeaving = new();
+    readonly List<DamageEntry> damageHandlers = new();
     long sequence;
     bool stopped;
+
+    sealed record DamageEntry(Action<BeforeDamageEvent> Handler, int Priority, long Sequence);
+
+    /// <summary>Notified (outside the gate) whenever damage subscription state changes.</summary>
+    internal Action? DamageInterestChanged;
 
     sealed record PlayerEntry(Action<PlayerEvent> Handler, int Priority, long Sequence);
 
@@ -107,6 +120,50 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         }
     }
 
+    public IDisposable BeforeDamage(Action<BeforeDamageEvent> handler, int priority = 0)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        DamageEntry entry;
+        lock (gate)
+        {
+            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
+            entry = new DamageEntry(handler, priority, sequence++);
+            damageHandlers.Add(entry);
+        }
+        DamageInterestChanged?.Invoke();
+        return new DamageSubscription(this, entry);
+    }
+
+    internal bool HasDamageSubscribers
+    {
+        get { lock (gate) return damageHandlers.Count != 0; }
+    }
+
+    internal void DispatchDamage(BeforeDamageEvent value, Action<Exception> onError)
+    {
+        DamageEntry[] snapshot;
+        lock (gate)
+        {
+            if (damageHandlers.Count == 0) return;
+            snapshot = damageHandlers.OrderByDescending(e => e.Priority).ThenBy(e => e.Sequence).ToArray();
+        }
+        foreach (var entry in snapshot)
+        {
+            try { entry.Handler(value); }
+            catch (Exception error) { onError(error); }
+        }
+    }
+
+    sealed class DamageSubscription(PluginEventSubscriptions owner, DamageEntry entry) : IDisposable
+    {
+        public void Dispose()
+        {
+            bool removed;
+            lock (owner.gate) removed = owner.damageHandlers.Remove(entry);
+            if (removed) owner.DamageInterestChanged?.Invoke();
+        }
+    }
+
     internal bool HasRoleChangedSubscribers
     {
         get { lock (gate) return roleChanged.Count != 0; }
@@ -136,10 +193,12 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         {
             stopped = true;
             roleChanged.Clear();
+            damageHandlers.Clear();
             playerAdded.Clear();
             playerJoined.Clear();
             playerLeaving.Clear();
         }
+        DamageInterestChanged?.Invoke();
     }
 
     sealed class PlayerSubscription(PluginEventSubscriptions owner, List<PlayerEntry> list, PlayerEntry entry) : IDisposable

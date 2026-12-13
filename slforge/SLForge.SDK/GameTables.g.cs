@@ -162,6 +162,17 @@ internal partial struct PrivateVisualNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal partial struct RaycastHitNative
+{
+    public float PositionX, PositionY, PositionZ;
+    public float NormalX, NormalY, NormalZ;
+    public float Distance;
+    public int Hit;
+    public int Layer;
+    public uint Group;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct PlayerApiNative
 {
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle*, int, int*, int> List;
@@ -203,6 +214,8 @@ internal unsafe struct GameplayApiNative
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, CombatStatsNative*, int> CombatStats;
     public delegate* unmanaged[Cdecl]<IntPtr, byte*, int, int, uint, int> Broadcast;
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, byte*, int, int, uint, int> TargetBroadcast;
+    public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, EntityHandle, float, int, int*, int> Damage;
+    public delegate* unmanaged[Cdecl]<IntPtr, float, float, float, float, float, float, float, uint, RaycastHitNative*, int> Raycast;
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -102,6 +102,27 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     }
 
     public bool TryGetRoom(out Room room) => SlForgeGame.TryCurrentRoom(Handle, out room);
+    /// <summary>
+    /// Applies universal damage through the real damage pipeline (god mode,
+    /// protections, effect modifiers and death handling all apply). This is the
+    /// RP/damage-system entry point: armor/ballistics rules belong in your
+    /// BeforeDamage handlers or damage calculation before calling this.
+    /// Returns false only when this player generation or its health is gone;
+    /// <paramref name="died"/> reports whether the damage killed.
+    /// </summary>
+    public bool TryDamage(float amount, out bool died,
+        DamageTranslation translation = DamageTranslation.Unknown, Player? attacker = null) =>
+        SlForgeGame.Damage(Handle, attacker?.Handle ?? default, amount, (int)translation, out died);
+
+    /// <summary>Applies universal damage; returns whether the player died. Throws when stale.</summary>
+    public bool Damage(float amount, DamageTranslation translation = DamageTranslation.Unknown,
+        Player? attacker = null)
+    {
+        if (!TryDamage(amount, out var died, translation, attacker))
+            throw new GameEntityUnavailableException($"Player {PlayerId} is unavailable or has no health");
+        return died;
+    }
+
     public bool TrySetRole(RoleTypeId role, RoleSpawnFlags flags = RoleSpawnFlags.All) => Role.TrySet(role, flags);
     public bool TryHeal(float amount, float maxHealthFraction = 1) => Stats.TryHeal(amount, maxHealthFraction);
     public bool TryKill() => Stats.TryKill();

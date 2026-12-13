@@ -109,4 +109,12 @@ game_records! {
         pub net_id: u32,
         pub recipient_net_id: u32,
     }
+    RaycastHitV1 {
+        pub position: [f32; 3],
+        pub normal: [f32; 3],
+        pub distance: f32,
+        pub hit: i32,
+        pub layer: i32,
+        pub group: u32,
+    }
 }

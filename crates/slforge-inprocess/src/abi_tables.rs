@@ -37,6 +37,8 @@ game_tables! {
         pub combat_stats: unsafe extern "C" fn(*mut (), Handle, *mut CombatStatsV1) -> i32,
         pub broadcast: unsafe extern "C" fn(*mut (), *const u8, i32, i32, u32) -> i32,
         pub target_broadcast: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, i32, u32) -> i32,
+        pub damage: unsafe extern "C" fn(*mut (), Handle, Handle, f32, i32, *mut i32) -> i32,
+        pub raycast: unsafe extern "C" fn(*mut (), f32, f32, f32, f32, f32, f32, f32, u32, *mut RaycastHitV1) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u32, *mut u32) -> i32,

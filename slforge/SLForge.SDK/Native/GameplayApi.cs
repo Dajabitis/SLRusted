@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text;
 
 namespace SLForge.SDK.Native;
@@ -184,6 +185,30 @@ public static unsafe partial class SlForgeGame
         byte[] bytes = BroadcastText(text);
         fixed (byte* p = bytes)
             return Accepted(gameplayApi.TargetBroadcast(Api.Ctx, h, p, bytes.Length, duration, (uint)flags));
+    }
+
+    internal static bool Damage(EntityHandle victim, EntityHandle attacker, float amount, int translation, out bool died)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(amount) || amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
+        if (translation is < 0 or > 255) throw new ArgumentOutOfRangeException(nameof(translation));
+        int raw = 0;
+        bool ok = Accepted(gameplayApi.Damage(Api.Ctx, victim, attacker, amount, translation, &raw));
+        died = ok && raw != 0;
+        return ok;
+    }
+
+    internal static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, uint mask, out RaycastHitNative hit)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(origin.X) || !float.IsFinite(origin.Y) || !float.IsFinite(origin.Z) ||
+            !float.IsFinite(direction.X) || !float.IsFinite(direction.Y) || !float.IsFinite(direction.Z) ||
+            !float.IsFinite(maxDistance) || maxDistance < 0 || maxDistance > 4096)
+            throw new ArgumentOutOfRangeException(nameof(maxDistance));
+        var result = default(RaycastHitNative);
+        bool ok = Accepted(gameplayApi.Raycast(Api.Ctx, origin.X, origin.Y, origin.Z, direction.X, direction.Y, direction.Z, maxDistance, mask, &result));
+        hit = result;
+        return ok && hit.Hit != 0;
     }
 
     internal static bool TryWarhead(out WarheadSnapshot state)

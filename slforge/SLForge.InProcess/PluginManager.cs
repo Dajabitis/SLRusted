@@ -40,13 +40,20 @@ sealed unsafe class PluginManager : IDisposable
 
     internal string[] Ids => idsCache;
 
+    readonly Dictionary<Plugin, Action> damageInterestHandlers = new();
+
+    void PublishDamageInterest(Plugin? extra = null)
+    {
+        var anyDamage = plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
+            || extra?.HasDamageSubscribers == true;
+        var sink = interestSink;
+        if (sink != null) sink(interestContext, anyDamage ? 1u : 0u);
+    }
+
     void RebuildIds()
     {
         idsCache = plugins.Keys.Order(StringComparer.Ordinal).ToArray();
-        // Publish damage interest: bit 1 while any loaded plugin overrides OnBeforeDamage.
-        var anyDamage = plugins.Values.Any(p => p.DamageOverride);
-        var sink = interestSink;
-        if (sink != null) sink(interestContext, anyDamage ? 1u : 0u);
+        PublishDamageInterest();
     }
 
     internal void SetInterestSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, uint, void> sink)
@@ -309,6 +316,9 @@ sealed unsafe class PluginManager : IDisposable
             scope=new Context(this,manifest.Id,plugin);
             scope.GenerationTag=generationTag;
             plugin.Attach(scope);
+            Action publishDamage = () => PublishDamageInterest(plugin);
+            damageInterestHandlers[plugin] = publishDamage;
+            plugin.DamageInterestChanged += publishDamage;
             if(scopes.TryGetValue(Path.GetDirectoryName(dir)!,out var installation))
             {
                 var name=Path.GetFileName(dir);
@@ -331,6 +341,7 @@ sealed unsafe class PluginManager : IDisposable
         {
             if(plugin is not null)
             {
+                if(damageInterestHandlers.Remove(plugin,out var publishDamage)) plugin.DamageInterestChanged -= publishDamage;
                 plugin.OwnerWork.Stop();
                 plugin.CancelLifetime();
                 plugin.ClearEventSubscriptions();
@@ -340,7 +351,8 @@ sealed unsafe class PluginManager : IDisposable
                     try { WithTag(generationTag,plugin.OnDisabled); }
                     catch(Exception cleanup) { Console.Error.WriteLine($"Plugin {manifest.Id} cleanup OnDisabled: {cleanup}"); }
                 }
-                // After OnDisabled, mirroring UnloadCore: anything it subscribed dies too.
+                // After OnDisabled, mirroring UnloadCore: anything it subscribed or spawned dies too.
+                PluginObjectTracker.DestroyTagged(generationTag);
                 SlForgeNative.RemoveHandlersTagged(generationTag);
             }
             if(scope is not null) Remove(scope);
@@ -368,12 +380,14 @@ sealed unsafe class PluginManager : IDisposable
     {
         EnsureNoDependents(id);
         if(!plugins.Remove(id,out var item)) throw new KeyNotFoundException("Plugin is not loaded");
+        if(damageInterestHandlers.Remove(item.Instance,out var publishDamage)) item.Instance.DamageInterestChanged -= publishDamage;
         RebuildIds();
         item.Instance.OwnerWork.Stop();
         item.Instance.CancelLifetime();
         try { WithTag(item.GenerationTag,item.Instance.OnDisabled); }
         finally
         {
+            PluginObjectTracker.DestroyTagged(item.GenerationTag);
             SlForgeNative.RemoveHandlersTagged(item.GenerationTag);
             item.Instance.ClearEventSubscriptions();
             item.Instance.ClearCommandRegistrations();
@@ -638,13 +652,16 @@ sealed unsafe class PluginManager : IDisposable
             var staged = value;
             foreach (var id in Ids)
             {
-                // Non-overriders cannot mutate staged damage; skip alloc + Measure.
-                if (!plugins[id].DamageOverride) continue;
+                // Plugins with neither override nor typed handlers cannot mutate staged damage.
+                if (!plugins[id].DamageOverride && !plugins[id].Instance.HasDamageSubscribers) continue;
                 var args = new BeforeDamageEvent(staged.Victim, staged.HasAttacker != 0 ? staged.Attacker : null, staged.Damage, staged.Cancelled != 0);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    WithTag(plugins[id].GenerationTag,()=>plugins[id].Instance.OnBeforeDamage(args));
+                    WithTag(plugins[id].GenerationTag,()=>{
+                        plugins[id].Instance.DispatchDamageTyped(args);
+                        if(plugins[id].DamageOverride) plugins[id].Instance.OnBeforeDamage(args);
+                    });
                     if (!double.IsFinite(args.Damage) || args.Damage < 0 || args.Damage > BeforeDamageEvent.MaxDamage)
                         throw new ArgumentOutOfRangeException(nameof(args.Damage), "Invalid damage value");
                     staged.Damage = args.Damage;

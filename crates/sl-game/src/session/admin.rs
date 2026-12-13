@@ -162,6 +162,46 @@ impl Session {
         inv.give(conn, item, ammo, players, world, server, now)
     }
 
+    /// Universal damage through the real `PlayerStats.DealDamage` pipeline (god mode,
+    /// protections and death handling all apply). `None` when the victim has no health
+    /// component. Amount/translation validity is the caller's contract (FFI checks finite).
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_damage(
+        &mut self,
+        victim: ConnectionId,
+        amount: f32,
+        attacker: Option<ConnectionId>,
+        translation: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<bool> {
+        if self.health.get(&victim).is_none() {
+            return None;
+        }
+        let handler = DamageHandler::universal(amount, translation);
+        let (outcome, _) = self.deal_damage(victim, handler, attacker, players, world, server, now);
+        Some(outcome == Outcome::Death)
+    }
+
+    /// World-geometry raycast against the collision world (no hitboxes/entities).
+    /// Direction is normalized here; `max_distance` is in world units along it.
+    pub fn plugin_raycast(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        max_distance: f32,
+        mask: u32,
+    ) -> Option<sl_physics::Hit> {
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        if !(len > 0.0) || !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+        let physics = self.physics.as_ref()?;
+        physics.raycast(origin, [dir[0] / len, dir[1] / len, dir[2] / len], max_distance, sl_physics::Filter::solid(mask))
+    }
+
     /// `Broadcast.RpcAddElement` for everyone, via the host player's Broadcast component
     /// (the same path the RA `broadcast` command uses). Duration is whole seconds.
     #[allow(clippy::too_many_arguments)]

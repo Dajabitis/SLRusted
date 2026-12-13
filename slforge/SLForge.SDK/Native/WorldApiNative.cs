@@ -106,14 +106,14 @@ public static unsafe partial class SlForgeGame
         if ((int)type < 0) throw new ArgumentOutOfRangeException(nameof(type));
         Finite(new ObjectPose(position, rotation, Vector3.One), nameof(position));
         var pose=PoseNative.From(new(position,rotation,Vector3.One)); EntityHandle handle=default;
-        bool ok=Accepted(worldApi.PickupSpawn(Api.Ctx,(int)type,&pose,&handle)); obj=ok?new(handle):default; return ok;
+        bool ok=Accepted(worldApi.PickupSpawn(Api.Ctx,(int)type,&pose,&handle)); obj=ok?new(handle):default; if(ok) PluginObjectTracker.TrackPickup(handle); return ok;
     }
     internal static bool DestroyPickup(EntityHandle handle)
     { EnsureWorldApi(); return Accepted(worldApi.PickupDestroy(Api.Ctx,handle)); }
     internal static bool SpawnPrimitive(PrimitiveSettings settings, out GameObject obj)
     {
         EnsureWorldApi(); Finite(settings.Pose, nameof(settings)); Finite(settings.Color, nameof(settings)); var value=PrimitiveNative.From(settings); EntityHandle handle=default;
-        bool ok=Accepted(worldApi.PrimitiveSpawn(Api.Ctx,&value,&handle)); obj=ok?new(handle):default; return ok;
+        bool ok=Accepted(worldApi.PrimitiveSpawn(Api.Ctx,&value,&handle)); obj=ok?new(handle):default; if(ok) PluginObjectTracker.TrackPrimitiveToy(handle); return ok;
     }
     internal static bool TransformToy(EntityHandle handle,ObjectPose pose)
     { EnsureWorldApi(); Finite(pose, nameof(pose)); var value=PoseNative.From(pose); return Accepted(worldApi.ToyTransform(Api.Ctx,handle,&value)); }
@@ -136,7 +136,7 @@ public static unsafe partial class SlForgeGame
     internal static bool SpawnPrivatePrimitive(EntityHandle player,PrimitiveSettings settings,out ClientVisual visual)
     {
         EnsureWorldApi(); Finite(settings.Pose, nameof(settings)); Finite(settings.Color, nameof(settings)); var value=PrimitiveNative.From(settings); PrivateVisualNative id=default;
-        bool ok=Accepted(worldApi.PrivateSpawn(Api.Ctx,player,&value,&id)); visual=ok?new(id,player):default; return ok;
+        bool ok=Accepted(worldApi.PrivateSpawn(Api.Ctx,player,&value,&id)); visual=ok?new(id,player):default; if(ok) PluginObjectTracker.TrackPrivateVisual(player, id); return ok;
     }
     internal static bool UpdatePrivatePrimitive(PrivateVisualNative id,ObjectPose pose,Vector4 color)
     {

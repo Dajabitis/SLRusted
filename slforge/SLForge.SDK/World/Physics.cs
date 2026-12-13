@@ -1,0 +1,32 @@
+using System.Numerics;
+
+namespace SLForge.SDK.World;
+
+/// <summary>One world-geometry raycast result. Layer/group are the raw collider classification.</summary>
+public readonly record struct RaycastHit(Vector3 Point, Vector3 Normal, float Distance, int Layer, uint Group)
+{
+    internal static RaycastHit From(RaycastHitNative raw) => new(
+        new(raw.PositionX, raw.PositionY, raw.PositionZ),
+        new(raw.NormalX, raw.NormalY, raw.NormalZ),
+        raw.Distance, raw.Layer, raw.Group);
+}
+
+/// <summary>
+/// Physics queries against world geometry (map colliders only — no hitboxes,
+/// entities or items). Direction need not be normalized; distance is measured
+/// along its unit direction. Mask selects collider layers (0 = default solid set
+/// used by gameplay queries is chosen by the host for mask 0xFFFF_FFFF-shaped
+/// values only as raw bits — pass layer bits to filter).
+/// </summary>
+public static class Physics
+{
+    public static bool TryRaycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit, uint mask = uint.MaxValue)
+    {
+        bool ok = SlForgeGame.Raycast(origin, direction, maxDistance, mask, out var raw);
+        hit = ok ? RaycastHit.From(raw) : default;
+        return ok;
+    }
+
+    public static RaycastHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, uint mask = uint.MaxValue) =>
+        TryRaycast(origin, direction, maxDistance, out var hit, mask) ? hit : null;
+}

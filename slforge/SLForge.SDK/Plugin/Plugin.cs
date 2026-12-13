@@ -28,6 +28,19 @@ public abstract class Plugin
     readonly PluginEventSubscriptions subscriptions = new();
     readonly PluginCommandRegistry commands = new();
 
+    protected Plugin()
+    {
+        subscriptions.DamageInterestChanged = () => DamageInterestChanged?.Invoke();
+    }
+
+    /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
+    internal event Action? DamageInterestChanged;
+
+    internal bool HasDamageSubscribers => subscriptions.HasDamageSubscribers;
+
+    internal void DispatchDamageTyped(BeforeDamageEvent value) =>
+        subscriptions.DispatchDamage(value, error => Log.Error($"BeforeDamage handler failed: {error}"));
+
     IModuleContext? context;
 
     /// <summary>Scoped services, events and commands. Available after the host loads the plugin;

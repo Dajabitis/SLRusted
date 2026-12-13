@@ -26,7 +26,7 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNative) == 27 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 29 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -45,6 +45,7 @@ internal static unsafe partial class Program
             Round = &GRound, RoundLock = &GRoundLock, ForceStart = &GStart, Waves = &GWaves,
             ForceWave = &GWave, Toys = &GToys, Warhead = &GWarhead, CombatStats = &GCombat,
             Broadcast = &GBroadcast, TargetBroadcast = &GBroadcastTarget,
+            Damage = &GDamage, Raycast = &GRaycast,
         });
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
@@ -106,6 +107,11 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => Broadcasts.TrySend("x", float.NaN));
         Expect<ArgumentOutOfRangeException>(() => Broadcasts.TrySend("x", 3601f));
         Expect<ArgumentException>(() => Broadcasts.TrySend("  ", 1f));
+        Check(p.TryDamage(25f, out var died, DamageTranslation.Bleeding) && !died && lastDamageAmount == 25f && lastDamageTranslation == (int)DamageTranslation.Bleeding, "universal damage delegates");
+        Check(p.Damage(200f), "lethal damage reports died");
+        Expect<ArgumentOutOfRangeException>(() => p.TryDamage(float.NaN, out _));
+        Check(Physics.TryRaycast(new(0, 10, 0), new(0, -2, 0), 20f, out var rayHit) && rayHit.Distance == 20f && rayHit.Point.Y == -10f && rayHit.Normal.Y == 1f && rayHit.Layer == 3, "raycast hit fields");
+        Check(!Physics.TryRaycast(new(0, 10, 0), new(0, -1, 0), 0.5f, out _), "raycast miss beyond max distance");
         contextReady = false;
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = Doors.List);
         contextReady = true;
@@ -180,4 +186,21 @@ internal static unsafe partial class Program
     static int GBroadcast(IntPtr c, byte* p, int len, int duration, uint flags) { int s = Status(); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GBroadcastTarget(IntPtr c, EntityHandle h, byte* p, int len, int duration, uint flags) { int s = GPlayer(h); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
+    static float lastDamageAmount;
+    static int lastDamageTranslation;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDamage(IntPtr c, EntityHandle victim, EntityHandle attacker, float amount, int translation, int* died)
+    {
+        int s = GPlayer(victim);
+        if (s == 0 && attacker.Generation != 0) s = GPlayer(attacker);
+        if (s == 0) { lastDamageAmount = amount; lastDamageTranslation = translation; *died = amount >= 100 ? 1 : 0; health -= amount; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRaycast(IntPtr c, float ox, float oy, float oz, float dx, float dy, float dz, float max, uint mask, RaycastHitNative* o)
+    {
+        int s = Status();
+        if (s == 0) *o = new() { PositionX = ox, PositionY = oy - max, PositionZ = oz, NormalY = 1, Distance = max, Hit = max > 1 ? 1 : 0, Layer = 3, Group = 7 };
+        return s;
+    }
 }

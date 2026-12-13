@@ -1740,3 +1740,61 @@ fn plugin_broadcast_and_target_broadcast_send() {
         "targeted broadcast payload never reached the wire"
     );
 }
+
+/// Plugin universal damage goes through the real DealDamage pipeline.
+#[test]
+fn plugin_damage_applies_and_kills() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    assert!(f.session.plugin_set_role(
+        1,
+        role::CLASS_D,
+        SPAWN_USE_SPAWNPOINT | SPAWN_ASSIGN_INVENTORY,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        5.0
+    ));
+    let before = f.session.health(1).expect("class-d health").health;
+    let died = f
+        .session
+        .plugin_damage(
+            1,
+            10.0,
+            None,
+            sl_game::damage::translation::BLEEDING,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            5.1,
+        )
+        .expect("damage accepted");
+    assert!(!died);
+    assert_eq!(f.session.health(1).unwrap().health, before - 10.0);
+    let died = f
+        .session
+        .plugin_damage(
+            1,
+            10_000.0,
+            Some(1),
+            sl_game::damage::translation::UNKNOWN,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            5.2,
+        )
+        .expect("lethal damage accepted");
+    assert!(died, "lethal universal damage must kill through DealDamage");
+    // Raycast contract: degenerate inputs are rejected as no-hit, never panic.
+    assert!(f.session.plugin_raycast([0.0; 3], [0.0; 3], 10.0, u32::MAX).is_none());
+    assert!(f
+        .session
+        .plugin_raycast([0.0; 3], [0.0, -1.0, 0.0], -1.0, u32::MAX)
+        .is_none());
+}
