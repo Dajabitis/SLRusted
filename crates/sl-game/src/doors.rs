@@ -730,6 +730,7 @@ pub enum DoorOp {
     PryGate {
         door: (u32, usize),
         role: i8,
+        conn: Option<ConnectionId>,
     },
 }
 

@@ -969,6 +969,7 @@ pub mod item_event {
     pub const REMOVED_CONSUMED: i32 = 0;
     pub const REMOVED_ADMIN: i32 = 1;
     pub const REMOVED_STRIP: i32 = 2;
+    pub const REMOVED_LOADOUT_RESET: i32 = 3;
 }
 
 pub(crate) enum PendingItemEvent {
@@ -2142,6 +2143,8 @@ impl Inventories {
         world: &World,
         server: &mut MirrorServer,
         now: f64,
+        pickup_net_id: u32,
+        source: i32,
     ) -> bool {
         let count = self.candy_room(conn).min(stored.len());
         if count == 0 {
@@ -2149,7 +2152,21 @@ impl Inventories {
         }
         let bag = match self.candy_bag(conn) {
             Some(bag) => bag,
-            None if self.collect(conn, serial, item::SCP330, players, world, server, now) => serial,
+            None if self.collect_tracked(
+                conn,
+                serial,
+                item::SCP330,
+                false,
+                players,
+                world,
+                server,
+                now,
+                pickup_net_id,
+                source,
+            ) =>
+            {
+                serial
+            }
             None => return false,
         };
         self.candy_bags
@@ -3222,6 +3239,16 @@ impl Inventories {
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
         self.outbox.retain(|o| o.owner != conn);
+        // Drop queued plugin events for the departed connection so a later
+        // drain cannot attribute them to a reused connection ID.
+        self.pending_item_events.retain(|event| match event {
+            PendingItemEvent::PickedUp { conn: c, .. }
+            | PendingItemEvent::Dropped { conn: c, .. }
+            | PendingItemEvent::Selected { conn: c, .. }
+            | PendingItemEvent::Removed { conn: c, .. }
+            | PendingItemEvent::AttachmentChanged { conn: c, .. } => *c != conn,
+        });
+        self.pending_item_uses.retain(|event| event.conn != conn);
         if let Some(p) = self.players.remove(&conn) {
             for (s, t) in p.items {
                 if s == p.current {
@@ -3400,12 +3427,32 @@ impl Inventories {
         } else {
             PlayerInventory::default()
         };
+        let discarded_current = old
+            .items
+            .iter()
+            .find(|(s, _)| *s == old.current)
+            .map(|(s, t)| (*s, *t));
         for (s, t) in old.items {
             if s == old.current {
                 let effects = self.holster_effects(conn, s, t);
                 self.push_effects(conn, s, t, effects);
             }
             self.destroy_item_state(s);
+            self.pending_item_events.push(PendingItemEvent::Removed {
+                conn,
+                serial: s,
+                item_type: t,
+                cause: item_event::REMOVED_LOADOUT_RESET,
+            });
+        }
+        if let Some((previous_serial, previous_type)) = discarded_current {
+            self.pending_item_events.push(PendingItemEvent::Selected {
+                conn,
+                previous_serial,
+                previous_type,
+                serial: 0,
+                item_type: -1,
+            });
         }
         // Ammo first: starting firearms load their magazine from it. A full reset creates a
         // fresh dictionary; a non-reset grant keeps the existing entries and their free slots.

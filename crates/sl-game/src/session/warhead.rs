@@ -119,7 +119,13 @@ impl Session {
         let Some(w) = self.warhead.as_mut() else {
             return false;
         };
+        let was_in_progress = w.in_progress();
         w.force_time(&self.schema, world, now, remaining);
+        if !was_in_progress && w.in_progress() {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: false },
+            );
+        }
         true
     }
 
@@ -183,7 +189,14 @@ impl Session {
             return;
         };
         let config = warhead.config.clone();
+        let was_in_progress = warhead.in_progress();
         let events = warhead.update(&self.schema, world, now, self.started_at.map(|t| now - t));
+        if !was_in_progress && warhead.in_progress() {
+            // Automatic (timer) start inside the core update; manual starts
+            // recorded their own pending entry before this tick.
+            self.pending_world_events
+                .push(crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: true });
+        }
         for event in &events {
             match event {
                 Event::OpenDoors => {

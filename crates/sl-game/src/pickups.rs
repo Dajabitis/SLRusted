@@ -582,7 +582,16 @@ impl Searches {
             return;
         };
         if pickup.item == item::SCP330 {
-            self.collect_candy_pickup(conn, net_id, inventories, players, world, server, now);
+            self.collect_candy_pickup(
+                conn,
+                net_id,
+                inventories,
+                players,
+                world,
+                server,
+                now,
+                crate::inventory::item_event::SOURCE_ESCAPE_RECLAIM,
+            );
         } else if !inventories.is_armor(pickup.item)
             && inventories.collect_tracked(
                 conn,
@@ -683,6 +692,7 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        source: i32,
     ) -> bool {
         let Some((pickup, candies)) = self
             .pickups
@@ -691,7 +701,17 @@ impl Searches {
         else {
             return false;
         };
-        if !inventories.collect_candies(conn, pickup.serial, candies, players, world, server, now) {
+        if !inventories.collect_candies(
+            conn,
+            pickup.serial,
+            candies,
+            players,
+            world,
+            server,
+            now,
+            net_id,
+            source,
+        ) {
             return false;
         }
         if candies.is_empty() {
@@ -1490,6 +1510,7 @@ impl Searches {
                     world,
                     server,
                     now,
+                    crate::inventory::item_event::SOURCE_SEARCH,
                 ) {
                     self.active.remove(&conn);
                 } else {

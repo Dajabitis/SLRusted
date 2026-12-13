@@ -1103,6 +1103,18 @@ impl Session {
                 if let Some(next) = self.elevators.next_level(group) {
                     self.elevators
                         .set_destination(&self.schema, world, group, next, false);
+                    let elevator_net_id = self
+                        .elevators
+                        .chamber_index(group)
+                        .and_then(|index| self.elevators.chamber_net_id(index))
+                        .unwrap_or(0);
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::ElevatorUsed {
+                            conn: owner,
+                            net_id: elevator_net_id,
+                            collider_id: -1,
+                        },
+                    );
                 }
                 Vec::new()
             }

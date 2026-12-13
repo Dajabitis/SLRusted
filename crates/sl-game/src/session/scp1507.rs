@@ -531,7 +531,7 @@ impl Session {
                         world,
                         server,
                         now,
-                        crate::inventory::item_event::DROP_OTHER,
+                        crate::inventory::item_event::DROP_ROLE_CHANGE,
                     );
                 }
             },

@@ -77,6 +77,12 @@ pub(crate) enum PendingWorldEvent {
         automatic: bool,
     },
     WarheadDetonated,
+    DoorInteracted {
+        conn: ConnectionId,
+        door_net_id: u32,
+        collider_id: i32,
+        opened: bool,
+    },
 }
 
 impl Session {
@@ -1174,6 +1180,32 @@ impl Session {
                                 player_incarnation: self.plugin_player_incarnation(conn),
                                 elevator_net_id,
                                 collider_id,
+                            });
+                    }
+                }
+                PendingWorldEvent::DoorInteracted {
+                    conn,
+                    door_net_id,
+                    collider_id,
+                    opened,
+                } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::DoorInteracted>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::DoorInteracted {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                door_net_id,
+                                collider_id,
+                                opened,
                             });
                     }
                 }

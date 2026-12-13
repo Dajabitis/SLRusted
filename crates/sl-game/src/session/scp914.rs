@@ -637,8 +637,19 @@ impl Session {
             return None;
         }
         let inv = self.inventories.as_mut()?;
+        let old_code = inv.firearms.get(serial).map_or(0, |f| f.code);
         let (code, effect) = inv.firearms.scp914_reroll(serial)?;
         inv.push_effects(owner, serial, item_type, vec![effect]);
+        if code != old_code && owner != sl_net::world::HOST_CONNECTION {
+            inv.pending_item_events
+                .push(crate::inventory::PendingItemEvent::AttachmentChanged {
+                    conn: owner,
+                    serial,
+                    item_type,
+                    old_code,
+                    new_code: code,
+                });
+        }
         Some(code)
     }
 

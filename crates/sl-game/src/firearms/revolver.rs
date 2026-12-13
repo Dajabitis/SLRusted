@@ -716,6 +716,10 @@ impl State {
                 return Ok(true);
             }
             out.push(tmpl.reloader_rpc(header, To::All));
+            out.push(Effect::ReloadPhase {
+                phase: 0,
+                unloading: !reload,
+            });
             // `DecockAndPlayAnim`: a cocked hammer decock-chains into the reload clip.
             let kind = if reload {
                 JobKind::Reload
@@ -829,10 +833,6 @@ impl State {
             sequence,
             next: 0,
             chamber_after: false,
-        });
-        out.push(Effect::ReloadPhase {
-            phase: 0,
-            unloading: kind == JobKind::Unload,
         });
         self.advance(tmpl, table, code, ctx, bank, now, out);
     }

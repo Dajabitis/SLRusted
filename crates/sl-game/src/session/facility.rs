@@ -254,17 +254,56 @@ impl Session {
                 crate::doors::DoorOp::SetOpen { door, open } => {
                     doors.set_open(world, door, open);
                 }
-                crate::doors::DoorOp::PryGate { door, role } => {
+                crate::doors::DoorOp::PryGate { door, role, conn } => {
                     let Some(server) = server.as_deref_mut() else {
                         continue;
                     };
-                    doors.try_pry_gate(world, server, door, now, role);
+                    if doors.try_pry_gate(world, server, door, now, role)
+                        && let Some(conn) = conn
+                    {
+                        let opened = doors
+                            .target_states(world, door.0)
+                            .first()
+                            .copied()
+                            .unwrap_or(true);
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::DoorInteracted {
+                                conn,
+                                door_net_id: door.0,
+                                collider_id: -1,
+                                opened,
+                            },
+                        );
+                    }
                 }
                 crate::doors::DoorOp::Scp079Interact { owner, door } => {
                     let Some(server) = server.as_deref_mut() else {
                         continue;
                     };
                     let interaction = doors.scp079_interact(world, server, door, now);
+                    match interaction {
+                        crate::doors::Interaction::Opened(net_id) => {
+                            self.pending_world_events.push(
+                                crate::session::admin::PendingWorldEvent::DoorInteracted {
+                                    conn: owner,
+                                    door_net_id: net_id,
+                                    collider_id: -1,
+                                    opened: true,
+                                },
+                            );
+                        }
+                        crate::doors::Interaction::Closed(net_id) => {
+                            self.pending_world_events.push(
+                                crate::session::admin::PendingWorldEvent::DoorInteracted {
+                                    conn: owner,
+                                    door_net_id: net_id,
+                                    collider_id: -1,
+                                    opened: false,
+                                },
+                            );
+                        }
+                        _ => {}
+                    }
                     if let Some(players) = players {
                         self.scp079_door_interacted(
                             owner,

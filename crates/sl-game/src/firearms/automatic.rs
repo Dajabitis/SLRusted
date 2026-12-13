@@ -865,6 +865,14 @@ impl State {
                     next: 0,
                     chamber_after: false,
                 });
+                // The parent reload/unload is complete at the chamber chain;
+                // the Chamber sub-job itself stays silent (no second Completed).
+                if matches!(job.kind, JobKind::Reload | JobKind::Unload) {
+                    out.push(Effect::ReloadPhase {
+                        phase: 1,
+                        unloading: job.kind == JobKind::Unload,
+                    });
+                }
                 self.advance(tmpl, table, code, serial, bank, now, out);
                 return;
             }

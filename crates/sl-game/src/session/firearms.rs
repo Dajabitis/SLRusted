@@ -202,9 +202,14 @@ impl Session {
                     ));
                 }
                 Effect::Shot(shot) => {
-                    if server
-                        .plugin_events()
-                        .has_handlers::<sl_plugin_api::ShotFired>()
+                    if self
+                        .roles
+                        .get(&o.owner)
+                        .is_some_and(|state| state.is_alive())
+                        && players.get(o.owner).is_some()
+                        && server
+                            .plugin_events()
+                            .has_handlers::<sl_plugin_api::ShotFired>()
                     {
                         let handle = players.get(o.owner);
                         server
@@ -223,6 +228,10 @@ impl Session {
                     logs.extend(self.fire(o.owner, &shot, players, world, server, now));
                 }
                 Effect::ReloadPhase { phase, unloading } => {
+                    // Departed owners get no plugin event (identity would be zeroed).
+                    if players.get(o.owner).is_none() {
+                        continue;
+                    }
                     let handle = players.get(o.owner);
                     let identity = (
                         o.owner,

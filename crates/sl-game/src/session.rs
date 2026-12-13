@@ -585,6 +585,8 @@ pub struct Session {
     pending_stats: Vec<ConnectionId>,
     /// World interaction records awaiting plugin dispatch at the next drain.
     pub(crate) pending_world_events: Vec<admin::PendingWorldEvent>,
+    /// RoundEnded already dispatched for this round (re-armed by start_round).
+    round_ended_dispatched: bool,
     /// The movement of every player with a first person role.
     pub(crate) fpc: HashMap<ConnectionId, FpcState>,
     /// The server side of each first person player's movement module.
@@ -922,6 +924,7 @@ impl Session {
             scp_shield_overflow_bonus: 0.0,
             pending_stats: Vec::new(),
             pending_world_events: Vec::new(),
+            round_ended_dispatched: false,
             fpc: HashMap::new(),
             motors: HashMap::new(),
             motor_trace_last: HashMap::new(),
@@ -3176,7 +3179,16 @@ impl Session {
             .and_then(|inv| inv.item_by_serial(conn, serial))
             .is_some_and(crate::scp244::is_jar)
         {
-            self.drop_jar(conn, serial, false, players, world, server, now);
+            self.drop_jar(
+                conn,
+                serial,
+                false,
+                players,
+                world,
+                server,
+                now,
+                crate::inventory::item_event::DROP_VOLUNTARY,
+            );
             return true;
         }
         if self
@@ -4428,7 +4440,16 @@ impl Session {
                         if let Some(inv) = self.inventories.as_mut() {
                             inv.use_lock(s, None);
                         }
-                        self.drop_jar(c, s, true, players, world, server, now);
+                        self.drop_jar(
+                            c,
+                            s,
+                            true,
+                            players,
+                            world,
+                            server,
+                            now,
+                            crate::inventory::item_event::DROP_OTHER,
+                        );
                     } else if let Some(inv) = &mut self.inventories {
                         inv.consume(c, s, players, world, server, now);
                     }
@@ -4970,6 +4991,13 @@ impl Session {
             self.scp1344_synced.remove(&net_id);
         }
         self.medicines.reset(conn);
+        self.pending_world_events.retain(|event| match event {
+            admin::PendingWorldEvent::ElevatorUsed { conn: c, .. }
+            | admin::PendingWorldEvent::LockerToggled { conn: c, .. }
+            | admin::PendingWorldEvent::DoorInteracted { conn: c, .. } => *c != conn,
+            admin::PendingWorldEvent::WarheadStarted { .. }
+            | admin::PendingWorldEvent::WarheadDetonated => true,
+        });
         self.scp1576.reset(conn);
         self.scp268.reset(conn);
         self.effects.forget(conn);
@@ -5641,7 +5669,7 @@ impl Session {
             ) {
                 continue;
             }
-            if self.role(conn).is_some_and(|s| s.role == role) {
+            if self.role(conn).is_some_and(|s| s.is_alive()) {
                 committed += 1;
             }
         }
@@ -5678,7 +5706,7 @@ impl Session {
             server
                 .plugin_events()
                 .dispatch(&mut sl_plugin_api::WaveSpawned {
-                    wave: wave.primary() as u8 as i32,
+                    wave: wave as u8 as i32,
                     spawned: count as i32,
                 });
         }
@@ -5805,10 +5833,12 @@ impl Session {
             {
                 self.lifecycle
                     .record(crate::resources::LifecycleEvent::RoundEnded);
-                if server
-                    .plugin_events()
-                    .has_handlers::<sl_plugin_api::RoundEnded>()
+                if !self.round_ended_dispatched
+                    && server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::RoundEnded>()
                 {
+                    self.round_ended_dispatched = true;
                     server
                         .plugin_events()
                         .dispatch(&mut sl_plugin_api::RoundEnded {
@@ -6511,6 +6541,7 @@ impl Session {
         now: f64,
     ) -> Vec<Log> {
         let mut logs = vec!["the round has started".to_owned()];
+        self.round_ended_dispatched = false;
         self.started_at = Some(now);
         self.searches.reset_objectives();
         self.scp3114_initial_ragdolls_done = false;
@@ -7422,9 +7453,22 @@ impl Session {
         if self.scp953_grappled(conn) {
             return Ok(Vec::new());
         }
-        if server
-            .plugin_events()
-            .has_handlers::<sl_plugin_api::AbilityUsed>()
+        let ability_role = state.is_alive()
+            && (state.role == role::SCP_079
+                || state.role == role::SCP_106
+                || state.role == role::SCP_049
+                || state.role == role::SCP_049_2
+                || state.role == role::SCP_096
+                || state.role == role::SCP_939
+                || state.role == role::SCP_953
+                || state.role == role::SCP_3114
+                || state.role == crate::scp173::ROLE
+                || crate::roles::is_flamingo(state.role)
+                || state.role == role::DRIVABLE_CHAOS_CAR);
+        if ability_role
+            && server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::AbilityUsed>()
         {
             let handle = players.get(conn);
             server
@@ -10301,6 +10345,7 @@ mod pry_gate_tests {
             .push(crate::doors::DoorOp::PryGate {
                 door: key,
                 role: crate::roles::role::SCP_096,
+                conn: None,
             });
         assert_eq!(session.pending_door_ops.len(), 1);
 

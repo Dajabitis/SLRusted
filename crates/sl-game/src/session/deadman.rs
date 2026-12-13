@@ -112,6 +112,10 @@ impl Session {
             .warhead
             .as_mut()
             .is_some_and(|w| w.start_deadman(&self.schema, world, now));
+        if allowed && !already_started {
+            self.pending_world_events
+                .push(crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: true });
+        }
         if !self.deadman.activate(allowed) {
             return false;
         }

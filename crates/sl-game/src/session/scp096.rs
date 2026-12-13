@@ -629,10 +629,24 @@ impl Session {
                     if !doors.try_pry_gate(world, server, key, now, player_role) {
                         return Vec::new();
                     }
+                    let opened = doors
+                        .target_states(world, key.0)
+                        .first()
+                        .copied()
+                        .unwrap_or(true);
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::DoorInteracted {
+                            conn: owner,
+                            door_net_id: key.0,
+                            collider_id: -1,
+                            opened,
+                        },
+                    );
                 } else {
                     self.pending_door_ops.push(crate::doors::DoorOp::PryGate {
                         door: key,
                         role: player_role,
+                        conn: Some(owner),
                     });
                     // Deferred path: a prevented role must not confirm into
                     // PryingGate either (the flush will refuse the door op).

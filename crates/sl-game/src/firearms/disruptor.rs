@@ -771,7 +771,14 @@ impl State {
         out: &mut Vec<Effect>,
     ) {
         self.magazine = tmpl.ammo_max(table, code) + 1;
+        if self.reload_required {
+            out.push(Effect::ReloadPhase {
+                phase: 1,
+                unloading: false,
+            });
+        }
         self.reload_required = false;
+        self.reload_elapsed = 0.0;
         out.push(tmpl.magazine_sync(serial, self.magazine));
         out.push(tmpl.require_reload_rpc(false));
     }
