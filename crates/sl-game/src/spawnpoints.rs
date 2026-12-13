@@ -117,6 +117,13 @@ pub struct MovementData {
     pub footsteps: Option<FootstepData>,
     #[serde(default)]
     pub flamingo_relocation: Option<FlamingoRelocationData>,
+    /// `AntiWallclipSubcontroller` copy distances (only models carrying the
+    /// subcontroller serialize it; today only SCP-953's reveal model has one).
+    #[serde(default)]
+    pub antiwallclip: Option<AntiwallclipData>,
+    /// `Scp106Model` submerge/appear model-offset curves.
+    #[serde(default)]
+    pub submerge_curves: Option<SubmergeCurveData>,
     /// `Scp106MovementModule._stalkSpeed`: the speed while submerged.
     #[serde(default)]
     pub stalk_speed: Option<f32>,
@@ -131,6 +138,20 @@ pub struct FlamingoRelocationData {
     pub(crate) min_position: f32,
     pub(crate) min_angle: f32,
     pub(crate) speed: f32,
+}
+
+/// `AntiWallclipSubcontroller` serialized copy distances.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct AntiwallclipData {
+    pub forward: f32,
+    pub back: f32,
+}
+
+/// `Scp106Model` serialized model-offset curves (Y over submerge progress).
+#[derive(Clone, Debug, Deserialize)]
+pub struct SubmergeCurveData {
+    pub submerge: sl_mapgen::data::AnimationCurveData,
+    pub appear: sl_mapgen::data::AnimationCurveData,
 }
 
 /// `AnimatedCharacterModel` phase markers and the walk layer's forward blend samples.
@@ -351,6 +372,8 @@ pub struct RoleStats {
     pub fall_damage: Option<FallDamage>,
     /// `PlayerRoleBase.RoleColor` (RGBA); `None` when not extracted.
     pub role_color: Option<[f32; 4]>,
+    /// `AntiWallclipSubcontroller` copy distances, when the model carries one.
+    pub antiwallclip: Option<AntiwallclipData>,
 }
 
 impl RoleStats {
@@ -688,6 +711,7 @@ impl RoleSpawnpoints {
                     ),
                     fall_damage: r.movement.as_ref().and_then(|m| m.fall_damage),
                     role_color: r.role_color,
+                    antiwallclip: r.movement.as_ref().and_then(|m| m.antiwallclip),
                 },
             );
             if let Some(h) = &r.spawnpoint_handler {

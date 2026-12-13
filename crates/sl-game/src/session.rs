@@ -783,6 +783,8 @@ pub struct Session {
     pub(crate) rooms: crate::zones::Rooms,
     /// Per-player `MovementTracer` rings for backtracker bounds.
     backtrack_tracers: HashMap<ConnectionId, MovementTracerRing>,
+    /// `AntiWallclipSubcontroller.Offset` per player (eased in the motor commit).
+    antiwallclip_offsets: HashMap<ConnectionId, f32>,
     /// The spawned connectors (`RoomCullingConnection` poses) of the pocket exit finder.
     pub(crate) connector_poses: Vec<crate::pocket_exit::ConnectorPose>,
     /// Whether `Timed173PryableDoor` has opened this round.
@@ -1004,6 +1006,7 @@ impl Session {
             warhead_events: Vec::new(),
             rooms: crate::zones::Rooms::default(),
             backtrack_tracers: HashMap::new(),
+            antiwallclip_offsets: HashMap::new(),
             connector_poses: Vec::new(),
             lockers: Lockers::default(),
             locker_waypoints: Default::default(),
@@ -4670,6 +4673,7 @@ impl Session {
         self.fpc.remove(&conn);
         self.motors.remove(&conn);
         self.backtrack_tracers.remove(&conn);
+        self.antiwallclip_offsets.remove(&conn);
         self.gravities.remove(&conn);
         self.sent.remove(&conn);
         self.clear_sent_position(conn);

@@ -308,6 +308,33 @@ impl Session {
         }
     }
 
+    /// The summed `IModelPositionOffsetProvider` offset in model-local space for
+    /// this victim's hitbox queries: SCP-953's AntiWallclip forward shift (state
+    /// eased in the motor commit) and SCP-106's submerge curve Y. Everything
+    /// else (including SCP-953's FoxHunt visual transition, Phase 2) is zero.
+    pub(super) fn model_root_offset(&self, conn: ConnectionId, role: i8) -> Vec3 {
+        if role == crate::roles::role::SCP_953 {
+            return [
+                0.0,
+                0.0,
+                self.antiwallclip_offsets.get(&conn).copied().unwrap_or(0.0),
+            ];
+        }
+        if role == crate::roles::role::SCP_106 {
+            let y = self
+                .scp106_params
+                .as_ref()
+                .and_then(|p| {
+                    self.scp106
+                        .get(&conn)
+                        .map(|s| s.model_offset_y(p, self.simulation_now))
+                })
+                .unwrap_or(0.0);
+            return [0.0, y, 0.0];
+        }
+        [0.0; 3]
+    }
+
     pub(super) fn current_pose(
         &self,
         conn: ConnectionId,
@@ -644,6 +671,7 @@ impl Session {
                             .and_then(|_| {
                                 let scale = self.scale(conn);
                                 let capsule_scale = self.hitbox_capsule_scale(conn, role);
+                                let root_offset = self.model_root_offset(conn, role);
                                 match self.current_pose(conn, role, now) {
                                     Some(pose) => model.raycast_in_pose_scaled(
                                         center,
@@ -654,6 +682,7 @@ impl Session {
                                         dir,
                                         wall,
                                         capsule_scale,
+                                        root_offset,
                                     ),
                                     None => model.raycast_scaled(
                                         center,
@@ -663,6 +692,7 @@ impl Session {
                                         dir,
                                         wall,
                                         capsule_scale,
+                                        root_offset,
                                     ),
                                 }
                             })

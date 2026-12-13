@@ -107,6 +107,7 @@ impl Session {
                     recent.closest_point(*claimed)
                 });
             let capsule_scale = self.hitbox_capsule_scale(conn, state.role);
+            let root_offset = self.model_root_offset(conn, state.role);
             let hit_centers = match (volume, self.spawnpoints.model(state.role as i32)) {
                 (
                     Some(HitVolume {
@@ -126,10 +127,17 @@ impl Session {
                             half,
                             rotation,
                             capsule_scale,
+                            root_offset,
                         ),
-                        None => {
-                            model.box_hit_centers(pose, yaw, center, half, rotation, capsule_scale)
-                        }
+                        None => model.box_hit_centers(
+                            pose,
+                            yaw,
+                            center,
+                            half,
+                            rotation,
+                            capsule_scale,
+                            root_offset,
+                        ),
                     }
                 }
                 (Some(HitVolume { center, radius, .. }), Some(model))
@@ -144,8 +152,16 @@ impl Session {
                             center,
                             radius,
                             capsule_scale,
+                            root_offset,
                         ),
-                        None => model.sphere_hit_centers(pose, yaw, center, radius, capsule_scale),
+                        None => model.sphere_hit_centers(
+                            pose,
+                            yaw,
+                            center,
+                            radius,
+                            capsule_scale,
+                            root_offset,
+                        ),
                     }
                 }
                 _ => Vec::new(),

@@ -52,6 +52,7 @@ impl Session {
                 event.event.to,
                 config.radius,
                 self.hitbox_capsule_scale(conn, state.role),
+                self.model_root_offset(conn, state.role),
             ) else {
                 continue;
             };

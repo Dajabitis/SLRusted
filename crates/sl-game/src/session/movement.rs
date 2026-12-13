@@ -1663,6 +1663,51 @@ impl Session {
             motor.movement_detected = moved;
         }
         motor.record_frame_velocity(start, position, dt);
+        // `AntiWallclipSubcontroller.RecalculateOffsets`: ease the model forward
+        // shift toward the sphere-cast target at the current max speed. Only
+        // models carrying the subcontroller (SCP-953) ever move it.
+        if role == crate::roles::role::SCP_953
+            && !noclip
+            && let Some(aw) = stats.antiwallclip
+            && let Some(mask) = player_mask_full
+            && let Some(physics) = self.physics.as_ref()
+        {
+            let yaw = self
+                .waypoints
+                .world_yaw(fpc.position.waypoint, fpc.rot_h as f32 / 65535.0 * 360.0);
+            let forward =
+                crate::geometry::rotate(crate::geometry::yaw_rotation(yaw), [0.0, 0.0, 1.0]);
+            let range = aw.forward + aw.back;
+            let filter = sl_physics::Filter::solid(mask);
+            let hit_forward = physics
+                .sphere_cast(
+                    position,
+                    crate::hitboxes::ANTIWALLCLIP_RADIUS,
+                    forward,
+                    range,
+                    filter,
+                )
+                .map(|h| h.distance);
+            let hit_back = physics
+                .sphere_cast(
+                    position,
+                    crate::hitboxes::ANTIWALLCLIP_RADIUS,
+                    crate::geometry::scale(forward, -1.0),
+                    range,
+                    filter,
+                )
+                .map(|h| h.distance);
+            let target = crate::hitboxes::antiwallclip_target(
+                aw.forward,
+                aw.back,
+                stats.radius,
+                hit_forward,
+                hit_back,
+            );
+            let current = self.antiwallclip_offsets.get(&conn).copied().unwrap_or(0.0);
+            let next = crate::geometry::move_towards(current, target, max_horiz_speed * dt);
+            self.antiwallclip_offsets.insert(conn, next);
+        }
         if moved {
             fpc.position = match motor.received {
                 Some(r) if self.waypoints.world(&r) == position => r,

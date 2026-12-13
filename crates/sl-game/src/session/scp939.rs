@@ -239,6 +239,7 @@ impl Session {
                         center,
                         radius,
                         self.hitbox_capsule_scale(conn, state.role),
+                        self.model_root_offset(conn, state.role),
                     )
                     .is_empty(),
                 _ => false,

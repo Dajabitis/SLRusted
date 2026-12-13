@@ -81,6 +81,10 @@ pub struct Scp106Params {
     pub stalk_speed: f32,
     pub radius: f32,
     pub height: f32,
+    /// `Scp106Model._submergeAnim` / `_appearAnim`: model-root Y offset over
+    /// submerge progress. `None` when the extracted data has no curves (offset 0).
+    pub submerge_curve: Option<AnimationCurveData>,
+    pub appear_curve: Option<AnimationCurveData>,
 }
 
 impl Scp106Params {
@@ -123,6 +127,11 @@ impl Scp106Params {
             stalk_speed: movement.stalk_speed?,
             radius: movement.radius,
             height: movement.height,
+            submerge_curve: movement
+                .submerge_curves
+                .as_ref()
+                .map(|c| c.submerge.clone()),
+            appear_curve: movement.submerge_curves.as_ref().map(|c| c.appear.clone()),
         })
     }
 }
@@ -325,6 +334,20 @@ impl Scp106 {
             p = 1.0 - p;
         }
         p.clamp(0.0, 1.0)
+    }
+
+    /// `Scp106Model.LateUpdate`: the model root's Y offset — the active
+    /// direction's curve evaluated at the submerge progress. Visual/model only;
+    /// the authoritative FPC position never includes it.
+    pub fn model_offset_y(&self, p: &Scp106Params, now: f64) -> f32 {
+        let curve = if self.submerged {
+            p.submerge_curve.as_ref()
+        } else {
+            p.appear_curve.as_ref()
+        };
+        let Some(curve) = curve else { return 0.0 };
+        sl_mapgen::curve::AnimationCurve::new(curve)
+            .map_or(0.0, |c| c.evaluate(self.submerge_progress(now)))
     }
 
     /// `Scp106SinkholeController.IsHidden`.
@@ -995,6 +1018,8 @@ mod tests {
             stalk_speed: 7.0,
             radius: 0.36,
             height: 1.8,
+            submerge_curve: None,
+            appear_curve: None,
         }
     }
 
@@ -1583,6 +1608,52 @@ mod tests {
             .unwrap();
         assert!(!s.atlas_active);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn model_offset_follows_the_submerge_curves() {
+        // `Scp106Model`: the model root sinks along up * curve(progress), the
+        // submerge curve while targeted submerged and the appear curve while not.
+        let offset_curve = |end: f32| {
+            serde_json::from_value(serde_json::json!({
+                "keys": [
+                    {"time": 0.0, "value": 0.0, "inSlope": 0.0, "outSlope": 0.0, "weightedMode": 0, "inWeight": 0.3333, "outWeight": 0.3333},
+                    {"time": 1.0, "value": end, "inSlope": 0.0, "outSlope": 0.0, "weightedMode": 0, "inWeight": 0.3333, "outWeight": 0.3333}
+                ],
+                "pre_infinity": 2, "post_infinity": 2
+            }))
+            .unwrap()
+        };
+        let mut p = params();
+        p.submerge_curve = Some(offset_curve(-2.1));
+        p.appear_curve = Some(offset_curve(-2.1));
+
+        let mut s = Scp106::spawn(&p, [0.0, 0.9, 0.0]);
+        assert_eq!(
+            s.model_offset_y(&p, 1.0),
+            0.0,
+            "at the surface before any toggle"
+        );
+
+        s.submerged = true;
+        s.transition_duration = 3.1;
+        s.toggle_time = 0.0;
+        assert!(
+            (s.model_offset_y(&p, 1.55) + 1.05).abs() < 1e-4,
+            "halfway down"
+        );
+        assert!(
+            (s.model_offset_y(&p, 3.1) + 2.1).abs() < 1e-4,
+            "fully submerged"
+        );
+
+        s.submerged = false;
+        s.transition_duration = 1.0;
+        assert!(
+            (s.model_offset_y(&p, 0.5) + 1.05).abs() < 1e-4,
+            "halfway back up"
+        );
+        assert!((s.model_offset_y(&p, 1.0)).abs() < 1e-4, "surfaced again");
     }
 
     #[test]

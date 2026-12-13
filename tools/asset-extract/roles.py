@@ -176,10 +176,58 @@ def _movement(ex, obj, ref) -> dict | None:
     footsteps = _footsteps(ex, model_owner, model_ref)
     if footsteps is not None:
         out["footsteps"] = footsteps
+    antiwallclip = _antiwallclip(ex, model_owner, model_ref)
+    if antiwallclip is not None:
+        out["antiwallclip"] = antiwallclip
+    submerge = _submerge_curves(ex, model_owner, model_ref)
+    if submerge is not None:
+        out["submerge_curves"] = submerge
     relocation = _flamingo_relocation(ex, reader, tree.get("CharacterModelTemplate"))
     if relocation is not None:
         out["flamingo_relocation"] = relocation
     return out
+
+
+def _model_behaviours(ex, owner, ref):
+    """Every MonoBehaviour reader in the model template hierarchy, root first."""
+    if not ref or not ref.get("m_PathID"):
+        return
+    queue = [ex.pptr(owner, ref).deref().read()]
+    while queue:
+        go = queue.pop(0)
+        for comp in go.m_Component:
+            reader = comp.component.deref()
+            if reader.type.name == "MonoBehaviour":
+                yield reader
+        transform = _transform(go)
+        if transform is not None:
+            queue.extend(child.read().m_GameObject.read() for child in transform.m_Children)
+
+
+def _antiwallclip(ex, owner, ref):
+    """`AntiWallclipSubcontroller` forward/back copy distances on the model."""
+    for reader in _model_behaviours(ex, owner, ref):
+        if not ex.script_name(reader).endswith("AntiWallclipSubcontroller"):
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader)) or {}
+        forward = tree.get("<ForwardDistance>k__BackingField")
+        back = tree.get("<BackDistance>k__BackingField")
+        if forward is not None and back is not None:
+            return {"forward": forward, "back": back}
+    return None
+
+
+def _submerge_curves(ex, owner, ref):
+    """`Scp106Model` submerge/appear offset curves (model-space Y over progress)."""
+    for reader in _model_behaviours(ex, owner, ref):
+        if not ex.script_name(reader).endswith("Scp106Model"):
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader)) or {}
+        submerge = _curve(tree.get("_submergeAnim"))
+        appear = _curve(tree.get("_appearAnim"))
+        if submerge is not None and appear is not None:
+            return {"submerge": submerge, "appear": appear}
+    return None
 
 
 def _scp953_reveal_model(ex):
