@@ -290,10 +290,15 @@ impl Session {
                     .unwrap_or_else(|| coords(position));
                 (room, z, main)
             };
+            let camera_before = s.camera;
             let mut actions = s.cmd_camera(p, &cameras, place, target, state, now, spectators);
-            // `Scp079LandlinePhoneAbility.Awake`: a camera change that breaks
-            // the interaction clears `CurPhone` (without a ServerInteract).
-            if let Some(rpc) = self.scp079_phone_camera_cleared(p, s) {
+            // `Scp079LandlinePhoneAbility.Awake`: a camera *change* that
+            // breaks the interaction clears `CurPhone` (without a
+            // ServerInteract); echoes and failed switches never reach the
+            // handler in vanilla.
+            if s.camera != camera_before
+                && let Some(rpc) = self.scp079_phone_camera_cleared(p, s)
+            {
                 actions.push(rpc);
             }
             return Ok(actions);

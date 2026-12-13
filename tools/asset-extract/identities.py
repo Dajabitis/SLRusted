@@ -116,12 +116,15 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     entry["settings"]["heal_curve"] = _curve(tree["_healProgress"])
                 if script == "PlayerRoles.Voice.LandlinePhones.LandlinePhone":
                     from items import _curve
+                    curve = _curve(tree["_transmitterVolumeOverDistance"])
+                    if curve is None:
+                        raise ValueError("LandlinePhone has no transmitter volume curve")
                     entry["settings"] = {
                         "max_ringing_time_before_busy": tree["_maxRingingTimeBeforeBusy"],
                         "on_disconnect_cooldown": tree["_onDisconnectCooldown"],
                         "audible_range": tree["_audibleRange"],
                         "auto_hangup_without_usage_time": tree["_autoHangupWithoutUsageTime"],
-                        "transmitter_volume_over_distance": _curve(tree["_transmitterVolumeOverDistance"]),
+                        "transmitter_volume_over_distance": curve,
                     }
                 if script == "AdminToys.Scp079CameraToy":
                     # The toy forwards its Scp079Camera's serialized settings: the label, whether

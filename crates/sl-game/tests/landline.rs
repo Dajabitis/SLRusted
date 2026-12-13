@@ -251,9 +251,32 @@ fn landline_call_flow_and_voice_exception() {
     let player1 = players.get(1).unwrap().player_id;
     let player2 = players.get(2).unwrap().player_id;
 
-    // Stand at the two phones and dial from A: B rings.
-    assert!(session.teleport(1, pos_a, &mut server, now));
+    // Stand at the two phones. Negative paths first: an interaction from
+    // beyond the verification distance does nothing, and a report naming an
+    // idle or unknown phone registers nothing.
     assert!(session.teleport(2, pos_b, &mut server, now));
+    assert!(session.teleport(1, [pos_a[0] + 20.0, pos_a[1], pos_a[2]], &mut server, now));
+    assert!(session.interact_phone(1, phone_a, 0, &players, &mut world, now));
+    assert_eq!(
+        session.phone_state(phone_a),
+        Some(phone_state::IDLE),
+        "out of verification range: no dial"
+    );
+    assert!(session.teleport(1, pos_a, &mut server, now));
+    assert!(session.on_landline_self_report(1, &self_report(phone_a), &players, &mut server, now));
+    assert_eq!(
+        session.landline_user_phone(1),
+        None,
+        "an idle phone confers nothing"
+    );
+    assert!(session.on_landline_self_report(1, &self_report(999_999), &players, &mut server, now));
+    assert_eq!(
+        session.landline_user_phone(1),
+        None,
+        "an unknown net id is ignored"
+    );
+
+    // Dial from A: B rings.
     assert!(session.interact_phone(1, phone_a, 0, &players, &mut world, now));
     assert_eq!(session.phone_state(phone_a), Some(phone_state::DIALING_OUT));
     assert_eq!(
@@ -266,7 +289,27 @@ fn landline_call_flow_and_voice_exception() {
     );
     assert_eq!(session.phone_state(phone_b), Some(phone_state::RINGING));
 
-    // Pick up at B; the dialer joins the call on the next server update.
+    // Nobody answers: the dialer goes LineBusy after the ringing timeout,
+    // the ringing phones return to Idle, and LineBusy cools down to Idle.
+    now += 16.0;
+    session.update_landline(&players, &mut world, &mut server, now, 0.1);
+    assert_eq!(session.phone_state(phone_a), Some(phone_state::LINE_BUSY));
+    assert_eq!(session.phone_state(phone_b), Some(phone_state::IDLE));
+    now += 6.4;
+    session.update_landline(&players, &mut world, &mut server, now, 0.1);
+    assert_eq!(
+        session.phone_state(phone_a),
+        Some(phone_state::LINE_BUSY),
+        "the disconnect cooldown has not elapsed yet"
+    );
+    now += 0.2;
+    session.update_landline(&players, &mut world, &mut server, now, 0.1);
+    assert_eq!(session.phone_state(phone_a), Some(phone_state::IDLE));
+
+    // Dial again and pick up at B; the dialer joins on the next server update.
+    assert!(session.interact_phone(1, phone_a, 0, &players, &mut world, now));
+    assert_eq!(session.phone_state(phone_a), Some(phone_state::DIALING_OUT));
+    assert_eq!(session.phone_state(phone_b), Some(phone_state::RINGING));
     now += 0.1;
     assert!(session.interact_phone(2, phone_b, 0, &players, &mut world, now));
     assert_eq!(session.phone_state(phone_b), Some(phone_state::IN_CALL));
@@ -277,6 +320,13 @@ fn landline_call_flow_and_voice_exception() {
         Some(phone_state::IN_CALL),
         "the dialer auto-joins once someone is in call"
     );
+
+    // A report with a bogus component index is ignored.
+    let mut bogus = phone_b.to_le_bytes().to_vec();
+    bogus.push(9);
+    now += 0.1;
+    assert!(session.on_landline_self_report(2, &bogus, &players, &mut server, now));
+    assert_eq!(session.landline_user_phone(2), None);
 
     // Proximity voice does not reach 40+ m indoors without registration.
     let payload = voice_payload(player2, Channel::Proximity);
@@ -307,6 +357,35 @@ fn landline_call_flow_and_voice_exception() {
     assert_eq!(session.landline_user_phone(1), Some(phone_a));
     assert_eq!(session.landline_user_phone(2), Some(phone_b));
 
+    // Late join: a newly ready client receives every current registration
+    // (with its stored codes), and nobody else receives anything.
+    now += 0.1;
+    server.on_connected(3, now);
+    world.on_ready(&mut server, 3, now);
+    players
+        .on_add_player(&mut world, &mut server, 3, now)
+        .unwrap()
+        .unwrap();
+    session.on_player_added(3);
+    server.set_ready(3);
+    session.on_ready_client(3, &players, &mut world, &mut server, now);
+    now += 0.1;
+    let syncs = landline_syncs(&mut server, now);
+    assert!(
+        syncs.iter().all(|&(conn, _, _)| conn == 3),
+        "the initial sync goes only to the joiner: {syncs:?}"
+    );
+    assert!(
+        syncs
+            .iter()
+            .any(|&(_, p, code)| p == player1 && code == 127)
+    );
+    assert!(
+        syncs
+            .iter()
+            .any(|&(_, p, code)| p == player2 && code == 127)
+    );
+
     // A duplicate report is a no-op (no rebroadcast).
     now += 0.1;
     assert!(session.on_landline_self_report(1, &self_report(phone_a), &players, &mut server, now));
@@ -322,6 +401,37 @@ fn landline_call_flow_and_voice_exception() {
         [Channel::Proximity],
         "registered users hear each other across the facility"
     );
+    let payload1 = voice_payload(player1, Channel::Proximity);
+    now += 0.1;
+    assert!(session.on_voice(1, &payload1, &players, &mut server, now, |_| true));
+    now += 0.1;
+    assert_eq!(relayed(&mut server, 2, now), [Channel::Proximity]);
+
+    // Volume resend hysteresis: a move inside the curve's flat head changes
+    // no code and broadcasts nothing; a move down the curve crosses the
+    // >=3-code threshold and broadcasts exactly the new code.
+    now += 0.1;
+    assert!(session.teleport(1, [pos_a[0] + 0.5, pos_a[1], pos_a[2]], &mut server, now));
+    now += 0.1;
+    session.update_landline(&players, &mut world, &mut server, now, 0.1);
+    now += 0.1;
+    assert!(
+        landline_syncs(&mut server, now).is_empty(),
+        "sub-threshold volume drift is not rebroadcast"
+    );
+    now += 0.1;
+    assert!(session.teleport(1, [pos_a[0] + 4.0, pos_a[1], pos_a[2]], &mut server, now));
+    now += 0.1;
+    session.update_landline(&players, &mut world, &mut server, now, 0.1);
+    now += 0.1;
+    let syncs = landline_syncs(&mut server, now);
+    assert!(
+        syncs
+            .iter()
+            .all(|&(_, p, code)| p != player1 || (10..120).contains(&code)),
+        "the crossed-threshold broadcast carries the dropped code: {syncs:?}"
+    );
+    assert!(syncs.iter().any(|&(_, p, code)| p == player1 && code < 120));
 
     // Walking out of audible range drops the registration with a removal
     // broadcast (-128) on the next server update.
@@ -350,6 +460,12 @@ fn landline_call_flow_and_voice_exception() {
         relayed(&mut server, 1, now).is_empty(),
         "the exception lapses with the registration"
     );
+    // And the mirror image: an unregistered speaker gains nothing towards a
+    // registered listener.
+    now += 0.1;
+    assert!(session.on_voice(1, &payload1, &players, &mut server, now, |_| true));
+    now += 0.1;
+    assert!(relayed(&mut server, 2, now).is_empty());
 
     // Malformed reports disconnect; a null phone is ignored.
     assert!(!session.on_landline_self_report(2, &[1, 2], &players, &mut server, now));
@@ -389,5 +505,78 @@ fn landline_call_flow_and_voice_exception() {
     assert!(
         relayed(&mut server, 1, now).is_empty(),
         "ScpChat gains nothing from the landline registration"
+    );
+
+    // Accepted-switch rate limit: switch user 1 from A to B (accepted, with
+    // a fresh broadcast and no removal for the old phone), then an immediate
+    // switch back is dropped.
+    now += 0.2;
+    assert!(session.teleport(1, pos_b, &mut server, now));
+    assert!(session.on_landline_self_report(1, &self_report(phone_b), &players, &mut server, now));
+    assert_eq!(session.landline_user_phone(1), Some(phone_b));
+    let syncs = landline_syncs(&mut server, now);
+    assert!(
+        syncs.iter().all(|&(_, _, code)| code != -128),
+        "switching phones broadcasts no removal for the old one: {syncs:?}"
+    );
+    assert!(
+        syncs
+            .iter()
+            .any(|&(_, p, code)| p == player1 && code == 127)
+    );
+    assert!(session.teleport(1, pos_a, &mut server, now));
+    now += 0.05;
+    assert!(session.on_landline_self_report(1, &self_report(phone_a), &players, &mut server, now));
+    assert_eq!(
+        session.landline_user_phone(1),
+        Some(phone_b),
+        "a switch inside the server interval is ignored"
+    );
+    assert!(session.teleport(1, pos_b, &mut server, now));
+
+    // Hangup gate: with two registered users on B, interacting does nothing.
+    now += 0.1;
+    assert!(session.interact_phone(2, phone_b, 0, &players, &mut world, now));
+    assert_eq!(
+        session.phone_state(phone_b),
+        Some(phone_state::IN_CALL),
+        "two users on the phone: interact is a no-op"
+    );
+
+    // Disconnecting drops the registration silently (no removal broadcast).
+    let net_id1 = players.get(1).unwrap().net_id;
+    session.on_disconnected(1, Some(net_id1));
+    assert_eq!(session.landline_user_phone(1), None);
+    now += 0.1;
+    assert!(landline_syncs(&mut server, now).is_empty());
+
+    // Now the sole remaining user hangs up: B disconnects and, with exactly
+    // one phone left in call, A is cascaded down with it.
+    now += 0.1;
+    assert!(session.interact_phone(2, phone_b, 0, &players, &mut world, now));
+    assert_eq!(
+        session.phone_state(phone_b),
+        Some(phone_state::DISCONNECTED)
+    );
+    assert_eq!(
+        session.phone_state(phone_a),
+        Some(phone_state::DISCONNECTED),
+        "the last survivor of a two-phone call hangs up too"
+    );
+
+    // After the disconnect cooldown both phones are idle again, and the
+    // stranded registration lapses with the removal sentinel.
+    now += 6.6;
+    session.update_landline(&players, &mut world, &mut server, now, 0.1);
+    assert_eq!(session.phone_state(phone_a), Some(phone_state::IDLE));
+    assert_eq!(session.phone_state(phone_b), Some(phone_state::IDLE));
+    now += 0.1;
+    session.update_landline(&players, &mut world, &mut server, now, 0.1);
+    now += 0.1;
+    let syncs = landline_syncs(&mut server, now);
+    assert!(
+        syncs
+            .iter()
+            .any(|&(_, p, code)| p == player2 && code == -128)
     );
 }

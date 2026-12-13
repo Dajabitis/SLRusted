@@ -226,6 +226,36 @@ impl Cameras {
         &self.cameras
     }
 
+    /// `Scp079Camera.TryGetClosestCamera(amount, position, predicate, out closest)`:
+    /// the closest camera (map or toy) in `room` to `position`. Ties go to
+    /// the later candidate (`<=` in vanilla). Toy rooms resolve through
+    /// `toy_room` (`RoomUtils.TryGetRoom` of the toy's position).
+    pub fn closest_in_room(
+        &self,
+        room: usize,
+        position: Vec3,
+        toy_room: impl Fn(Vec3) -> Option<usize>,
+    ) -> Option<u16> {
+        let mut best: Option<(u16, f32)> = None;
+        let consider = |id: u16, at: Vec3, best: &mut Option<(u16, f32)>| {
+            let distance = crate::geometry::sqr_distance(at, position);
+            if best.is_none_or(|(_, d)| distance <= d) {
+                *best = Some((id, distance));
+            }
+        };
+        for camera in &self.cameras {
+            if camera.room == room {
+                consider(camera.id, camera.position, &mut best);
+            }
+        }
+        for toy in &self.toys {
+            if toy_room(toy.position) == Some(room) {
+                consider(toy.id, toy.position, &mut best);
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
     /// `TryGetInteractable<Scp079Camera>` including admin toys.
     pub fn any_camera(&self, id: u16) -> Option<CameraRef<'_>> {
         self.camera(id)

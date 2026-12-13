@@ -3766,6 +3766,11 @@ impl Session {
                 scp1576_receiver: self.scp1576.is_receiver(conn),
                 scp079_can_transmit: self.scp079.get(&conn).is_none_or(|s| !s.lost(now)),
                 scp3114_disguised: self.scp3114_disguised(conn),
+                scp953_disguised: self.scp953.get(&conn).is_some_and(|s| {
+                    self.scp953_params
+                        .as_ref()
+                        .is_some_and(|p| s.target_disguised(p))
+                }),
             };
             let Some(sent) = role.validate_send(channel, &ctx) else {
                 return true;

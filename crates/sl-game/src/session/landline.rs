@@ -51,10 +51,12 @@ pub mod phone_state {
 /// least this much before the server rebroadcasts it.
 const VOLUME_RESEND_THRESHOLD: i32 = 3;
 /// `LocalPlayerLandlineDetector.SelfReportCooldown`: honest clients report at
-/// most this often. The server enforces the same interval on accepted phone
-/// switches (the vanilla server has no limiter; a modified client switching
-/// between two phones would otherwise amplify into reliable broadcasts).
-const SELF_REPORT_MIN_INTERVAL: f64 = 0.12;
+/// most this often (0.12 s nominal). The server enforces a minimum interval
+/// on accepted phone switches (the vanilla server has no limiter; a modified
+/// client switching between two phones would otherwise amplify into reliable
+/// broadcasts). 0.10 s stays below the honest client's nominal spacing so
+/// receipt jitter cannot drop a legitimate switch.
+const SELF_REPORT_MIN_INTERVAL: f64 = 0.10;
 /// `LandlineSyncMessage` removal sentinel (`sbyte.MinValue`).
 const REMOVAL_CODE: i8 = i8::MIN;
 /// `StandardDistanceVerification`: 2.42 m max distance, 1.4 lag compensation.
@@ -189,7 +191,15 @@ impl Session {
             return;
         }
         match PhoneRuntime::new(net_id, template, position, rotation) {
-            Some(phone) => self.phones.push(phone),
+            Some(phone) => {
+                // Re-registration of the same net id replaces the entry
+                // (the vanilla lists are keyed by object identity).
+                if let Some(index) = self.phone_index(net_id) {
+                    self.phones[index] = phone;
+                } else {
+                    self.phones.push(phone);
+                }
+            }
             None => eprintln!(
                 "Landline phone at net id {net_id} has no usable settings: re-run tools/asset-extract identities"
             ),
@@ -211,12 +221,6 @@ impl Session {
     /// The phone a connection is registered on, if any.
     pub fn landline_user_phone(&self, conn: ConnectionId) -> Option<u32> {
         self.phone_users.get(&conn).map(|u| u.phone)
-    }
-
-    /// `LandlineCallManager.GetConnectionBetweenPlayers`: both parties are
-    /// registered phone users (on any phones).
-    pub fn landline_connected(&self, a: ConnectionId, b: ConnectionId) -> bool {
-        self.phone_users.contains_key(&a) && self.phone_users.contains_key(&b)
     }
 
     fn phone_users_on(&self, net_id: u32) -> usize {
@@ -365,13 +369,17 @@ impl Session {
             {
                 return Some(self.phones[index].position);
             }
-            let camera = self.scp079.get(&conn)?.camera;
-            return self.scp079_cameras.position_of(camera);
+            if let Some(camera) = self.scp079.get(&conn).map(|s| s.camera)
+                && let Some(position) = self.scp079_cameras.position_of(camera)
+            {
+                return Some(position);
+            }
+            // `Scp079VoiceModule`: with no current camera the base module's
+            // position (the role transform) is the fallback.
+            return Some(state.position);
         }
-        // Human/SCP modules measure from the FPC position. Spectator-family
-        // modules measure from the spectator camera's last position, which
-        // the server does not track; the role position stands in (in practice
-        // it is far from any phone, so spectator registrations lapse).
+        // Human/SCP modules measure from the FPC position. (Spectator-family
+        // roles never reach here: `validate_phone_user` refuses them.)
         Some(state.position)
     }
 
@@ -385,6 +393,16 @@ impl Session {
         }
         let state = self.roles.get(&conn)?;
         VoiceRole::for_role(state.role)?;
+        // Spectator-family modules would measure from the spectator camera's
+        // last position (`SpectatorVoiceModule.LandlineUserPosition`). On a
+        // dedicated server that is a process-global constant, never a phone
+        // position, so vanilla spectators effectively never register — and
+        // this server has no spectator-camera position at all: the frozen
+        // death position would let a spectator who died at a phone pin the
+        // call forever. Refuse the family outright.
+        if matches!(state.role, role::SPECTATOR | role::OVERWATCH | role::NONE) {
+            return None;
+        }
         let user_position = self.landline_user_position(conn)?;
         let distance_sqr = sqr_distance(phone.position, user_position);
         if distance_sqr > phone.audible_range * phone.audible_range {
@@ -563,50 +581,49 @@ impl Session {
         if self.phones.is_empty() {
             return;
         }
-        let any_in_call: Vec<bool> = {
-            let in_call: Vec<u32> = self
-                .phones
-                .iter()
-                .filter(|p| p.state == phone_state::IN_CALL)
-                .map(|p| p.net_id)
-                .collect();
-            self.phones
-                .iter()
-                .map(|p| in_call.iter().any(|&id| id != p.net_id))
-                .collect()
-        };
-        let mut transitions: Vec<(usize, i32)> = Vec::new();
-        for (index, phone) in self.phones.iter_mut().enumerate() {
-            let elapsed = now - phone.state_since;
-            match phone.state {
+        // Sequential, like the vanilla Update loop: each phone's decision
+        // reads the states the previous phones' transitions left behind
+        // (a snapshot would admit outcomes no ordering of the vanilla loop
+        // produces when a call expires in the same tick a dialer joins).
+        for index in 0..self.phones.len() {
+            let (state, elapsed, max_ringing, cooldown) = {
+                let phone = &self.phones[index];
+                (
+                    phone.state,
+                    now - phone.state_since,
+                    f64::from(phone.max_ringing),
+                    f64::from(phone.disconnect_cooldown),
+                )
+            };
+            let target = match state {
                 phone_state::DIALING_OUT => {
-                    if any_in_call[index] {
-                        transitions.push((index, phone_state::IN_CALL));
-                    } else if elapsed > f64::from(phone.max_ringing) {
-                        transitions.push((index, phone_state::LINE_BUSY));
+                    let other_in_call = self
+                        .phones
+                        .iter()
+                        .enumerate()
+                        .any(|(i, p)| i != index && p.state == phone_state::IN_CALL);
+                    if other_in_call {
+                        Some(phone_state::IN_CALL)
+                    } else if elapsed > max_ringing {
+                        Some(phone_state::LINE_BUSY)
+                    } else {
+                        None
                     }
                 }
-                phone_state::RINGING => {
-                    if elapsed > f64::from(phone.max_ringing) {
-                        transitions.push((index, phone_state::IDLE));
-                    }
-                }
-                phone_state::LINE_BUSY | phone_state::DISCONNECTED => {
-                    if elapsed >= f64::from(phone.disconnect_cooldown) {
-                        transitions.push((index, phone_state::IDLE));
-                    }
+                phone_state::RINGING if elapsed > max_ringing => Some(phone_state::IDLE),
+                phone_state::LINE_BUSY | phone_state::DISCONNECTED if elapsed >= cooldown => {
+                    Some(phone_state::IDLE)
                 }
                 phone_state::IN_CALL => {
-                    phone.remaining_auto_hangup -= dt as f32;
-                    if phone.remaining_auto_hangup <= 0.0 {
-                        transitions.push((index, phone_state::DISCONNECTED));
-                    }
+                    self.phones[index].remaining_auto_hangup -= dt as f32;
+                    (self.phones[index].remaining_auto_hangup <= 0.0)
+                        .then_some(phone_state::DISCONNECTED)
                 }
-                _ => {}
+                _ => None,
+            };
+            if let Some(target) = target {
+                self.set_phone_state(index, target, now, world);
             }
-        }
-        for (index, state) in transitions {
-            self.set_phone_state(index, state, now, world);
         }
     }
 
@@ -625,14 +642,9 @@ impl Session {
         }
         let closest = self
             .scp079_cameras
-            .cameras()
-            .iter()
-            .filter(|c| c.room == phone_room)
-            .min_by(|a, b| {
-                sqr_distance(a.position, phone_position)
-                    .total_cmp(&sqr_distance(b.position, phone_position))
-            })
-            .map(|c| c.id);
+            .closest_in_room(phone_room, phone_position, |pos| {
+                self.rooms.room_at(pos, physics)
+            });
         if closest == Some(camera) {
             return true;
         }
@@ -642,7 +654,9 @@ impl Session {
         // `Physics.Linecast(camera + dir * 0.05, phone - dir * 0.05, VisionLayerMask)`.
         let delta = sub(phone_position, camera_position);
         if length(delta) == 0.0 {
-            return false;
+            // `normalized(zero)` is the zero vector; the degenerate linecast
+            // from the point to itself hits nothing.
+            return true;
         }
         let direction = normalized(delta);
         let from = add(camera_position, scale(direction, 0.05));
@@ -667,11 +681,15 @@ impl Session {
         let component = if net_id == 0 { 0 } else { reader.read_u8()? };
         let previous = s.phone;
         let mut current: Option<u32> = None;
-        if net_id != 0 {
-            let valid_component = self
+        // An unresolvable reference reads as null in vanilla
+        // (`ReadNetworkBehaviour` returns null), landing on the same
+        // leave-the-previous-phone path as an explicit null.
+        let resolved = net_id != 0
+            && self
                 .phone_index(net_id)
                 .is_some_and(|index| self.phones[index].component as u8 == component);
-            if valid_component && self.validate_camera_interaction(s.camera, net_id) {
+        if resolved {
+            if self.validate_camera_interaction(s.camera, net_id) {
                 self.server_interact_phone(net_id, now, world);
                 current = Some(net_id);
             }

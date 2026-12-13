@@ -211,6 +211,8 @@ pub struct SendContext {
     pub scp079_can_transmit: bool,
     /// `Scp3114VoiceModule.ValidateSend`: proximity is allowed while disguised.
     pub scp3114_disguised: bool,
+    /// `Scp953VoiceModule.ValidateSend`: proximity is allowed while fully disguised.
+    pub scp953_disguised: bool,
 }
 
 /// What a listener's voice module needs besides the channel the speaker sent.
@@ -262,11 +264,14 @@ impl VoiceRole {
                 Channel::Scp1576 => Some(Channel::Proximity),
                 _ => None,
             },
-            // `Scp3114VoiceModule.ValidateSend`: proximity while disguised (the alt key).
+            // `Scp3114VoiceModule.ValidateSend` / `Scp953VoiceModule.ValidateSend`:
+            // proximity while disguised (the alt key).
             Self::Scp => match channel {
                 Channel::ScpChat => Some(Channel::ScpChat),
                 Channel::Mimicry if ctx.scp939 => Some(Channel::Mimicry),
-                Channel::Proximity if ctx.scp3114_disguised => Some(Channel::Proximity),
+                Channel::Proximity if ctx.scp3114_disguised || ctx.scp953_disguised => {
+                    Some(Channel::Proximity)
+                }
                 _ => None,
             },
             // `Scp079VoiceModule.ProcessInputs`: alt transmits through the room speaker on
@@ -584,6 +589,7 @@ mod tests {
             scp1576_receiver: false,
             scp079_can_transmit: true,
             scp3114_disguised: false,
+            scp953_disguised: false,
         };
         let radio = SendContext {
             has_radio: true,
@@ -646,6 +652,16 @@ mod tests {
             Some(Proximity)
         );
         assert_eq!(VoiceRole::Scp.validate_send(Radio, &disguised), None);
+        // A fully disguised SCP-953 may also speak proximity (`Scp953VoiceModule`).
+        let disguised_953 = SendContext {
+            scp953_disguised: true,
+            ..none
+        };
+        assert_eq!(
+            VoiceRole::Scp.validate_send(Proximity, &disguised_953),
+            Some(Proximity)
+        );
+        assert_eq!(VoiceRole::Scp.validate_send(Proximity, &none), None);
         assert_eq!(
             VoiceRole::Spectator.validate_send(Spectator, &none),
             Some(Spectator)
