@@ -546,6 +546,15 @@ impl State {
                 .after_decock
                 .is_some_and(|kind| matches!(kind, JobKind::Reload | JobKind::Unload));
         if reload_pending {
+            let unloading = self
+                .job
+                .as_ref()
+                .is_some_and(|job| job.kind == JobKind::Unload)
+                || self.after_decock == Some(JobKind::Unload);
+            out.push(Effect::ReloadPhase {
+                phase: 2,
+                unloading,
+            });
             out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
         }
         self.job = None;
@@ -821,6 +830,10 @@ impl State {
             next: 0,
             chamber_after: false,
         });
+        out.push(Effect::ReloadPhase {
+            phase: 0,
+            unloading: kind == JobKind::Unload,
+        });
         self.advance(tmpl, table, code, ctx, bank, now, out);
     }
 
@@ -856,6 +869,10 @@ impl State {
                         let kind = job.kind;
                         self.job = None;
                         if matches!(kind, JobKind::Reload | JobKind::Unload) {
+                            out.push(Effect::ReloadPhase {
+                                phase: 1,
+                                unloading: kind == JobKind::Unload,
+                            });
                             out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
                         }
                         continue;
@@ -911,6 +928,10 @@ impl State {
                 self.job = None;
                 match kind {
                     JobKind::Reload | JobKind::Unload => {
+                        out.push(Effect::ReloadPhase {
+                            phase: 1,
+                            unloading: kind == JobKind::Unload,
+                        });
                         out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
                     }
                     JobKind::Decock => {

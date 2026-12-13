@@ -860,6 +860,28 @@ fn guard_shoots_class_d() {
         .unwrap()
         .select(1, &select, &players, &mut world)
         .unwrap();
+    // Plugin events: every committed shot and the reload lifecycle below.
+    let shot_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reload_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let shot_seen = shot_events.clone();
+    let reload_seen = reload_events.clone();
+    server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ShotFired>(move |e| shot_seen.lock().unwrap().push(*e))
+        .unwrap();
+    server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ReloadStarted>(move |_| {
+            reload_seen.lock().unwrap().push("started")
+        })
+        .unwrap();
+    let reload_completed_seen = reload_events.clone();
+    server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ReloadCompleted>(move |_| {
+            reload_completed_seen.lock().unwrap().push("completed")
+        })
+        .unwrap();
     let fa = session.inventories().unwrap().firearms.get(serial).unwrap();
     assert_eq!(
         fa.magazine_ammo(),
@@ -1015,6 +1037,18 @@ fn guard_shoots_class_d() {
         ads_updates(&received(&mut server, t)),
         vec![Some(-speed), Some(speed)]
     );
+    {
+        let fired = shot_events.lock().unwrap();
+        assert_eq!(fired.len() as i32, shots, "one ShotFired per committed shot");
+        assert!(
+            fired
+                .iter()
+                .all(|e| e.connection_id == 1 && e.serial == u32::from(serial))
+        );
+        let reloads = reload_events.lock().unwrap();
+        assert!(reloads.contains(&"started"), "{reloads:?}");
+        assert!(reloads.contains(&"completed"), "{reloads:?}");
+    }
 
     // A wall: a bullet hole (ServerSendImpactDecal); glass: a crack on each side.
     // A breakable window three metres ahead, with its colliders in the physics group of its

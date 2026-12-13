@@ -574,6 +574,12 @@ impl State {
                 JobKind::Reload | JobKind::Unload | JobKind::Chamber
             )
         {
+            if matches!(job.kind, JobKind::Reload | JobKind::Unload) {
+                out.push(Effect::ReloadPhase {
+                    phase: 2,
+                    unloading: job.kind == JobKind::Unload,
+                });
+            }
             out.push(tmpl.reloader_rpc(2, To::All));
         }
         if !self.magazine_inserted() {
@@ -779,6 +785,10 @@ impl State {
                 next: 0,
                 chamber_after,
             });
+            out.push(Effect::ReloadPhase {
+                phase: 0,
+                unloading: !reload,
+            });
             self.advance(tmpl, table, code, serial, bank, now, out);
             return Ok(true);
         }
@@ -864,6 +874,12 @@ impl State {
             job.kind,
             JobKind::Reload | JobKind::Unload | JobKind::Chamber
         ) {
+            if matches!(job.kind, JobKind::Reload | JobKind::Unload) {
+                out.push(Effect::ReloadPhase {
+                    phase: 1,
+                    unloading: job.kind == JobKind::Unload,
+                });
+            }
             out.push(tmpl.reloader_rpc(2, To::All));
         }
     }

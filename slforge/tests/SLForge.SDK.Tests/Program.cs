@@ -276,6 +276,22 @@ internal static unsafe partial class Program
         itemPlugin.ClearEventSubscriptions();
         Check(!itemPlugin.HasItemPickedUpSubscribers, "item subscriptions cleared with generation");
 
+        // Firearm events: typed dispatch for shot and attachment changes.
+        var gunPlugin = new CountingPlugin();
+        var gunLog = new List<string>();
+        gunPlugin.Events.ShotFired(e => gunLog.Add($"shot:{e.Serial}:{e.AmmoType}:{e.Bullets}"));
+        gunPlugin.Events.AttachmentChanged(e => gunLog.Add($"attach:{e.OldCode}->{e.NewCode}"));
+        gunPlugin.Events.ReloadStarted(e => gunLog.Add($"reload:{e.Unloading}"));
+        gunPlugin.DispatchShotFiredTyped(new ShotFiredEvent(1, NetId, PlayerId, 7, 42,
+            ItemTypeId.GunFsp9, ItemTypeId.Ammo9, 1));
+        gunPlugin.DispatchAttachmentChangedTyped(new AttachmentChangedEvent(1, NetId, PlayerId, 7, 42,
+            ItemTypeId.GunFsp9, 1, 3));
+        gunPlugin.DispatchReloadStartedTyped(new ReloadStartedEvent(1, NetId, PlayerId, 7, 42,
+            ItemTypeId.GunFsp9, false));
+        Check(string.Join(",", gunLog) == "shot:42:Ammo9:1,attach:1->3,reload:False",
+            "firearm events typed dispatch");
+        gunPlugin.ClearEventSubscriptions();
+
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();

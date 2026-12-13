@@ -495,6 +495,60 @@ item_use_event!(
     "A usable item's use was cancelled/interrupted before completion."
 );
 
+/// A firearm shot was committed (after-only; ammo already spent, hitreg follows).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShotFired {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub ammo_type: i32,
+    pub bullets: i32,
+}
+
+/// A firearm's attachment code changed (after-only; validated code applied).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachmentChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub old_code: u32,
+    pub new_code: u32,
+}
+
+macro_rules! reload_event {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct $name {
+            pub connection_id: i32,
+            pub net_id: u32,
+            pub player_id: i32,
+            pub player_incarnation: u64,
+            pub serial: u32,
+            pub item_type: i32,
+            pub unloading: bool,
+        }
+    };
+}
+reload_event!(
+    ReloadStarted,
+    "A firearm reload/unload started (after-only)."
+);
+reload_event!(
+    ReloadCompleted,
+    "A firearm reload/unload completed (after-only)."
+);
+reload_event!(
+    ReloadCancelled,
+    "A firearm reload/unload was cancelled (after-only)."
+);
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {

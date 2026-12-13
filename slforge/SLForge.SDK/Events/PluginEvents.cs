@@ -71,6 +71,21 @@ public interface IPluginEvents
 
     /// <summary>Subscribes when a usable item's use is cancelled. Informational only.</summary>
     IDisposable ItemUseCancelled(Action<ItemUseCancelledEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a firearm shot commits. Informational only.</summary>
+    IDisposable ShotFired(Action<ShotFiredEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a firearm's attachment code changes. Informational only.</summary>
+    IDisposable AttachmentChanged(Action<AttachmentChangedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a firearm reload/unload starts. Informational only.</summary>
+    IDisposable ReloadStarted(Action<ReloadStartedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a firearm reload/unload completes. Informational only.</summary>
+    IDisposable ReloadCompleted(Action<ReloadCompletedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a firearm reload/unload is cancelled. Informational only.</summary>
+    IDisposable ReloadCancelled(Action<ReloadCancelledEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -291,6 +306,11 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<ItemUseActivatedEvent> itemUseActivatedHandlers;
     readonly EventChannel<ItemUseCompletedEvent> itemUseCompletedHandlers;
     readonly EventChannel<ItemUseCancelledEvent> itemUseCancelledHandlers;
+    readonly EventChannel<ShotFiredEvent> shotFiredHandlers = new();
+    readonly EventChannel<AttachmentChangedEvent> attachmentChangedHandlers = new();
+    readonly EventChannel<ReloadStartedEvent> reloadStartedHandlers = new();
+    readonly EventChannel<ReloadCompletedEvent> reloadCompletedHandlers = new();
+    readonly EventChannel<ReloadCancelledEvent> reloadCancelledHandlers = new();
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -372,6 +392,21 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable ItemUseCancelled(Action<ItemUseCancelledEvent> handler, int priority = 0) =>
         itemUseCancelledHandlers.Subscribe(handler, priority);
 
+    public IDisposable ShotFired(Action<ShotFiredEvent> handler, int priority = 0) =>
+        shotFiredHandlers.Subscribe(handler, priority);
+
+    public IDisposable AttachmentChanged(Action<AttachmentChangedEvent> handler, int priority = 0) =>
+        attachmentChangedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ReloadStarted(Action<ReloadStartedEvent> handler, int priority = 0) =>
+        reloadStartedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ReloadCompleted(Action<ReloadCompletedEvent> handler, int priority = 0) =>
+        reloadCompletedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ReloadCancelled(Action<ReloadCancelledEvent> handler, int priority = 0) =>
+        reloadCancelledHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -388,6 +423,11 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasItemUseSubscribers =>
         itemUseStartedHandlers.HasSubscribers || itemUseActivatedHandlers.HasSubscribers
         || itemUseCompletedHandlers.HasSubscribers || itemUseCancelledHandlers.HasSubscribers;
+    internal bool HasShotFiredSubscribers => shotFiredHandlers.HasSubscribers;
+    internal bool HasAttachmentChangedSubscribers => attachmentChangedHandlers.HasSubscribers;
+    internal bool HasReloadSubscribers =>
+        reloadStartedHandlers.HasSubscribers || reloadCompletedHandlers.HasSubscribers
+        || reloadCancelledHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -471,6 +511,21 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchItemUseCancelled(ItemUseCancelledEvent value, Action<Exception> onError) =>
         itemUseCancelledHandlers.Dispatch(value, onError);
 
+    internal void DispatchShotFired(ShotFiredEvent value, Action<Exception> onError) =>
+        shotFiredHandlers.Dispatch(value, onError);
+
+    internal void DispatchAttachmentChanged(AttachmentChangedEvent value, Action<Exception> onError) =>
+        attachmentChangedHandlers.Dispatch(value, onError);
+
+    internal void DispatchReloadStarted(ReloadStartedEvent value, Action<Exception> onError) =>
+        reloadStartedHandlers.Dispatch(value, onError);
+
+    internal void DispatchReloadCompleted(ReloadCompletedEvent value, Action<Exception> onError) =>
+        reloadCompletedHandlers.Dispatch(value, onError);
+
+    internal void DispatchReloadCancelled(ReloadCancelledEvent value, Action<Exception> onError) =>
+        reloadCancelledHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -493,5 +548,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         itemUseActivatedHandlers.Clear();
         itemUseCompletedHandlers.Clear();
         itemUseCancelledHandlers.Clear();
+        shotFiredHandlers.Clear();
+        attachmentChangedHandlers.Clear();
+        reloadStartedHandlers.Clear();
+        reloadCompletedHandlers.Clear();
+        reloadCancelledHandlers.Clear();
     }
 }

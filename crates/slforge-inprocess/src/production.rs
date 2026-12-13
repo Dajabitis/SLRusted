@@ -6,11 +6,12 @@ use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
-    BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed, ConnectionOpened,
-    ConnectionOpening, EffectStateChanged, EventBus, ItemDropped, ItemPickedUp, ItemRemoved,
-    ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted, ItemUseStarted,
-    PlayerAdded, PlayerDied, PlayerHealed, PlayerJoined, PlayerLeaving, PluginCommandAttempt,
-    PluginCommandListRequest, RegistrationExhausted, RoleChangeCompleted,
+    AttachmentChanged, BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed,
+    ConnectionOpened, ConnectionOpening, EffectStateChanged, EventBus, ItemDropped, ItemPickedUp,
+    ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
+    ItemUseStarted, PlayerAdded, PlayerDied, PlayerHealed, PlayerJoined, PlayerLeaving,
+    PluginCommandAttempt, PluginCommandListRequest, RegistrationExhausted, ReloadCancelled,
+    ReloadCompleted, ReloadStarted, RoleChangeCompleted, ShotFired,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -106,6 +107,47 @@ struct NativeItemUse {
     item_type: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeShotFired {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    serial: u32,
+    item_type: i32,
+    ammo_type: i32,
+    bullets: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeAttachmentChanged {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    serial: u32,
+    item_type: i32,
+    old_code: u32,
+    new_code: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeReloadEvent {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    serial: u32,
+    item_type: i32,
+    unloading: i32,
+}
+
+type ManagedReloadEvent = unsafe extern "system" fn(*const NativeReloadEvent) -> i32;
+type ManagedShotFired = unsafe extern "system" fn(*const NativeShotFired) -> i32;
+type ManagedAttachmentChanged = unsafe extern "system" fn(*const NativeAttachmentChanged) -> i32;
 type ManagedItemEvent = unsafe extern "system" fn(*const NativeItemEvent) -> i32;
 type ManagedItemUse = unsafe extern "system" fn(*const NativeItemUse) -> i32;
 type ManagedPlayerDied = unsafe extern "system" fn(*const NativePlayerDied) -> i32;
@@ -218,6 +260,9 @@ pub const INTEREST_ITEM_DROPPED: u32 = 64;
 pub const INTEREST_ITEM_SELECTED: u32 = 128;
 pub const INTEREST_ITEM_REMOVED: u32 = 256;
 pub const INTEREST_ITEM_USE: u32 = 512;
+pub const INTEREST_SHOT_FIRED: u32 = 1024;
+pub const INTEREST_ATTACHMENT_CHANGED: u32 = 2048;
+pub const INTEREST_RELOAD: u32 = 4096;
 static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
@@ -432,6 +477,11 @@ pub struct Host {
     item_use_activated: Option<ManagedFunction<ManagedItemUse>>,
     item_use_completed: Option<ManagedFunction<ManagedItemUse>>,
     item_use_cancelled: Option<ManagedFunction<ManagedItemUse>>,
+    shot_fired: Option<ManagedFunction<ManagedShotFired>>,
+    attachment_changed: Option<ManagedFunction<ManagedAttachmentChanged>>,
+    reload_started: Option<ManagedFunction<ManagedReloadEvent>>,
+    reload_completed: Option<ManagedFunction<ManagedReloadEvent>>,
+    reload_cancelled: Option<ManagedFunction<ManagedReloadEvent>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -580,6 +630,36 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
                 name,
                 pdcstr!("HostItemUseCancelled"),
+            )
+            .ok();
+        let shot_fired = loader
+            .get_function_with_unmanaged_callers_only::<ManagedShotFired>(
+                name,
+                pdcstr!("HostShotFired"),
+            )
+            .ok();
+        let attachment_changed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedAttachmentChanged>(
+                name,
+                pdcstr!("HostAttachmentChanged"),
+            )
+            .ok();
+        let reload_started = loader
+            .get_function_with_unmanaged_callers_only::<ManagedReloadEvent>(
+                name,
+                pdcstr!("HostReloadStarted"),
+            )
+            .ok();
+        let reload_completed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedReloadEvent>(
+                name,
+                pdcstr!("HostReloadCompleted"),
+            )
+            .ok();
+        let reload_cancelled = loader
+            .get_function_with_unmanaged_callers_only::<ManagedReloadEvent>(
+                name,
+                pdcstr!("HostReloadCancelled"),
             )
             .ok();
         let connection = loader
@@ -768,6 +848,11 @@ impl Host {
             item_use_activated,
             item_use_completed,
             item_use_cancelled,
+            shot_fired,
+            attachment_changed,
+            reload_started,
+            reload_completed,
+            reload_cancelled,
             connection,
             connection_opening,
             damage,
@@ -1342,6 +1427,140 @@ impl Host {
         )
     }
 
+    fn shot_fired(&self, event: &ShotFired) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_SHOT_FIRED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.shot_fired else {
+            return Ok(());
+        };
+        let value = NativeShotFired {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            item_type: event.item_type,
+            ammo_type: event.ammo_type,
+            bullets: event.bullets,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed shot-fired event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn attachment_changed(&self, event: &AttachmentChanged) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ATTACHMENT_CHANGED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.attachment_changed else {
+            return Ok(());
+        };
+        let value = NativeAttachmentChanged {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            item_type: event.item_type,
+            old_code: event.old_code,
+            new_code: event.new_code,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed attachment-changed event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn reload_event(
+        &self,
+        callback: &Option<ManagedFunction<ManagedReloadEvent>>,
+        fields: (i32, u32, i32, u64, u32, i32, bool),
+        label: &str,
+    ) -> Result<(), String> {
+        let _ = label;
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_RELOAD == 0 {
+            return Ok(());
+        }
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let value = NativeReloadEvent {
+            connection_id: fields.0,
+            net_id: fields.1,
+            player_id: fields.2,
+            incarnation: fields.3,
+            serial: fields.4,
+            item_type: fields.5,
+            unloading: i32::from(fields.6),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed reload event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn reload_started(&self, event: &ReloadStarted) -> Result<(), String> {
+        self.reload_event(
+            &self.reload_started,
+            (
+                event.connection_id,
+                event.net_id,
+                event.player_id,
+                event.player_incarnation,
+                event.serial,
+                event.item_type,
+                event.unloading,
+            ),
+            "started",
+        )
+    }
+
+    fn reload_completed(&self, event: &ReloadCompleted) -> Result<(), String> {
+        self.reload_event(
+            &self.reload_completed,
+            (
+                event.connection_id,
+                event.net_id,
+                event.player_id,
+                event.player_incarnation,
+                event.serial,
+                event.item_type,
+                event.unloading,
+            ),
+            "completed",
+        )
+    }
+
+    fn reload_cancelled(&self, event: &ReloadCancelled) -> Result<(), String> {
+        self.reload_event(
+            &self.reload_cancelled,
+            (
+                event.connection_id,
+                event.net_id,
+                event.player_id,
+                event.player_incarnation,
+                event.serial,
+                event.item_type,
+                event.unloading,
+            ),
+            "cancelled",
+        )
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -1675,6 +1894,25 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(ItemUseCancelled, |h: &Host, e: &mut ItemUseCancelled| h
             .item_use_cancelled(e));
     }
+    if host.shot_fired.is_some() {
+        subscribe!(ShotFired, |h: &Host, e: &mut ShotFired| h.shot_fired(e));
+    }
+    if host.attachment_changed.is_some() {
+        subscribe!(AttachmentChanged, |h: &Host, e: &mut AttachmentChanged| h
+            .attachment_changed(e));
+    }
+    if host.reload_started.is_some() {
+        subscribe!(ReloadStarted, |h: &Host, e: &mut ReloadStarted| h
+            .reload_started(e));
+    }
+    if host.reload_completed.is_some() {
+        subscribe!(ReloadCompleted, |h: &Host, e: &mut ReloadCompleted| h
+            .reload_completed(e));
+    }
+    if host.reload_cancelled.is_some() {
+        subscribe!(ReloadCancelled, |h: &Host, e: &mut ReloadCancelled| h
+            .reload_cancelled(e));
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -1763,6 +2001,12 @@ mod tests {
         assert_eq!(std::mem::offset_of!(NativeItemEvent, serial), 24);
         assert_eq!(std::mem::offset_of!(NativeItemEvent, cause), 56);
         assert_eq!(std::mem::size_of::<NativeItemUse>(), 32);
+        assert_eq!(std::mem::size_of::<NativeShotFired>(), 40);
+        assert_eq!(std::mem::offset_of!(NativeShotFired, bullets), 36);
+        assert_eq!(std::mem::size_of::<NativeAttachmentChanged>(), 40);
+        assert_eq!(std::mem::size_of::<NativeReloadEvent>(), 40);
+        assert_eq!(std::mem::offset_of!(NativeReloadEvent, unloading), 32);
+        assert_eq!(std::mem::offset_of!(NativeAttachmentChanged, new_code), 36);
         assert_eq!(std::mem::offset_of!(NativeItemUse, serial), 24);
     }
 

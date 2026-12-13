@@ -48,6 +48,11 @@ public abstract class Plugin
     readonly Action<Exception> itemUseActivatedError;
     readonly Action<Exception> itemUseCompletedError;
     readonly Action<Exception> itemUseCancelledError;
+    readonly Action<Exception> shotFiredError;
+    readonly Action<Exception> attachmentChangedError;
+    readonly Action<Exception> reloadStartedError;
+    readonly Action<Exception> reloadCompletedError;
+    readonly Action<Exception> reloadCancelledError;
 
     protected Plugin()
     {
@@ -70,6 +75,11 @@ public abstract class Plugin
         itemUseActivatedError = error => Log.Error($"ItemUseActivated handler failed: {error}");
         itemUseCompletedError = error => Log.Error($"ItemUseCompleted handler failed: {error}");
         itemUseCancelledError = error => Log.Error($"ItemUseCancelled handler failed: {error}");
+        shotFiredError = error => Log.Error($"ShotFired handler failed: {error}");
+        attachmentChangedError = error => Log.Error($"AttachmentChanged handler failed: {error}");
+        reloadStartedError = error => Log.Error($"ReloadStarted handler failed: {error}");
+        reloadCompletedError = error => Log.Error($"ReloadCompleted handler failed: {error}");
+        reloadCancelledError = error => Log.Error($"ReloadCancelled handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -90,6 +100,9 @@ public abstract class Plugin
     internal bool HasItemSelectedSubscribers => subscriptions.HasItemSelectedSubscribers;
     internal bool HasItemRemovedSubscribers => subscriptions.HasItemRemovedSubscribers;
     internal bool HasItemUseSubscribers => subscriptions.HasItemUseSubscribers;
+    internal bool HasShotFiredSubscribers => subscriptions.HasShotFiredSubscribers;
+    internal bool HasAttachmentChangedSubscribers => subscriptions.HasAttachmentChangedSubscribers;
+    internal bool HasReloadSubscribers => subscriptions.HasReloadSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -138,6 +151,21 @@ public abstract class Plugin
 
     internal void DispatchItemUseCancelledTyped(ItemUseCancelledEvent value) =>
         subscriptions.DispatchItemUseCancelled(value, itemUseCancelledError);
+
+    internal void DispatchShotFiredTyped(ShotFiredEvent value) =>
+        subscriptions.DispatchShotFired(value, shotFiredError);
+
+    internal void DispatchAttachmentChangedTyped(AttachmentChangedEvent value) =>
+        subscriptions.DispatchAttachmentChanged(value, attachmentChangedError);
+
+    internal void DispatchReloadStartedTyped(ReloadStartedEvent value) =>
+        subscriptions.DispatchReloadStarted(value, reloadStartedError);
+
+    internal void DispatchReloadCompletedTyped(ReloadCompletedEvent value) =>
+        subscriptions.DispatchReloadCompleted(value, reloadCompletedError);
+
+    internal void DispatchReloadCancelledTyped(ReloadCancelledEvent value) =>
+        subscriptions.DispatchReloadCancelled(value, reloadCancelledError);
 
     IModuleContext? context;
 
@@ -433,6 +461,16 @@ public abstract class Plugin
     public virtual void OnItemUseCompleted(ItemUseCompletedEvent completed) { }
     /// <summary>A usable item's use was cancelled (after-only). Runs after typed handlers.</summary>
     public virtual void OnItemUseCancelled(ItemUseCancelledEvent cancelled) { }
+    /// <summary>A firearm shot committed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnShotFired(ShotFiredEvent shotFired) { }
+    /// <summary>A firearm's attachment code changed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnAttachmentChanged(AttachmentChangedEvent attachmentChanged) { }
+    /// <summary>A firearm reload/unload started (after-only). Runs after typed handlers.</summary>
+    public virtual void OnReloadStarted(ReloadStartedEvent reloadStarted) { }
+    /// <summary>A firearm reload/unload completed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnReloadCompleted(ReloadCompletedEvent reloadCompleted) { }
+    /// <summary>A firearm reload/unload was cancelled (after-only). Runs after typed handlers.</summary>
+    public virtual void OnReloadCancelled(ReloadCancelledEvent reloadCancelled) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

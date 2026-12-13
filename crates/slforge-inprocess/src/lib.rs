@@ -54,7 +54,7 @@ type Damage = unsafe extern "C" fn(*mut DamageProbe, Add) -> i32;
 type ManagedDamage = unsafe extern "system" fn(*mut DamageProbe, Add) -> i32;
 // Bumped whenever a Native* event struct changes size/layout: the host and
 // the shipped managed assembly must never silently disagree on struct sizes.
-const MANAGED_ABI_VERSION: i32 = 5;
+const MANAGED_ABI_VERSION: i32 = 7;
 
 /// A pre-resolved managed entry point. The hosting libraries live until process exit.
 pub struct Runtime {

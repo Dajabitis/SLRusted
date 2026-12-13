@@ -1000,6 +1000,13 @@ pub(crate) enum PendingItemEvent {
         item_type: i32,
         cause: i32,
     },
+    AttachmentChanged {
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        old_code: u32,
+        new_code: u32,
+    },
 }
 
 pub struct Inventories {
@@ -1298,6 +1305,7 @@ impl Inventories {
         if self.current(conn).is_none_or(|(held, _)| held != serial) {
             return false;
         }
+        let old_code = self.firearms.get(serial).map_or(0, |f| f.code);
         let mut effects = Vec::new();
         let Some(inv) = self.players.get_mut(&conn) else {
             return false;
@@ -1308,6 +1316,16 @@ impl Inventories {
         else {
             return false;
         };
+        if code != old_code {
+            self.pending_item_events
+                .push(PendingItemEvent::AttachmentChanged {
+                    conn,
+                    serial,
+                    item_type,
+                    old_code,
+                    new_code: code,
+                });
+        }
         self.preferences
             .entry(conn)
             .or_default()

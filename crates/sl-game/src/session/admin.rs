@@ -886,7 +886,8 @@ impl Session {
                 PendingItemEvent::PickedUp { conn, .. }
                 | PendingItemEvent::Dropped { conn, .. }
                 | PendingItemEvent::Selected { conn, .. }
-                | PendingItemEvent::Removed { conn, .. } => *conn,
+                | PendingItemEvent::Removed { conn, .. }
+                | PendingItemEvent::AttachmentChanged { conn, .. } => *conn,
             };
             let Some(handle) = players.get(conn) else {
                 continue;
@@ -991,6 +992,31 @@ impl Session {
                                 serial: u32::from(serial),
                                 item_type,
                                 cause,
+                            });
+                    }
+                }
+                PendingItemEvent::AttachmentChanged {
+                    serial,
+                    item_type,
+                    old_code,
+                    new_code,
+                    ..
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::AttachmentChanged>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::AttachmentChanged {
+                                connection_id: conn,
+                                net_id,
+                                player_id,
+                                player_incarnation: incarnation,
+                                serial: u32::from(serial),
+                                item_type,
+                                old_code,
+                                new_code,
                             });
                     }
                 }

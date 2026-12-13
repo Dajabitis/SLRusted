@@ -180,6 +180,44 @@ public struct NativeItemUse
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeShotFired
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public uint Serial;
+    public int ItemType;
+    public int AmmoType;
+    public int Bullets;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeAttachmentChanged
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public uint Serial;
+    public int ItemType;
+    public uint OldCode;
+    public uint NewCode;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeReloadEvent
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public uint Serial;
+    public int ItemType;
+    public int Unloading;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -220,6 +258,9 @@ public static unsafe class EntryPoint
         Pin<NativePlayerHealed>(32, ("Incarnation", 16));
         Pin<NativeItemEvent>(64, ("Incarnation", 16), ("Serial", 24), ("Cause", 56));
         Pin<NativeItemUse>(32, ("Incarnation", 16), ("Serial", 24));
+        Pin<NativeShotFired>(40, ("Incarnation", 16), ("Bullets", 36));
+        Pin<NativeAttachmentChanged>(40, ("Incarnation", 16), ("NewCode", 36));
+        Pin<NativeReloadEvent>(40, ("Incarnation", 16), ("Unloading", 32));
         Pin<NativeEffectStateChanged>(48, ("Incarnation", 16));
         Pin<NativeBeforeRoleChange>(48, ("Incarnation", 24));
     }
@@ -621,6 +662,70 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostShotFired(NativeShotFired* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ShotFired(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostAttachmentChanged(NativeAttachmentChanged* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).AttachmentChanged(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    static bool ValidReload(NativeReloadEvent* value) =>
+        value != null && value->ConnectionId >= 0 && value->Serial <= ushort.MaxValue
+        && value->Unloading is 0 or 1;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostReloadStarted(NativeReloadEvent* value)
+    {
+        try
+        {
+            if (!ValidReload(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ReloadStarted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostReloadCompleted(NativeReloadEvent* value)
+    {
+        try
+        {
+            if (!ValidReload(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ReloadCompleted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostReloadCancelled(NativeReloadEvent* value)
+    {
+        try
+        {
+            if (!ValidReload(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ReloadCancelled(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
         try { (manager ?? throw new InvalidOperationException("Host is not started")).Connection(kind, connectionId); return 0; }
@@ -737,7 +842,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 5;
+    public static int AbiVersion() => 7;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

@@ -92,6 +92,16 @@ sealed unsafe class PluginManager : IDisposable
                 || p.Instance.HasItemUseSubscribers)
             || extra?.HasItemUseSubscribers == true)
             mask |= 512u;
+        if (plugins.Values.Any(p => p.ShotFiredOverride || p.Instance.HasShotFiredSubscribers)
+            || extra?.HasShotFiredSubscribers == true)
+            mask |= 1024u;
+        if (plugins.Values.Any(p => p.AttachmentChangedOverride || p.Instance.HasAttachmentChangedSubscribers)
+            || extra?.HasAttachmentChangedSubscribers == true)
+            mask |= 2048u;
+        if (plugins.Values.Any(p => p.ReloadStartedOverride || p.ReloadCompletedOverride
+                || p.ReloadCancelledOverride || p.Instance.HasReloadSubscribers)
+            || extra?.HasReloadSubscribers == true)
+            mask |= 4096u;
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -389,7 +399,9 @@ sealed unsafe class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged)),
                 Overrides(nameof(Plugin.OnConnectionOpening)),Overrides(nameof(Plugin.OnConnectionOpened)),Overrides(nameof(Plugin.OnConnectionClosed)),
                 Overrides(nameof(Plugin.OnItemPickedUp)),Overrides(nameof(Plugin.OnItemDropped)),Overrides(nameof(Plugin.OnItemSelected)),Overrides(nameof(Plugin.OnItemRemoved)),
-                Overrides(nameof(Plugin.OnItemUseStarted)),Overrides(nameof(Plugin.OnItemUseActivated)),Overrides(nameof(Plugin.OnItemUseCompleted)),Overrides(nameof(Plugin.OnItemUseCancelled))));
+                Overrides(nameof(Plugin.OnItemUseStarted)),Overrides(nameof(Plugin.OnItemUseActivated)),Overrides(nameof(Plugin.OnItemUseCompleted)),Overrides(nameof(Plugin.OnItemUseCancelled)),
+                Overrides(nameof(Plugin.OnShotFired)),Overrides(nameof(Plugin.OnAttachmentChanged)),
+                Overrides(nameof(Plugin.OnReloadStarted)),Overrides(nameof(Plugin.OnReloadCompleted)),Overrides(nameof(Plugin.OnReloadCancelled))));
             RebuildIds();
         }
         catch
@@ -1107,6 +1119,146 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void ShotFired(NativeShotFired value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ShotFiredEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType, (ItemTypeId)value.AmmoType, value.Bullets);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ShotFiredOverride && !item.Instance.HasShotFiredSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchShotFiredTyped(args);
+                        if (item.ShotFiredOverride) item.Instance.OnShotFired(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} shot fired: {error}"); }
+                finally { Measure(id, "shot_fired", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void AttachmentChanged(NativeAttachmentChanged value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new AttachmentChangedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType, value.OldCode, value.NewCode);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.AttachmentChangedOverride && !item.Instance.HasAttachmentChangedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchAttachmentChangedTyped(args);
+                        if (item.AttachmentChangedOverride) item.Instance.OnAttachmentChanged(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} attachment changed: {error}"); }
+                finally { Measure(id, "attachment_changed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ReloadStarted(NativeReloadEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ReloadStartedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType, value.Unloading != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ReloadStartedOverride && !item.Instance.HasReloadSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchReloadStartedTyped(args);
+                        if (item.ReloadStartedOverride) item.Instance.OnReloadStarted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload started: {error}"); }
+                finally { Measure(id, "reload_started", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ReloadCompleted(NativeReloadEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ReloadCompletedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType, value.Unloading != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ReloadCompletedOverride && !item.Instance.HasReloadSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchReloadCompletedTyped(args);
+                        if (item.ReloadCompletedOverride) item.Instance.OnReloadCompleted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload completed: {error}"); }
+                finally { Measure(id, "reload_completed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ReloadCancelled(NativeReloadEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ReloadCancelledEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType, value.Unloading != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ReloadCancelledOverride && !item.Instance.HasReloadSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchReloadCancelledTyped(args);
+                        if (item.ReloadCancelledOverride) item.Instance.OnReloadCancelled(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} reload cancelled: {error}"); }
+                finally { Measure(id, "reload_cancelled", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -1269,7 +1421,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

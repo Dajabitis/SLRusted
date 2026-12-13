@@ -326,6 +326,7 @@ pub struct State {
 #[derive(Clone, Debug)]
 struct ReloadJob {
     unloading: bool,
+    cancelled: bool,
     stage: Stage,
     started: f64,
     speed: f32,
@@ -510,7 +511,12 @@ impl State {
         self.pump_job = None;
         self.queue.clear();
         if let Some(job) = self.reload.take() {
-            let _ = job;
+            if !job.cancelled {
+                out.push(Effect::ReloadPhase {
+                    phase: 2,
+                    unloading: job.unloading,
+                });
+            }
             out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
         }
     }
@@ -574,6 +580,11 @@ impl State {
                     // `AnimationToggleableReloaderModule`: the client cancels on Shoot/Zoom.
                     if let Some(job) = &mut self.reload {
                         if job.stage != Stage::End {
+                            job.cancelled = true;
+                            out.push(Effect::ReloadPhase {
+                                phase: 2,
+                                unloading: job.unloading,
+                            });
                             job.stage = Stage::End;
                             job.sequence = if job.unloading {
                                 tmpl.unload_end.clone()
@@ -630,12 +641,17 @@ impl State {
             };
             self.reload = Some(ReloadJob {
                 unloading: !reload,
+                cancelled: false,
                 stage: Stage::Start,
                 started: now,
                 speed,
                 sequence,
                 next: 0,
                 loops: 0,
+            });
+            out.push(Effect::ReloadPhase {
+                phase: 0,
+                unloading: !reload,
             });
             // `ServerSendLoadableAmmo` on StartReloading.
             let loadable = self.loadable(tmpl, table, code, bank);
@@ -958,6 +974,7 @@ impl State {
             let finished = elapsed >= job.sequence.length;
             let stage = job.stage;
             let unloading = job.unloading;
+            let was_cancelled = job.cancelled;
             let loops = job.loops;
             let chambered = self.chambered;
             let tube = self.magazine_ammo();
@@ -996,6 +1013,12 @@ impl State {
             };
             if stopped {
                 self.reload = None;
+                if !was_cancelled {
+                    out.push(Effect::ReloadPhase {
+                        phase: 1,
+                        unloading,
+                    });
+                }
                 out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
                 if !unloading && chambered == 0 && tube > 0 {
                     self.pump_job = Some(Job {
@@ -1068,6 +1091,12 @@ impl State {
             }
             if finished && stage == Stage::End {
                 self.reload = None;
+                if !was_cancelled {
+                    out.push(Effect::ReloadPhase {
+                        phase: 1,
+                        unloading,
+                    });
+                }
                 out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
                 // `DBB_reloadEnd` chains into the first-draw pump when nothing is chambered.
                 if !unloading && chambered == 0 && tube > 0 {
