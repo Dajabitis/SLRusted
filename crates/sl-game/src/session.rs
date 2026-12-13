@@ -629,6 +629,8 @@ pub struct Session {
     /// Pooled SCP-106 subroutine carryover (sync damage dict, stalk RPC type,
     /// movement-detector anchor) captured when a state is dropped.
     scp106_pool_stash: Option<(HashMap<i32, u8>, u8, [f32; 3])>,
+    /// Pooled SCP-096 carryover (charge pair, post-rage cooldown, slap side).
+    scp096_pool_stash: Option<crate::scp096::PoolState>,
     /// Doors SCP-106 passed through at exact state 0 this tick
     /// (`ServerSpawnForAllDoor`), drained by the binary's distribution pass.
     pending_spawn_for_door: Vec<u32>,
@@ -921,6 +923,7 @@ impl Session {
             scp106_passage_slowdown: HashMap::new(),
             last_human_target: None,
             scp106_pool_stash: None,
+            scp096_pool_stash: None,
             pending_spawn_for_door: Vec::new(),
             scp1509_save_at: HashMap::new(),
             scp939_params: None,
@@ -4598,7 +4601,9 @@ impl Session {
         }
         self.scp049.remove(&conn);
         self.scp0492.remove(&conn);
-        self.scp096.remove(&conn);
+        if let Some(s) = self.scp096.remove(&conn) {
+            self.scp096_pool_stash = Some(s.pool_state());
+        }
         self.scp096_shield_blocked.remove(&conn);
         if let Some(s) = self.scp106.remove(&conn) {
             self.scp106_pool_stash =
@@ -4897,6 +4902,7 @@ impl Session {
     pub fn carry_role_history(&mut self, previous: &mut Self) {
         self.assigner = std::mem::take(&mut previous.assigner);
         self.scp106_pool_stash = previous.scp106_pool_stash.take();
+        self.scp096_pool_stash = previous.scp096_pool_stash.take();
     }
 
     fn record_round_spawn(&mut self, conn: ConnectionId) {
@@ -6443,10 +6449,16 @@ impl Session {
         {
             self.scp0492.insert(conn, crate::scp0492::Scp0492::spawn(p));
         }
-        self.scp096.remove(&conn);
+        if let Some(s) = self.scp096.remove(&conn) {
+            self.scp096_pool_stash = Some(s.pool_state());
+        }
         self.scp096_shield_blocked.remove(&conn);
         if r == role::SCP_096 && self.scp096_params.is_some() {
-            self.scp096.insert(conn, crate::scp096::Scp096::spawn());
+            let mut spawned = crate::scp096::Scp096::spawn();
+            if let Some(state) = &self.scp096_pool_stash {
+                spawned.restore_pool_state(*state);
+            }
+            self.scp096.insert(conn, spawned);
         }
         if let Some(s) = self.scp106.remove(&conn) {
             self.scp106_pool_stash =

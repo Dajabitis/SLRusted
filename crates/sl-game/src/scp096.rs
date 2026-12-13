@@ -310,6 +310,9 @@ pub enum Action {
     BlockShield(bool),
 }
 
+/// Pooled carryover of a dropped SCP-096 state (see [`Scp096::pool_state`]).
+pub type PoolState = (AbilityCooldown, AbilityCooldown, AbilityCooldown, bool);
+
 /// The server-side state of one SCP-096.
 #[derive(Clone, Debug)]
 pub struct Scp096 {
@@ -461,6 +464,29 @@ impl Scp096 {
                 _ => DOCILE_SPEED,
             },
         }
+    }
+
+    /// Pooled carryover captured when this state is dropped: the charge cooldown
+    /// pair, the post-rage cooldown and the slap side. Vanilla pool reuse never
+    /// clears them (`Scp096ChargeAbility` has no cooldown reset,
+    /// `Scp096TargetsTracker.ResetObject` keeps `PostRageCooldown`,
+    /// `Scp096AttackAbility.ResetObject` keeps `LeftAttack`).
+    pub fn pool_state(&self) -> PoolState {
+        (
+            self.charge_cooldown,
+            self.charge_duration,
+            self.post_rage_cooldown,
+            self.left_attack,
+        )
+    }
+
+    pub fn restore_pool_state(&mut self, state: PoolState) {
+        (
+            self.charge_cooldown,
+            self.charge_duration,
+            self.post_rage_cooldown,
+            self.left_attack,
+        ) = state;
     }
 
     /// Whether to hold the server motor. Only TryNotToCry registers a server-side
@@ -1967,5 +1993,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn pooled_cooldowns_and_slap_side_survive_a_respawn() {
+        // Pooled reuse never clears the charge pair or the post-rage cooldown
+        // (no ResetObject for them), and the slap side persists too.
+        let mut a = Scp096::spawn();
+        a.charge_cooldown.trigger(5.0, 10.0);
+        a.charge_duration.trigger(1.0, 12.0);
+        a.post_rage_cooldown.trigger(6.0, 20.0);
+        a.left_attack = true;
+
+        let mut b = Scp096::spawn();
+        b.restore_pool_state(a.pool_state());
+        assert_eq!(b.charge_cooldown, a.charge_cooldown);
+        assert_eq!(b.charge_duration, a.charge_duration);
+        assert_eq!(b.post_rage_cooldown, a.post_rage_cooldown);
+        assert!(b.left_attack);
+        // The stale charge cooldown still gates charging after the respawn.
+        assert!(!b.charge_cooldown.is_ready(14.0));
+        assert!(b.charge_cooldown.is_ready(15.0));
     }
 }
