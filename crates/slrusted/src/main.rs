@@ -284,7 +284,6 @@ fn load_collisions(
             }));
             match built {
             Ok(Ok((physics, missing, walls))) => {
-                let mut physics = physics;
                 if current_collision_generation() != generation {
                     return;
                 }

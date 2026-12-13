@@ -211,7 +211,7 @@ impl TcpConsoleSender {
         }
         let len = entry.len();
         let previous = self.shared.queued_bytes.fetch_add(len, Ordering::Relaxed);
-        let charged = previous.checked_add(len).unwrap_or(usize::MAX);
+        let charged = previous.saturating_add(len);
         if charged > MAX_QUEUED_BYTES {
             self.shared.queued_bytes.fetch_sub(len, Ordering::Relaxed);
             self.shared.dropped.fetch_add(1, Ordering::Relaxed);
@@ -599,7 +599,7 @@ fn write_entry(
     }
     shared
         .queued_bytes
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             Some(current.saturating_sub(entry.len()))
         })
         .ok();
