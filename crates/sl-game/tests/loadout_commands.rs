@@ -1792,9 +1792,14 @@ fn plugin_damage_applies_and_kills() {
         .expect("lethal damage accepted");
     assert!(died, "lethal universal damage must kill through DealDamage");
     // Raycast contract: degenerate inputs are rejected as no-hit, never panic.
-    assert!(f.session.plugin_raycast([0.0; 3], [0.0; 3], 10.0, u32::MAX).is_none());
-    assert!(f
-        .session
-        .plugin_raycast([0.0; 3], [0.0, -1.0, 0.0], -1.0, u32::MAX)
-        .is_none());
+    assert!(
+        f.session
+            .plugin_raycast([0.0; 3], [0.0; 3], 10.0, u32::MAX)
+            .is_none()
+    );
+    assert!(
+        f.session
+            .plugin_raycast([0.0; 3], [0.0, -1.0, 0.0], -1.0, u32::MAX)
+            .is_none()
+    );
 }

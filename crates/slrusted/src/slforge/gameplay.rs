@@ -787,12 +787,7 @@ unsafe extern "C" fn raycast(
         {
             return 3;
         }
-        match (&*api.session).plugin_raycast(
-            [ox, oy, oz],
-            [dx, dy, dz],
-            max_distance,
-            mask,
-        ) {
+        match (&*api.session).plugin_raycast([ox, oy, oz], [dx, dy, dz], max_distance, mask) {
             Some(hit) => {
                 *out = RaycastHitV1 {
                     position: hit.point,

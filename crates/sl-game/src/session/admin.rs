@@ -199,7 +199,12 @@ impl Session {
             return None;
         }
         let physics = self.physics.as_ref()?;
-        physics.raycast(origin, [dir[0] / len, dir[1] / len, dir[2] / len], max_distance, sl_physics::Filter::solid(mask))
+        physics.raycast(
+            origin,
+            [dir[0] / len, dir[1] / len, dir[2] / len],
+            max_distance,
+            sl_physics::Filter::solid(mask),
+        )
     }
 
     /// `Broadcast.RpcAddElement` for everyone, via the host player's Broadcast component
