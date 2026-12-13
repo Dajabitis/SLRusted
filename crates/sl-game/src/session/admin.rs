@@ -59,6 +59,22 @@ pub const SYNC_MUTE_MESSAGE: &str = "VoiceChat.VoiceChatMuteIndicator+SyncMuteMe
 /// `AdminFlagsStat`'s index among the synced stat modules (`PlayerStats.DefinedModules`).
 const ADMIN_FLAGS_SYNC_ID: u8 = 3;
 
+/// World interaction records awaiting Session dispatch to plugins.
+pub(crate) enum PendingWorldEvent {
+    ElevatorUsed {
+        conn: ConnectionId,
+        net_id: u32,
+        collider_id: i32,
+    },
+    LockerToggled {
+        conn: ConnectionId,
+        locker_net_id: u32,
+        chamber: u32,
+        collider_id: i32,
+        opened: bool,
+    },
+}
+
 impl Session {
     /// Trusted plugin role assignment: same lifecycle as RA, not a direct field write.
     #[allow(clippy::too_many_arguments)]
@@ -833,8 +849,9 @@ impl Session {
     /// mutate effects outside it (admin/plugin set/clear, role assignment,
     /// damage, inventory removal). No-op without subscribers.
     pub(crate) fn drain_effect_changes(&mut self, server: &mut MirrorServer, players: &Players) {
-        // Item changes share these drain points (update end + entry points).
+        // Item and world changes share these drain points (update end + entry points).
         self.drain_item_events(server, players);
+        self.drain_world_events(server, players);
         let pending = std::mem::take(&mut self.effects.pending_changes);
         if pending.is_empty()
             || !server
@@ -1102,6 +1119,69 @@ impl Session {
                         });
                 }
                 _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn drain_world_events(&mut self, server: &mut MirrorServer, players: &Players) {
+        let pending = std::mem::take(&mut self.pending_world_events);
+        for event in pending {
+            let conn = match &event {
+                PendingWorldEvent::ElevatorUsed { conn, .. }
+                | PendingWorldEvent::LockerToggled { conn, .. } => *conn,
+            };
+            let Some(handle) = players.get(conn) else {
+                continue;
+            };
+            let (net_id, player_id) = (handle.net_id, handle.player_id);
+            let incarnation = self.plugin_player_incarnation(conn);
+            match event {
+                PendingWorldEvent::ElevatorUsed {
+                    net_id: elevator_net_id,
+                    collider_id,
+                    ..
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::ElevatorUsed>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::ElevatorUsed {
+                                connection_id: conn,
+                                net_id,
+                                player_id,
+                                player_incarnation: incarnation,
+                                elevator_net_id,
+                                collider_id,
+                            });
+                    }
+                }
+                PendingWorldEvent::LockerToggled {
+                    locker_net_id,
+                    chamber,
+                    collider_id,
+                    opened,
+                    ..
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::LockerToggled>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::LockerToggled {
+                                connection_id: conn,
+                                net_id,
+                                player_id,
+                                player_incarnation: incarnation,
+                                locker_net_id,
+                                chamber,
+                                collider_id,
+                                opened,
+                            });
+                    }
+                }
             }
         }
     }

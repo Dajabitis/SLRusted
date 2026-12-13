@@ -3877,6 +3877,34 @@ fn run() -> Result<(), Box<dyn Error>> {
                         if let Some(feedback) = &feedback {
                             session.on_keycard_permission_used(conn, feedback);
                         }
+                        // Plugin notification: only when the door actually toggled.
+                        if let Some(after) = doors.interaction_target_state(&world, &call.payload)
+                            && target_open != Some(after)
+                            && call.payload.len() >= 5
+                            && driver
+                                .mirror
+                                .plugin_events()
+                                .has_handlers::<sl_plugin_api::DoorInteracted>()
+                        {
+                            let door_net_id = u32::from_le_bytes([
+                                call.payload[0],
+                                call.payload[1],
+                                call.payload[2],
+                                call.payload[3],
+                            ]);
+                            let handle = players.get(conn);
+                            driver.mirror.plugin_events().dispatch(
+                                &mut sl_plugin_api::DoorInteracted {
+                                    connection_id: conn,
+                                    net_id: handle.map_or(0, |h| h.net_id),
+                                    player_id: handle.map_or(0, |h| h.player_id),
+                                    player_incarnation: session.plugin_player_incarnation(conn),
+                                    door_net_id,
+                                    collider_id: i32::from(call.payload[4]),
+                                    opened: after,
+                                },
+                            );
+                        }
                         log(format!("connection {conn}: door interaction {result:?}"));
                     }
                 }

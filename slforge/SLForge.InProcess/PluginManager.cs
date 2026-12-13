@@ -102,6 +102,15 @@ sealed unsafe class PluginManager : IDisposable
                 || p.ReloadCancelledOverride || p.Instance.HasReloadSubscribers)
             || extra?.HasReloadSubscribers == true)
             mask |= 4096u;
+        if (plugins.Values.Any(p => p.DoorInteractedOverride || p.Instance.HasDoorInteractedSubscribers)
+            || extra?.HasDoorInteractedSubscribers == true)
+            mask |= 8192u;
+        if (plugins.Values.Any(p => p.ElevatorUsedOverride || p.Instance.HasElevatorUsedSubscribers)
+            || extra?.HasElevatorUsedSubscribers == true)
+            mask |= 16384u;
+        if (plugins.Values.Any(p => p.LockerToggledOverride || p.Instance.HasLockerToggledSubscribers)
+            || extra?.HasLockerToggledSubscribers == true)
+            mask |= 32768u;
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -401,7 +410,8 @@ sealed unsafe class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnItemPickedUp)),Overrides(nameof(Plugin.OnItemDropped)),Overrides(nameof(Plugin.OnItemSelected)),Overrides(nameof(Plugin.OnItemRemoved)),
                 Overrides(nameof(Plugin.OnItemUseStarted)),Overrides(nameof(Plugin.OnItemUseActivated)),Overrides(nameof(Plugin.OnItemUseCompleted)),Overrides(nameof(Plugin.OnItemUseCancelled)),
                 Overrides(nameof(Plugin.OnShotFired)),Overrides(nameof(Plugin.OnAttachmentChanged)),
-                Overrides(nameof(Plugin.OnReloadStarted)),Overrides(nameof(Plugin.OnReloadCompleted)),Overrides(nameof(Plugin.OnReloadCancelled))));
+                Overrides(nameof(Plugin.OnReloadStarted)),Overrides(nameof(Plugin.OnReloadCompleted)),Overrides(nameof(Plugin.OnReloadCancelled)),
+                Overrides(nameof(Plugin.OnDoorInteracted)),Overrides(nameof(Plugin.OnElevatorUsed)),Overrides(nameof(Plugin.OnLockerToggled))));
             RebuildIds();
         }
         catch
@@ -1259,6 +1269,90 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void DoorInteracted(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new DoorInteractedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.TargetNetId, value.ColliderId, value.Opened != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.DoorInteractedOverride && !item.Instance.HasDoorInteractedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchDoorInteractedTyped(args);
+                        if (item.DoorInteractedOverride) item.Instance.OnDoorInteracted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} door interacted: {error}"); }
+                finally { Measure(id, "door_interacted", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ElevatorUsed(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ElevatorUsedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.TargetNetId, value.ColliderId);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ElevatorUsedOverride && !item.Instance.HasElevatorUsedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchElevatorUsedTyped(args);
+                        if (item.ElevatorUsedOverride) item.Instance.OnElevatorUsed(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} elevator used: {error}"); }
+                finally { Measure(id, "elevator_used", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void LockerToggled(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new LockerToggledEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.TargetNetId, value.Chamber, value.ColliderId, value.Opened != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.LockerToggledOverride && !item.Instance.HasLockerToggledSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchLockerToggledTyped(args);
+                        if (item.LockerToggledOverride) item.Instance.OnLockerToggled(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} locker toggled: {error}"); }
+                finally { Measure(id, "locker_toggled", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -1421,7 +1515,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

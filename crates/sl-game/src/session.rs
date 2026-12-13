@@ -583,6 +583,8 @@ pub struct Session {
     scp_shield_overflow_bonus: f32,
     /// Players whose stats changed role this frame (sent on the next update).
     pending_stats: Vec<ConnectionId>,
+    /// World interaction records awaiting plugin dispatch at the next drain.
+    pub(crate) pending_world_events: Vec<admin::PendingWorldEvent>,
     /// The movement of every player with a first person role.
     pub(crate) fpc: HashMap<ConnectionId, FpcState>,
     /// The server side of each first person player's movement module.
@@ -919,6 +921,7 @@ impl Session {
             scps_overflowing: false,
             scp_shield_overflow_bonus: 0.0,
             pending_stats: Vec::new(),
+            pending_world_events: Vec::new(),
             fpc: HashMap::new(),
             motors: HashMap::new(),
             motor_trace_last: HashMap::new(),
@@ -2195,7 +2198,7 @@ impl Session {
                 state.position
             );
         }
-        self.elevators.interact(
+        let accepted = self.elevators.interact(
             &self.schema,
             world,
             doors,
@@ -2204,7 +2207,17 @@ impl Session {
             collider_id,
             now,
             trace,
-        )
+        );
+        if accepted {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::ElevatorUsed {
+                    conn,
+                    net_id,
+                    collider_id: collider_id.map_or(-1, i32::from),
+                },
+            );
+        }
+        accepted
     }
 
     /// The frame update of the map's moving parts: elevator chambers, and SCP-173's gate opening
@@ -2974,11 +2987,21 @@ impl Session {
         }
         if let LockerInteraction::Toggled {
             chamber,
+            open,
             unlock,
             spawn,
             ..
         } = &result
         {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::LockerToggled {
+                    conn,
+                    locker_net_id: net_id,
+                    chamber: *chamber as u32,
+                    collider_id: i32::from(collider_id),
+                    opened: *open,
+                },
+            );
             for &pickup in unlock {
                 self.searches.set_locked(world, pickup, false);
             }

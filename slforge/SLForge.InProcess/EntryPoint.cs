@@ -218,6 +218,19 @@ public struct NativeReloadEvent
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeWorldEvent
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public uint TargetNetId;
+    public int ColliderId;
+    public uint Chamber;
+    public int Opened;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -261,6 +274,7 @@ public static unsafe class EntryPoint
         Pin<NativeShotFired>(40, ("Incarnation", 16), ("Bullets", 36));
         Pin<NativeAttachmentChanged>(40, ("Incarnation", 16), ("NewCode", 36));
         Pin<NativeReloadEvent>(40, ("Incarnation", 16), ("Unloading", 32));
+        Pin<NativeWorldEvent>(48, ("Incarnation", 16), ("Opened", 44));
         Pin<NativeEffectStateChanged>(48, ("Incarnation", 16));
         Pin<NativeBeforeRoleChange>(48, ("Incarnation", 24));
     }
@@ -725,6 +739,45 @@ public static unsafe class EntryPoint
         catch (Exception) { return 2; }
     }
 
+    static bool ValidWorld(NativeWorldEvent* value) =>
+        value != null && value->ConnectionId >= 0 && value->Opened is 0 or 1;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostDoorInteracted(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (!ValidWorld(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).DoorInteracted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostElevatorUsed(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (!ValidWorld(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ElevatorUsed(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostLockerToggled(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (!ValidWorld(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).LockerToggled(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
@@ -842,7 +895,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 7;
+    public static int AbiVersion() => 8;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

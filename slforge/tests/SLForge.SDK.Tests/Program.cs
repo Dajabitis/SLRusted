@@ -292,6 +292,20 @@ internal static unsafe partial class Program
             "firearm events typed dispatch");
         gunPlugin.ClearEventSubscriptions();
 
+        // World events: typed dispatch for door/elevator/locker.
+        var worldPlugin = new CountingPlugin();
+        var worldLog = new List<string>();
+        worldPlugin.Events.DoorInteracted(e => worldLog.Add($"door:{e.DoorNetId}:{e.Opened}"));
+        worldPlugin.Events.ElevatorUsed(e => worldLog.Add($"elevator:{e.ElevatorNetId}"));
+        worldPlugin.Events.LockerToggled(e => worldLog.Add($"locker:{e.Chamber}:{e.Opened}"));
+        worldPlugin.DispatchDoorInteractedTyped(new DoorInteractedEvent(1, NetId, PlayerId, 7, 77, 2, true));
+        worldPlugin.DispatchElevatorUsedTyped(new ElevatorUsedEvent(1, NetId, PlayerId, 7, 88, 0));
+        worldPlugin.DispatchLockerToggledTyped(new LockerToggledEvent(1, NetId, PlayerId, 7, 99, 1, 3, false));
+        Check(string.Join(",", worldLog) == "door:77:True,elevator:88,locker:1:False",
+            "world events typed dispatch");
+        worldPlugin.ClearEventSubscriptions();
+        Check(!worldPlugin.HasDoorInteractedSubscribers, "world subscriptions cleared with generation");
+
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();

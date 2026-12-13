@@ -53,6 +53,9 @@ public abstract class Plugin
     readonly Action<Exception> reloadStartedError;
     readonly Action<Exception> reloadCompletedError;
     readonly Action<Exception> reloadCancelledError;
+    readonly Action<Exception> doorInteractedError;
+    readonly Action<Exception> elevatorUsedError;
+    readonly Action<Exception> lockerToggledError;
 
     protected Plugin()
     {
@@ -80,6 +83,9 @@ public abstract class Plugin
         reloadStartedError = error => Log.Error($"ReloadStarted handler failed: {error}");
         reloadCompletedError = error => Log.Error($"ReloadCompleted handler failed: {error}");
         reloadCancelledError = error => Log.Error($"ReloadCancelled handler failed: {error}");
+        doorInteractedError = error => Log.Error($"DoorInteracted handler failed: {error}");
+        elevatorUsedError = error => Log.Error($"ElevatorUsed handler failed: {error}");
+        lockerToggledError = error => Log.Error($"LockerToggled handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -103,6 +109,9 @@ public abstract class Plugin
     internal bool HasShotFiredSubscribers => subscriptions.HasShotFiredSubscribers;
     internal bool HasAttachmentChangedSubscribers => subscriptions.HasAttachmentChangedSubscribers;
     internal bool HasReloadSubscribers => subscriptions.HasReloadSubscribers;
+    internal bool HasDoorInteractedSubscribers => subscriptions.HasDoorInteractedSubscribers;
+    internal bool HasElevatorUsedSubscribers => subscriptions.HasElevatorUsedSubscribers;
+    internal bool HasLockerToggledSubscribers => subscriptions.HasLockerToggledSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -166,6 +175,15 @@ public abstract class Plugin
 
     internal void DispatchReloadCancelledTyped(ReloadCancelledEvent value) =>
         subscriptions.DispatchReloadCancelled(value, reloadCancelledError);
+
+    internal void DispatchDoorInteractedTyped(DoorInteractedEvent value) =>
+        subscriptions.DispatchDoorInteracted(value, doorInteractedError);
+
+    internal void DispatchElevatorUsedTyped(ElevatorUsedEvent value) =>
+        subscriptions.DispatchElevatorUsed(value, elevatorUsedError);
+
+    internal void DispatchLockerToggledTyped(LockerToggledEvent value) =>
+        subscriptions.DispatchLockerToggled(value, lockerToggledError);
 
     IModuleContext? context;
 
@@ -471,6 +489,12 @@ public abstract class Plugin
     public virtual void OnReloadCompleted(ReloadCompletedEvent reloadCompleted) { }
     /// <summary>A firearm reload/unload was cancelled (after-only). Runs after typed handlers.</summary>
     public virtual void OnReloadCancelled(ReloadCancelledEvent reloadCancelled) { }
+    /// <summary>A door interaction toggled the door (after-only). Runs after typed handlers.</summary>
+    public virtual void OnDoorInteracted(DoorInteractedEvent doorInteracted) { }
+    /// <summary>An elevator was used successfully (after-only). Runs after typed handlers.</summary>
+    public virtual void OnElevatorUsed(ElevatorUsedEvent elevatorUsed) { }
+    /// <summary>A locker chamber toggled (after-only). Runs after typed handlers.</summary>
+    public virtual void OnLockerToggled(LockerToggledEvent lockerToggled) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

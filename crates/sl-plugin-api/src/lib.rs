@@ -549,6 +549,42 @@ reload_event!(
     "A firearm reload/unload was cancelled (after-only)."
 );
 
+/// A door interaction actually toggled the door (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoorInteracted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub door_net_id: u32,
+    pub collider_id: i32,
+    pub opened: bool,
+}
+
+/// An elevator was used successfully (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ElevatorUsed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub elevator_net_id: u32,
+    pub collider_id: i32,
+}
+
+/// A locker chamber toggled (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LockerToggled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub locker_net_id: u32,
+    pub chamber: u32,
+    pub collider_id: i32,
+    pub opened: bool,
+}
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {

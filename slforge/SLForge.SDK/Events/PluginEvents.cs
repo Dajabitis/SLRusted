@@ -86,6 +86,15 @@ public interface IPluginEvents
 
     /// <summary>Subscribes when a firearm reload/unload is cancelled. Informational only.</summary>
     IDisposable ReloadCancelled(Action<ReloadCancelledEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a door interaction toggles the door. Informational only.</summary>
+    IDisposable DoorInteracted(Action<DoorInteractedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after an elevator is used successfully. Informational only.</summary>
+    IDisposable ElevatorUsed(Action<ElevatorUsedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a locker chamber toggles. Informational only.</summary>
+    IDisposable LockerToggled(Action<LockerToggledEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -311,6 +320,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<ReloadStartedEvent> reloadStartedHandlers = new();
     readonly EventChannel<ReloadCompletedEvent> reloadCompletedHandlers = new();
     readonly EventChannel<ReloadCancelledEvent> reloadCancelledHandlers = new();
+    readonly EventChannel<DoorInteractedEvent> doorInteractedHandlers = new();
+    readonly EventChannel<ElevatorUsedEvent> elevatorUsedHandlers = new();
+    readonly EventChannel<LockerToggledEvent> lockerToggledHandlers = new();
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -407,6 +419,15 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable ReloadCancelled(Action<ReloadCancelledEvent> handler, int priority = 0) =>
         reloadCancelledHandlers.Subscribe(handler, priority);
 
+    public IDisposable DoorInteracted(Action<DoorInteractedEvent> handler, int priority = 0) =>
+        doorInteractedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ElevatorUsed(Action<ElevatorUsedEvent> handler, int priority = 0) =>
+        elevatorUsedHandlers.Subscribe(handler, priority);
+
+    public IDisposable LockerToggled(Action<LockerToggledEvent> handler, int priority = 0) =>
+        lockerToggledHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -428,6 +449,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasReloadSubscribers =>
         reloadStartedHandlers.HasSubscribers || reloadCompletedHandlers.HasSubscribers
         || reloadCancelledHandlers.HasSubscribers;
+    internal bool HasDoorInteractedSubscribers => doorInteractedHandlers.HasSubscribers;
+    internal bool HasElevatorUsedSubscribers => elevatorUsedHandlers.HasSubscribers;
+    internal bool HasLockerToggledSubscribers => lockerToggledHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -526,6 +550,15 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchReloadCancelled(ReloadCancelledEvent value, Action<Exception> onError) =>
         reloadCancelledHandlers.Dispatch(value, onError);
 
+    internal void DispatchDoorInteracted(DoorInteractedEvent value, Action<Exception> onError) =>
+        doorInteractedHandlers.Dispatch(value, onError);
+
+    internal void DispatchElevatorUsed(ElevatorUsedEvent value, Action<Exception> onError) =>
+        elevatorUsedHandlers.Dispatch(value, onError);
+
+    internal void DispatchLockerToggled(LockerToggledEvent value, Action<Exception> onError) =>
+        lockerToggledHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -553,5 +586,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         reloadStartedHandlers.Clear();
         reloadCompletedHandlers.Clear();
         reloadCancelledHandlers.Clear();
+        doorInteractedHandlers.Clear();
+        elevatorUsedHandlers.Clear();
+        lockerToggledHandlers.Clear();
     }
 }

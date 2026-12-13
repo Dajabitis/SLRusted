@@ -7,11 +7,12 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     AttachmentChanged, BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed,
-    ConnectionOpened, ConnectionOpening, EffectStateChanged, EventBus, ItemDropped, ItemPickedUp,
-    ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
-    ItemUseStarted, PlayerAdded, PlayerDied, PlayerHealed, PlayerJoined, PlayerLeaving,
-    PluginCommandAttempt, PluginCommandListRequest, RegistrationExhausted, ReloadCancelled,
-    ReloadCompleted, ReloadStarted, RoleChangeCompleted, ShotFired,
+    ConnectionOpened, ConnectionOpening, DoorInteracted, EffectStateChanged, ElevatorUsed,
+    EventBus, ItemDropped, ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated,
+    ItemUseCancelled, ItemUseCompleted, ItemUseStarted, LockerToggled, PlayerAdded, PlayerDied,
+    PlayerHealed, PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
+    RegistrationExhausted, ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted,
+    ShotFired,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -146,6 +147,20 @@ struct NativeReloadEvent {
 }
 
 type ManagedReloadEvent = unsafe extern "system" fn(*const NativeReloadEvent) -> i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeWorldEvent {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    target_net_id: u32,
+    collider_id: i32,
+    chamber: u32,
+    opened: i32,
+}
+
+type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
 type ManagedShotFired = unsafe extern "system" fn(*const NativeShotFired) -> i32;
 type ManagedAttachmentChanged = unsafe extern "system" fn(*const NativeAttachmentChanged) -> i32;
 type ManagedItemEvent = unsafe extern "system" fn(*const NativeItemEvent) -> i32;
@@ -263,6 +278,9 @@ pub const INTEREST_ITEM_USE: u32 = 512;
 pub const INTEREST_SHOT_FIRED: u32 = 1024;
 pub const INTEREST_ATTACHMENT_CHANGED: u32 = 2048;
 pub const INTEREST_RELOAD: u32 = 4096;
+pub const INTEREST_DOOR: u32 = 8192;
+pub const INTEREST_ELEVATOR: u32 = 16384;
+pub const INTEREST_LOCKER: u32 = 32768;
 static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
@@ -482,6 +500,9 @@ pub struct Host {
     reload_started: Option<ManagedFunction<ManagedReloadEvent>>,
     reload_completed: Option<ManagedFunction<ManagedReloadEvent>>,
     reload_cancelled: Option<ManagedFunction<ManagedReloadEvent>>,
+    door_interacted: Option<ManagedFunction<ManagedWorldEvent>>,
+    elevator_used: Option<ManagedFunction<ManagedWorldEvent>>,
+    locker_toggled: Option<ManagedFunction<ManagedWorldEvent>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -660,6 +681,24 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<ManagedReloadEvent>(
                 name,
                 pdcstr!("HostReloadCancelled"),
+            )
+            .ok();
+        let door_interacted = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostDoorInteracted"),
+            )
+            .ok();
+        let elevator_used = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostElevatorUsed"),
+            )
+            .ok();
+        let locker_toggled = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostLockerToggled"),
             )
             .ok();
         let connection = loader
@@ -853,6 +892,9 @@ impl Host {
             reload_started,
             reload_completed,
             reload_cancelled,
+            door_interacted,
+            elevator_used,
+            locker_toggled,
             connection,
             connection_opening,
             damage,
@@ -1561,6 +1603,84 @@ impl Host {
         )
     }
 
+    fn door_interacted(&self, event: &DoorInteracted) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_DOOR == 0 {
+            return Ok(());
+        }
+        let Some(callback) = &self.door_interacted else {
+            return Ok(());
+        };
+        let value = NativeWorldEvent {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            target_net_id: event.door_net_id,
+            collider_id: event.collider_id,
+            chamber: 0,
+            opened: i32::from(event.opened),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed door-interacted event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn elevator_used(&self, event: &ElevatorUsed) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ELEVATOR == 0 {
+            return Ok(());
+        }
+        let Some(callback) = &self.elevator_used else {
+            return Ok(());
+        };
+        let value = NativeWorldEvent {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            target_net_id: event.elevator_net_id,
+            collider_id: event.collider_id,
+            chamber: 0,
+            opened: 0,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed elevator-used event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn locker_toggled(&self, event: &LockerToggled) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_LOCKER == 0 {
+            return Ok(());
+        }
+        let Some(callback) = &self.locker_toggled else {
+            return Ok(());
+        };
+        let value = NativeWorldEvent {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            target_net_id: event.locker_net_id,
+            collider_id: event.collider_id,
+            chamber: event.chamber,
+            opened: i32::from(event.opened),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed locker-toggled event failed: {status}"));
+        }
+        Ok(())
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -1913,6 +2033,18 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(ReloadCancelled, |h: &Host, e: &mut ReloadCancelled| h
             .reload_cancelled(e));
     }
+    if host.door_interacted.is_some() {
+        subscribe!(DoorInteracted, |h: &Host, e: &mut DoorInteracted| h
+            .door_interacted(e));
+    }
+    if host.elevator_used.is_some() {
+        subscribe!(ElevatorUsed, |h: &Host, e: &mut ElevatorUsed| h
+            .elevator_used(e));
+    }
+    if host.locker_toggled.is_some() {
+        subscribe!(LockerToggled, |h: &Host, e: &mut LockerToggled| h
+            .locker_toggled(e));
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -2006,6 +2138,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<NativeAttachmentChanged>(), 40);
         assert_eq!(std::mem::size_of::<NativeReloadEvent>(), 40);
         assert_eq!(std::mem::offset_of!(NativeReloadEvent, unloading), 32);
+        assert_eq!(std::mem::size_of::<NativeWorldEvent>(), 48);
+        assert_eq!(std::mem::offset_of!(NativeWorldEvent, opened), 44);
         assert_eq!(std::mem::offset_of!(NativeAttachmentChanged, new_code), 36);
         assert_eq!(std::mem::offset_of!(NativeItemUse, serial), 24);
     }
