@@ -265,16 +265,29 @@ fn load_collisions(
             if current_collision_generation() != generation {
                 return;
             }
-            let built = build_collisions_with_executor(
-                &data, &facility, &owners, extras, physics_executor.as_ref(),
-            );
+            // A build panic must degrade exactly like a build Err (parsed file still
+            // delivered for pocket/admin-toy resolution), not kill the thread into a
+            // silent Disconnected with the file lost.
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                build_collisions_with_executor(
+                    &data, &facility, &owners, extras, physics_executor.as_ref(),
+                )
+                .map(|(mut physics, missing)| {
+                    let walls = sl_game::collision::detect_connector_walls(
+                        &data,
+                        &facility,
+                        &owners,
+                        &mut physics,
+                    );
+                    (physics, missing, walls)
+                })
+            }));
             match built {
-            Ok((mut physics, missing)) => {
+            Ok(Ok((physics, missing, walls))) => {
+                let mut physics = physics;
                 if current_collision_generation() != generation {
                     return;
                 }
-                let walls =
-                    sl_game::collision::detect_connector_walls(&data, &facility, &owners, &mut physics);
                 for m in &missing {
                     log(format!("WARNING: no colliders for {m}"));
                 }
@@ -299,7 +312,7 @@ fn load_collisions(
                     let _ = tx.send((Some(physics), walls, Arc::new(data), chopper, generation));
                 }
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 // The file parsed: still deliver it (with no physics world) so pocket
                 // teleports and admin-toy colliders resolve. Movement keeps its
                 // no-world behaviour and the round is degraded, but pocket dimension
@@ -307,6 +320,16 @@ fn load_collisions(
                 log(format!(
                     "collision physics build failed: {e}; pocket teleports resolve from the file, movement has no collision world this round"
                 ));
+                if current_collision_generation() == generation {
+                    let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
+                }
+            }
+            Err(_) => {
+                // Build panicked: degrade identically to a build Err (parsed file
+                // still delivered) instead of losing the file with the thread.
+                log(
+                    "collision physics build panicked; pocket teleports resolve from the file, movement has no collision world this round",
+                );
                 if current_collision_generation() == generation {
                     let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
                 }

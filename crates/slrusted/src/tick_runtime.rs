@@ -1322,6 +1322,7 @@ impl TickRuntime {
                 _ => {}
             }
         }
+        let mut redo_failed = false;
         for (index, (chunk, sample)) in items.chunks_mut(size).zip(samples).enumerate() {
             let (duration, wait) = if let Some((duration, wait, worker)) = sample {
                 let ns = duration.as_nanos().min(u128::from(u64::MAX)) as u64;
@@ -1333,8 +1334,19 @@ impl TickRuntime {
                 if preparation.speculative {
                     continue;
                 }
+                // The mandatory redo must not panic the owner a second time for a
+                // chunk that already panicked on a worker/assist: catch it, mark the
+                // batch failed, and let callers take their invalid-result fallbacks
+                // (PACK re-encodes uncached, queries re-run sequentially, motors
+                // discard speculation) instead of unwinding the tick.
                 let start = Instant::now();
-                work(chunk, index * size);
+                let redone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work(chunk, index * size);
+                }));
+                if redone.is_err() {
+                    redo_failed = true;
+                    continue;
+                }
                 (start.elapsed(), Duration::ZERO)
             };
             let id = queue[index].id;
@@ -1355,7 +1367,7 @@ impl TickRuntime {
         self.timeline
             .record_execution(preparation.clock, started.elapsed());
         self.last_decision = Some(decision);
-        scoped_ok
+        scoped_ok && !redo_failed
     }
 }
 
