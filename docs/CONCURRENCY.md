@@ -172,34 +172,36 @@ Worker копирует `permissions/kick_power/flags` в команду при 
 | SCP-953 terminal | ❌ не трогался | Отдельная задача Phase 2 (указание владельца) |
 | Worker-pool Mutex<State> | ❌ не трогался | Измерения не показали упора именно в пул на целевых сценариях; перестройка — после A/B-прототипа |
 
-Остаточные (подтверждены ревью, приняты как известные): pocket-телепорты отсутствуют весь раунд при гибели collision-билда (pending чистится с логом); pending при `collisions=None` остаётся инертным до рестарта; TCP control может обгонять text в пределах writer-пасса (wire-фрейминг не меняется, порядок внутри класса FIFO).
+Остаточные (подтверждены ревью, приняты как известные): pending pocket-телепортов чистится во всех терминальных ветках; если физика-билд упал при валидном файле, телепорты разрешаются из файла, а движение идёт без мира (gameplay при этом разрешён только после подтверждения недоступности — `physics_settled`).
+
+### Намеренное отличие Query permissions от ванили — требуется решение владельца
+
+Сверено с `Northwood.SCPSL.dll` 15.0: `QueryUser` фиксирует права на handshake (`QueryServer.QueryPermissions & requested`), а `QueryServer.ReloadConfig` обновляет только статики — живые клиенты прав не теряют и не приобретают. Эта ветка **намеренно** отступает: reload пересчитывает права живых клиентов (`global & requested`, kick — `min`), сужение и расширение симметрично. Сужение — security-фича (отзыв работает без реконнекта); расширение даёт живому клиенту биты, которых не было на handshake, без повторной аутентификации (в пределах запрошенного клиентом и нового глобала — абсолютной эскалации нет). **Интеграция в Alpha 5 требует явного решения владельца**: оставить симметричный пересчёт, запретить расширение (монотонное сужение), или форсить дисконнект при reload. До решения — не считать строгим vanilla parity.
 
 ## 9. Измерения (фактические прогоны этой ветки)
 
-Окружение: release `--jobs 2`, машина владельца (Windows, 6C/12T по детекту capacity), данные 15.0 из локального `data/`, seed бенчей фиксированы харнессами. **По одному прогону на конфигурацию** (шум присутствует; цифры — ориентир, не приёмка). Синтетика не выдаётся за производительность полного сервера.
+Окружение: release `--jobs 2`, машина владельца (Windows, 6C/12T по детекту capacity), данные 15.0 из локального `data/`, seed бенчей фиксированы харнессами (`StdRng(7)`). Сессия — **unpaced synthetic dt** (харнесс печатает это в выводе): tickrate — синтетическое время, scheduler pressure не симулируется, `frame` в харнессе не включает send_tick. p50/p95 в таблицах ниже — **границы лог-бакетов** sl-metrics, а не точные квантили сырых сэмплов: проценты по ним — оценка порядка эффекта, не измеренная разница. Ниже — медианы по 5 прогонам (60 TPS) / 3 прогонам (120 TPS), чередование seq/par.
 
 ### 9.1. Полная сессия (`runtime_session`, scenario=session, physics)
 
-| Конфиг | frame mean | frame p95 | game_tick p95 | Примечание |
-|---|---|---|---|---|
-| 100 игроков, 60 TPS, seq | 2777 µs | 4096 µs | 4096 µs | baseline |
-| 100 игроков, 60 TPS, workers=4, motor≥2 | 2259 µs (−19%) | 2896 µs (−29%) | 2896 µs | motor_sweeps 60000/60000 accepted, position_pack работал; barrier p95 262 µs |
-| 100 игроков, 60 TPS, workers=2 | 2986 µs | 5792 µs | 4096 µs | motor не запустился (quota), шум |
-| 100 игроков, 120 TPS, seq | 5118 µs | 8192 µs | 8192 µs | бюджет 8.33 мс на грани p95 |
-| 100 игроков, 120 TPS, workers=4 | 2498 µs | 4096 µs | 2896 µs | motor не запустился, работал position_pack |
-| 40 игроков, 60 TPS, без физики, seq/workers | ~355→~310 µs mean | 724→362 µs | — | ни одна препарация не достигнута по порогам (prep=0 по всем) |
-
-Наблюдение: batched bytes между seq и workers=4 различались на ~0.3% в синтетическом сценарии при 100% acceptance моторов — дифференциальный soak на одинаковых входах обязателен перед включением параллелизма в прод-профиль.
-
-### 9.2. PACK (`runtime_packing`, 950 объектов × 40 observers, payload 32 Б, dirty 100%)
-
-| Workers | p50 | p95 | p99 |
+| Конфиг | frame mean (медиана) | frame p95 (медиана) | Примечание |
 |---|---|---|---|
-| 0 | 10.2 мс | 15.1 мс | 17.4 мс |
-| 2 | 12.1 мс | 19.1 мс | 22.6 мс |
-| 4 | 10.5 мс | 11.5 мс | 13.2 мс |
+| 100 игроков, 60 TPS, seq (×5) | 3235 µs | 5792 µs | первый прогон 6717 µs — прогрев, outlier |
+| 100 игроков, 60 TPS, workers=4, motor≥2 (×5) | 2550 µs (−21%) | 4096 µs (−29% по границам) | motor_sweeps 60000/60000 accepted во всех прогонах |
+| 100 игроков, 120 TPS, seq (×3) | 2722 µs | 5197 µs | бюджет 8.33 мс не нарушен в синтетике |
+| 100 игроков, 120 TPS, workers=4 (×3) | 2146 µs (−21%) | 2896 µs | motor не запускался, работал position_pack |
+| 40 игроков, 60 TPS, без физики (×1) | ~355→~310 µs mean | 724→362 µs | ни одна препарация не достигнута по порогам |
 
-Checksum identical in all modes (1c11594c77374420). Payload 32 B: memcpy-bound, gains only on p95 at 4 workers within noise. Default packing thresholds stay off.
+**Batched bytes (differential replay вывод):** seq×3 дал 74710856 / 75070523 / 75054584; workers=4×3 дал 74852921 / 75063593 / 74794709 — диапазоны полностью перекрываются, разброс внутри одного режима (~0.5%) больше исходных 0.3%. Точная причина: между процессами фазы харнесса неидентичны из-за порядка итерации HashMap в симуляции (per-process RandomState; RNG засиден), а не из-за параллелизма — motor speculative бит-идентичен owner-пути по построению (`speculative_motor_solves_match_original_collision_path`), PACK seq/par байт-в-байт равен (`real_pool_prepares_packed_states_without_changing_wire_order`), PACK checksum/wire_bytes идентичны во всех прогонах §9.2. Для строгого parity-вывода нужен детерминированный hasher в харнессе — вне скоупа.
+
+### 9.2. PACK (`runtime_packing`, 950 объектов × 40 observers, payload 32 Б, dirty 100%, ×3 на конфиг)
+
+| Workers | p50 (медиана) | p95 (медиана) | p99 (медиана) |
+|---|---|---|---|
+| 0 | 10.2 мс | 15.8 мс | 17.1 мс |
+| 4 | 10.3 мс | 12.5 мс | 14.8 мс |
+
+Checksum и wire_bytes идентичны во всех прогонах (`1c11594c77374420`, 231898000) — порядок сообщений checksum не доказывает (коммутативен), но мультисет и объём совпадают; порядковое равенство даёт differential тест. Payload 32 Б: memcpy-bound, p50 не выигрывает. **Пороги PACK по умолчанию не включать.**
 
 ### 9.3. Rapier (`physics_bench round4`, grid 200 тел, 111 active)
 
@@ -213,18 +215,23 @@ Fingerprint seq/par бит-идентичен на этой сцене. Mean п�
 
 ### 9.4. Рекомендуемая конфигурация (до отдельных замеров)
 
-Production defaults **не изменены** (Sequential). Кандидат для стендового профиля при ≥60 игроках с физикой: `mode=fixed, workers=4, motor_min_players=2, physics_min_queries=16` (как `runtime_session`), `packing_*` и `hitboxes_min_players` оставить 0 до целевых замеров на стрельбе. Rapier — sequential.
+Production defaults **не изменены** (Sequential). Кандидат для стендового профиля при ≥60 игроках с физикой — ровно измеренная конфигурация харнесса: `mode=fixed, workers=4, motor_min_players=2, physics_min_queries=16, positions_min_entries=4096, hitboxes_min_players=64` (всё как в `runtime_session`), `packing_*` оставить 0 до целевых замеров на стрельбе. Rapier — sequential. Внимание: цифры §9.1 — unpaced синтетика с бакет-квантилями; прод-профиль включать только после paced-прогонов на живом сервере.
 
-## 10. Контракт для будущих Rust-плагинов SLForge (AnacondaFullRP)
+## 10. Контракт для будущих Rust-плагинов SLForge (AnacondaFullRP) — gap-list
 
-Не реализуется в этой ветке и не вмешивается в SLForge другого агента; фиксирует целевой контракт поверх существующих примитивов (`resources.rs` inert-каркас уже есть: `ResourceGate`, `PluginEpochs`, `CommandQueue`, `BackgroundResults`):
+Не реализуется в этой ветке и не вмешивается в SLForge другого агента. Честное состояние на HEAD (исправлено по ревью R10-F6 — ранее §10 преувеличивал готовность):
 
-- **CPU-задачи:** только на общем worker-pool ядра (не свой ThreadPool плагинов — oversubscription с Rapier/transport). Вход — immutable snapshot (owned bytes + epoch), выход — `ResourceCommand` в bounded owner-affine `CommandQueue`.
-- **Epoch/генерации:** каждая задача несёт `PluginEpoch` + world-epoch + handle-generation; `complete`/`drain_ready` отбрасывают stale (тройная проверка уже есть в `BackgroundResults`). Отмена при retire плагина — `discard_epoch` до drain.
-- **Детерминизм:** owner применяет команды в `Commit`-фазе строго по sequence; параллельный расчёт урона/баллистики/брони/медицины допустим только как plan от снапшота (геометрия, пре-transform), применение — owner-only в legacy-порядке (см. §5 аудита: death-save пробы, плагин-хуки, AHP-порядок).
-- **Бюджеты:** bounded ingress (pending/bytes, как `CommandQueue` defaults 256/1MiB/4MiB), per-tick drain budget (сейчас `drain_for_commit` сливает всё — перед подключением нужен бюджет), отказ при переполнении — счётчик, не блокировка owner.
-- **Транспорт/физика транспорта:** персональная репликация — через существующий `World::send_target_rpc`/visual overlay контракт SLForge; vehicle physics как snapshot-job с owner-apply позы (не параллельный `advance`).
-- **Измерение:** задачи плагинов обязаны проходить через cost-реестр; новые p50/p95 гистограммы TickRuntime — образец для plugin-job метрик.
+**Есть как типы, но НЕ подключено к игре:** `resources.rs` сам себя называет inert («starts no workers, owns no game state»): `ResourceGate`, `PluginEpochs`, `CommandQueue`, `BackgroundResults` существуют с тестами, но `CommandQueue` из `slrusted` не инстанцируется, реализаций `BackgroundTaskSink` в workspace нет, `BackgroundTask` несёт только `PluginEpoch` (world-epoch/handle-generation в самих задачах нет — их нужно добавлять), `drain_for_commit` сливает всё без per-tick бюджета, `TickRuntime` — `pub(crate)` бинаря: внешний модуль не может подать задачу в общий пул без нового интеграционного слоя.
+
+**Нужно построить для AnacondaFullRP (Damage/Ballistics/Armor/Medicine/Vehicle/Sandevistan/персональная репликация):**
+1. Handle общего worker-pool в хост + bounded MPSC-bridge `Send`-результатов в owner-affine очередь; **не** свой ThreadPool плагинов (oversubscription с Rapier/transport).
+2. Ledger outstanding задач (`plan` сейчас только валидирует+выделяет ID): постановка, завершение ровно один раз, отмена при retire (`discard_epoch`), per-tick drain budget.
+3. Расширить `BackgroundTask` полями world-epoch + handle-generation; `complete`/`drain_ready` отбрасывают stale по всем трём.
+4. Детерминизм: owner применяет в `Commit` строго по sequence; параллельный расчёт урона/баллистики/брони/медицины — только plan от immutable снапшота (геометрия, пре-transform), применение owner-only в legacy-порядке (death-save пробы, плагин-хуки, AHP-порядок).
+5. Vehicle physics — snapshot-job с owner-apply позы (не параллельный `advance`); персональная репликация — через `World::send_target_rpc`/visual overlay.
+6. Метрики задач плагинов через cost-реестр + p50/p95 гистограммы по образцу TickRuntime (§9 инструментация).
+
+Полная спека — `docs/SLFORGE.md` §7–8; этот раздел не должен расходиться с ней.
 
 ## 11. Ревью и проверки
 
