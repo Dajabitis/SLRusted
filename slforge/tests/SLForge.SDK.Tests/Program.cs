@@ -1,0 +1,788 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using SLForge.SDK;
+using SLForge.SDK.Exceptions;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Effects;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
+using SLForge.SDK.Native;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
+
+// Standalone managed regression harness. The six callbacks model the current ABI 2;
+// no game assets, native Rust server, CoreCLR hosting, or external test packages required.
+// This does not substitute for the real owner-command / host integration fixture.
+internal static unsafe partial class Program
+{
+    const int ConnectionId = 0; // A legitimate connection ID; default is distinguished by generation.
+    const uint NetId = 17;
+    const int PlayerId = 42;
+    static uint playerGeneration = 1;
+    static uint objectGeneration = 2;
+    static bool contextReady = true;
+    static bool playerPresent = true;
+    static bool objectPresent = true;
+    static bool healthPresent = true;
+    static bool infoExists = true;
+    static bool objectVisible = true;
+    static int forcedStatus;
+    static float health = 80;
+    static int nativeCalls;
+    static int assertions;
+
+    static int Main()
+    {
+        if (Environment.GetEnvironmentVariable("SLFORGE_BENCH") == "1")
+        {
+            BenchDispatch();
+            return 0;
+        }
+        try
+        {
+            Check(sizeof(EntityHandle) == 8, "handle ABI size");
+            Check(sizeof(PlayerInfoNative) == 16, "player info ABI size");
+            Check(sizeof(GameApiNative) == 7 * IntPtr.Size, "ABI 2 game table size");
+            Check(!default(EntityHandle).IsAssigned, "default handle");
+            ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGetByConnectionId(0, out _));
+            Expect<ArgumentException>(() => SlForgeGame.SetApi(default));
+            SlForgeGame.SetApi(CreateTable());
+            Expect<ArgumentException>(() => SlForgeGame.SetApi(default)); // do not replace good table
+            LookupAndStats();
+            ExtensionTests();
+            GameplayTests();
+            WorldAndQueueTests();
+            AbsenceAndErrors();
+            WrongThread();
+            GenerationReuse();
+            PluginTests();
+            SlForgeGame.Reset();
+            Check(!SlForgeGame.HasPlayerApiV1, "extension reset");
+            Check(!SlForgeGame.HasGameplayApiV1, "gameplay reset");
+            Check(!SlForgeGame.HasWorldApiV1, "world extension reset");
+            ExpectReason(GameApiUnavailableReason.HostNotConfigured, () => Players.TryGetByConnectionId(0, out _));
+            Console.WriteLine($"PASS: {assertions} managed assertions (simulated ABI 2 + optional player extension)");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+        finally { SlForgeGame.Reset(); }
+    }
+
+    /// <summary>Dispatch micro-benchmark: SLFORGE_BENCH=1 dotnet run -c Release --project this project.
+    /// Prints paired (best rep) elapsed and allocated bytes per dispatch for
+    /// 0/1/10/100 subscribers, plus a staged BeforeDamage scenario. This
+    /// measures the SDK channel only, not PluginManager end-to-end dispatch.</summary>
+    static void BenchDispatch()
+    {
+        var evt = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD,
+            RoleTypeId.Scientist, RoleSpawnFlags.None, 7);
+        foreach (int subscribers in new[] { 0, 1, 10, 100 })
+        {
+            var plugin = new CountingPlugin();
+            long sink = 0;
+            var tokens = new List<IDisposable>();
+            for (int i = 0; i < subscribers; i++)
+                tokens.Add(plugin.Events.RoleChanged(e => { sink += (int)e.NewRole; }, priority: i % 7));
+            BenchLoop("BENCH", subscribers, () => plugin.DispatchRoleChangedTyped(evt));
+            Console.WriteLine($"BENCH-SINK subscribers={subscribers} sink={sink}");
+            foreach (var token in tokens) token.Dispose();
+            plugin.ClearEventSubscriptions();
+        }
+
+        // Staged dispatch (BeforeDamage): per-handler capture/restore path.
+        foreach (int subscribers in new[] { 1, 10 })
+        {
+            var plugin = new CountingPlugin();
+            long sink = 0;
+            var tokens = new List<IDisposable>();
+            for (int i = 0; i < subscribers; i++)
+                tokens.Add(plugin.Events.BeforeDamage(e => { sink += (long)e.Damage; }, priority: i % 7));
+            var args = BeforeDamageEvent.FromHost(ConnectionId, NetId, PlayerId, 7, null, 0, 0, 0, 10, false,
+                DamageKind.Universal, DamageTranslation.Unknown);
+            BenchLoop("BENCH-STAGED", subscribers, () => plugin.DispatchDamageTyped(args));
+            Console.WriteLine($"BENCH-SINK staged subscribers={subscribers} sink={sink}");
+            foreach (var token in tokens) token.Dispose();
+            plugin.ClearEventSubscriptions();
+        }
+    }
+
+    static void BenchLoop(string label, int subscribers, Action dispatch)
+    {
+        const int iterations = 100000;
+        for (int i = 0; i < 10000; i++) dispatch();
+        var stopwatch = new System.Diagnostics.Stopwatch();
+        double bestMs = double.MaxValue;
+        long bestAllocated = 0;
+        for (int rep = 0; rep < 3; rep++)
+        {
+            GC.Collect();
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            stopwatch.Restart();
+            for (int i = 0; i < iterations; i++) dispatch();
+            stopwatch.Stop();
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            if (stopwatch.Elapsed.TotalMilliseconds < bestMs)
+            {
+                bestMs = stopwatch.Elapsed.TotalMilliseconds;
+                bestAllocated = allocated;
+            }
+        }
+        Console.WriteLine(
+            $"{label} subscribers={subscribers} iterations={iterations} best_rep " +
+            $"elapsed_ms={bestMs:F2} ns_per_event={bestMs * 1_000_000 / iterations:F1} " +
+            $"allocated_bytes_per_event={(double)bestAllocated / iterations:F1}");
+    }
+
+    static void PluginTests()
+    {
+        var counting = new CountingPlugin();
+        Check(!counting.HasRoleChangedSubscribers, "no role subscribers initially");
+        var order = new List<string>();
+        var low = counting.Events.RoleChanged(_ => order.Add("low"), 0);
+        var high = counting.Events.RoleChanged(_ => order.Add("high"), 10);
+        var mid = counting.Events.RoleChanged(_ => order.Add("mid"), 10);
+        Check(counting.HasRoleChangedSubscribers, "role subscribers registered");
+        var evt = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.None, 7);
+        counting.DispatchRoleChangedTyped(evt);
+        Check(string.Join(",", order) == "high,mid,low", "typed subscribers run by priority then registration order");
+        high.Dispose();
+        order.Clear();
+        counting.DispatchRoleChangedTyped(evt);
+        Check(string.Join(",", order) == "mid,low", "disposed subscription no longer runs");
+        counting.ClearEventSubscriptions();
+        Check(!counting.HasRoleChangedSubscribers, "subscriptions cleared on unload");
+        order.Clear();
+        counting.DispatchRoleChangedTyped(evt);
+        Check(order.Count == 0, "cleared subscriptions are not invoked");
+        low.Dispose(); mid.Dispose();
+
+        var commandPlugin = new CountingPlugin();
+        var registration = commandPlugin.Commands.Register("hello", ["hi"], ctx =>
+            ctx.Args.Count == 0 ? "hello" : $"hello {ctx.Args[0]}");
+        var commandContext = new PluginCommandContext("HI", ["world"], CommandSenderKind.ServerConsole, null, 0);
+        Check(commandPlugin.TryDispatchCommand(commandContext, out var commandResponse) && commandResponse == "hello world",
+            "plugin command dispatch by alias, case-insensitive");
+        Check(!commandPlugin.TryDispatchCommand(
+            new PluginCommandContext("absent", [], CommandSenderKind.ServerConsole, null, 0), out _),
+            "unknown plugin command not handled");
+        Expect<InvalidOperationException>(() => commandPlugin.Commands.Register("hi", _ => null));
+        Expect<ArgumentException>(() => commandPlugin.Commands.Register("bad name", _ => null));
+        Expect<ArgumentException>(() => commandPlugin.Commands.Register("/leading", _ => null));
+        registration.Dispose();
+        Check(!commandPlugin.TryDispatchCommand(commandContext, out _), "disposed command registration removed");
+        var roleOrder = new List<string>();
+        var rolePlugin = new CountingPlugin();
+        rolePlugin.Events.BeforeRoleChange(e => { roleOrder.Add("low"); e.NewRole = RoleTypeId.ClassD; });
+        rolePlugin.Events.BeforeRoleChange(e => roleOrder.Add("high"), priority: 10);
+        var roleArgs = new BeforeRoleChangeEvent(0, NetId, PlayerId, 7, RoleTypeId.Spectator, RoleTypeId.Scientist, RoleSpawnFlags.None, "test");
+        rolePlugin.DispatchBeforeRoleChangeTyped(roleArgs);
+        Check(string.Join(",", roleOrder) == "high,low" && roleArgs.NewRole == RoleTypeId.ClassD, "BeforeRoleChange typed priority and mutation");
+        Check(rolePlugin.HasBeforeRoleSubscribers, "BeforeRoleChange interest visible");
+        rolePlugin.ClearEventSubscriptions();
+        Check(!rolePlugin.HasBeforeRoleSubscribers, "BeforeRoleChange cleared with generation");
+
+        // Staged semantics: a throwing handler's partial mutations (and Cancel)
+        // roll back; earlier valid mutations from the same plugin stand.
+        var stagedPlugin = new CountingPlugin();
+        var stagedSeen = new List<double>();
+        stagedPlugin.Events.BeforeDamage(e => e.SetDamage(50));
+        stagedPlugin.Events.BeforeDamage(e => { e.SetDamage(999); e.Cancel(); throw new InvalidOperationException("boom"); });
+        stagedPlugin.Events.BeforeDamage(e => stagedSeen.Add(e.Damage));
+        var stagedArgs = new BeforeDamageEvent(1, 2, 10);
+        stagedPlugin.DispatchDamageTyped(stagedArgs);
+        Check(stagedSeen.Count == 1 && stagedSeen[0] == 50 && stagedArgs.Damage == 50 && !stagedArgs.IsCancelled,
+            "throwing handler mutations and cancel roll back, earlier mutations stand");
+        stagedPlugin.ClearEventSubscriptions();
+
+        // BeforeDamage validation is identical in the constructor and SetDamage.
+        Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(1, null, double.NaN));
+        Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(1, null, -1));
+        Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(1, null, 2_000_000));
+        Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(-1, null, 10));
+        Expect<ArgumentOutOfRangeException>(() => stagedArgs.SetDamage(double.PositiveInfinity));
+
+        // Host sentinel (-1 instant kill) survives construction and stays cancellable.
+        var sentinel = BeforeDamageEvent.FromHost(1, NetId, PlayerId, 7, null, 0, 0, 0, -1, false,
+            DamageKind.Universal, DamageTranslation.Unknown);
+        Check(sentinel.Damage == -1 && sentinel.VictimIdentity.Incarnation == 7
+            && sentinel.VictimConnectionId == 1, "host sentinel damage preserved with victim identity");
+        var sentinelPlugin = new CountingPlugin();
+        sentinelPlugin.Events.BeforeDamage(e => e.Cancel());
+        sentinelPlugin.DispatchDamageTyped(sentinel);
+        Check(sentinel.IsCancelled && sentinel.Damage == -1, "sentinel damage cancellable");
+        sentinelPlugin.ClearEventSubscriptions();
+
+        // Invalid intermediate staged role mutation rolls back at that handler.
+        var rollbackPlugin = new CountingPlugin();
+        var seenRole = RoleTypeId.Spectator;
+        rollbackPlugin.Events.BeforeRoleChange(e => e.NewRole = (RoleTypeId)500);
+        rollbackPlugin.Events.BeforeRoleChange(e => seenRole = e.NewRole, priority: -1);
+        var rollbackArgs = new BeforeRoleChangeEvent(0, NetId, PlayerId, 7, RoleTypeId.Spectator, RoleTypeId.Scientist, RoleSpawnFlags.None, "test");
+        rollbackPlugin.DispatchBeforeRoleChangeTyped(rollbackArgs);
+        Check(seenRole == RoleTypeId.Scientist && rollbackArgs.NewRole == RoleTypeId.Scientist,
+            "invalid role mutation rolled back before next handler");
+        rollbackPlugin.ClearEventSubscriptions();
+
+        // Dispose during dispatch: the disposed handler never starts.
+        var disposePlugin = new CountingPlugin();
+        var disposeLog = new List<string>();
+        IDisposable? secondToken = null;
+        disposePlugin.Events.RoleChanged(_ => { disposeLog.Add("first"); secondToken!.Dispose(); });
+        secondToken = disposePlugin.Events.RoleChanged(_ => disposeLog.Add("second"));
+        var disposeEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.None, 7);
+        disposePlugin.DispatchRoleChangedTyped(disposeEvent);
+        Check(string.Join(",", disposeLog) == "first", "dispose during dispatch suppresses later handler");
+
+        // Clear during dispatch (generation unload): remaining handlers never run.
+        var clearPlugin = new CountingPlugin();
+        var clearLog = new List<string>();
+        clearPlugin.Events.RoleChanged(_ => { clearLog.Add("first"); clearPlugin.ClearEventSubscriptions(); });
+        clearPlugin.Events.RoleChanged(_ => clearLog.Add("second"), priority: -1);
+        clearPlugin.DispatchRoleChangedTyped(disposeEvent);
+        Check(string.Join(",", clearLog) == "first", "clear during dispatch suppresses later handlers");
+        Expect<ObjectDisposedException>(() => clearPlugin.Events.RoleChanged(_ => { }));
+
+        // Subscribe during dispatch takes effect from the next dispatch only.
+        var latePlugin = new CountingPlugin();
+        var lateLog = new List<string>();
+        latePlugin.Events.RoleChanged(_ =>
+        {
+            lateLog.Add("first");
+            latePlugin.Events.RoleChanged(_2 => lateLog.Add("late"), priority: 100);
+        });
+        latePlugin.DispatchRoleChangedTyped(disposeEvent);
+        Check(string.Join(",", lateLog) == "first", "late subscription not called in current dispatch");
+        latePlugin.DispatchRoleChangedTyped(disposeEvent);
+        Check(lateLog.Contains("late"), "late subscription called in next dispatch");
+        latePlugin.ClearEventSubscriptions();
+
+        // Concurrent subscribe/dispose while dispatching on another thread.
+        var concurrentPlugin = new CountingPlugin();
+        concurrentPlugin.Events.PlayerAdded(_ => { });
+        using var stop = new CancellationTokenSource();
+        var workers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var token = concurrentPlugin.Events.PlayerAdded(_ => { });
+                token.Dispose();
+            }
+        })).ToArray();
+        var playerEvent = new PlayerEvent(ConnectionId, NetId, PlayerId, 7);
+        for (int i = 0; i < 2000; i++) concurrentPlugin.DispatchPlayerTyped(1, playerEvent);
+        stop.Cancel();
+        Task.WaitAll(workers);
+        Check(true, "concurrent subscribe/dispose during dispatch does not fault");
+        concurrentPlugin.ClearEventSubscriptions();
+
+
+        var permPlugin = new CountingPlugin();
+        permPlugin.Commands.Register("kickme", _ => "kicked", "KickingAndShortTermBanning");
+        Check(permPlugin.TryGetCommandPermission("kickme", out var required) && required == "KickingAndShortTermBanning",
+            "permission query returns required permission without invoking handler");
+        Check(!permPlugin.TryGetCommandPermission("absent", out var none) && none is null,
+            "permission query for unclaimed name");
+        Expect<ArgumentException>(() => permPlugin.Commands.Register("badperm", _ => null, "has space"));
+        commandPlugin.Commands.Register("boom", _ => throw new InvalidOperationException("handler failed"));
+        Check(commandPlugin.TryDispatchCommand(
+            new PluginCommandContext("boom", [], CommandSenderKind.Query, null, 0), out var failure) && failure!.Contains("failed"),
+            "throwing command handler is claimed with failure response");
+        commandPlugin.ClearCommandRegistrations();
+        Check(!commandPlugin.TryDispatchCommand(
+            new PluginCommandContext("boom", [], CommandSenderKind.Query, null, 0), out _),
+            "command registrations cleared on unload");
+
+        var directory = Path.Combine(Path.GetTempPath(), "slforge-sdk-tests-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Generation-tagged service subscriptions die with their tag, token drops included.
+        var tag = new object();
+        SlForgeNative.SubscriptionTag = tag;
+        _ = SlForgeNative.Subscribe("svc", 1, "evt", _ => { });
+        SlForgeNative.SubscriptionTag = null;
+        Check(SlForgeNative.HandlerCount == 1, "tagged service handler registered");
+        SlForgeNative.RemoveHandlersTagged(tag);
+        Check(SlForgeNative.HandlerCount == 0, "tagged service handlers removed with generation");
+        SlForgeNative.SubscriptionTag = tag;
+        _ = SlForgeNative.Subscribe("svc", 1, "evt", _ => { });
+        SlForgeNative.SubscriptionTag = null;
+        Check(SlForgeNative.HandlerCount == 0, "retired tag cannot resurrect native handlers");
+
+        // Lifetime token + periodic scheduling bound to the plugin generation.
+        var schedulerPlugin = new CountingPlugin();
+        Check(!schedulerPlugin.LifetimeToken.IsCancellationRequested, "lifetime token starts live");
+        int ticks = 0;
+        using var handle = schedulerPlugin.StartPeriodic(() => ticks++);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        while (ticks < 2 && DateTime.UtcNow < deadline)
+        {
+            schedulerPlugin.OwnerWork.DrainOne(out _);
+            Thread.Yield();
+        }
+        Check(ticks >= 2, "RunEvery fires repeatedly");
+        handle.Dispose();
+        schedulerPlugin.CancelLifetime();
+        Check(schedulerPlugin.LifetimeToken.IsCancellationRequested, "lifetime token cancels on unload");
+
+        var configPlugin = new ConfigPlugin { ConfigurationDirectory = directory };
+            configPlugin.OnEnabled();
+            Check(configPlugin.EnabledHook && configPlugin.Config.Value == 3, "Plugin<TConfig> loads defaults");
+            Check(File.Exists(Path.Combine(directory, "settings.json")), "Plugin<TConfig> creates settings file");
+            configPlugin.Config.Value = 9;
+            configPlugin.SaveConfig();
+            var reloaded = new ConfigPlugin { ConfigurationDirectory = directory };
+            reloaded.OnEnabled();
+            Check(reloaded.Config.Value == 9, "Plugin<TConfig> reloads saved config");
+            Check(configPlugin.Name.Length > 0 && configPlugin.Version.ToString().Length > 0, "plugin metadata defaults");
+        }
+        finally
+        {
+            try { Directory.Delete(directory, true); } catch { }
+        }
+    }
+
+    static void WorldAndQueueTests()
+    {
+        Check(sizeof(WorldApiNative)==15*IntPtr.Size,"world extension table size");
+        Check(sizeof(PoseNative)==40 && sizeof(PrimitiveNative)==64 && sizeof(PrivateVisualNative)==16,"world ABI payload sizes");
+        Check(!SlForgeGame.HasWorldApiV1,"old host lacks world extension");
+        Expect<ArgumentException>(()=>SlForgeGame.SetWorldApi(default));
+        var queue=new OwnerQueue();
+        int called=0;
+        var task=queue.Enqueue(()=>called++,default);
+        Check(queue.HasPending && called==0 && !task.IsCompleted,"queue deferred");
+        Check(queue.DrainOne() && called==1 && task.IsCompletedSuccessfully,"queue owner execution");
+        using var cts=new CancellationTokenSource();
+        var canceled=queue.Enqueue(()=>called++,cts.Token);
+        cts.Cancel();
+        Check(!queue.DrainOne() && canceled.IsCanceled && called==1,"canceled task discarded without consuming drain budget");
+        var pending=Enumerable.Range(0,64).Select(_=>queue.Enqueue(()=>called++,default)).ToArray();
+        Check(queue.Enqueue(()=>called++,default).IsFaulted,"bounded queue");
+        queue.Stop();
+        Check(pending.All(t=>t.IsCanceled) && !queue.HasPending && !queue.DrainOne(),"stop retires queued work");
+        Check(queue.Enqueue(()=>called++,default).IsCanceled && called==1,"retired queue cannot execute");
+    }
+
+    static float maxHealth = 100;
+    static bool teleportSupported = true;
+    static System.Numerics.Vector3 position = new(1, 2, 3);
+    static bool growListOnce;
+    static bool invalidListCount;
+
+    static void ExtensionTests()
+    {
+        Check(sizeof(PlayerApiNative) == 7 * IntPtr.Size, "extension table layout");
+        Check(sizeof(PlayerStateNative) == 56, "player state layout");
+        Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 96,
+            "generated ABI contract counts");
+        Check(SlForgeGame.AbiFingerprint.StartsWith("fnv1a64:") && SlForgeGame.AbiManifest.Contains("table GameplayApiV1"),
+            "generated ABI fingerprint and manifest");
+        Check(sizeof(InventoryEntry) == 8 && sizeof(AmmoEntry) == 8, "entry layout");
+        Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
+        Expect<NotSupportedException>(() => _ = Players.List);
+        Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
+        var table = new PlayerApiNative
+        {
+            List = &ListHandles, State = &State, Nickname = &Nickname,
+            Inventory = &Inventory, Ammo = &Ammo, SetMaxHealth = &SetMaxHealth, Teleport = &Teleport,
+        };
+        SlForgeGame.SetPlayerApi(table);
+        Check(SlForgeGame.HasPlayerApiV1, "extension negotiated");
+        Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
+        var player = Player.GetByConnectionId(ConnectionId);
+        Check(Players.List.Count == 1 && Players.List[0] == player, "list uses real generation");
+        Check(Players.TryGetByPlayerId(PlayerId, out var byId) && byId == player, "RA ID lookup");
+        Check(Players.TryGetByNetId(NetId, out var byNet) && byNet == player, "net ID lookup");
+        Check(!Players.TryGetByPlayerId(999, out _), "missing player ID");
+        Check(player.Nickname == "Тест" && Players.FindByNickname("Тест").Single() == player, "UTF-8 nickname");
+        var old = player.ReadState();
+        Check(old.Role.Type == RoleTypeId.Scp953 && old.Role.Team == TeamId.Scps && old.Role.IsAlive,
+            "15.0 role and team");
+        Check(old.Health == health && old.MaxHealth == maxHealth && old.CurrentItemSerial == 17 && old.Incarnation == 7, "state fields");
+        Check(player.Incarnation == 7 && player.TryReadIncarnation(out var incarnation) && incarnation == 7, "player incarnation");
+        var roleEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.All, 7);
+        Check(roleEvent.TryGetPlayer(out var eventPlayer) && eventPlayer == player && eventPlayer.Handle == player.Handle, "role event resolves same incarnation");
+        var staleEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.All, 8);
+        Check(!staleEvent.TryGetPlayer(out _), "role event rejects reused connection incarnation");
+        Expect<GameEntityUnavailableException>(() => staleEvent.GetPlayer());
+        Check(PlayerIncarnationIdentity.TryCapture(player, out var captured)
+            && captured.Incarnation == 7 && captured.TryResolve(out var resolved) && resolved == player
+            && roleEvent.IncarnationIdentity == captured, "incarnation identity captures and resolves");
+        Check(!new PlayerIncarnationIdentity(ConnectionId, NetId, PlayerId, 999).TryResolve(out _),
+            "incarnation identity rejects mismatched generation");
+        var diedEvent = new PlayerDiedEvent(ConnectionId, NetId, PlayerId, 7, ConnectionId,
+            DamageKind.Universal, DamageTranslation.Unknown, 25, NetId, PlayerId, 7);
+        Check(diedEvent.AttackerIdentity is { } attackerIdentity && attackerIdentity.TryResolve(out var attackerPlayer)
+            && attackerPlayer == player && diedEvent.TryGetAttacker(out var attackerAgain) && attackerAgain == player,
+            "death event attacker identity resolves");
+        Check(player.Inventory.TryGetItem(17, out var item) && item.Type == (ItemTypeId)6 && item.Serial == 17 && item.Owner == player, "serial lookup");
+        Check(item.Exists && item.IsCurrent && item.ReadSnapshot().ItemTypeId == 6, "item facade reads");
+        Check(player.Inventory.GetItem(18).Type == (ItemTypeId)7, "item by serial");
+        Check(player.Inventory.Items[0] == item, "inventory items are item facades");
+        Check(player.Inventory.CurrentItem == item && player.Inventory.TryGetCurrentItem(out var current) && current == item, "current item");
+        Check(player.Items.Count == 2 && player.CurrentItem == item, "player item shortcuts");
+        Check(Players.TryFind("42", out var foundById) && foundById == player, "TryFind by player id");
+        Check(Players.TryFind(player.Nickname, out var foundByName) && foundByName == player, "TryFind by nickname");
+        Check(!Players.TryFind("nobody", out _), "TryFind unknown");
+        Check(player.Position == new System.Numerics.Vector3(1, 2, 3) && player.Yaw == 90, "position and yaw aliases");
+        Check(player.TryReadState(out var stateNow) && stateNow.Incarnation == 7, "TryReadState");
+        var joined = new PlayerEvent(ConnectionId, NetId, PlayerId, 7);
+        Check(joined.TryGetPlayer(out var joinedPlayer) && joinedPlayer == player, "PlayerEvent resolves same incarnation");
+        Check(!new PlayerEvent(ConnectionId, NetId, PlayerId, 99).TryGetPlayer(out _), "PlayerEvent rejects reused connection");
+        Check(Players.Count == 1 && Players.Get(RoleTypeId.Scp953).Count == 1 && Players.Get(TeamId.ChaosInsurgency).Count == 0, "players by role and team");
+        Check(player.Role == RoleTypeId.Scp953 && RoleTypeId.Scp953 == player.Role , "role comparison operators");
+        Check(player.Inventory.Items.Count == 2 && player.Inventory.HasItem(6), "inventory list");
+        Check(player.Inventory.Ammo.Single().Amount == 45, "reserve ammo");
+        player.SetMaxHealth(40);
+        Check(player.MaxHealth == 40 && player.Health == 40 && old.MaxHealth == 100, "max health clamp and immutable snapshot");
+        Expect<ArgumentOutOfRangeException>(() => player.SetMaxHealth(float.NaN));
+        player.Teleport(new(3, 5, 7));
+        Check(player.Movement.StoredPosition == new System.Numerics.Vector3(3, 5, 7), "teleport delegates");
+        teleportSupported = false;
+        Check(!player.Movement.TryTeleport(new(4, 5, 6)), "unsupported teleport");
+        Expect<GameEntityUnavailableException>(() => player.Teleport(new(4, 5, 6)));
+        Expect<ArgumentOutOfRangeException>(() => player.Teleport(new(float.PositiveInfinity, 0, 0)));
+        teleportSupported = true;
+        healthPresent = false;
+        Check(player.ReadState().Health is null && player.ReadState().MaxHealth is null, "absent health not zero");
+        Expect<GameEntityUnavailableException>(() => _ = player.MaxHealth);
+        healthPresent = true;
+        contextReady = false;
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = Players.List);
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = player.Role.Type);
+        contextReady = true;
+        int before = nativeCalls;
+        Exception? workerError = null;
+        var worker = new Thread(() =>
+        {
+            try { _ = player.Inventory.Items; }
+            catch (Exception error) { workerError = error; }
+        });
+        worker.Start(); worker.Join();
+        Check(workerError is GameApiUnavailableException { Reason: GameApiUnavailableReason.WrongThread } && before == nativeCalls,
+            "extension rejects worker before FFI");
+        growListOnce = true;
+        Check(Players.List.Count == 1, "bounded buffer retry");
+        invalidListCount = true;
+        Expect<GameApiCallException>(() => _ = Players.List);
+        invalidListCount = false;
+        playerGeneration += 2;
+        Expect<GameEntityUnavailableException>(() => _ = player.Role.Type);
+        Check(!player.TryGetNickname(out _) && !player.Movement.TryTeleport(default), "stale extension handle");
+        Expect<GameEntityUnavailableException>(() => player.SetMaxHealth(1));
+        Check(Player.GetByConnectionId(ConnectionId).MaxHealth == 40, "stale setter cannot change new player");
+        SlForgeGame.SetApi(CreateTable());
+        Check(!SlForgeGame.HasPlayerApiV1, "base reconfiguration clears extension");
+        Expect<NotSupportedException>(() => _ = Players.List);
+        health = 55; maxHealth = 100;
+    }
+
+    // Managed fixture emulates the ABI, not the actual Rust game implementation.
+    static int Copy<T>(T[] data, T* output, int capacity, int* count) where T : unmanaged
+    {
+        *count = data.Length;
+        if (output == null && capacity == 0) return 0;
+        if (capacity < data.Length) return 4;
+        for (int i = 0; i < data.Length; i++) output[i] = data[i];
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int ListHandles(IntPtr ctx, EntityHandle* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (invalidListCount) { *count = int.MaxValue; return 0; }
+        if (growListOnce && output != null) { growListOnce = false; *count = capacity + 1; return 4; }
+        return Copy(playerPresent ? new[] { new EntityHandle((uint)ConnectionId, playerGeneration) } : Array.Empty<EntityHandle>(), output, capacity, count);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int State(IntPtr ctx, EntityHandle handle, PlayerStateNative* output)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        *output = new PlayerStateNative { RoleId = 30, TeamId = 0, Alive = 1,
+            X = position.X, Y = position.Y, Z = position.Z, Yaw = 90, HasHealth = healthPresent ? 1 : 0,
+            Health = health, MaxHealth = maxHealth, CurrentSerial = 17, Incarnation = 7 };
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Nickname(IntPtr ctx, EntityHandle handle, byte* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        return Copy(System.Text.Encoding.UTF8.GetBytes("Тест"), output, capacity, count);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Inventory(IntPtr ctx, EntityHandle handle, InventoryEntry* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        return Copy(new[] { new InventoryEntry(17, 6), new InventoryEntry(18, 7) }, output, capacity, count);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Ammo(IntPtr ctx, EntityHandle handle, AmmoEntry* output, int capacity, int* count)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        return Copy(new[] { new AmmoEntry(20, 45) }, output, capacity, count);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int SetMaxHealth(IntPtr ctx, EntityHandle handle, float value)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!float.IsFinite(value) || value < 0) return 3;
+        if (!ValidPlayer(handle) || !healthPresent) return 2;
+        maxHealth = value; health = Math.Min(health, value); return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Teleport(IntPtr ctx, EntityHandle handle, float x, float y, float z)
+    {
+        int status = Status(); if (status != 0) return status;
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z)) return 3;
+        if (!ValidPlayer(handle) || !teleportSupported) return 2;
+        position = new(x, y, z); return 0;
+    }
+
+    static void LookupAndStats()
+    {
+        var player = Player.GetByConnectionId(ConnectionId);
+        Check(player.Handle.IsAssigned && player.Handle.Id == 0, "connection zero is valid");
+        Check(player.ConnectionId == ConnectionId && player.NetId == NetId && player.PlayerId == PlayerId,
+            "captured identity");
+        Check(Players.Get(player.Handle) == player, "handle lookup equality");
+        Check(SlForgeGame.TryGetPlayer(ConnectionId, out var oldApi) && oldApi == player,
+            "legacy API compatibility");
+        Check(!Players.TryGetByConnectionId(PlayerId, out var absent) && !absent.Handle.IsAssigned,
+            "player ID is not a connection ID");
+        Check(player.Exists && player.Identity == player.ReadIdentity(), "identity revalidation");
+        Check(player.TryReadIdentity(out var identity) && identity == player.Identity, "try identity");
+        Check(player.Health == 80 && player.Stats.Health == 80, "legacy and grouped health");
+        Check(player.Stats.TryGetHealth(out var hp) && hp == 80, "try health");
+        var snapshot = player.ReadSnapshot();
+        Check(snapshot.Identity == identity && snapshot.Health == 80, "limited snapshot");
+        player.Stats.SetHealth(150); // The real Session setter clamps at max health.
+        Check(player.Health == 100 && snapshot.Health == 80, "native clamp and immutable snapshot");
+        player.SetHealth(55);
+        Check(player.TryReadSnapshot(out var later) && later.Health == 55, "legacy setter and new snapshot");
+        var obj = player.GetGameObject();
+        Check(obj.Exists && obj.NetId == NetId, "linked network object");
+        Check(obj.Handle != player.Handle, "object and player have different handles");
+        Check(GameObject.Get(NetId) == obj && player.TryGetGameObject(out var linked) && linked == obj,
+            "object lookup and equality");
+        // Legacy public constructor is retained; metadata is not authority for live operations.
+        var staleMetadata = new Player(player.Handle, 999, 999, 999);
+        Check(staleMetadata == player && staleMetadata.GetHashCode() == player.GetHashCode(), "handle identity");
+        Check(staleMetadata.ReadIdentity() == player.Identity && staleMetadata.GetGameObject() == obj,
+            "live lookup ignores fabricated cached metadata");
+    }
+
+    static void AbsenceAndErrors()
+    {
+        var player = Players.GetByConnectionId(ConnectionId);
+        Expect<ArgumentOutOfRangeException>(() => player.SetHealth(float.NaN));
+        Expect<ArgumentException>(() => player.SetHealth(-1));
+        Expect<ArgumentException>(() => Players.TryGetByConnectionId(-1, out _));
+        Expect<ArgumentException>(() => GameObjects.TryGet(0, out _));
+        Expect<GameEntityUnavailableException>(() => Players.GetByConnectionId(123));
+        Expect<GameEntityUnavailableException>(() => GameObjects.Get(123));
+        healthPresent = false;
+        Check(player.Exists && !player.Stats.TryGetHealth(out var hp) && hp == 0, "entity without health");
+        Check(!player.TryReadSnapshot(out var snapshot) && !snapshot.Handle.IsAssigned, "missing health snapshot");
+        Expect<GameEntityUnavailableException>(() => _ = player.Health);
+        Expect<GameEntityUnavailableException>(() => player.SetHealth(10));
+        healthPresent = true;
+        infoExists = false;
+        Check(!Players.TryGet(player.Handle, out var absent) && !absent.Handle.IsAssigned, "exists=0 output cleared");
+        infoExists = true;
+        objectVisible = false;
+        Check(!GameObjects.TryGet(NetId, out var missing) && !missing.Handle.IsAssigned, "object false output cleared");
+        objectVisible = true;
+        contextReady = false;
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => Players.TryGetByConnectionId(ConnectionId, out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = player.Exists);
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.TryReadSnapshot(out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.Stats.TryGetHealth(out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.TryGetGameObject(out _));
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => player.SetHealth(10));
+        contextReady = true;
+        forcedStatus = 91;
+        var error = Expect<GameApiCallException>(() => Players.TryGetByConnectionId(ConnectionId, out _));
+        Check(error.NativeStatus == 91, "unknown status retained");
+        forcedStatus = 0;
+    }
+
+    static void WrongThread()
+    {
+        var player = Players.GetByConnectionId(ConnectionId);
+        var snapshot = player.ReadSnapshot();
+        int before = nativeCalls;
+        Exception? error = null;
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                // Copied values are safe; live operations are not.
+                if (snapshot.Health != 55 || snapshot.PlayerId != PlayerId)
+                    throw new Exception("snapshot values changed");
+                _ = player.Health;
+            }
+            catch (Exception caught) { error = caught; }
+        });
+        worker.Start();
+        worker.Join();
+        Check(error is GameApiUnavailableException { Reason: GameApiUnavailableReason.WrongThread },
+            "worker rejected before native dispatch");
+        Check(nativeCalls == before, "no native call from worker");
+    }
+
+    static void GenerationReuse()
+    {
+        var old = Player.GetByConnectionId(ConnectionId);
+        var oldObject = old.GetGameObject();
+        playerPresent = false;
+        objectPresent = false;
+        Check(!old.Exists && !oldObject.Exists, "disconnect invalidates old handles");
+        Check(!old.TryReadIdentity(out var identity) && !identity.Handle.IsAssigned, "stale identity");
+        Check(!old.TryGetGameObject(out var absent) && !absent.Handle.IsAssigned, "stale association");
+        playerGeneration += 2;
+        objectGeneration += 2;
+        playerPresent = true;
+        objectPresent = true;
+        health = 90;
+        var current = Player.GetByConnectionId(ConnectionId);
+        Check(current.ConnectionId == old.ConnectionId && current.NetId == old.NetId && current != old,
+            "same IDs, different generation");
+        Check(!old.Exists && !oldObject.Exists && current.Exists, "generation not rebound");
+        Expect<GameEntityUnavailableException>(() => old.SetHealth(1));
+        Expect<GameEntityUnavailableException>(() => old.GetGameObject());
+        Check(current.Health == 90 && current.GetGameObject() != oldObject, "stale write cannot affect replacement");
+    }
+
+    static void Check(bool condition, string name)
+    {
+        if (!condition) throw new Exception("Assertion failed: " + name);
+        assertions++;
+    }
+
+    static T Expect<T>(Action action) where T : Exception
+    {
+        try { action(); }
+        catch (T error) { assertions++; return error; }
+        throw new Exception("Expected " + typeof(T).Name);
+    }
+
+    static void ExpectReason(GameApiUnavailableReason reason, Action action) =>
+        Check(Expect<GameApiUnavailableException>(action).Reason == reason, "unavailable reason " + reason);
+
+    static GameApiNative CreateTable() => new()
+    {
+        Ctx = IntPtr.Zero,
+        PlayerInfo = &Info,
+        PlayerGetHealth = &ReadHealth,
+        PlayerSetHealth = &WriteHealth,
+        ObjectExists = &Exists,
+        PlayerHandle = &ResolvePlayer,
+        ObjectHandle = &ResolveObject,
+    };
+
+    static int Status()
+    {
+        nativeCalls++;
+        return forcedStatus != 0 ? forcedStatus : contextReady ? 0 : 1;
+    }
+
+    static bool ValidPlayer(EntityHandle handle) => playerPresent &&
+        handle.Id == (uint)ConnectionId && handle.Generation == playerGeneration;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Info(IntPtr ctx, EntityHandle handle, PlayerInfoNative* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (!ValidPlayer(handle)) return 2;
+        *output = new PlayerInfoNative { ConnectionId = ConnectionId, NetId = NetId, PlayerId = PlayerId, Exists = infoExists ? 1 : 0 };
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int ReadHealth(IntPtr ctx, EntityHandle handle, float* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (!ValidPlayer(handle) || !healthPresent) return 2;
+        *output = health;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WriteHealth(IntPtr ctx, EntityHandle handle, float value)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (!float.IsFinite(value) || value < 0) return 3;
+        if (!ValidPlayer(handle) || !healthPresent) return 2;
+        health = Math.Clamp(value, 0, 100);
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int Exists(IntPtr ctx, EntityHandle handle, int* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        *output = objectPresent && objectVisible && handle.Id == NetId && handle.Generation == objectGeneration ? 1 : 0;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int ResolvePlayer(IntPtr ctx, int connection, EntityHandle* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (connection < 0) return 3;
+        if (!playerPresent || connection != ConnectionId) return 2;
+        *output = new EntityHandle((uint)ConnectionId, playerGeneration);
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int ResolveObject(IntPtr ctx, uint netId, EntityHandle* output)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        if (netId == 0) return 3;
+        if (!objectPresent || netId != NetId) return 2;
+        *output = new EntityHandle(NetId, objectGeneration);
+        return 0;
+    }
+}
+
+sealed class CountingPlugin : Plugin
+{
+    public override void OnEnabled() { }
+    public override void OnDisabled() { }
+    public IDisposable StartPeriodic(Action tick) => RunEvery(TimeSpan.FromMilliseconds(5), tick);
+}
+
+sealed class TestConfig
+{
+    public int Value { get; set; } = 3;
+}
+
+sealed class ConfigPlugin : Plugin<TestConfig>
+{
+    public bool EnabledHook;
+    protected override void OnPluginEnabled() => EnabledHook = true;
+    public override void OnDisabled() { }
+}

@@ -1,0 +1,239 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using SLForge.SDK;
+using SLForge.SDK.Exceptions;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Effects;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
+using SLForge.SDK.Native;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
+
+// Synthetic unmanaged callbacks test marshaling and facade semantics, not game parity.
+internal static unsafe partial class Program
+{
+    static int lastRole, lastFlags;
+    static string? lastBroadcastText;
+    static int lastBroadcastDuration;
+    static uint lastBroadcastFlags;
+    static byte effectValue;
+    static bool doorOpen, roundLocked;
+    static ulong roomWorld = 42;
+    static EntityHandle DoorHandle => new(90, 123);
+    static RoomStateNative RoomRow => new() { WorldId = roomWorld, Index = 1, Name = 2, Zone = 4, HasLight = 1, PositionX = 7 };
+
+    static void GameplayTests()
+    {
+        Check(sizeof(GameplayApiNative) == 32 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
+              sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
+              sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
+              sizeof(ToyStateNative) == 48 && sizeof(WarheadStateNative) == 24 &&
+              sizeof(CombatStatsNative) == 16, "gameplay data layouts");
+        Check(!SlForgeGame.HasGameplayApiV1, "legacy host capability");
+        Expect<NotSupportedException>(() => _ = Round.State);
+        Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
+        SlForgeGame.SetGameplayApi(new GameplayApiNative
+        {
+            SetRole = &GRole, AddHealth = &GHeal, Kill = &GKill, GiveItem = &GGive,
+            SelectItem = &GSelect, RemoveFirstItem = &GRemove, Strip = &GSimple,
+            EffectIntensity = &GEffectRead, SetEffect = &GEffectSet, ClearEffects = &GClear,
+            Firearm = &GFirearm, Pickups = &GPickups, Rooms = &GRooms, CurrentRoom = &GCurrentRoom,
+            RoomBlackout = &GBlackout, Doors = &GDoors, SetDoorOpen = &GDoorOpen,
+            Round = &GRound, RoundLock = &GRoundLock, ForceStart = &GStart, Waves = &GWaves,
+            ForceWave = &GWave, Toys = &GToys, Warhead = &GWarhead, CombatStats = &GCombat,
+            Broadcast = &GBroadcast, TargetBroadcast = &GBroadcastTarget,
+            Damage = &GDamage, Raycast = &GRaycast,
+            Hitboxes = &GHitboxes, CenterOfMass = &GCenterOfMass, RaycastPlayers = &GRaycastPlayers,
+        });
+        Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
+        Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
+        var p = Player.GetByConnectionId(ConnectionId);
+        Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
+            && lastRole == 6 && lastFlags == 5, "role flags passed unchanged");
+        Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.All) && lastFlags == 255, "All is -1 in public enum, 255 on wire");
+        Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.None) && lastFlags == 0, "None flags on wire");
+        Check(p.TrySetRole(RoleTypeId.Scientist, (RoleSpawnFlags)8) && lastFlags == 8, "unknown flag bits preserved as wire byte");
+        Expect<ArgumentOutOfRangeException>(() => p.TrySetRole(RoleTypeId.Scientist, (RoleSpawnFlags)(-2)));
+        Expect<ArgumentOutOfRangeException>(() => p.TrySetRole(RoleTypeId.Scientist, (RoleSpawnFlags)256));
+        Check(RoleSpawnFlagsWire.FromWireByte(255) == RoleSpawnFlags.All, "wire 255 decodes to All");
+        Check(RoleSpawnFlagsWire.FromWireByte(5) == (RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen), "wire combo decodes");
+        Check(!p.TrySetRole(RoleTypeId.CustomRole), "native rejection propagated");
+        Check(p.TryHeal(100, 0.8f) && health == 80, "heal delegates cap");
+        Expect<ArgumentOutOfRangeException>(() => p.TryHeal(float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => p.TryHeal(1, 1.1f));
+        Check(p.Stats.ReadCombat().HumeShield == 35 && p.Stats.ArtificialHealth == 20, "combat snapshot");
+        Check(p.Inventory.TryGive(ItemTypeId.Medkit, out var serial) && serial == 99, "item grant serial");
+        Check(p.Inventory.TryGiveAmmo(ItemTypeId.Ammo9, 20), "reserve ammo grant");
+        Expect<ArgumentOutOfRangeException>(() => p.Inventory.TryGiveAmmo(ItemTypeId.Ammo9, 0));
+        Check(!p.Inventory.TryGive(ItemTypeId.Ammo9, out _), "ammo cannot masquerade as item");
+        Check(p.Inventory.TrySelect(99) && !p.Inventory.TrySelect(100), "selection outcome");
+        Check(p.Inventory.TryRemoveFirst(ItemTypeId.Medkit) && p.Inventory.TryClear(), "remove/strip delegate");
+        Check(p.Effects.TrySet("MovementBoost", 10, 5) && p.Effects.GetIntensity("MovementBoost") == 10, "effect mutation and read");
+        Check(!p.Effects.TryGetIntensity("NotAnEffect", out _), "unknown effect not fabricated zero");
+        Check(p.Effects.TryDisable("MovementBoost") && !p.Effects.IsEnabled("MovementBoost") && p.Effects.TryClear(), "effect disable and clear");
+        Expect<ArgumentException>(() => p.Effects.TrySet("MovementBoost\0", 1));
+        Expect<ArgumentOutOfRangeException>(() => p.Effects.TrySet("MovementBoost", 1, float.PositiveInfinity));
+        Check(p.Inventory.TryGetFirearm(17, out var gun) && gun.MagazineAmmo == 14 && gun.ChamberedAmmo == 1 && gun.IsBusy && gun.Serial == 17 && gun.Owner == p, "firearm facade");
+        Check(gun.Exists && gun.Read().AttachmentCode == 0, "firearm read");
+        Check(!p.Inventory.TryGetFirearm(18, out _), "no fabricated firearm");
+        Check(Pickups.List.Single().SavedAmmo == null, "nullable pickup ammo");
+        var room = Facility.Rooms.Single();
+        Check(p.TryGetRoom(out var current) && current == room && room.Position.X == 7, "room snapshot");
+        Check(room.TryBlackout(2, out var lights) && lights == 1, "room blackout");
+        roomWorld++;
+        Check(!room.TryBlackout(2, out _), "stale round room rejected");
+        roomWorld--;
+        Check(room.Exists && room.TryRefresh(out var freshRoom) && freshRoom == room, "room refresh");
+        var door = Doors.List.Single();
+        Check(door.ComponentIndex == 2 && !door.TargetOpen && door.Locks == 4, "door component identity");
+        Check(door.TrySetOpen(true) && Doors.List.Single().TargetOpen, "door target update");
+        Check(!new Door(door.Snapshot with { ComponentIndex = 99 }).TrySetOpen(false), "invalid door component");
+        Check(door.Exists && door.TryRefresh(out var freshDoor) && freshDoor.ComponentIndex == 2, "door refresh");
+        Check(Doors.TryGet(door.Handle, 2, out var fetchedDoor) && fetchedDoor.Handle == door.Handle, "door lookup by handle and component");
+        var movedDoor = new Door(door.Snapshot with { Locks = 99 });
+        Check(movedDoor == door && movedDoor.Equals(door) && movedDoor.GetHashCode() == door.GetHashCode(), "door identity ignores captured fields");
+        Check(movedDoor.Snapshot.Locks == 99 && door.Snapshot.Locks == 4, "snapshots keep captured values");
+        Check(Pickups.Get(new EntityHandle(70, 8)).Serial == 1, "pickup lookup by handle");
+        Check(!Round.State.IsLocked && Round.State.ElapsedSeconds == null, "round nullable elapsed");
+        Check(Round.TrySetLocked(true) && Round.State.IsLocked && Round.TryForceStart(), "round operations");
+        Check(Respawn.Waves.Single().Tokens == 3 && Respawn.TryRequestWave(WaveType.Ntf), "wave observation and request");
+        Check(AdminToys.List.Single().Scale.X == 2 && Warhead.TryRead(out var warhead) && warhead.IsEnabled, "toy and warhead observation");
+        Check(Broadcasts.TrySend("hello all", 2.5f) && lastBroadcastText == "hello all" && lastBroadcastDuration == 3 && lastBroadcastFlags == 0, "broadcast to all with ceiling duration");
+        Broadcasts.Send("again", 1f, BroadcastFlags.Truncated);
+        Check(lastBroadcastFlags == 1, "broadcast flags pass through");
+        Check(p.TrySendBroadcast("only you", 4f) && lastBroadcastText == "only you" && lastBroadcastDuration == 4, "targeted broadcast");
+        Expect<ArgumentOutOfRangeException>(() => Broadcasts.TrySend("x", float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => Broadcasts.TrySend("x", 3601f));
+        Expect<ArgumentException>(() => Broadcasts.TrySend("  ", 1f));
+        Check(p.TryDamage(25f, out var died, DamageTranslation.Bleeding) && !died && lastDamageAmount == 25f && lastDamageTranslation == (int)DamageTranslation.Bleeding, "universal damage delegates");
+        Check(p.Damage(200f), "lethal damage reports died");
+        Expect<ArgumentOutOfRangeException>(() => p.TryDamage(float.NaN, out _));
+        Check(Physics.TryRaycast(new(0, 10, 0), new(0, -2, 0), 20f, out var rayHit) && rayHit.Distance == 20f && rayHit.Point.Y == -10f && rayHit.Normal.Y == 1f && rayHit.Layer == 3, "raycast hit fields");
+        Check(!Physics.TryRaycast(new(0, 10, 0), new(0, -1, 0), 0.5f, out _), "raycast miss beyond max distance");
+        Check(p.TryGetHitboxes(out var hitboxes) && hitboxes.Boxes.Count == 2 && hitboxes.Boxes[0].Type == HitboxType.Headshot && hitboxes.Boxes[0].Index == 5 && hitboxes.CenterOfMass.Y == 0.95f && hitboxes.YawDegrees == 90, "player hitboxes and center of mass");
+        raycastPlayersHit = true;
+        Check(Physics.TryRaycastPlayers(new(0, 1.6f, 0), new(0, 0, 1), 50f, out var playerHit) && playerHit.Hitbox == HitboxType.Headshot && playerHit.Distance == 3f && playerHit.TryGetPlayer(out var struck) && struck == p, "raycast players hits headshot");
+        raycastPlayersHit = false;
+        Check(!Physics.TryRaycastPlayers(new(0, 1.6f, 0), new(0, 1, 0), 50f, out _), "raycast players miss");
+        contextReady = false;
+        ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = Doors.List);
+        contextReady = true;
+        int before = nativeCalls;
+        Exception? error = null;
+        var worker = new Thread(() => { try { _ = Round.State; } catch (Exception e) { error = e; } });
+        worker.Start(); worker.Join();
+        Check(error is GameApiUnavailableException { Reason: GameApiUnavailableReason.WrongThread } && before == nativeCalls,
+            "gameplay foreign thread rejected before ABI");
+        playerGeneration++;
+        Check(!p.TrySetRole(RoleTypeId.ClassD) && !p.TryKill(), "stale player mutation rejected");
+        Check(Player.GetByConnectionId(ConnectionId).TryKill(), "current player kill delegate");
+        SlForgeGame.SetApi(CreateTable());
+        Check(!SlForgeGame.HasGameplayApiV1, "base reconfiguration clears gameplay extension");
+        Expect<NotSupportedException>(() => _ = Round.State);
+        health = 55; maxHealth = 100;
+    }
+
+    static int GPlayer(EntityHandle h) { int status = Status(); return status != 0 ? status : ValidPlayer(h) ? 0 : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRole(IntPtr c, EntityHandle h, int r, uint f) { int s = GPlayer(h); if (s != 0) return s; if (r == 17) return 2; lastRole = r; lastFlags = (int)f; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GHeal(IntPtr c, EntityHandle h, float a, float cap) { int s = GPlayer(h); if (s == 0) health = Math.Max(health, Math.Min(health+a, maxHealth*cap)); return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GKill(IntPtr c, EntityHandle h) => GPlayer(h);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGive(IntPtr c, EntityHandle h, int item, uint amount, uint* serial) { int s = GPlayer(h); if (s != 0) return s; if (item == 29 && amount > 0) { *serial = 0; return 0; } if (item == 14 && amount == 0) { *serial = 99; return 0; } return 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSelect(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); return s != 0 ? s : serial == 99 ? 0 : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRemove(IntPtr c, EntityHandle h, int item) { int s = GPlayer(h); return s != 0 ? s : item == 14 ? 0 : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSimple(IntPtr c, EntityHandle h) => GPlayer(h);
+    static bool GName(byte* p, int len) => System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)) == "MovementBoost";
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectRead(IntPtr c, EntityHandle h, byte* p, int len, int* value) { int s = GPlayer(h); if (s != 0) return s; if (!GName(p,len)) return 2; *value = effectValue; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectSet(IntPtr c, EntityHandle h, byte* p, int len, uint value, float d) { int s = GPlayer(h); if (s != 0) return s; if (!GName(p,len)) return 2; effectValue = (byte)value; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GClear(IntPtr c, EntityHandle h) { int s = GPlayer(h); if (s == 0) effectValue = 0; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GFirearm(IntPtr c, EntityHandle h, uint serial, FirearmStateNative* o) { int s = GPlayer(h); if (s != 0) return s; if (serial != 17) return 2; *o = new() { ItemType = 41, Magazine = 14, Chambered = 1, Busy = 1 }; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GPickups(IntPtr c, PickupStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new PickupStateNative { Handle = new(70, 8), ItemType = 14, Serial = 1, SavedAmmo = -1 } }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRooms(IntPtr c, RoomStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { RoomRow }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCurrentRoom(IntPtr c, EntityHandle h, RoomStateNative* o) { int s = GPlayer(h); if (s == 0) *o = RoomRow; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GBlackout(IntPtr c, ulong world, uint i, float t, uint* n) { int s = Status(); if (s != 0) return s; if (world != roomWorld || i != 1) return 2; *n = 1; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDoors(IntPtr c, DoorStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new DoorStateNative { Handle = DoorHandle, Component = 2, Room = 1, Open = doorOpen ? 1 : 0, Locks = 4 } }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDoorOpen(IntPtr c, EntityHandle h, uint i, int open) { int s = Status(); if (s != 0) return s; if (h != DoorHandle || i != 2) return 2; doorOpen = open != 0; return 0; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRound(IntPtr c, RoundStateNative* o) { int s = Status(); if (s == 0) *o = new() { Locked = roundLocked ? 1 : 0 }; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRoundLock(IntPtr c, int value) { int s = Status(); if (s == 0) roundLocked = value != 0; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GStart(IntPtr c) => Status();
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWaves(IntPtr c, WaveStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new WaveStateNative { Wave = 0, Tokens = 3 } }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWave(IntPtr c, int wave) { int s = Status(); return s != 0 ? s : wave == 0 ? 0 : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GToys(IntPtr c, ToyStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new ToyStateNative { Handle = new(100, 10), ScaleX = 2 } }, o, cap, n); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWarhead(IntPtr c, WarheadStateNative* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1 }; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCombat(IntPtr c, EntityHandle h, CombatStatsNative* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GBroadcast(IntPtr c, byte* p, int len, int duration, uint flags) { int s = Status(); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GBroadcastTarget(IntPtr c, EntityHandle h, byte* p, int len, int duration, uint flags) { int s = GPlayer(h); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
+    static float lastDamageAmount;
+    static int lastDamageTranslation;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDamage(IntPtr c, EntityHandle victim, EntityHandle attacker, float amount, int translation, int* died)
+    {
+        int s = GPlayer(victim);
+        if (s == 0 && attacker.Generation != 0) s = GPlayer(attacker);
+        if (s == 0) { lastDamageAmount = amount; lastDamageTranslation = translation; *died = amount >= 100 ? 1 : 0; health -= amount; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GHitboxes(IntPtr c, EntityHandle h, HitboxStateNative* o, int cap, int* n)
+    {
+        int s = GPlayer(h);
+        return s != 0 ? s : Copy(new[] {
+            new HitboxStateNative { Kind = 2, Index = 5, CenterY = 1.6f, SizeX = 0.4f, SizeY = 0.3f, SizeZ = 0.4f },
+            new HitboxStateNative { Kind = 0, Index = 0, CenterY = 0.9f, SizeX = 0.6f, SizeY = 1.0f, SizeZ = 0.4f },
+        }, o, cap, n);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCenterOfMass(IntPtr c, EntityHandle h, CenterOfMassNative* o)
+    {
+        int s = GPlayer(h);
+        if (s == 0) *o = new() { PositionY = 0.95f, Yaw = 90 };
+        return s;
+    }
+    static bool raycastPlayersHit;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRaycastPlayers(IntPtr c, float ox, float oy, float oz, float dx, float dy, float dz, float max, EntityHandle exclude, PlayerHitNative* o)
+    {
+        int s = Status();
+        if (s == 0)
+        {
+            *o = new() { Handle = new(ConnectionId, playerGeneration), Kind = 2, Index = 5, Distance = 3f, PositionX = ox, PositionY = oy - 3, PositionZ = oz, Hit = raycastPlayersHit ? 1 : 0 };
+        }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRaycast(IntPtr c, float ox, float oy, float oz, float dx, float dy, float dz, float max, uint mask, RaycastHitNative* o)
+    {
+        int s = Status();
+        if (s == 0) *o = new() { PositionX = ox, PositionY = oy - max, PositionZ = oz, NormalY = 1, Distance = max, Hit = max > 1 ? 1 : 0, Layer = 3, Group = 7 };
+        return s;
+    }
+}

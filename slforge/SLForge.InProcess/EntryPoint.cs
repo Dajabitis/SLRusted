@@ -39,6 +39,14 @@ public struct NativeDamage
     public int HasAttacker;
     public int Cancelled;
     public double Damage;
+    public int KindTag;
+    public int Translation;
+    public uint AttackerNetId;
+    public int AttackerPlayerId;
+    public ulong AttackerIncarnation;
+    public uint VictimNetId;
+    public int VictimPlayerId;
+    public ulong VictimIncarnation;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -46,6 +54,95 @@ public struct NativeConnectionOpening
 {
     public int ConnectionId;
     public int Cancelled;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeRoleChanged
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public int PreviousRole;
+    public int NewRole;
+    public uint Flags;
+    public ulong Incarnation;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativePluginCommand
+{
+    public byte* NamePtr;
+    public int NameLen;
+    public byte* ArgsPtr;
+    public int ArgsLen;
+    public int SenderKind;
+    public int ConnectionId;
+    public ulong Incarnation;
+    public int* Handled;
+    public byte* ResponsePtr;
+    public int ResponseCap;
+    public int* ResponseLen;
+    public ulong Permissions;
+    public int Mode;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeBeforeRoleChange
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public int PreviousRole;
+    public int NewRole;
+    public uint Flags;
+    public ulong Incarnation;
+    public byte* ReasonPtr;
+    public int ReasonLen;
+    public int Cancelled;
+
+    public string Reason => ReasonLen <= 0 || ReasonPtr == null ? string.Empty
+        : new System.Text.UTF8Encoding(false, true).GetString(new ReadOnlySpan<byte>(ReasonPtr, ReasonLen));
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativePlayerDied
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public int Attacker;
+    public int HasAttacker;
+    public int KindTag;
+    public int Translation;
+    public double Damage;
+    public uint AttackerNetId;
+    public int AttackerPlayerId;
+    public ulong AttackerIncarnation;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativePlayerHealed
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public float Amount;
+    public float HealthAfter;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeEffectStateChanged
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public byte* NamePtr;
+    public int NameLen;
+    public int Intensity;
+    public int Enabled;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -68,6 +165,29 @@ public static unsafe class EntryPoint
     static PluginManager? manager;
     static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
 
+    // The Native* callback structs are hand-mirrored against production.rs;
+    // pin sizes and sentinel offsets so a same-size field swap on either side
+    // fails host startup instead of silently corrupting event data.
+    static EntryPoint()
+    {
+        static void Pin<T>(int size, params (string Field, int Offset)[] fields) where T : unmanaged
+        {
+            if (sizeof(T) != size)
+                throw new InvalidOperationException($"Native ABI size mismatch for {typeof(T).Name}: {sizeof(T)} != {size}");
+            foreach (var (field, offset) in fields)
+            {
+                int actual = (int)System.Runtime.InteropServices.Marshal.OffsetOf<T>(field);
+                if (actual != offset)
+                    throw new InvalidOperationException($"Native ABI offset mismatch for {typeof(T).Name}.{field}: {actual} != {offset}");
+            }
+        }
+        Pin<NativeDamage>(64, ("Damage", 16), ("AttackerIncarnation", 40), ("VictimIncarnation", 56));
+        Pin<NativePlayerDied>(64, ("Incarnation", 16), ("Damage", 40), ("AttackerIncarnation", 56));
+        Pin<NativePlayerHealed>(32, ("Incarnation", 16));
+        Pin<NativeEffectStateChanged>(48, ("Incarnation", 16));
+        Pin<NativeBeforeRoleChange>(48, ("Incarnation", 24));
+    }
+
     static string Text(byte* text, int length)
     {
         if (text == null || length <= 0 || length > 32768) throw new ArgumentException("Invalid UTF-8 input");
@@ -86,19 +206,98 @@ public static unsafe class EntryPoint
     {
         try
         {
-            SLForge.SDK.SlForgeNative.Configure(call, drain, context);
+            SLForge.SDK.Plugin.SlForgeNative.Configure(call, drain, context);
             return 0;
         }
         catch (Exception) { return 2; }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int SetGameApi(IntPtr api)
+    public static int SetGameApi(uint version, uint size, IntPtr api)
     {
         try
         {
-            if (api == IntPtr.Zero) return 1;
-            SLForge.SDK.SlForgeGame.SetApi(*(SLForge.SDK.GameApiNative*)api);
+            if (api == IntPtr.Zero || version != 1 ||
+                size != (uint)sizeof(SLForge.SDK.Native.GameApiNative)) return 1;
+            SLForge.SDK.Native.SlForgeGame.SetApi(*(SLForge.SDK.Native.GameApiNative*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// Separately versioned, optional player extension. The base ABI-2 table is unchanged.
+    /// Append-only growth is accepted: a newer host table with extra trailing
+    /// functions copies only the known prefix; a smaller table is rejected.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetPlayerApiV1(uint version, uint size, IntPtr api)
+    {
+        try
+        {
+            if (manager is null || api == IntPtr.Zero || version != 1 ||
+                size < (uint)sizeof(SLForge.SDK.Native.PlayerApiNative) ||
+                size % (uint)IntPtr.Size != 0) return 1;
+            SLForge.SDK.Native.SlForgeGame.SetPlayerApi(*(SLForge.SDK.Native.PlayerApiNative*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetGameplayApiV1(uint version, uint size, IntPtr api)
+    {
+        try
+        {
+            if (manager is null || api == IntPtr.Zero || version != 1 ||
+                size < (uint)sizeof(SLForge.SDK.Native.GameplayApiNative) ||
+                size % (uint)IntPtr.Size != 0) return 1;
+            SLForge.SDK.Native.SlForgeGame.SetGameplayApi(*(SLForge.SDK.Native.GameplayApiNative*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetWorldApiV1(uint version, uint size, IntPtr api)
+    {
+        try
+        {
+            if (manager is null || api == IntPtr.Zero || version != 1 ||
+                size < (uint)sizeof(SLForge.SDK.Native.WorldApiNative) ||
+                size % (uint)IntPtr.Size != 0) return 1;
+            SLForge.SDK.Native.SlForgeGame.SetWorldApi(*(SLForge.SDK.Native.WorldApiNative*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// <summary>Diagnostic contract fingerprint of the loaded SDK (generated with the
+    /// game tables). The host compares it with its own generated value and only
+    /// warns on mismatch; hard compatibility gates remain version+size.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int HostAbiFingerprint(byte* buffer, int capacity, int* written)
+    {
+        try
+        {
+            if (written == null || capacity < 0 || (capacity > 0 && buffer == null)) return 1;
+            var bytes = System.Text.Encoding.UTF8.GetBytes(SLForge.SDK.Native.SlForgeGame.AbiFingerprint);
+            *written = bytes.Length;
+            if (capacity < bytes.Length) return 3;
+            bytes.CopyTo(new Span<byte>(buffer, capacity));
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// Optional additive export: the managed host reports an event-interest bitmask
+    /// (bit 1 = damage) so the Rust side can skip CLR crossings nobody listens to.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int SetEventInterestSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, uint, void> sink)
+    {
+        try
+        {
+            var host = manager ?? throw new InvalidOperationException("Host is not started");
+            if (context == IntPtr.Zero || sink == null) host.ClearInterestSink();
+            else host.SetInterestSink(context, sink);
             return 0;
         }
         catch (Exception) { return 2; }
@@ -119,6 +318,13 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostHasPendingWork()
+    {
+        try { return manager?.HasPendingWork()==true ? 1 : 0; }
+        catch { return 0; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostCommand(int command, byte* text, int length)
     {
         try
@@ -130,6 +336,7 @@ public static unsafe class EntryPoint
             else if (command == 2) host.Unload(arg);
             else if (command == 3) host.Reload(arg);
             else if (command == 5) host.LoadScopes(arg);
+            else if (command == 6) host.DrainOwnerWork();
             else return 1;
             return 0;
         }
@@ -137,9 +344,126 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int HostPlayer(int kind, int connection, uint netId, int playerId)
+    public static int HostPlayer(int kind, int connection, uint netId, int playerId, ulong incarnation)
     {
-        try { (manager ?? throw new InvalidOperationException("Host is not started")).Player(kind, connection, netId, playerId); return 0; }
+        try { (manager ?? throw new InvalidOperationException("Host is not started")).Player(kind, connection, netId, playerId, incarnation); return 0; }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostRoleChanged(NativeRoleChanged* value)
+    {
+        try
+        {
+            if (value == null || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 || value->Flags > 255) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).RoleChanged(
+                new SLForge.SDK.Events.RoleChangedEvent(value->ConnectionId, value->NetId, value->PlayerId, (SLForge.SDK.Features.Roles.RoleTypeId)value->PreviousRole,
+                    (SLForge.SDK.Features.Roles.RoleTypeId)value->NewRole, SLForge.SDK.Features.Roles.RoleSpawnFlagsWire.FromWireByte((byte)value->Flags), value->Incarnation));
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// <summary>Optional plugin-command export. Args cross NUL-joined; the response is
+    /// copied once into the caller buffer (truncated, length still reported).</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPluginCommand(NativePluginCommand* value)
+    {
+        try
+        {
+            if (value == null || value->Handled == null || value->ResponseLen == null ||
+                value->NameLen < 0 || value->NameLen > 128 || value->ArgsLen < 0 || value->ArgsLen > 65536 ||
+                value->SenderKind is < 0 or > 3 || value->Mode is < 0 or > 2 || (value->NameLen > 0 && value->NamePtr == null) ||
+                (value->ArgsLen > 0 && value->ArgsPtr == null) || value->ResponseCap < 0 ||
+                (value->ResponseCap > 0 && value->ResponsePtr == null))
+                return 1;
+            *value->Handled = 0;
+            *value->ResponseLen = 0;
+            var name = value->NameLen == 0 ? string.Empty
+                : StrictUtf8.GetString(new ReadOnlySpan<byte>(value->NamePtr, value->NameLen));
+            string[] args = value->ArgsLen == 0 ? [] :
+                StrictUtf8.GetString(new ReadOnlySpan<byte>(value->ArgsPtr, value->ArgsLen)).Split('\0');
+            bool handled = (manager ?? throw new InvalidOperationException("Host is not started"))
+                .PluginCommand(name, args, value->SenderKind, value->ConnectionId, value->Incarnation, value->Permissions, value->Mode, out var response);
+            *value->Handled = handled ? 1 : 0;
+            if (response is not null && value->ResponseCap > 0)
+            {
+                var bytes = StrictUtf8.GetBytes(response);
+                *value->ResponseLen = bytes.Length;
+                bytes.AsSpan(0, Math.Min(bytes.Length, value->ResponseCap))
+                    .CopyTo(new Span<byte>(value->ResponsePtr, value->ResponseCap));
+            }
+            else if (response is not null)
+            {
+                *value->ResponseLen = StrictUtf8.GetByteCount(response);
+            }
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// <summary>Optional before-role-change export. The struct is a staged copy:
+    /// NewRole/Flags/Cancelled written back only after every plugin ran.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostBeforeRoleChange(NativeBeforeRoleChange* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 ||
+                value->Flags > 255 || value->Cancelled is < 0 or > 1 ||
+                value->ReasonLen < 0 || value->ReasonLen > 4096 ||
+                (value->ReasonLen > 0 && value->ReasonPtr == null))
+                return 1;
+            var staged = *value;
+            (manager ?? throw new InvalidOperationException("Host is not started")).BeforeRoleChange(ref staged);
+            *value = staged;
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPlayerDied(NativePlayerDied* value)
+    {
+        try
+        {
+            if (value == null || value->HasAttacker is < 0 or > 1 || value->ConnectionId < 0 ||
+                (value->HasAttacker == 1 && value->Attacker < 0) || !double.IsFinite(value->Damage)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PlayerDied(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPlayerHealed(NativePlayerHealed* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 ||
+                !float.IsFinite(value->Amount) || value->Amount < 0 ||
+                !float.IsFinite(value->HealthAfter) || value->HealthAfter < 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PlayerHealed(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostEffectStateChanged(NativeEffectStateChanged* value)
+    {
+        try
+        {
+            if (value == null || value->NameLen < 0 || value->NameLen > 4096 ||
+                (value->NameLen > 0 && value->NamePtr == null) || value->Enabled is < 0 or > 1 ||
+                value->Intensity is < 0 or > 255)
+                return 1;
+            var name = value->NameLen == 0 ? string.Empty
+                : StrictUtf8.GetString(new ReadOnlySpan<byte>(value->NamePtr, value->NameLen));
+            (manager ?? throw new InvalidOperationException("Host is not started"))
+                .EffectStateChanged(*value, name);
+            return 0;
+        }
         catch (Exception) { return 2; }
     }
 
@@ -169,7 +493,9 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (damage == null || damage->HasAttacker is < 0 or > 1 || damage->Cancelled is < 0 or > 1) return 1;
+            if (damage == null || damage->HasAttacker is < 0 or > 1 || damage->Cancelled is < 0 or > 1 ||
+                damage->Victim < 0 || (damage->HasAttacker == 1 && damage->Attacker < 0) ||
+                !double.IsFinite(damage->Damage)) return 1;
             var result = *damage;
             (manager ?? throw new InvalidOperationException("Host is not started")).Damage(ref result);
             *damage = result;
@@ -201,7 +527,7 @@ public static unsafe class EntryPoint
                 ? 2
                 : WriteAbiError(args->OutPtr, args->OutLen, args->OutWritten, "not_found", error.Message);
         }
-        catch (SLForge.SDK.ServiceCallException error)
+        catch (SLForge.SDK.Plugin.ServiceCallException error)
         {
             return args == null || args->OutWritten == null
                 ? 2
@@ -217,7 +543,7 @@ public static unsafe class EntryPoint
 
     static int WriteAbiError(byte* outPtr, int outLen, int* outWritten, string code, string message)
     {
-        var w = new SLForge.SDK.AbiWriter();
+        var w = new SLForge.SDK.Plugin.AbiWriter();
         w.String(code);
         w.String(message);
         return WriteOut(outPtr, outLen, outWritten, w.ToArray(), 1);
@@ -242,18 +568,23 @@ public static unsafe class EntryPoint
         {
             var host = manager;
             if (host is null) return 1;
-            host.ClearCostSink();
-            host.Dispose();
+            // Detach the static first: a throwing Dispose must not brick the next StartHost.
             manager = null;
-            SLForge.SDK.SlForgeNative.Reset();
-            SLForge.SDK.SlForgeGame.Reset();
+            // Clear the sinks only after a successful stop: a refused stop keeps the
+            // Rust token alive for a retry, and callbacks may still measure costs.
+            host.Dispose();
+            host.ClearCostSink();
+            host.ClearInterestSink();
+            manager = null;
+            SLForge.SDK.Plugin.SlForgeNative.Reset();
+            SLForge.SDK.Native.SlForgeGame.Reset();
             return 0;
         }
         catch (Exception) { return 2; }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 2;
+    public static int AbiVersion() => 3;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

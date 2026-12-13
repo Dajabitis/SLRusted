@@ -565,6 +565,7 @@ impl RuntimeScratch {
 const MAX_RETIRED_IDENTITIES: usize = 4096;
 
 /// Player-owned metadata that does not belong to roles, health or movement.
+#[derive(Default)]
 pub struct PlayerIdentityResources {
     pub(crate) display_names: HashMap<ConnectionId, String>,
     pub(crate) custom_infos: HashMap<ConnectionId, String>,
@@ -573,34 +574,19 @@ pub struct PlayerIdentityResources {
     pub(crate) retired_identities: HashMap<u32, (Option<String>, String)>,
     pub(crate) death_screens: HashMap<ConnectionId, Vec<u8>>,
     /// Incremented when a connection is reused. Prepared work must match the
-    /// exact incarnation, not only the current role or net id.
+    /// exact incarnation, not only the current role or net id. Allocated from a
+    /// process-wide counter (`NEXT_INCARNATION`) so values never repeat across
+    /// Session recreation (round restart) either.
     incarnation: HashMap<ConnectionId, u64>,
-    next_incarnation: u64,
     retired_incarnations: HashMap<u32, u64>,
-}
-
-impl Default for PlayerIdentityResources {
-    fn default() -> Self {
-        Self {
-            display_names: HashMap::new(),
-            custom_infos: HashMap::new(),
-            vc_privacy: HashMap::new(),
-            player_identities: HashMap::new(),
-            retired_identities: HashMap::new(),
-            death_screens: HashMap::new(),
-            incarnation: HashMap::new(),
-            next_incarnation: 1,
-            retired_incarnations: HashMap::new(),
-        }
-    }
 }
 
 impl PlayerIdentityResources {
     /// Records a fresh identity for a connection (connect, identity update or
     /// reconnect) and returns the incarnation prepared work must carry.
     pub(crate) fn touch(&mut self, conn: ConnectionId) -> u64 {
-        let epoch = self.next_incarnation;
-        self.next_incarnation = self.next_incarnation.saturating_add(1);
+        static NEXT_INCARNATION: AtomicU64 = AtomicU64::new(1);
+        let epoch = NEXT_INCARNATION.fetch_add(1, Ordering::Relaxed);
         self.incarnation.insert(conn, epoch);
         epoch
     }
@@ -1191,12 +1177,16 @@ mod tests {
         let mut identities = PlayerIdentityResources::default();
         let first = identities.touch(1);
         assert_eq!(identities.incarnation(1), Some(first));
-        assert_eq!(identities.touch(1), first + 1);
+        let second = identities.touch(1);
+        assert!(second > first, "incarnation must increase across touches");
         identities
             .player_identities
             .insert(1, (Some("u".into()), "ip".into()));
         identities.forget(1, Some(77));
         assert_eq!(identities.incarnation(1), None);
-        assert_eq!(identities.retired_incarnation(77), Some(first + 1));
+        assert_eq!(identities.retired_incarnation(77), Some(second));
+        // A recreated resource set (round restart) must never reissue an old incarnation.
+        let mut recreated = PlayerIdentityResources::default();
+        assert!(recreated.touch(1) > second);
     }
 }

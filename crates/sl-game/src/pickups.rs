@@ -1135,6 +1135,20 @@ impl Searches {
         self.destroy_targets(&targets, world, server, now, retired)
     }
 
+    pub(crate) fn destroy_one_retiring(
+        &mut self,
+        net_id: u32,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        retired: impl FnMut(u32, u16),
+    ) -> bool {
+        if !self.pickups.contains_key(&net_id) || world.get(net_id).is_none() {
+            return false;
+        }
+        self.destroy_targets(&[net_id], world, server, now, retired) == 1
+    }
+
     fn destroy_targets(
         &mut self,
         targets: &[u32],

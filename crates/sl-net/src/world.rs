@@ -30,6 +30,7 @@ pub struct NetObject {
     pub components: Vec<Box<dyn Component>>,
     owner: Option<ConnectionId>,
     observers: BTreeSet<ConnectionId>,
+    private_visual_recipient: Option<ConnectionId>,
 }
 
 impl NetObject {
@@ -45,6 +46,7 @@ impl NetObject {
             components,
             owner: None,
             observers: BTreeSet::new(),
+            private_visual_recipient: None,
         }
     }
 
@@ -392,6 +394,12 @@ fn add_observer_to_object(
     scratch: &mut SerializationScratch,
     spawn_writer: &mut NetworkWriter,
 ) -> bool {
+    if object
+        .private_visual_recipient
+        .is_some_and(|recipient| recipient != conn)
+    {
+        return false;
+    }
     if !object.observers.insert(conn) {
         return false;
     }
@@ -567,6 +575,9 @@ impl World {
         self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
         self.objects.clear();
         self.players = HashMap::new();
+        self.next_spawn_list_overrides.clear();
+        self.deferred_pickups.clear();
+        self.deferred_pickup_assets.clear();
         self.spawn_writer = NetworkWriter::new();
         self.ready_scratch = Vec::new();
         self.tick_time = None;
@@ -619,6 +630,9 @@ impl World {
         owner: Option<ConnectionId>,
         now: f64,
     ) -> bool {
+        if self.private_visual_recipient(net_id).is_some() {
+            return false;
+        }
         if !self.set_owner_internal(net_id, owner) {
             return false;
         }
@@ -693,6 +707,12 @@ impl World {
             };
             for &conn in &ready {
                 if self
+                    .private_visual_recipient(net_id)
+                    .is_some_and(|recipient| recipient != conn)
+                {
+                    continue;
+                }
+                if self
                     .deferred_pickup_assets
                     .contains(&self.objects[&net_id].asset_id)
                     && let Some(ids) = self.deferred_pickups.get_mut(&conn)
@@ -705,6 +725,78 @@ impl World {
             self.ready_scratch = ready;
         }
         net_id
+    }
+
+    /// Spawn a visual-only dynamic prefab for one ready connection with a player. No ownership
+    /// is granted; no physics or gameplay registration is performed here. The caller must
+    /// restrict this to known non-interactive visual prefabs. IDs are retired on disconnect.
+    pub fn spawn_private_visual(
+        &mut self,
+        server: &mut MirrorServer,
+        mut object: NetObject,
+        conn: ConnectionId,
+        now: f64,
+    ) -> Option<u32> {
+        if conn == HOST_CONNECTION
+            || object.scene_id != 0
+            || object.asset_id == 0
+            || object.server_only
+            || object.force_hidden
+            || !self.players.contains_key(&conn)
+            || !server.is_ready(conn)
+        {
+            return None;
+        }
+        let mut total = 0;
+        let mut own = 0;
+        for object in self.objects.values() {
+            if let Some(recipient) = object.private_visual_recipient {
+                total += 1;
+                if recipient == conn {
+                    own += 1;
+                }
+            }
+        }
+        if total >= 1024 || own >= 128 {
+            return None;
+        }
+        object.private_visual_recipient = Some(conn);
+        Some(self.spawn(server, object, None, now))
+    }
+
+    pub fn private_visual_recipient(&self, net_id: u32) -> Option<ConnectionId> {
+        self.objects.get(&net_id)?.private_visual_recipient
+    }
+
+    /// Destroys every scoped visual (round restart): recipients get an explicit
+    /// destroy instead of relying solely on client scene-reload teardown.
+    pub fn destroy_all_private_visuals(&mut self, server: &mut MirrorServer, now: f64) -> usize {
+        let ids: Vec<u32> = self
+            .objects
+            .iter()
+            .filter(|(_, object)| object.private_visual_recipient.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            self.destroy(server, id, now);
+        }
+        count
+    }
+
+    /// Retire a scoped visual without touching ordinary network identities.
+    pub fn destroy_private_visual(
+        &mut self,
+        server: &mut MirrorServer,
+        net_id: u32,
+        conn: ConnectionId,
+        now: f64,
+    ) -> bool {
+        if self.private_visual_recipient(net_id) != Some(conn) {
+            return false;
+        }
+        self.destroy(server, net_id, now);
+        true
     }
 
     /// `AddPlayerForConnection`: the connection becomes ready, gets every existing object, then
@@ -882,6 +974,17 @@ impl World {
         if observer_changed {
             self.bump_revision();
         }
+        // Scoped visuals are not owned objects. Retire them before a connection ID is reused.
+        let scoped: Vec<u32> = self
+            .objects
+            .iter()
+            .filter_map(|(&id, object)| {
+                (object.private_visual_recipient == Some(conn)).then_some(id)
+            })
+            .collect();
+        for id in scoped {
+            self.destroy(server, id, now);
+        }
         let owned: Vec<u32> = self
             .objects
             .iter()
@@ -931,6 +1034,12 @@ impl World {
         let Some(conn) = conn.or(object.owner) else {
             return;
         };
+        if object
+            .private_visual_recipient
+            .is_some_and(|recipient| recipient != conn)
+        {
+            return;
+        }
         server.send(conn, &Message::Rpc(call), channel, now);
     }
 
@@ -1862,6 +1971,74 @@ mod tests {
         // A repeated request inside the same tick does not reserialize or re-encode.
         assert_eq!(encode_all(&owned_to_1), packed_states(&mut world, 1, 5.0));
         assert!(packed_states(&mut world, 1, 6.0).is_empty());
+    }
+
+    #[test]
+    fn private_visual_is_scoped_for_spawn_state_late_join_and_disconnect() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        ready_observers(&mut server, &mut world, 2);
+        let _ = sent(&mut server, 0.0);
+        let id = world
+            .spawn_private_visual(
+                &mut server,
+                NetObject::new(0, 7, vec![component(1)]),
+                1,
+                1.0,
+            )
+            .unwrap();
+        let messages = sent(&mut server, 1.0);
+        assert!(
+            messages
+                .get(&1)
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, Message::Spawn(s) if s.net_id == id))
+        );
+        assert!(
+            !messages
+                .get(&2)
+                .into_iter()
+                .flatten()
+                .any(|m| matches!(m, Message::Spawn(s) if s.net_id == id))
+        );
+        assert_eq!(world.get(id).unwrap().owner(), None);
+        assert_eq!(
+            world.get(id).unwrap().observers().collect::<Vec<_>>(),
+            vec![1]
+        );
+        world.get_mut(id).unwrap().components[0]
+            .state_mut()
+            .sync_vars
+            .set(0, vec![7]);
+        assert!(
+            world
+                .entity_states(1, 2.0)
+                .iter()
+                .any(|m| matches!(m, Message::EntityState { net_id, .. } if *net_id == id))
+        );
+        assert!(
+            !world
+                .entity_states(2, 2.0)
+                .iter()
+                .any(|m| matches!(m, Message::EntityState { net_id, .. } if *net_id == id))
+        );
+        server.on_connected(3, 3.0);
+        world.add_player(&mut server, 3, NetObject::new(0, 99, vec![]), 3.0);
+        assert!(
+            !sent(&mut server, 3.0)
+                .get(&3)
+                .into_iter()
+                .flatten()
+                .any(|m| matches!(m, Message::Spawn(s) if s.net_id == id))
+        );
+        assert!(!world.destroy_private_visual(&mut server, id, 2, 4.0));
+        // Round-restart sweep removes every private visual explicitly.
+        assert_eq!(world.destroy_all_private_visuals(&mut server, 4.0), 1);
+        assert!(world.get(id).is_none());
+        assert_eq!(world.destroy_all_private_visuals(&mut server, 4.0), 0);
+        world.on_disconnected(&mut server, 1, 4.0);
+        assert!(world.get(id).is_none());
     }
 
     #[test]

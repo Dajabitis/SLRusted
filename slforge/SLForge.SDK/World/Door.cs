@@ -1,0 +1,147 @@
+using System.Numerics;
+
+namespace SLForge.SDK.World;
+
+/// <summary>Captured door component state. TargetOpen is the commanded state, not the animation pose.</summary>
+public readonly record struct DoorSnapshot(EntityHandle Handle, uint ComponentIndex, int? RoomIndex,
+    bool TargetOpen, uint Locks, bool CardRequired, bool IsDamageable, Vector3 Position)
+{
+    public uint NetId => Handle.Id;
+    public DoorLockReason ActiveLocks => (DoorLockReason)Locks;
+    internal static DoorSnapshot From(DoorStateNative raw) => new(raw.Handle, raw.Component,
+        raw.Room < 0 ? null : raw.Room, raw.Open != 0, raw.Locks, raw.CardRequired != 0,
+        raw.Damageable != 0, new(raw.PositionX, raw.PositionY, raw.PositionZ));
+}
+
+/// <summary>
+/// One door component: network handle plus component index. Identity equality uses
+/// only that pair; the captured fields come from <see cref="Snapshot"/> and go stale
+/// when other code changes the door — re-read them with <see cref="TryRefresh"/>.
+/// </summary>
+public readonly struct Door : IEquatable<Door>
+{
+    readonly DoorSnapshot snapshot;
+    internal Door(DoorSnapshot snapshot) => this.snapshot = snapshot;
+
+    public DoorSnapshot Snapshot => snapshot;
+    public EntityHandle Handle => snapshot.Handle;
+    public uint ComponentIndex => snapshot.ComponentIndex;
+    public int? RoomIndex => snapshot.RoomIndex;
+    public bool TargetOpen => snapshot.TargetOpen;
+    public uint Locks => snapshot.Locks;
+    public DoorLockReason ActiveLocks => snapshot.ActiveLocks;
+    public bool CardRequired => snapshot.CardRequired;
+    public bool IsDamageable => snapshot.IsDamageable;
+    public Vector3 Position => snapshot.Position;
+    public uint NetId => snapshot.NetId;
+    public bool IsAssigned => Handle.IsAssigned;
+
+    public bool Exists => TryRefresh(out _);
+
+    public bool TryRefresh(out Door fresh)
+    {
+        foreach (var candidate in Doors.List)
+        {
+            if (candidate.Handle == Handle && candidate.ComponentIndex == ComponentIndex)
+            {
+                fresh = candidate;
+                return true;
+            }
+        }
+        fresh = default;
+        return false;
+    }
+
+    public Door Refresh() => TryRefresh(out var fresh) ? fresh
+        : throw new GameEntityUnavailableException($"Door component {ComponentIndex} of object {Handle} is unavailable");
+
+    /// <summary>The room this component belongs to in the current epoch, if the host lists one.</summary>
+    public bool TryGetRoom(out Room room)
+    {
+        if (RoomIndex is null)
+        {
+            room = default;
+            return false;
+        }
+        foreach (var candidate in Facility.Rooms)
+        {
+            if (candidate.Index == RoomIndex.Value)
+            {
+                room = candidate;
+                return true;
+            }
+        }
+        room = default;
+        return false;
+    }
+
+    /// <summary>Trusted server override like RA open/close, not a player interaction or permission check.</summary>
+    public bool TrySetOpen(bool open) => SlForgeGame.SetDoorOpen(Handle, ComponentIndex, open);
+
+    public void SetOpen(bool open)
+    {
+        if (!TrySetOpen(open))
+            throw new GameEntityUnavailableException($"Door component {ComponentIndex} of object {Handle} is unavailable");
+    }
+
+    /// <summary>Sets or clears one lock bit. Only bits the host accepts as plugin-writable apply.</summary>
+    public bool TrySetLock(DoorLockReason reason, bool enabled) => SlForgeGame.SetDoorLock(snapshot, reason, enabled);
+
+    public void SetLock(DoorLockReason reason, bool enabled)
+    {
+        if (!TrySetLock(reason, enabled))
+            throw new GameEntityUnavailableException($"Door component {ComponentIndex} of object {Handle} is unavailable");
+    }
+
+    // Convenience for the admin-command lock bit, the common plugin case.
+    public bool TrySetLocked(bool locked) => TrySetLock(DoorLockReason.AdminCommand, locked);
+
+    public void SetLocked(bool locked) => SetLock(DoorLockReason.AdminCommand, locked);
+
+    public bool HasLock(DoorLockReason reason) =>
+        TryRefresh(out var fresh) && fresh.ActiveLocks.HasFlag(reason);
+
+    public bool TryRepair() => SlForgeGame.RepairDoor(snapshot);
+
+    public void Repair()
+    {
+        if (!TryRepair())
+            throw new GameEntityUnavailableException($"Door component {ComponentIndex} of object {Handle} cannot be repaired");
+    }
+
+    public bool TryReadAnimation(out DoorAnimationSnapshot state) => SlForgeGame.ReadDoorAnimation(snapshot, out state);
+
+    public DoorAnimationSnapshot ReadAnimation() => TryReadAnimation(out var state) ? state
+        : throw new GameEntityUnavailableException($"Door component {ComponentIndex} of object {Handle} is unavailable");
+
+    public bool Equals(Door other) => Handle == other.Handle && ComponentIndex == other.ComponentIndex;
+    public override bool Equals(object? obj) => obj is Door other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(Handle, ComponentIndex);
+    public static bool operator ==(Door left, Door right) => left.Equals(right);
+    public static bool operator !=(Door left, Door right) => !left.Equals(right);
+    public override string ToString() => $"Door {Handle} component {ComponentIndex}";
+}
+
+public static class Doors
+{
+    /// <summary>All door components reported by the host at call time.</summary>
+    public static IReadOnlyList<Door> List => SlForgeGame.ReadDoors();
+
+    public static bool TryGet(EntityHandle handle, uint componentIndex, out Door door)
+    {
+        foreach (var candidate in List)
+        {
+            if (candidate.Handle == handle && candidate.ComponentIndex == componentIndex)
+            {
+                door = candidate;
+                return true;
+            }
+        }
+        door = default;
+        return false;
+    }
+
+    public static Door Get(EntityHandle handle, uint componentIndex) =>
+        TryGet(handle, componentIndex, out var door) ? door
+        : throw new GameEntityUnavailableException($"Door component {componentIndex} of object {handle} is unavailable");
+}

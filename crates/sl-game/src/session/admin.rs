@@ -60,6 +60,366 @@ pub const SYNC_MUTE_MESSAGE: &str = "VoiceChat.VoiceChatMuteIndicator+SyncMuteMe
 const ADMIN_FLAGS_SYNC_ID: u8 = 3;
 
 impl Session {
+    /// Trusted plugin role assignment: same lifecycle as RA, not a direct field write.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_set_role(
+        &mut self,
+        conn: ConnectionId,
+        role: i8,
+        flags: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !self.roles.contains_key(&conn)
+            || !crate::roles::is_supported(role)
+            || (role == crate::roles::role::SCP_953 && !self.scp953_available())
+            || (role == crate::roles::role::DRIVABLE_CHAOS_CAR && !self.chaoscar_available())
+        {
+            return false;
+        }
+        self.set_role_with_flags_and_context(
+            conn,
+            role,
+            flags,
+            players,
+            world,
+            server,
+            now,
+            &mut rand::thread_rng(),
+            "slforge",
+            "plugin",
+        );
+        self.drain_effect_changes(server, players);
+        self.role(conn).is_some_and(|state| state.role == role)
+    }
+
+    /// Exact class or GameObject name, unlike the RA prefix lookup.
+    fn plugin_effect(name: &str) -> Option<crate::effects::Effect> {
+        crate::effects::ALL.into_iter().find(|e| {
+            e.name().eq_ignore_ascii_case(name)
+                || e.script().eq_ignore_ascii_case(name)
+                || e.script()
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        })
+    }
+
+    pub fn plugin_effect_intensity(&self, conn: ConnectionId, name: &str) -> Option<u8> {
+        self.roles.get(&conn)?;
+        Some(self.effects.intensity(conn, Self::plugin_effect(name)?))
+    }
+
+    /// Reuse RA's special PocketCorroding / Hypothermia paths. Success means the request
+    /// was accepted, not that game rules allowed every requested intensity or duration.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_set_effect(
+        &mut self,
+        conn: ConnectionId,
+        name: &str,
+        intensity: u8,
+        duration: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !duration.is_finite() || duration < 0.0 || !self.roles.contains_key(&conn) {
+            return false;
+        }
+        let Some(effect) = Self::plugin_effect(name) else {
+            return false;
+        };
+        self.set_effect(
+            conn, effect, intensity, duration, now, players, world, server,
+        );
+        true
+    }
+
+    /// One item, or explicit reserve ammo amount. Preserve inventory and firearm lifecycle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_give_item(
+        &mut self,
+        conn: ConnectionId,
+        item: i32,
+        ammo: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u16> {
+        if !self.role(conn).is_some_and(|r| r.is_alive())
+            || item < 0
+            || self.schema.enum_name("ItemType", i64::from(item)).is_none()
+        {
+            return None;
+        }
+        let inv = self.inventories.as_mut()?;
+        if inv.is_ammo(item) != (ammo > 0) {
+            return None;
+        }
+        inv.give(conn, item, ammo, players, world, server, now)
+    }
+
+    /// Universal damage through the real `PlayerStats.DealDamage` pipeline (god mode,
+    /// protections and death handling all apply). `None` when the victim has no health
+    /// component. Amount/translation validity is the caller's contract (FFI checks finite).
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_damage(
+        &mut self,
+        victim: ConnectionId,
+        amount: f32,
+        attacker: Option<ConnectionId>,
+        translation: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<bool> {
+        self.health.get(&victim)?;
+        let mut handler = DamageHandler::universal(amount, translation);
+        // Real attacker footprint when supplied, so friendly-fire rules, the FF
+        // detector and kill credit behave exactly like native damage. Self-damage
+        // (attacker == victim) deliberately skips the footprint: native handlers
+        // zero self-damage, but an explicit plugin suicide must still apply (the
+        // event still reports the attacker).
+        if let Some(attacker_conn) = attacker.filter(|a| *a != victim)
+            && let Some(handle) = players.get(attacker_conn)
+        {
+            handler.attacker = Some(crate::damage::Attacker {
+                net_id: handle.net_id,
+                player_id: handle.player_id,
+                nickname: self
+                    .nicknames
+                    .get(&attacker_conn)
+                    .cloned()
+                    .unwrap_or_default(),
+                role: self
+                    .roles
+                    .get(&attacker_conn)
+                    .map_or(crate::roles::role::NONE, |r| r.role),
+                unit_name_id: self.roles.get(&attacker_conn).map_or(0, |r| r.unit_name_id),
+            });
+        }
+        let (outcome, _) = self.deal_damage(victim, handler, attacker, players, world, server, now);
+        self.drain_effect_changes(server, players);
+        Some(outcome == Outcome::Death)
+    }
+
+    /// World-geometry raycast against the collision world (no hitboxes/entities).
+    /// Direction is normalized here; `max_distance` is in world units along it.
+    pub fn plugin_raycast(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        max_distance: f32,
+        mask: u32,
+    ) -> Option<sl_physics::Hit> {
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        if !len.is_finite() || len == 0.0 || !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+        let physics = self.physics.as_ref()?;
+        physics.raycast(
+            origin,
+            [dir[0] / len, dir[1] / len, dir[2] / len],
+            max_distance,
+            sl_physics::Filter::solid(mask),
+        )
+    }
+
+    /// World-space hitboxes of one player (static model pose; animated locomotion
+    /// poses are used by shooting hitreg but not reflected here) plus capsule center
+    /// of mass and view yaw. `None` when the player has no role/model.
+    pub fn plugin_hitboxes(
+        &self,
+        conn: ConnectionId,
+    ) -> Option<([f32; 3], f32, Vec<crate::hitboxes::HitboxPose>)> {
+        let state = self.role(conn).filter(|r| r.is_alive())?;
+        let model = self.spawnpoints.model(state.role as i32)?;
+        let scale = self.scale(conn);
+        let yaw = self.view_yaw(conn, state.yaw);
+        let stats = self.spawnpoints.stats(state.role as i32);
+        let height = stats.map_or(1.8, |s| s.height) * scale[1];
+        let center_of_mass = [
+            state.position[0],
+            state.position[1] + height / 2.0,
+            state.position[2],
+        ];
+        Some((
+            center_of_mass,
+            yaw,
+            model.hitboxes_world(state.position, yaw, scale),
+        ))
+    }
+
+    /// Nearest player hit along a ray, mirroring shooting hitreg: capsule gate,
+    /// animated pose when available, model-less capsule fallback by relative
+    /// height, capped by world geometry. `exclude` skips one connection (the
+    /// shooter's own capsule), like hitreg's owner skip.
+    /// Returns (connection, hitbox kind, hitbox index, distance).
+    pub fn plugin_raycast_players(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        max_distance: f32,
+        exclude: Option<ConnectionId>,
+    ) -> Option<(ConnectionId, u8, u8, f32)> {
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        if !len.is_finite() || len == 0.0 || !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+        let dir = [dir[0] / len, dir[1] / len, dir[2] / len];
+        let wall = self
+            .physics
+            .as_ref()
+            .and_then(|p| {
+                let mask = p.layers().mask(&["Default", "Glass", "CCTV", "Door"]);
+                p.raycast(origin, dir, max_distance, mask)
+            })
+            .map_or(max_distance, |h| h.distance);
+        let mut best: Option<(f32, ConnectionId, u8, u8)> = None;
+        for &conn in &self.order {
+            if conn == HOST_CONNECTION || Some(conn) == exclude || !self.fpc.contains_key(&conn) {
+                continue;
+            }
+            let Some(state) = self.roles.get(&conn).filter(|r| r.is_alive()) else {
+                continue;
+            };
+            let stats = self.spawnpoints.stats(state.role as i32);
+            let (radius0, height0) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
+            let scale = self.scale(conn);
+            let radius = radius0 * scale[0].max(scale[2]);
+            let height = height0 * scale[1];
+            let yaw = self.view_yaw(conn, state.yaw);
+            let center = state.position;
+            let hit = match self.spawnpoints.model(state.role as i32) {
+                Some(model) => crate::geometry::ray_capsule(
+                    origin,
+                    dir,
+                    wall,
+                    center,
+                    height / 2.0,
+                    radius + 1.0,
+                )
+                .and_then(
+                    |_| match self.current_pose(conn, state.role, self.simulation_now) {
+                        Some(pose) => model
+                            .raycast_in_pose_scaled(center, yaw, pose, scale, origin, dir, wall),
+                        None => model.raycast_scaled(center, yaw, scale, origin, dir, wall),
+                    },
+                )
+                .map(|h| (h.distance, h.kind, h.index)),
+                None => crate::geometry::ray_capsule(
+                    origin,
+                    dir,
+                    wall,
+                    center,
+                    height / 2.0,
+                    radius + 0.1,
+                )
+                .map(|d| {
+                    let point = [
+                        origin[0] + dir[0] * d,
+                        origin[1] + dir[1] * d,
+                        origin[2] + dir[2] * d,
+                    ];
+                    let relative = (point[1] - (center[1] - height / 2.0)) / height;
+                    let kind = if relative >= 0.85 {
+                        crate::damage::Hitbox::Headshot as u8
+                    } else if relative < 0.45 {
+                        crate::damage::Hitbox::Limb as u8
+                    } else {
+                        crate::damage::Hitbox::Body as u8
+                    };
+                    let index = self
+                        .spawnpoints
+                        .stats(state.role as i32)
+                        .map_or(0, |s| s.hitbox_index[kind as usize]);
+                    (d, kind, index)
+                }),
+            };
+            if let Some((distance, kind, index)) = hit
+                && best.is_none_or(|b| distance < b.0)
+            {
+                best = Some((distance, conn, kind, index));
+            }
+        }
+        best.map(|(distance, conn, kind, index)| (conn, kind, index, distance))
+    }
+
+    /// `Broadcast.RpcAddElement` for everyone, via the host player's Broadcast component
+    /// (the same path the RA `broadcast` command uses). Duration is whole seconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_broadcast(
+        &mut self,
+        text: &str,
+        duration_secs: u16,
+        flags: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if text.is_empty() || text.chars().count() > 4000 {
+            return false;
+        }
+        let Some(host) = players.host() else {
+            return false;
+        };
+        let Some(component) = players.factory.component_index("Broadcast") else {
+            return false;
+        };
+        use mirror_proto::{RemoteCall, function_hash};
+        let call = RemoteCall {
+            net_id: host.net_id,
+            component_index: component,
+            function_hash: function_hash(
+                "System.Void Broadcast::RpcAddElement(System.String,System.UInt16,Broadcast/BroadcastFlags)",
+            ),
+            payload: crate::admin::broadcast::element_payload(text, duration_secs, flags),
+        };
+        world.send_rpc(server, call, true, RELIABLE, now);
+        true
+    }
+
+    /// `Broadcast.TargetAddElement` for one connection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_target_broadcast(
+        &mut self,
+        conn: ConnectionId,
+        text: &str,
+        duration_secs: u16,
+        flags: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if text.is_empty() || text.chars().count() > 4000 || players.get(conn).is_none() {
+            return false;
+        }
+        let Some(host) = players.host() else {
+            return false;
+        };
+        let Some(component) = players.factory.component_index("Broadcast") else {
+            return false;
+        };
+        use mirror_proto::{RemoteCall, function_hash};
+        let call = RemoteCall {
+            net_id: host.net_id,
+            component_index: component,
+            function_hash: function_hash(
+                "System.Void Broadcast::TargetAddElement(Mirror.NetworkConnection,System.String,System.UInt16,Broadcast/BroadcastFlags)",
+            ),
+            payload: crate::admin::broadcast::element_payload(text, duration_secs, flags),
+        };
+        world.send_target_rpc(server, call, Some(conn), RELIABLE, now);
+        true
+    }
+
     /// `NicknameSync.MyNick`.
     pub fn nickname(&self, conn: ConnectionId) -> Option<&str> {
         self.nicknames.get(&conn).map(String::as_str)
@@ -313,9 +673,42 @@ impl Session {
         let Some(h) = self.health.get_mut(&conn) else {
             return false;
         };
+        let before = h.health;
         h.health = value.clamp(0.0, h.max_health);
+        let after = h.health;
         self.send_health(conn, players, server, now);
+        self.dispatch_player_healed(conn, before, after, players, server);
         true
+    }
+
+    /// Reports a health increase through the central health setter. Direct
+    /// stat writes in some SCP/item handlers bypass this event.
+    pub(crate) fn dispatch_player_healed(
+        &self,
+        conn: ConnectionId,
+        before: f32,
+        after: f32,
+        players: &Players,
+        server: &mut MirrorServer,
+    ) {
+        if after <= before
+            || !server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::PlayerHealed>()
+        {
+            return;
+        }
+        let handle = players.get(conn);
+        server
+            .plugin_events()
+            .dispatch(&mut sl_plugin_api::PlayerHealed {
+                connection_id: conn,
+                net_id: handle.map_or(0, |h| h.net_id),
+                player_id: handle.map_or(0, |h| h.player_id),
+                player_incarnation: self.plugin_player_incarnation(conn),
+                amount: after - before,
+                health_after: after,
+            });
     }
 
     /// `HealthStat.MaxValue`.
@@ -394,14 +787,20 @@ impl Session {
             self.holster_scp1576(conn, serial, players, world, server, now);
         }
         let Some(inv) = self.inventories.as_mut() else {
+            self.drain_effect_changes(server, players);
             return false;
         };
         let removed = inv.remove_item(conn, item_type, players, world);
         if removed {
             inv.send(conn, players, world, server, now);
         }
+        self.drain_effect_changes(server, players);
         removed
     }
+
+    // Hypothermia forced exposure is mirrored into the effects store by
+    // update_cold, so its events flow through the pending queue like every
+    // other effect (single source, no direct dispatch).
 
     /// `StatusEffectBase.ServerSetState` for the `effect` command.
     #[allow(clippy::too_many_arguments)]
@@ -418,21 +817,61 @@ impl Session {
     ) {
         if effect == crate::effects::Effect::PocketCorroding {
             self.set_pocket_effect(conn, intensity, duration, players, world, server, now);
-            return;
-        }
-        if effect == crate::effects::Effect::Hypothermia {
+        } else if effect == crate::effects::Effect::Hypothermia {
             self.force_cold(conn, intensity, duration);
+        } else {
+            self.effects
+                .set_state(conn, effect, intensity, duration, now, players, world);
+        }
+        self.drain_effect_changes(server, players);
+    }
+
+    /// Dispatches queued effects-store changes to plugins in change order.
+    /// Called at the end of the frame update and after entry points that
+    /// mutate effects outside it (admin/plugin set/clear, role assignment,
+    /// damage, inventory removal). No-op without subscribers.
+    pub(crate) fn drain_effect_changes(&mut self, server: &mut MirrorServer, players: &Players) {
+        let pending = std::mem::take(&mut self.effects.pending_changes);
+        if pending.is_empty()
+            || !server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::EffectStateChanged>()
+        {
             return;
         }
-        self.effects
-            .set_state(conn, effect, intensity, duration, now, players, world);
+        for (conn, effect, intensity) in pending {
+            // Skip changes whose connection is gone (or reused): identity is
+            // captured at drain time, so a stale entry must never resolve to
+            // a different player.
+            let Some(handle) = players.get(conn) else {
+                continue;
+            };
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::EffectStateChanged {
+                    connection_id: conn,
+                    net_id: handle.net_id,
+                    player_id: handle.player_id,
+                    player_incarnation: self.plugin_player_incarnation(conn),
+                    effect_name: effect.name().to_owned(),
+                    intensity,
+                    enabled: intensity > 0,
+                });
+        }
     }
 
     /// `ClearEffectsCommand`: every effect's intensity set to 0.
-    pub fn clear_effects(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
+    pub fn clear_effects(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+    ) {
         self.clear_forced_cold(conn);
         self.pocket_dimension.forget(conn);
         self.effects.reset(conn, players, world, None);
+        self.drain_effect_changes(server, players);
     }
 
     /// `StatBase.AddAmount(amount, percentageCap)` on the health stat.
@@ -450,6 +889,7 @@ impl Session {
         };
         let max = h.max_health * percentage_cap.clamp(0.0, 1.0);
         let value = (h.health + amount).clamp(0.0, max.max(0.0));
+        // PlayerHealed dispatch is centralized in set_health.
         self.set_health(conn, value, players, server, now)
     }
 
@@ -465,6 +905,7 @@ impl Session {
     ) -> bool {
         let handler = DamageHandler::universal(crate::damage::KILL, translation::UNKNOWN);
         let (outcome, _) = self.deal_damage(conn, handler, None, players, world, server, now);
+        self.drain_effect_changes(server, players);
         outcome == Outcome::Death
     }
 
@@ -486,6 +927,7 @@ impl Session {
         if let Some(inv) = &mut self.inventories {
             inv.clear(conn, players, world, server, now);
         }
+        self.drain_effect_changes(server, players);
         true
     }
 

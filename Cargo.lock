@@ -2657,6 +2657,7 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "serde",
  "serde_json",
+ "sl-plugin-api",
 ]
 
 [[package]]

@@ -575,9 +575,21 @@ fn command_list(registry: &Registry, header: &str) -> String {
 fn help(args: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
     let registry = ctx.handlers.get(ctx.handler);
     let Some(first) = args.first() else {
-        return (true, command_list(registry, "Command list:"));
+        let mut list = command_list(registry, "Command list:");
+        let plugin_names = crate::admin::plugin_command_names(ctx);
+        if !plugin_names.is_empty() {
+            list.push_str("\nPlugin commands: ");
+            list.push_str(&plugin_names.join(", "));
+        }
+        return (true, list);
     };
     let Some(mut command) = registry.get(first).copied() else {
+        if crate::admin::plugin_command_names(ctx)
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(first))
+        {
+            return (true, format!("{first} - plugin command"));
+        }
         return (false, format!("Help for {first} isn't available!"));
     };
     let mut name = command.name.to_owned();

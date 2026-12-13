@@ -180,10 +180,37 @@ impl EventBus {
         true
     }
 
+    /// Whether any handler is registered for this type. Scoped handlers whose owner
+    /// has died may still count until the next dispatch prunes them; callers use this
+    /// only as a cheap pre-check before building event payloads.
+    pub fn has_handlers<E: Any + Send>(&self) -> bool {
+        self.handlers
+            .get(&TypeId::of::<E>())
+            .is_some_and(|handlers| !handlers.is_empty())
+    }
+
+    /// Dispatches in registration order and stops invoking further handlers as
+    /// soon as `stop` returns true for the event (first-claim semantics).
+    pub fn dispatch_first<E: Any + Send>(
+        &mut self,
+        event: &mut E,
+        stop: impl Fn(&E) -> bool,
+    ) -> usize {
+        self.dispatch_inner(event, &stop)
+    }
+
     /// Dispatch to all handlers for this type, even if an earlier handler cancelled the event.
     /// Returns the number of handlers actually invoked. A scoped handler whose owner disappears
     /// during this dispatch is skipped rather than called after its lifetime has ended.
     pub fn dispatch<E: Any + Send>(&mut self, event: &mut E) -> usize {
+        self.dispatch_inner(event, &|_| false)
+    }
+
+    fn dispatch_inner<E: Any + Send>(
+        &mut self,
+        event: &mut E,
+        stop: &impl Fn(&E) -> bool,
+    ) -> usize {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::EVENT_DISPATCH);
         let Some(handlers) = self.handlers.get_mut(&TypeId::of::<E>()) else {
@@ -206,6 +233,9 @@ impl EventBus {
             }
             (handler.callback)(event);
             invoked += 1;
+            if stop(event) {
+                break;
+            }
         }
         invoked
     }
@@ -256,11 +286,13 @@ pub struct ConnectionClosed {
 }
 
 /// A real player was added to the session (not necessarily authenticated yet).
+/// `player_incarnation` distinguishes a reused connection ID from the same player.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlayerAdded {
     pub connection_id: i32,
     pub net_id: u32,
     pub player_id: i32,
+    pub player_incarnation: u64,
 }
 
 /// A player is ready: after authentication online, or after creation in offline mode.
@@ -269,6 +301,7 @@ pub struct PlayerJoined {
     pub connection_id: i32,
     pub net_id: u32,
     pub player_id: i32,
+    pub player_incarnation: u64,
 }
 
 /// A previously added real player is about to be removed.
@@ -277,6 +310,108 @@ pub struct PlayerLeaving {
     pub connection_id: i32,
     pub net_id: u32,
     pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A role assignment completed on the owner thread, including same-role reassignments.
+/// The identity is a copied event value, not a durable handle. Observational only.
+/// `player_incarnation` is the Session player incarnation at commit time: a deferred
+/// owner command must re-check it before acting, because connection IDs are reused
+/// after disconnect and may then belong to a different player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RoleChangeCompleted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub previous_role: i8,
+    pub new_role: i8,
+    pub spawn_flags: u8,
+    pub player_incarnation: u64,
+}
+
+/// Sender kinds for a plugin command attempt. Values cross to the managed host.
+pub mod command_sender {
+    pub const SERVER_CONSOLE: i32 = 0;
+    pub const REMOTE_ADMIN: i32 = 1;
+    pub const QUERY: i32 = 2;
+    pub const CLIENT_CONSOLE: i32 = 3;
+}
+
+/// A built-in command miss offered to plugins on the owner thread, synchronously.
+/// The first subscriber to set `handled` claims the command; `response` (bounded by
+/// the host ABI buffer) is printed to the sender by the caller's normal reply path.
+/// Built-in commands always win: plugins only see names the server does not have.
+#[derive(Clone, Debug, Default)]
+pub struct PluginCommandAttempt {
+    /// Command name exactly as typed (case preserved; matching is the host's job).
+    pub name: String,
+    /// Arguments after the name, split by the caller's normal query splitter.
+    pub args: Vec<String>,
+    pub sender_kind: i32,
+    pub connection_id: Option<i32>,
+    /// Session player incarnation for player senders; 0 otherwise. Deferred work must
+    /// re-check it before acting on a resolved player.
+    pub player_incarnation: u64,
+    /// Effective permission mask of the sender (console = all bits, player = group
+    /// permissions masked by any ExecuteAs mask, query = handshake mask).
+    pub permissions: u64,
+    /// True for the preliminary permission-query dispatch: subscribers report the
+    /// required permission name in `response` (handled = name claimed) and must not
+    /// run the command. The execute dispatch that follows carries the final verdict.
+    pub permission_query: bool,
+    pub handled: bool,
+    pub response: Option<String>,
+}
+
+/// A player died through the damage pipeline (after-only, death committed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerDied {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub attacker: Option<i32>,
+    /// Attacker identity captured at death (0 fields when no attacker).
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
+    pub kind_tag: u8,
+    pub translation: u8,
+    /// Final damage amount after BeforeDamage adjustments.
+    pub damage: f32,
+}
+
+/// Health increased through the central health setter (admin/plugin heals and
+/// the add-health funnels). Direct stat writes in some SCP/item handlers
+/// bypass this event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerHealed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    /// Actual health gained after clamping.
+    pub amount: f32,
+    pub health_after: f32,
+}
+
+/// An effect's intensity changed through the central effects store
+/// (admin/plugin entry points, SCP/item applications, expiry, role resets).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectStateChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub effect_name: String,
+    pub intensity: u8,
+    pub enabled: bool,
+}
+
+/// Lists plugin command names for help rendering. Subscribers fill `names`.
+#[derive(Clone, Debug, Default)]
+pub struct PluginCommandListRequest {
+    pub names: Vec<String>,
 }
 
 /// Maximum replacement accepted from a plugin. This is an API safety bound, not a game constant.
@@ -290,6 +425,14 @@ pub struct BeforeDamage {
     attacker: Option<i32>,
     damage: f32,
     cancelled: bool,
+    kind_tag: u8,
+    translation: u8,
+    attacker_net_id: u32,
+    attacker_player_id: i32,
+    attacker_incarnation: u64,
+    victim_net_id: u32,
+    victim_player_id: i32,
+    victim_incarnation: u64,
 }
 
 impl BeforeDamage {
@@ -299,7 +442,70 @@ impl BeforeDamage {
             attacker,
             damage,
             cancelled: false,
+            kind_tag: 0,
+            translation: 0,
+            attacker_net_id: 0,
+            attacker_player_id: 0,
+            attacker_incarnation: 0,
+            victim_net_id: 0,
+            victim_player_id: 0,
+            victim_incarnation: 0,
         }
+    }
+
+    /// Sets the victim identity captured at dispatch (0 fields = not captured).
+    pub fn with_victim_identity(mut self, net_id: u32, player_id: i32, incarnation: u64) -> Self {
+        self.victim_net_id = net_id;
+        self.victim_player_id = player_id;
+        self.victim_incarnation = incarnation;
+        self
+    }
+
+    pub fn victim_net_id(&self) -> u32 {
+        self.victim_net_id
+    }
+
+    pub fn victim_player_id(&self) -> i32 {
+        self.victim_player_id
+    }
+
+    pub fn victim_incarnation(&self) -> u64 {
+        self.victim_incarnation
+    }
+
+    /// Sets the attacker identity captured at dispatch (0 fields = not captured).
+    pub fn with_attacker_identity(mut self, net_id: u32, player_id: i32, incarnation: u64) -> Self {
+        self.attacker_net_id = net_id;
+        self.attacker_player_id = player_id;
+        self.attacker_incarnation = incarnation;
+        self
+    }
+
+    pub fn attacker_net_id(&self) -> u32 {
+        self.attacker_net_id
+    }
+
+    pub fn attacker_player_id(&self) -> i32 {
+        self.attacker_player_id
+    }
+
+    pub fn attacker_incarnation(&self) -> u64 {
+        self.attacker_incarnation
+    }
+
+    /// Sets the plugin-facing damage kind tag and translation (see DamageHandler::plugin_tag).
+    pub fn with_kind(mut self, kind_tag: u8, translation: u8) -> Self {
+        self.kind_tag = kind_tag;
+        self.translation = translation;
+        self
+    }
+
+    pub fn kind_tag(&self) -> u8 {
+        self.kind_tag
+    }
+
+    pub fn translation(&self) -> u8 {
+        self.translation
     }
 
     pub fn victim(&self) -> i32 {
@@ -327,6 +533,93 @@ impl BeforeDamage {
 }
 
 impl Cancellable for BeforeDamage {
+    fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+/// A role assignment about to commit, before any teardown of the old role.
+/// Handlers may cancel it or replace the new role / spawn flags; the caller
+/// re-validates the replacement (supported role, availability gates) and
+/// treats an invalid replacement as a cancellation. Fires for every
+/// cancellable role change path (round start, respawn, escape, admin/plugin)
+/// when subscribed — cancelling during round-start assignment is the plugin's
+/// explicit choice, exactly as in EXILED's ChangingRole. The death ->
+/// Spectator transition never fires it (ragdoll/drops are already committed).
+#[derive(Debug)]
+pub struct BeforeRoleChange {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    player_incarnation: u64,
+    previous_role: i8,
+    new_role: i8,
+    spawn_flags: u8,
+    change_reason: String,
+    cancelled: bool,
+}
+
+impl BeforeRoleChange {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        connection_id: i32,
+        net_id: u32,
+        player_id: i32,
+        player_incarnation: u64,
+        previous_role: i8,
+        new_role: i8,
+        spawn_flags: u8,
+        change_reason: String,
+    ) -> Self {
+        Self {
+            connection_id,
+            net_id,
+            player_id,
+            player_incarnation,
+            previous_role,
+            new_role,
+            spawn_flags,
+            change_reason,
+            cancelled: false,
+        }
+    }
+
+    pub fn connection_id(&self) -> i32 {
+        self.connection_id
+    }
+    pub fn net_id(&self) -> u32 {
+        self.net_id
+    }
+    pub fn player_id(&self) -> i32 {
+        self.player_id
+    }
+    pub fn player_incarnation(&self) -> u64 {
+        self.player_incarnation
+    }
+    pub fn previous_role(&self) -> i8 {
+        self.previous_role
+    }
+    pub fn new_role(&self) -> i8 {
+        self.new_role
+    }
+    pub fn set_new_role(&mut self, role: i8) {
+        self.new_role = role;
+    }
+    pub fn spawn_flags(&self) -> u8 {
+        self.spawn_flags
+    }
+    pub fn set_spawn_flags(&mut self, flags: u8) {
+        self.spawn_flags = flags;
+    }
+    pub fn change_reason(&self) -> &str {
+        &self.change_reason
+    }
+}
+
+impl Cancellable for BeforeRoleChange {
     fn cancel(&mut self) {
         self.cancelled = true;
     }

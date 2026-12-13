@@ -1,0 +1,8 @@
+{
+  "id": "example.hello",
+  "entryAssembly": "HelloPlugin.dll",
+  "entryType": "HelloPlugin",
+  "apiVersion": 1,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

@@ -3,6 +3,14 @@ using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text.Json;
 using SLForge.SDK;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Effects;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
+using SLForge.SDK.Native;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
 
 namespace SLForge.InProcess;
 
@@ -25,7 +33,68 @@ sealed unsafe class PluginManager : IDisposable
     int dispatchDepth;
     IntPtr costContext;
     delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> costSink;
-    internal string[] Ids => plugins.Keys.Order(StringComparer.Ordinal).ToArray();
+    IntPtr interestContext;
+    delegate* unmanaged[Cdecl]<IntPtr, uint, void> interestSink;
+    string[] idsCache = [];
+    long loadSequence;
+
+    internal string[] Ids => idsCache;
+
+    readonly Dictionary<Plugin, Action> damageInterestHandlers = new();
+
+    volatile bool interestDirty;
+
+    void PublishDamageInterest(Plugin? extra = null)
+    {
+        // Subscription changes can arrive from background threads; the plugins
+        // dictionary is owner-thread state. Off-thread changes only mark the
+        // interest mask dirty; the owner thread republishes on the next tick
+        // poll (HasPendingWork) or work drain, so a background subscriber's
+        // handlers become reachable without any lifecycle event.
+        if (Environment.CurrentManagedThreadId != thread)
+        {
+            interestDirty = true;
+            return;
+        }
+        interestDirty = false;
+        // Bit 1: damage handlers. Bit 2: before-role-change handlers.
+        uint mask = 0;
+        if (plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
+            || extra?.HasDamageSubscribers == true)
+            mask |= 1u;
+        if (plugins.Values.Any(p => p.BeforeRoleOverride || p.Instance.HasBeforeRoleSubscribers)
+            || extra?.HasBeforeRoleSubscribers == true)
+            mask |= 2u;
+        var sink = interestSink;
+        if (sink != null) sink(interestContext, mask);
+    }
+
+    void RebuildIds()
+    {
+        idsCache = plugins.Keys.Order(StringComparer.Ordinal).ToArray();
+        PublishDamageInterest();
+    }
+
+    void FlushInterestDirty()
+    {
+        if (interestDirty) PublishDamageInterest();
+    }
+
+    internal void SetInterestSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, uint, void> sink)
+    {
+        CheckThread();
+        if (dispatchDepth != 0) throw new InvalidOperationException("Interest sink setup during a callback is not allowed");
+        interestContext = context;
+        interestSink = sink;
+        RebuildIds();
+    }
+
+    internal void ClearInterestSink()
+    {
+        CheckThread();
+        interestContext = IntPtr.Zero;
+        interestSink = null;
+    }
 
     internal void SetCostSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> sink)
     {
@@ -42,6 +111,11 @@ sealed unsafe class PluginManager : IDisposable
         costSink = null;
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> MeasureBytes = new();
+
+    static byte[] Utf8Cached(string value) =>
+        MeasureBytes.GetOrAdd(value, static v => System.Text.Encoding.UTF8.GetBytes(v));
+
     void Measure(string id, string operation, long started)
     {
         var sink = costSink;
@@ -50,8 +124,8 @@ sealed unsafe class PluginManager : IDisposable
         {
             long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - started;
             ulong nanos = elapsed <= 0 ? 0 : (ulong)((elapsed * 1_000_000_000L) / System.Diagnostics.Stopwatch.Frequency);
-            var pluginBytes = System.Text.Encoding.UTF8.GetBytes(id);
-            var operationBytes = System.Text.Encoding.UTF8.GetBytes(operation);
+            var pluginBytes = Utf8Cached(id);
+            var operationBytes = Utf8Cached(operation);
             fixed (byte* plugin = pluginBytes, name = operationBytes)
                 sink(costContext, plugin, pluginBytes.Length, name, operationBytes.Length, nanos);
         }
@@ -87,6 +161,14 @@ sealed unsafe class PluginManager : IDisposable
             ?? throw new InvalidDataException("Empty manifest");
         if (!IsValidId(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType))
             throw new InvalidDataException("Invalid manifest");
+        var dependencies = manifest.Dependencies ?? [];
+        if (dependencies.Any(d => !IsValidId(d)) ||
+            dependencies.Distinct(StringComparer.Ordinal).Count() != dependencies.Length)
+            throw new InvalidDataException($"Invalid or duplicate dependencies in plugin {manifest.Id}");
+        var shared = manifest.SharedAssemblies ?? [];
+        if (shared.Any(f => f is null || !IsDllName(f)) ||
+            shared.Distinct(StringComparer.OrdinalIgnoreCase).Count() != shared.Length)
+            throw new InvalidDataException($"Invalid or duplicate sharedAssemblies in plugin {manifest.Id}");
         return manifest;
     }
 
@@ -134,64 +216,305 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    internal void Load(string directory)
+    // Immutable shadow generations allow the installed DLL to be replaced on Windows.
+    // Retired directories can remain locked by a live ALC; bound the retained set rather than
+    // forcing collection or deleting code still in use. No filesystem watcher in this slice.
+    readonly HashSet<string> retiredShadows = new(StringComparer.Ordinal);
+    readonly Dictionary<string,List<WeakReference>> shadowContexts = new(StringComparer.Ordinal);
+    const int ShadowFileLimit=2048;
+    const long ShadowByteLimit=256L*1024*1024;
+    const int RetiredShadowLimit=32;
+
+    bool SharedPinned(string path) =>
+        shared.Values.Any(s=>s.Assembly.Location.StartsWith(path+Path.DirectorySeparatorChar,StringComparison.Ordinal));
+
+    void RetireShadow(string path)
     {
-        CheckLifecycle();
-        var dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        var manifest = ReadManifest(dir);
-        if (manifest.ApiVersion != 1 || plugins.ContainsKey(manifest.Id)) throw new InvalidOperationException("Unsupported API version or duplicate ID");
-        var dependencies = manifest.Dependencies ?? [];
-        foreach (var id in dependencies) if (!plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing plugin dependency: {id}");
-        if (!IsDllName(manifest.EntryAssembly)) throw new InvalidDataException("Entry assembly must be a DLL file name");
-        var path = Path.Combine(dir, manifest.EntryAssembly);
-        scopes.TryGetValue(Path.GetDirectoryName(dir)!, out var installation);
-        var dependencyDirectories = installation?.Dependencies ?? [];
-        var context = new PluginLoadContext(path, LoadShared(dir, dependencyDirectories, manifest.SharedAssemblies ?? []), dependencyDirectories);
-        Plugin? plugin = null;
-        Context? scope = null;
+        // Do not remove files from underneath a surviving collectible context (including on Linux).
+        if (shadowContexts.TryGetValue(path,out var contexts))
+        {
+            contexts.RemoveAll(c=>!c.IsAlive);
+            if(contexts.Count!=0) { retiredShadows.Add(path); return; }
+        }
+        if (SharedPinned(path))
+        { retiredShadows.Add(path); return; }
+        try { if(Directory.Exists(path)) Directory.Delete(path,true); retiredShadows.Remove(path); shadowContexts.Remove(path); }
+        catch(IOException) { retiredShadows.Add(path); }
+        catch(UnauthorizedAccessException) { retiredShadows.Add(path); }
+    }
+
+    string CopyShadow(string directory)
+    {
+        foreach(var path in retiredShadows.ToArray()) RetireShadow(path);
+        // Shared contracts are process-lifetime by design: their shadows stay pinned
+        // forever and must not consume the bounded budget for collectible generations.
+        var unpinned = retiredShadows.Count(path=>!SharedPinned(path));
+        if(unpinned>=RetiredShadowLimit)
+            throw new InvalidOperationException("Too many retained plugin generations; restart required");
+        var shadow=Path.Combine(Path.GetTempPath(),"SLForge",Environment.ProcessId.ToString(),Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(shadow);
         try
         {
-            var assembly = context.LoadFromAssemblyPath(path);
-            var type = assembly.GetType(manifest.EntryType, throwOnError: true)!;
-            plugin = Activator.CreateInstance(type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin");
-            scope = new Context(this, manifest.Id, plugin is SLForgeModule);
-            plugin.Context = scope;
-            if (installation is not null)
+            int count=0;
+            long bytes=0;
+            var buffer=new byte[64*1024];
+            var pending=new Stack<(string Source,string Target)>();
+            pending.Push((directory,shadow));
+            while(pending.TryPop(out var entry))
             {
-                var name = Path.GetFileName(dir);
-                plugin.ConfigurationDirectory = Path.GetFullPath(Path.Combine(installation.Configs, name));
-                plugin.DataDirectory = Path.GetFullPath(Path.Combine(installation.Data, name));
+                if((File.GetAttributes(entry.Source)&FileAttributes.ReparsePoint)!=0)
+                    throw new InvalidDataException("Plugin package contains a reparse point");
+                foreach(var source in Directory.EnumerateFileSystemEntries(entry.Source))
+                {
+                    var attrs=File.GetAttributes(source);
+                    if((attrs&FileAttributes.ReparsePoint)!=0 || ++count>ShadowFileLimit)
+                        throw new InvalidDataException("Plugin package exceeds file limit or contains a reparse point");
+                    var dest=Path.Combine(entry.Target,Path.GetFileName(source));
+                    if((attrs&FileAttributes.Directory)!=0) { Directory.CreateDirectory(dest); pending.Push((source,dest)); }
+                    else
+                    {
+                        using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read);
+                        long size=input.Length;
+                        bytes=checked(bytes+size);
+                        if(bytes>ShadowByteLimit) throw new InvalidDataException("Plugin package exceeds byte limit");
+                        using var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                        long remaining=size;
+                        while(remaining>0)
+                        {
+                            int read=input.Read(buffer,0,(int)Math.Min(buffer.Length,remaining));
+                            if(read==0) throw new IOException("Plugin package shrank while staging");
+                            output.Write(buffer,0,read); remaining-=read;
+                        }
+                        if(input.ReadByte()!=-1) throw new IOException("Plugin package grew while staging");
+                    }
+                }
             }
-            scope.Registering = true;
-            try { plugin.OnEnabled(); } finally { scope.Registering = false; }
-            plugins.Add(manifest.Id, new Loaded(context, plugin, scope, dependencies, dir));
+            return shadow;
+        }
+        catch { RetireShadow(shadow); throw; }
+    }
+
+    sealed record Prepared(PluginLoadContext Context,Type Type,Manifest Manifest,string Directory,string Shadow);
+
+    Prepared Prepare(string directory,string shadow,string? replacing)
+    {
+        var manifest=ReadManifest(shadow);
+        if(manifest.ApiVersion!=1 || (replacing is null?plugins.ContainsKey(manifest.Id):manifest.Id!=replacing))
+            throw new InvalidOperationException("Unsupported API version or plugin identity");
+        foreach(var id in manifest.Dependencies??[])
+            if(id==manifest.Id || !plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing or cyclic dependency: {id}");
+        if(!IsDllName(manifest.EntryAssembly)) throw new InvalidDataException("Entry assembly must be a DLL file name");
+        scopes.TryGetValue(Path.GetDirectoryName(directory)!,out var installation);
+        var dependencyDirectories=installation?.Dependencies??[];
+        var path=Path.Combine(shadow,manifest.EntryAssembly);
+        // Shared contracts are deliberately process-lifetime and cannot be hot replaced.
+        var context=new PluginLoadContext(path,LoadShared(shadow,dependencyDirectories,manifest.SharedAssemblies??[]),dependencyDirectories);
+        if(!shadowContexts.TryGetValue(shadow,out var contexts)) shadowContexts[shadow]=contexts=new();
+        contexts.Add(new WeakReference(context));
+        try
+        {
+            var assembly=context.LoadFromAssemblyPath(path);
+            var type=assembly.GetType(manifest.EntryType,throwOnError:true)!;
+            if(!typeof(Plugin).IsAssignableFrom(type) || type.IsAbstract || type.ContainsGenericParameters || type.GetConstructor(Type.EmptyTypes) is null)
+                throw new InvalidDataException("Entry type must be a concrete SDK plugin with a public parameterless constructor");
+            return new(context,type,manifest,directory,shadow);
+        }
+        catch { context.Unload(); throw; }
+    }
+
+    void Activate(Prepared prepared)
+    {
+        var manifest=prepared.Manifest;
+        var dir=prepared.Directory;
+        Plugin? plugin=null;
+        Context? scope=null;
+        var generationTag=new object();
+        bool enabledEntered=false;
+        try
+        {
+            // Tag exists before construction so even ctor-time subscriptions are bound.
+            Plugin? created=null;
+            WithTag(generationTag,()=>created=Activator.CreateInstance(prepared.Type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin"));
+            plugin=created!;
+            plugin.Id=manifest.Id;
+            scope=new Context(this,manifest.Id,plugin);
+            scope.GenerationTag=generationTag;
+            plugin.Attach(scope);
+            Action publishDamage = () => PublishDamageInterest(plugin);
+            damageInterestHandlers[plugin] = publishDamage;
+            plugin.DamageInterestChanged += publishDamage;
+            if(scopes.TryGetValue(Path.GetDirectoryName(dir)!,out var installation))
+            {
+                var name=Path.GetFileName(dir);
+                plugin.ConfigurationDirectory=Path.GetFullPath(Path.Combine(installation.Configs,name));
+                plugin.DataDirectory=Path.GetFullPath(Path.Combine(installation.Data,name));
+            }
+            scope.Registering=true;
+            enabledEntered=true;
+            try { WithTag(generationTag,plugin.OnEnabled); } finally { scope.Registering=false; }
+            // Fast path: remember whether the legacy virtuals are overridden so events
+            // can skip plugins with neither an override nor typed subscribers.
+            bool Overrides(string name)=>prepared.Type.GetMethod(name)?.DeclaringType!=typeof(Plugin);
+            var roleChangedOverride=Overrides(nameof(Plugin.OnRoleChanged));
+            plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest,roleChangedOverride,generationTag,
+                Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving)),
+                ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage)),Overrides(nameof(Plugin.OnBeforeRoleChange)),
+                Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged))));
+            RebuildIds();
         }
         catch
         {
-            if (plugin is not null) try { plugin.OnDisabled(); } catch { }
-            if (scope is not null) Remove(scope);
-            context.Unload();
+            if(plugin is not null)
+            {
+                if(damageInterestHandlers.Remove(plugin,out var publishDamage)) plugin.DamageInterestChanged -= publishDamage;
+                plugin.OwnerWork.Stop();
+                plugin.CancelLifetime();
+                plugin.ClearEventSubscriptions();
+                plugin.ClearCommandRegistrations();
+                if(enabledEntered)
+                {
+                    try { WithTag(generationTag,plugin.OnDisabled); }
+                    catch(Exception cleanup) { Console.Error.WriteLine($"Plugin {manifest.Id} cleanup OnDisabled: {cleanup}"); }
+                }
+                // After OnDisabled, mirroring UnloadCore: anything it subscribed or spawned dies too.
+            }
+            // Even when construction itself threw, ctor-time subscriptions/spawns
+            // under the tag die here (the tag was already stamped by then).
+            SlForgeNative.RemoveHandlersTagged(generationTag);
+            PluginObjectTracker.DestroyTagged(generationTag);
+            RebuildIds();
+            if(scope is not null) Remove(scope);
+            prepared.Context.Unload();
             throw;
+        }
+    }
+
+    internal void Load(string directory)
+    {
+        CheckLifecycle();
+        var dir=Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var shadow=CopyShadow(dir);
+        try { Activate(Prepare(dir,shadow,null)); }
+        catch { RetireShadow(shadow); throw; }
+    }
+
+    void EnsureNoDependents(string id)
+    {
+        var dependent=plugins.FirstOrDefault(p=>p.Value.Dependencies.Contains(id,StringComparer.Ordinal)).Key;
+        if(dependent is not null) throw new InvalidOperationException($"Plugin {dependent} depends on {id}");
+    }
+
+    void UnloadCore(string id,bool retainShadow)
+    {
+        EnsureNoDependents(id);
+        if(!plugins.Remove(id,out var item)) throw new KeyNotFoundException("Plugin is not loaded");
+        if(damageInterestHandlers.Remove(item.Instance,out var publishDamage)) item.Instance.DamageInterestChanged -= publishDamage;
+        RebuildIds();
+        item.Instance.OwnerWork.Stop();
+        item.Instance.CancelLifetime();
+        try { WithTag(item.GenerationTag,item.Instance.OnDisabled); }
+        finally
+        {
+            PluginObjectTracker.DestroyTagged(item.GenerationTag);
+            SlForgeNative.RemoveHandlersTagged(item.GenerationTag);
+            item.Instance.ClearEventSubscriptions();
+            item.Instance.ClearCommandRegistrations();
+            Remove(item.Scope);
+            item.Context.Unload();
+            if(!retainShadow) RetireShadow(item.Shadow);
         }
     }
 
     internal void Unload(string id)
     {
-        CheckLifecycle();
-        var dependent = plugins.FirstOrDefault(p => p.Value.Dependencies.Contains(id, StringComparer.Ordinal)).Key;
-        if (dependent is not null) throw new InvalidOperationException($"Plugin {dependent} depends on {id}");
-        if (!plugins.Remove(id, out var item)) throw new KeyNotFoundException("Plugin is not loaded");
-        try { item.Instance.OnDisabled(); }
-        finally { Remove(item.Scope); item.Context.Unload(); }
+        CheckLifecycle(); UnloadCore(id,false);
     }
 
     internal void Reload(string id)
     {
         CheckLifecycle();
-        if (!plugins.TryGetValue(id, out var item)) throw new KeyNotFoundException("Plugin is not loaded");
-        var directory = item.Directory;
-        Unload(id);
-        Load(directory);
+        if(!plugins.TryGetValue(id,out var old)) throw new KeyNotFoundException("Plugin is not loaded");
+        EnsureNoDependents(id);
+        var shadow=CopyShadow(old.Directory);
+        Prepared candidate;
+        try
+        {
+            var manifest=ReadManifest(shadow);
+            // Dependency graph and process-lifetime shared contracts are fixed during a reload.
+            if(!(manifest.Dependencies??[]).SequenceEqual(old.Manifest.Dependencies??[],StringComparer.Ordinal)
+                || !(manifest.SharedAssemblies??[]).SequenceEqual(old.Manifest.SharedAssemblies??[],StringComparer.Ordinal))
+                throw new InvalidDataException("Changing dependency/shared contract lists requires explicit unload/load");
+            candidate=Prepare(old.Directory,shadow,id);
+        }
+        catch { RetireShadow(shadow); throw; }
+        // Candidate assembly/type validated; the original is still active until this point.
+        // OnDisabled and OnEnabled can have irreversible side effects: rollback is a fresh
+        // activation of old code, NOT a restoration of arbitrary world or plugin state.
+        bool activateAttempted=false;
+        try
+        {
+            UnloadCore(id,true);
+            activateAttempted=true;
+            Activate(candidate);
+        }
+        catch(Exception failure)
+        {
+            if(!activateAttempted) candidate.Context.Unload();
+            RetireShadow(shadow);
+            try
+            {
+                if(!plugins.ContainsKey(id)) Activate(Prepare(old.Directory,old.Shadow,null));
+            }
+            catch(Exception rollback)
+            {
+                RetireShadow(old.Shadow);
+                throw new AggregateException("Reload and old-code reactivation both failed",failure,rollback);
+            }
+            throw new InvalidOperationException("Reload failed; previous code reactivated (state not restored)",failure);
+        }
+        RetireShadow(old.Shadow);
+    }
+
+    internal bool HasPendingWork()
+    {
+        CheckThread();
+        FlushInterestDirty();
+        return dispatchDepth == 0 && plugins.Values.Any(p => p.Instance.OwnerWork.HasPending);
+    }
+
+    // Round-robin, at most eight callbacks and a cooperative 0.5ms start budget per drain.
+    // One callback may exceed the budget; it cannot safely be preempted in-process.
+    int nextOwnerPlugin;
+    internal void DrainOwnerWork()
+    {
+        CheckLifecycle();
+        FlushInterestDirty();
+        var ids=Ids;
+        if(ids.Length==0) return;
+        dispatchDepth++;
+        try
+        {
+            var start=System.Diagnostics.Stopwatch.GetTimestamp();
+            int executed=0, idle=0;
+            while(executed<8 && idle<ids.Length && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds<0.5)
+            {
+                int index=nextOwnerPlugin % ids.Length;
+                nextOwnerPlugin=(index+1)%ids.Length;
+                var id=ids[index];
+                var started=System.Diagnostics.Stopwatch.GetTimestamp();
+                Exception? workError=null;
+                bool ran=false;
+                WithTag(plugins[id].GenerationTag,()=>ran=plugins[id].Instance.OwnerWork.DrainOne(out workError));
+                if(ran)
+                {
+                    if(workError is not null)
+                        Console.Error.WriteLine($"Plugin {id} owner work: {workError}");
+                    executed++; idle=0; Measure(id,"owner_work",started);
+                }
+                else idle++;
+            }
+        }
+        finally { dispatchDepth--; }
     }
 
     internal void Connection(int kind, int connectionId)
@@ -207,9 +530,12 @@ sealed unsafe class PluginManager : IDisposable
                 try
                 {
                     var plugin = plugins[id].Instance;
-                    if (kind == 1) plugin.OnConnectionOpened(value);
-                    else if (kind == 2) plugin.OnConnectionClosed(value);
-                    else throw new ArgumentOutOfRangeException(nameof(kind));
+                    WithTag(plugins[id].GenerationTag,() =>
+                    {
+                        if (kind == 1) plugin.OnConnectionOpened(value);
+                        else if (kind == 2) plugin.OnConnectionClosed(value);
+                        else throw new ArgumentOutOfRangeException(nameof(kind));
+                    });
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection event: {error}"); }
                 finally { Measure(id, kind == 1 ? "connection_opened" : "connection_closed", started); }
@@ -231,7 +557,7 @@ sealed unsafe class PluginManager : IDisposable
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    plugins[id].Instance.OnConnectionOpening(args);
+                    WithTag(plugins[id].GenerationTag,()=>plugins[id].Instance.OnConnectionOpening(args));
                     staged.Cancelled = args.IsCancelled ? 1 : 0;
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection opening: {error}"); }
@@ -242,26 +568,257 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
-    internal void Player(int kind, int connection, uint netId, int playerId)
+    internal void Player(int kind, int connection, uint netId, int playerId, ulong incarnation)
     {
         CheckThread();
         dispatchDepth++;
         try
         {
-            var value = new PlayerEvent(connection, netId, playerId);
+            var value = new PlayerEvent(connection, netId, playerId, incarnation);
             foreach (var id in Ids)
             {
+                var item=plugins[id];
+                var hasOverride = kind switch
+                {
+                    1 => item.PlayerAddedOverride,
+                    2 => item.PlayerJoinedOverride,
+                    3 => item.PlayerLeavingOverride,
+                    _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+                };
+                if(!hasOverride && !item.Instance.HasPlayerSubscribers(kind)) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var plugin = plugins[id].Instance;
-                    if (kind == 1) plugin.OnPlayerAdded(value);
-                    else if (kind == 2) plugin.OnPlayerJoined(value);
-                    else if (kind == 3) plugin.OnPlayerLeaving(value);
-                    else throw new ArgumentOutOfRangeException(nameof(kind));
+                    var plugin = item.Instance;
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        plugin.DispatchPlayerTyped(kind,value);
+                        if (kind == 1 && item.PlayerAddedOverride) plugin.OnPlayerAdded(value);
+                        else if (kind == 2 && item.PlayerJoinedOverride) plugin.OnPlayerJoined(value);
+                        else if (kind == 3 && item.PlayerLeavingOverride) plugin.OnPlayerLeaving(value);
+                    }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player event: {error}"); }
                 finally { Measure(id, kind switch { 1 => "player_added", 2 => "player_joined", 3 => "player_leaving", _ => "player_event" }, started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void RoleChanged(RoleChangedEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            foreach (var id in Ids)
+            {
+                var item=plugins[id];
+                if(!item.RoleChangedOverride && !item.Instance.HasRoleChangedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    // Typed subscribers (priority order) run before the legacy virtual override.
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchRoleChangedTyped(value);
+                        if(item.RoleChangedOverride) item.Instance.OnRoleChanged(value);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} role changed: {error}"); }
+                finally { Measure(id, "role_changed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal bool PluginCommand(string name, string[] args, int senderKind, int connectionId, ulong incarnation, ulong permissions, int mode, out string? response)
+    {
+        CheckThread();
+        response = null;
+        if (senderKind is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(senderKind));
+        if (mode is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(mode));
+        if (mode == 2)
+        {
+            // List query: primary names of every live registration, sorted unique.
+            var names = plugins.Values
+                .SelectMany(p => p.Instance.CommandNames)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToArray();
+            response = string.Join("\n", names);
+            return names.Length != 0;
+        }
+        var context = new PluginCommandContext(name, args, (CommandSenderKind)senderKind,
+            connectionId >= 0 ? connectionId : null, incarnation, permissions);
+        dispatchDepth++;
+        try
+        {
+            // First loaded plugin claiming the name wins (load sequence, not ID order).
+            foreach (var item in plugins.Values.OrderBy(p => p.Sequence))
+            {
+                var id = item.Scope.Id;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool handled = false;
+                string? capturedResponse = null;
+                try
+                {
+                    if (mode == 1)
+                    {
+                        // Permission query: claim lookup only, handler never runs.
+                        handled = item.Instance.TryGetCommandPermission(context.Name, out var permission);
+                        capturedResponse = permission;
+                    }
+                    else
+                    {
+                        WithTag(item.GenerationTag,()=>handled = item.Instance.TryDispatchCommand(context, out capturedResponse));
+                    }
+                    response = capturedResponse;
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} command: {error}"); }
+                finally { Measure(id, "plugin_command", started); }
+                if (handled) return true;
+            }
+            return false;
+        }
+        finally { dispatchDepth--; }
+    }
+
+    /// <summary>Staged before-role-change dispatch: typed handlers then virtual per
+    /// plugin, mutations validated per step, cancellation sticky.</summary>
+    internal void BeforeRoleChange(ref NativeBeforeRoleChange value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var stagedRole = value.NewRole;
+            var stagedFlags = value.Flags;
+            bool cancelled = value.Cancelled != 0;
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.BeforeRoleOverride && !item.Instance.HasBeforeRoleSubscribers) continue;
+                var args = new BeforeRoleChangeEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                    (RoleTypeId)value.PreviousRole, (RoleTypeId)stagedRole,
+                    RoleSpawnFlagsWire.FromWireByte((byte)stagedFlags), value.Reason, cancelled);
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchBeforeRoleChangeTyped(args);
+                        if (item.BeforeRoleOverride)
+                        {
+                            var snapshot = (args.NewRole, args.SpawnFlags, args.IsCancelled);
+                            try { item.Instance.OnBeforeRoleChange(args); }
+                            catch (Exception error)
+                            {
+                                args.RestoreState(snapshot.NewRole, snapshot.SpawnFlags, snapshot.IsCancelled);
+                                Console.Error.WriteLine($"Plugin {id} before-role-change virtual: {error}");
+                            }
+                        }
+                    }
+                    // Cancel is sticky and commits even when role/flags are invalid.
+                    if (args.IsCancelled) cancelled = true;
+                    int newRole = (int)args.NewRole;
+                    byte flags = RoleSpawnFlagsWire.ToWireByte(args.SpawnFlags);
+                    if (newRole is < -128 or > 127)
+                        throw new ArgumentOutOfRangeException(nameof(args.NewRole), "Role does not fit the wire format");
+                    stagedRole = newRole;
+                    stagedFlags = flags;
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} before role change: {error}"); }
+                finally { Measure(id, "before_role_change", started); }
+            }
+            value.NewRole = stagedRole;
+            value.Flags = stagedFlags;
+            value.Cancelled = cancelled ? 1 : 0;
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void PlayerDied(NativePlayerDied value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new PlayerDiedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.HasAttacker != 0 ? value.Attacker : null, (DamageKind)value.KindTag,
+                (DamageTranslation)value.Translation, value.Damage,
+                value.AttackerNetId, value.AttackerPlayerId, value.AttackerIncarnation);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.DiedOverride && !item.Instance.HasDiedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchDiedTyped(args);
+                        if (item.DiedOverride) item.Instance.OnPlayerDied(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player died: {error}"); }
+                finally { Measure(id, "player_died", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void PlayerHealed(NativePlayerHealed value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new PlayerHealedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Amount, value.HealthAfter);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.HealedOverride && !item.Instance.HasHealedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchHealedTyped(args);
+                        if (item.HealedOverride) item.Instance.OnPlayerHealed(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player healed: {error}"); }
+                finally { Measure(id, "player_healed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void EffectStateChanged(NativeEffectStateChanged value, string effectName)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new EffectStateChangedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                effectName, (byte)value.Intensity, value.Enabled != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.EffectOverride && !item.Instance.HasEffectSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchEffectTyped(args);
+                        if (item.EffectOverride) item.Instance.OnEffectStateChanged(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} effect changed: {error}"); }
+                finally { Measure(id, "effect_changed", started); }
             }
         }
         finally { dispatchDepth--; }
@@ -276,15 +833,38 @@ sealed unsafe class PluginManager : IDisposable
             var staged = value;
             foreach (var id in Ids)
             {
-                var args = new BeforeDamageEvent(staged.Victim, staged.HasAttacker != 0 ? staged.Attacker : null, staged.Damage, staged.Cancelled != 0);
+                // Plugins with neither override nor typed handlers cannot mutate staged damage.
+                if (!plugins[id].DamageOverride && !plugins[id].Instance.HasDamageSubscribers) continue;
+                var incoming = staged.Damage;
+                var args = BeforeDamageEvent.FromHost(staged.Victim, staged.VictimNetId, staged.VictimPlayerId, staged.VictimIncarnation,
+                    staged.HasAttacker != 0 ? staged.Attacker : null,
+                    staged.AttackerNetId, staged.AttackerPlayerId, staged.AttackerIncarnation,
+                    staged.Damage, staged.Cancelled != 0,
+                    (DamageKind)staged.KindTag, (DamageTranslation)staged.Translation);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    plugins[id].Instance.OnBeforeDamage(args);
-                    if (!double.IsFinite(args.Damage) || args.Damage < 0 || args.Damage > BeforeDamageEvent.MaxDamage)
+                    var item = plugins[id];
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchDamageTyped(args);
+                        if(item.DamageOverride)
+                        {
+                            var snapshot = (args.Damage, args.IsCancelled);
+                            try { item.Instance.OnBeforeDamage(args); }
+                            catch (Exception error)
+                            {
+                                args.RestoreState(snapshot.Damage, snapshot.IsCancelled);
+                                Console.Error.WriteLine($"Plugin {id} damage virtual: {error}");
+                            }
+                        }
+                    }
+                    // Cancel is sticky and commits even when the amount is invalid.
+                    if (args.IsCancelled) staged.Cancelled = 1;
+                    bool unchanged = args.Damage.Equals(incoming);
+                    if (!unchanged && (!double.IsFinite(args.Damage) || args.Damage < 0 || args.Damage > BeforeDamageEvent.MaxDamage))
                         throw new ArgumentOutOfRangeException(nameof(args.Damage), "Invalid damage value");
                     staged.Damage = args.Damage;
-                    staged.Cancelled = args.IsCancelled ? 1 : 0;
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} damage event: {error}"); }
                 finally { Measure(id, "before_damage", started); }
@@ -307,8 +887,12 @@ sealed unsafe class PluginManager : IDisposable
         if (!abiServices.TryGetValue((serviceId, version), out var entry) || !entry.Owner.Active)
             throw new KeyNotFoundException("service not found");
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        try { return entry.Service.Call(method, args); }
-        finally { Measure(entry.Owner.Id, "abi_service", started); }
+        byte[] result = null!;
+        var argsCopy = args.ToArray();
+        dispatchDepth++;
+        try { WithTag(entry.Owner.GenerationTag,()=>result = entry.Service.Call(method, argsCopy)); }
+        finally { dispatchDepth--; Measure(entry.Owner.Id, "abi_service", started); }
+        return result;
     }
 
     internal static bool IsDllName(string file) =>
@@ -316,24 +900,37 @@ sealed unsafe class PluginManager : IDisposable
 
     Dictionary<string, Assembly> LoadShared(string dir, string[] dependencies, string[] files)
     {
-        var result = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+        // Validate everything before registering anything: a half-registered
+        // shared assembly is process-lifetime and cannot be rolled back.
+        // Dependencies win over the per-generation shadow so a contract that
+        // exists in the shared dependency folder never pins a shadow directory.
+        var validated = new List<(string Name, AssemblyName AssemblyName, string Path, string Hash)>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
             if (!IsDllName(file)) throw new InvalidDataException("Invalid shared assembly file");
-            var path = new[] { dir }.Concat(dependencies).Select(root => Path.GetFullPath(Path.Combine(root, file)))
+            var path = dependencies.Concat([dir]).Select(root => Path.GetFullPath(Path.Combine(root, file)))
                 .FirstOrDefault(File.Exists) ?? throw new FileNotFoundException("Shared assembly is missing", file);
             var name = AssemblyName.GetAssemblyName(path);
             if (name.Name is null || name.Name == typeof(Plugin).Assembly.GetName().Name) throw new InvalidDataException("Invalid shared assembly identity");
+            if (!seenNames.Add(name.Name)) throw new InvalidDataException($"Duplicate shared assembly '{name.Name}'");
             var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
-            if (!shared.TryGetValue(name.Name, out var current))
+            if (shared.TryGetValue(name.Name, out var current) &&
+                (current.Hash != hash || !StringComparer.OrdinalIgnoreCase.Equals(current.Assembly.GetName().FullName, name.FullName)))
+                throw new InvalidDataException("Conflicting shared assembly");
+            validated.Add((name.Name, name, path, hash));
+        }
+        var result = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, _, path, hash) in validated)
+        {
+            if (!shared.TryGetValue(name, out var current))
             {
                 var alc = AssemblyLoadContext.GetLoadContext(typeof(Plugin).Assembly)
                     ?? AssemblyLoadContext.Default;
                 current = (alc.LoadFromAssemblyPath(path), hash);
-                shared.Add(name.Name, current);
+                shared.Add(name, current);
             }
-            if (current.Hash != hash || !StringComparer.OrdinalIgnoreCase.Equals(current.Assembly.GetName().FullName, name.FullName)) throw new InvalidDataException("Conflicting shared assembly");
-            result.Add(name.Name, current.Assembly);
+            result.Add(name, current.Assembly);
         }
         return result;
     }
@@ -349,17 +946,20 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed class Context(PluginManager host, string id, bool isModule) : IModuleContext, IServiceAccess
+    sealed class Context(PluginManager host, string id, Plugin plugin) : IModuleContext, IServiceAccess
     {
         internal string Id => id;
         internal bool Active = true;
         internal bool Registering;
+        internal object? GenerationTag;
         public IServiceAccess Services => this;
+        public IPluginEvents Events => plugin.Events;
+        public IPluginCommands Commands => plugin.Commands;
         public void Register<T>(T service) where T : class
         {
             host.CheckThread();
             ArgumentNullException.ThrowIfNull(service);
-            if (!Active || !isModule || !Registering) throw new InvalidOperationException("Services can only be registered during module startup");
+            if (!Active || !Registering) throw new InvalidOperationException("Services can only be registered during plugin startup (OnEnabled)");
             if (service is ISlForgeAbiService abi)
             {
                 if (string.IsNullOrWhiteSpace(abi.ServiceId) || abi.Version == 0)
@@ -386,7 +986,30 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride);
+
+    /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
+    static void WithTag(object? tag, Action body)
+    {
+        var previous = SlForgeNative.SubscriptionTag;
+        SlForgeNative.SubscriptionTag = tag;
+        try { body(); }
+        finally { SlForgeNative.SubscriptionTag = previous; }
+    }
+
+    /// <summary>Allocation-free generation stamp for hot dispatch loops (no closure).</summary>
+    readonly ref struct TagScope
+    {
+        readonly object? previous;
+
+        public TagScope(object? tag)
+        {
+            previous = SlForgeNative.SubscriptionTag;
+            SlForgeNative.SubscriptionTag = tag;
+        }
+
+        public void Dispose() => SlForgeNative.SubscriptionTag = previous;
+    }
 }
 
 sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> shared, string[] dependencies) : AssemblyLoadContext(isCollectible: true)

@@ -6,8 +6,10 @@ use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
-    BeforeDamage, Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus,
-    PlayerAdded, PlayerJoined, PlayerLeaving, RegistrationExhausted,
+    BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed, ConnectionOpened,
+    ConnectionOpening, EffectStateChanged, EventBus, PlayerAdded, PlayerDied, PlayerHealed,
+    PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
+    RegistrationExhausted, RoleChangeCompleted,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -20,7 +22,63 @@ struct NativeDamage {
     has_attacker: i32,
     cancelled: i32,
     damage: f64,
+    kind_tag: i32,
+    translation: i32,
+    attacker_net_id: u32,
+    attacker_player_id: i32,
+    attacker_incarnation: u64,
+    victim_net_id: u32,
+    victim_player_id: i32,
+    victim_incarnation: u64,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativePlayerDied {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    attacker: i32,
+    has_attacker: i32,
+    kind_tag: i32,
+    translation: i32,
+    damage: f64,
+    attacker_net_id: u32,
+    attacker_player_id: i32,
+    attacker_incarnation: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativePlayerHealed {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    amount: f32,
+    health_after: f32,
+}
+
+#[repr(C)]
+struct NativeEffectStateChanged {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    name_ptr: *const u8,
+    name_len: i32,
+    intensity: i32,
+    enabled: i32,
+}
+
+// Managed exports use CallConvCdecl. The loader's ManagedFunction requires
+// Abi::System fn pointers; on the supported x86-64 targets System is exactly
+// the Cdecl/Win64 convention those exports use.
+type ManagedAbiFingerprint = unsafe extern "system" fn(*mut u8, i32, *mut i32) -> i32;
+type ManagedPlayerDied = unsafe extern "system" fn(*const NativePlayerDied) -> i32;
+type ManagedPlayerHealed = unsafe extern "system" fn(*const NativePlayerHealed) -> i32;
+type ManagedEffectStateChanged = unsafe extern "system" fn(*const NativeEffectStateChanged) -> i32;
 
 #[repr(C)]
 struct NativeConnectionOpening {
@@ -32,8 +90,68 @@ type Start = unsafe extern "C" fn() -> i32;
 type ManagedStart = unsafe extern "system" fn() -> i32;
 type Command = unsafe extern "C" fn(i32, *const u8, i32) -> i32;
 type ManagedCommand = unsafe extern "system" fn(i32, *const u8, i32) -> i32;
-type Player = unsafe extern "C" fn(i32, i32, u32, i32) -> i32;
-type ManagedPlayer = unsafe extern "system" fn(i32, i32, u32, i32) -> i32;
+type Player = unsafe extern "C" fn(i32, i32, u32, i32, u64) -> i32;
+type ManagedPlayer = unsafe extern "system" fn(i32, i32, u32, i32, u64) -> i32;
+/// Copied role-change values passed by pointer: the managed-function trait used by the
+/// host loader supports at most six arguments, and a struct keeps the call borrow-scoped.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeRoleChanged {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    previous_role: i32,
+    new_role: i32,
+    flags: u32,
+    incarnation: u64,
+}
+
+/// Borrowed strings plus caller-owned response buffer for one plugin command call.
+/// The handler runs exactly once inside the call; responses longer than the buffer
+/// are truncated by the managed side and reported with their actual length.
+#[repr(C)]
+struct NativePluginCommand {
+    name_ptr: *const u8,
+    name_len: i32,
+    args_ptr: *const u8,
+    args_len: i32,
+    sender_kind: i32,
+    connection_id: i32,
+    incarnation: u64,
+    handled: *mut i32,
+    response_ptr: *mut u8,
+    response_cap: i32,
+    response_len: *mut i32,
+    /// Sender effective permission mask (mode 0 enforcement happens host-side in
+    /// phase 1; the mask travels for logging/future checks).
+    permissions: u64,
+    /// 0 = execute, 1 = permission query (response carries the required permission
+    /// name, handled reports whether a plugin claims the name at all).
+    mode: i32,
+}
+
+type ManagedPluginCommand = unsafe extern "system" fn(*const NativePluginCommand) -> i32;
+
+/// Mutable role-change decision passed by pointer (staged copy in, verdict out).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeBeforeRoleChange {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    previous_role: i32,
+    new_role: i32,
+    flags: u32,
+    incarnation: u64,
+    reason_ptr: *const u8,
+    reason_len: i32,
+    cancelled: i32,
+}
+
+type ManagedBeforeRoleChange = unsafe extern "system" fn(*mut NativeBeforeRoleChange) -> i32;
+
+type RoleChanged = unsafe extern "C" fn(*const NativeRoleChanged) -> i32;
+type ManagedRoleChanged = unsafe extern "system" fn(*const NativeRoleChanged) -> i32;
 type Connection = unsafe extern "C" fn(i32, i32) -> i32;
 type ManagedConnection = unsafe extern "system" fn(i32, i32) -> i32;
 type ConnectionOpeningFn = unsafe extern "C" fn(*mut NativeConnectionOpening) -> i32;
@@ -41,13 +159,34 @@ type ManagedConnectionOpening = unsafe extern "system" fn(*mut NativeConnectionO
 type Damage = unsafe extern "C" fn(*mut NativeDamage) -> i32;
 type ManagedDamage = unsafe extern "system" fn(*mut NativeDamage) -> i32;
 type SetDispatch = unsafe extern "C" fn(*const (), *const (), *const ()) -> i32;
-type SetGameApiFn = unsafe extern "C" fn(*const GameApi) -> i32;
-type ManagedSetGameApi = unsafe extern "system" fn(*const GameApi) -> i32;
+/// Base Game API table version. The managed side rejects a mismatched version or
+/// table size before publishing, so a skewed host/SDK pair fails instead of
+/// reading function pointers out of bounds.
+pub const GAME_API_TABLE_VERSION: u32 = 1;
+
+type SetGameApiFn = unsafe extern "C" fn(u32, u32, *const GameApi) -> i32;
+type ManagedSetGameApi = unsafe extern "system" fn(u32, u32, *const GameApi) -> i32;
 
 /// Opaque token plus a native function pointer; managed code never receives a Rust data pointer.
 pub type CostSinkFn = unsafe extern "C" fn(usize, *const u8, i32, *const u8, i32, u64);
 type SetCostSink = unsafe extern "C" fn(usize, CostSinkFn) -> i32;
 type ManagedSetCostSink = unsafe extern "system" fn(usize, CostSinkFn) -> i32;
+
+/// Managed interest bit: any loaded plugin overrides the damage virtual.
+pub const INTEREST_DAMAGE: u32 = 1;
+/// Managed interest bit: any loaded plugin handles before-role-change.
+pub const INTEREST_BEFORE_ROLE: u32 = 2;
+static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
+    // SAFETY: ctx is the address of EVENT_INTEREST, registered by Host::start.
+    unsafe {
+        (*(ctx as *const std::sync::atomic::AtomicU32)).store(interest, Ordering::Relaxed);
+    }
+}
+
+type InterestSinkFn = unsafe extern "C" fn(*mut (), u32);
+type SetEventInterest = unsafe extern "C" fn(*mut (), InterestSinkFn) -> i32;
 
 extern "C" fn no_cost_sink(
     _token: usize,
@@ -127,6 +266,50 @@ pub struct GameApi {
     pub object_handle: GameObjectHandleFn,
 }
 
+/// Additive player API, independently versioned from the base managed ABI (2).
+pub const PLAYER_API_VERSION: u32 = 1;
+pub const PLAYER_API_MAX_ENTRIES: i32 = 4096;
+pub const PLAYER_API_MAX_TEXT: i32 = 16384;
+
+macro_rules! game_records {
+    ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {
+        $(
+            #[repr(C)]
+            #[derive(Clone, Copy, Debug, Default)]
+            pub struct $name { $(pub $field: $ty,)* }
+        )*
+    };
+}
+
+include!("abi_records.rs");
+
+/// Buffer calls: null output + capacity 0 queries required count; status 4 means
+/// insufficient capacity (no partial copy); status 0 writes the actual count.
+/// The base GameApi context token is passed to every function.
+macro_rules! game_tables {
+    ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {
+        $(
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct $name { $(pub $field: $ty,)* }
+        )*
+    };
+}
+
+include!("abi_tables.rs");
+
+type SetPlayerApiFn = unsafe extern "C" fn(u32, u32, *const PlayerApiV1) -> i32;
+type ManagedSetPlayerApi = unsafe extern "system" fn(u32, u32, *const PlayerApiV1) -> i32;
+
+type SetGameplayApiFn = unsafe extern "C" fn(u32, u32, *const GameplayApiV1) -> i32;
+type ManagedSetGameplayApi = unsafe extern "system" fn(u32, u32, *const GameplayApiV1) -> i32;
+
+type SetWorldApiFn = unsafe extern "C" fn(u32, u32, *const WorldApiV1) -> i32;
+type ManagedSetWorldApi = unsafe extern "system" fn(u32, u32, *const WorldApiV1) -> i32;
+
+type PendingWorkFn = unsafe extern "C" fn() -> i32;
+type ManagedPendingWork = unsafe extern "system" fn() -> i32;
+
 const MAX_CALL_DEPTH: u8 = 8;
 
 /// Decrements the managed-callback depth even when managed code throws or Rust returns early.
@@ -145,13 +328,24 @@ pub struct Host {
     subscription_lifetime: Mutex<Option<Arc<()>>>,
     command: ManagedFunction<ManagedCommand>,
     player: ManagedFunction<ManagedPlayer>,
+    role_changed: Option<ManagedFunction<ManagedRoleChanged>>,
+    plugin_command: Option<ManagedFunction<ManagedPluginCommand>>,
+    before_role_change: Option<ManagedFunction<ManagedBeforeRoleChange>>,
+    player_died: Option<ManagedFunction<ManagedPlayerDied>>,
+    player_healed: Option<ManagedFunction<ManagedPlayerHealed>>,
+    effect_changed: Option<ManagedFunction<ManagedEffectStateChanged>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
     set_game_api: ManagedFunction<ManagedSetGameApi>,
+    set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
+    set_gameplay_api: Option<ManagedFunction<ManagedSetGameplayApi>>,
+    set_world_api: Option<ManagedFunction<ManagedSetWorldApi>>,
+    pending_work: Option<ManagedFunction<ManagedPendingWork>>,
     stop: ManagedFunction<ManagedStart>,
     managed_service_call: ManagedFunction<ManagedManagedServiceCall>,
     set_cost_sink: Option<ManagedFunction<ManagedSetCostSink>>,
+    interest_gated: bool,
     cost_sink_token: usize,
     costs: Arc<CostRegistry>,
 }
@@ -188,6 +382,42 @@ impl Host {
         let player = loader
             .get_function_with_unmanaged_callers_only::<Player>(name, pdcstr!("HostPlayer"))
             .map_err(|e| e.to_string())?;
+        let role_changed = loader
+            .get_function_with_unmanaged_callers_only::<RoleChanged>(
+                name,
+                pdcstr!("HostRoleChanged"),
+            )
+            .ok();
+        let plugin_command = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPluginCommand>(
+                name,
+                pdcstr!("HostPluginCommand"),
+            )
+            .ok();
+        let before_role_change = loader
+            .get_function_with_unmanaged_callers_only::<ManagedBeforeRoleChange>(
+                name,
+                pdcstr!("HostBeforeRoleChange"),
+            )
+            .ok();
+        let player_died = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPlayerDied>(
+                name,
+                pdcstr!("HostPlayerDied"),
+            )
+            .ok();
+        let player_healed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPlayerHealed>(
+                name,
+                pdcstr!("HostPlayerHealed"),
+            )
+            .ok();
+        let effect_changed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedEffectStateChanged>(
+                name,
+                pdcstr!("HostEffectStateChanged"),
+            )
+            .ok();
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -212,6 +442,37 @@ impl Host {
         let set_game_api = loader
             .get_function_with_unmanaged_callers_only::<SetGameApiFn>(name, pdcstr!("SetGameApi"))
             .map_err(|e| e.to_string())?;
+        // Old ABI-2 assemblies may omit the player extension. Never extend the old table in place.
+        let abi_fingerprint = loader
+            .get_function_with_unmanaged_callers_only::<ManagedAbiFingerprint>(
+                name,
+                pdcstr!("HostAbiFingerprint"),
+            )
+            .ok();
+        let set_player_api = loader
+            .get_function_with_unmanaged_callers_only::<SetPlayerApiFn>(
+                name,
+                pdcstr!("SetPlayerApiV1"),
+            )
+            .ok();
+        let set_gameplay_api = loader
+            .get_function_with_unmanaged_callers_only::<SetGameplayApiFn>(
+                name,
+                pdcstr!("SetGameplayApiV1"),
+            )
+            .ok();
+        let set_world_api = loader
+            .get_function_with_unmanaged_callers_only::<SetWorldApiFn>(
+                name,
+                pdcstr!("SetWorldApiV1"),
+            )
+            .ok();
+        let pending_work = loader
+            .get_function_with_unmanaged_callers_only::<PendingWorkFn>(
+                name,
+                pdcstr!("HostHasPendingWork"),
+            )
+            .ok();
         let managed_service_call = loader
             .get_function_with_unmanaged_callers_only::<ManagedManagedServiceCall>(
                 name,
@@ -246,6 +507,34 @@ impl Host {
                 ));
             }
         }
+        // Optional interest sink: lets the managed host tell us nobody overrides the
+        // damage virtual, so the hottest event never crosses into the CLR. Absent on
+        // legacy hosts, which keep the always-cross behaviour.
+        let set_interest = loader
+            .get_function_with_unmanaged_callers_only::<SetEventInterest>(
+                name,
+                pdcstr!("SetEventInterestSink"),
+            )
+            .ok();
+        let mut interest_gated = false;
+        if let Some(setter) = &set_interest {
+            EVENT_INTEREST.store(0, Ordering::Relaxed);
+            // SAFETY: ctx is the address of the static EVENT_INTEREST atomic.
+            let status = unsafe {
+                (setter)(
+                    std::ptr::addr_of!(EVENT_INTEREST) as *mut (),
+                    interest_sink as InterestSinkFn,
+                )
+            };
+            if status != 0 {
+                let stop_status = unsafe { stop() };
+                cost::release_sink(cost_sink_token);
+                return Err(format!(
+                    "managed interest sink setup failed: {status}; cleanup: {stop_status}"
+                ));
+            }
+            interest_gated = true;
+        }
         if let Some((call, drain, ctx)) = service_call {
             // SAFETY: caller guarantees the function pointer and context remain valid.
             let status =
@@ -259,13 +548,39 @@ impl Host {
             }
         }
         if let Some(api) = game_api {
-            let status = unsafe { (set_game_api)(&api as *const GameApi) };
+            let status = unsafe {
+                (set_game_api)(
+                    GAME_API_TABLE_VERSION,
+                    std::mem::size_of::<GameApi>() as u32,
+                    &api as *const GameApi,
+                )
+            };
             if status != 0 {
                 let stop_status = unsafe { stop() };
                 cost::release_sink(cost_sink_token);
                 return Err(format!(
                     "managed game API setup failed: {status}; cleanup: {stop_status}"
                 ));
+            }
+        }
+        // Diagnostic only: version+size gates above are the hard compatibility
+        // checks; a fingerprint mismatch (e.g. append-only table growth) warns.
+        if let Some(fingerprint_fn) = &abi_fingerprint {
+            let mut buffer = [0u8; 64];
+            let mut written: i32 = 0;
+            // SAFETY: stack buffer and out-cell outlive the synchronous call;
+            // the managed side bounds-checks capacity before writing.
+            let status =
+                unsafe { (fingerprint_fn)(buffer.as_mut_ptr(), buffer.len() as i32, &mut written) };
+            if status == 0 && written > 0 {
+                let count = (written as usize).min(buffer.len());
+                let sdk = String::from_utf8_lossy(&buffer[..count]);
+                if sdk != crate::abi_fingerprint::ABI_FINGERPRINT {
+                    eprintln!(
+                        "[SLForge] ABI fingerprint mismatch (diagnostic only): host={} sdk={sdk}",
+                        crate::abi_fingerprint::ABI_FINGERPRINT
+                    );
+                }
             }
         }
         Ok(Arc::new(Self {
@@ -275,13 +590,24 @@ impl Host {
             subscription_lifetime: Mutex::new(Some(Arc::new(()))),
             command,
             player,
+            role_changed,
+            plugin_command,
+            before_role_change,
+            player_died,
+            player_healed,
+            effect_changed,
             connection,
             connection_opening,
             damage,
             set_game_api,
+            set_player_api,
+            pending_work,
+            set_world_api,
+            set_gameplay_api,
             stop,
             managed_service_call,
             set_cost_sink,
+            interest_gated,
             cost_sink_token,
             costs,
         }))
@@ -325,6 +651,18 @@ impl Host {
         Ok(CallbackGuard(&self.depth))
     }
 
+    /// Optional queue probe. No game state is published while polling.
+    pub fn has_pending_work(&self) -> bool {
+        let Some(probe) = &self.pending_work else {
+            return false;
+        };
+        let Ok(_guard) = self.enter_callback() else {
+            return false;
+        };
+        // SAFETY: matching trusted export, no pointers.
+        unsafe { (probe)() == 1 }
+    }
+
     /// Commands: 1 load directory, 2 unload ID, 3 reload ID.
     pub fn command(&self, command: i32, text: &str) -> Result<(), String> {
         let _guard = self.enter_callback()?;
@@ -346,12 +684,244 @@ impl Host {
         connection: i32,
         net_id: u32,
         player_id: i32,
+        player_incarnation: u64,
     ) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: all fields are plain values and the signature matches the managed entry.
-        let status = unsafe { (self.player)(kind, connection, net_id, player_id) };
+        let status =
+            unsafe { (self.player)(kind, connection, net_id, player_id, player_incarnation) };
         if status != 0 {
             return Err(format!("managed player event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn role_changed(&self, event: &RoleChangeCompleted) -> Result<(), String> {
+        let Some(callback) = &self.role_changed else {
+            return Ok(());
+        };
+        let _guard = self.enter_callback()?;
+        let value = NativeRoleChanged {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            previous_role: i32::from(event.previous_role),
+            new_role: i32::from(event.new_role),
+            flags: u32::from(event.spawn_flags),
+            incarnation: event.player_incarnation,
+        };
+        // SAFETY: copied scalar values only; no live game pointer crosses this call.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed role event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn plugin_command(&self, event: &mut PluginCommandAttempt) -> Result<(), String> {
+        let Some(callback) = &self.plugin_command else {
+            return Ok(());
+        };
+        // First claimant wins: never overwrite a response an earlier subscriber set.
+        if event.handled {
+            return Ok(());
+        }
+        if event.args.iter().any(|arg| arg.contains('\0')) {
+            return Ok(());
+        }
+        let args_joined = event.args.join("\0");
+        let _guard = self.enter_callback()?;
+        // The caller (sl-game dispatch) runs a query attempt first and checks the
+        // required permission itself; this adapter only reports (query) or runs (execute).
+        let mode = if event.permission_query { 1 } else { 0 };
+        let (handled, response, _) =
+            self.call_plugin_command(callback, event, &args_joined, mode)?;
+        if handled {
+            event.handled = true;
+            event.response = Some(response);
+        }
+        Ok(())
+    }
+
+    fn plugin_command_list(&self, event: &mut PluginCommandListRequest) -> Result<(), String> {
+        let Some(callback) = &self.plugin_command else {
+            return Ok(());
+        };
+        let empty = sl_plugin_api::PluginCommandAttempt {
+            name: String::new(),
+            args: Vec::new(),
+            sender_kind: 0,
+            connection_id: None,
+            player_incarnation: 0,
+            permissions: 0,
+            permission_query: false,
+            handled: false,
+            response: None,
+        };
+        let _guard = self.enter_callback()?;
+        let (claimed, response, truncated) = self.call_plugin_command(callback, &empty, "", 2)?;
+        if claimed {
+            let mut lines: Vec<&str> = response.lines().filter(|line| !line.is_empty()).collect();
+            // A truncated final line is a fragment, not a command name.
+            if truncated {
+                lines.pop();
+            }
+            event.names.extend(
+                lines
+                    .into_iter()
+                    .map(str::to_owned)
+                    .filter(|name| !name.contains(',')),
+            );
+        }
+        Ok(())
+    }
+
+    fn call_plugin_command(
+        &self,
+        callback: &ManagedFunction<ManagedPluginCommand>,
+        event: &PluginCommandAttempt,
+        args_joined: &str,
+        mode: i32,
+    ) -> Result<(bool, String, bool), String> {
+        let mut handled = 0i32;
+        let mut response_len = 0i32;
+        let mut buffer = vec![0u8; 8192];
+        let value = NativePluginCommand {
+            name_ptr: event.name.as_ptr(),
+            name_len: event.name.len() as i32,
+            args_ptr: args_joined.as_ptr(),
+            args_len: args_joined.len() as i32,
+            sender_kind: event.sender_kind,
+            connection_id: event.connection_id.unwrap_or(-1),
+            incarnation: event.player_incarnation,
+            handled: &mut handled,
+            response_ptr: buffer.as_mut_ptr(),
+            response_cap: buffer.len() as i32,
+            response_len: &mut response_len,
+            permissions: event.permissions,
+            mode,
+        };
+        // SAFETY: borrowed strings and the response buffer are valid for this synchronous call.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed plugin command failed: {status}"));
+        }
+        let shown = usize::try_from(response_len).unwrap_or(0).min(buffer.len());
+        let truncated = usize::try_from(response_len).unwrap_or(0) > buffer.len();
+        Ok((
+            handled != 0,
+            String::from_utf8_lossy(&buffer[..shown]).into_owned(),
+            truncated,
+        ))
+    }
+
+    fn before_role_change(&self, event: &mut BeforeRoleChange) -> Result<(), String> {
+        let Some(callback) = &self.before_role_change else {
+            return Ok(());
+        };
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_BEFORE_ROLE == 0
+        {
+            return Ok(());
+        }
+        let reason = event.change_reason();
+        let mut value = NativeBeforeRoleChange {
+            connection_id: event.connection_id(),
+            net_id: event.net_id(),
+            player_id: event.player_id(),
+            previous_role: i32::from(event.previous_role()),
+            new_role: i32::from(event.new_role()),
+            flags: u32::from(event.spawn_flags()),
+            incarnation: event.player_incarnation(),
+            reason_ptr: reason.as_ptr(),
+            reason_len: reason.len() as i32,
+            cancelled: i32::from(event.is_cancelled()),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: the struct is a stack copy borrowed for this synchronous call;
+        // the reason string outlives it (owned by the event).
+        let status = unsafe { (callback)(&mut value) };
+        if status != 0
+            || !(0..=1).contains(&value.cancelled)
+            || !(-128..=127).contains(&value.new_role)
+            || value.flags > u32::from(u8::MAX)
+        {
+            return Err("invalid managed before-role-change response".into());
+        }
+        event.set_new_role(value.new_role as i8);
+        event.set_spawn_flags(value.flags as u8);
+        if value.cancelled != 0 {
+            event.cancel();
+        }
+        Ok(())
+    }
+
+    fn player_died(&self, event: &PlayerDied) -> Result<(), String> {
+        let Some(callback) = &self.player_died else {
+            return Ok(());
+        };
+        let value = NativePlayerDied {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            attacker: event.attacker.unwrap_or_default(),
+            has_attacker: i32::from(event.attacker.is_some()),
+            kind_tag: i32::from(event.kind_tag),
+            translation: i32::from(event.translation),
+            damage: f64::from(event.damage),
+            attacker_net_id: event.attacker_net_id,
+            attacker_player_id: event.attacker_player_id,
+            attacker_incarnation: event.attacker_incarnation,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed player-died event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn player_healed(&self, event: &PlayerHealed) -> Result<(), String> {
+        let Some(callback) = &self.player_healed else {
+            return Ok(());
+        };
+        let value = NativePlayerHealed {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            amount: event.amount,
+            health_after: event.health_after,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed player-healed event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn effect_changed(&self, event: &EffectStateChanged) -> Result<(), String> {
+        let Some(callback) = &self.effect_changed else {
+            return Ok(());
+        };
+        let value = NativeEffectStateChanged {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            name_ptr: event.effect_name.as_ptr(),
+            name_len: event.effect_name.len() as i32,
+            intensity: i32::from(event.intensity),
+            enabled: i32::from(event.enabled),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: borrowed name bytes stay valid for this synchronous call.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed effect-changed event failed: {status}"));
         }
         Ok(())
     }
@@ -384,6 +954,9 @@ impl Host {
     }
 
     fn damage(&self, event: &mut BeforeDamage) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_DAMAGE == 0 {
+            return Ok(());
+        }
         let _guard = self.enter_callback()?;
         let original = event.damage();
         let mut value = NativeDamage {
@@ -392,6 +965,14 @@ impl Host {
             has_attacker: i32::from(event.attacker().is_some()),
             cancelled: i32::from(event.is_cancelled()),
             damage: f64::from(original),
+            kind_tag: i32::from(event.kind_tag()),
+            translation: i32::from(event.translation()),
+            attacker_net_id: event.attacker_net_id(),
+            attacker_player_id: event.attacker_player_id(),
+            attacker_incarnation: event.attacker_incarnation(),
+            victim_net_id: event.victim_net_id(),
+            victim_player_id: event.victim_player_id(),
+            victim_incarnation: event.victim_incarnation(),
         };
         // SAFETY: the value is a C-layout stack object borrowed for the synchronous call.
         let status = unsafe { (self.damage)(&mut value) };
@@ -452,11 +1033,64 @@ impl Host {
     pub fn set_game_api(&self, api: GameApi) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: the managed host checks thread affinity and catches exceptions.
-        let status = unsafe { (self.set_game_api)(&api as *const GameApi) };
+        let status = unsafe {
+            (self.set_game_api)(
+                GAME_API_TABLE_VERSION,
+                std::mem::size_of::<GameApi>() as u32,
+                &api as *const GameApi,
+            )
+        };
         if status != 0 {
             return Err(format!("managed game API setup failed: {status}"));
         }
         Ok(())
+    }
+
+    /// Returns false for a legacy managed host without the optional export.
+    pub fn set_player_api(&self, api: PlayerApiV1) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_player_api else {
+            return Ok(false);
+        };
+        // SAFETY: the managed setter verifies both version and table size before copying.
+        let status = unsafe {
+            (setter)(
+                PLAYER_API_VERSION,
+                std::mem::size_of::<PlayerApiV1>() as u32,
+                &api,
+            )
+        };
+        if status != 0 {
+            return Err(format!("managed player API setup failed: {status}"));
+        }
+        Ok(true)
+    }
+
+    /// Optional gameplay extension, independently negotiated from the player extension.
+    pub fn set_gameplay_api(&self, api: GameplayApiV1) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_gameplay_api else {
+            return Ok(false);
+        };
+        // SAFETY: the managed setter verifies version and size before copying.
+        let status = unsafe { (setter)(1, std::mem::size_of::<GameplayApiV1>() as u32, &api) };
+        if status != 0 {
+            return Err(format!("managed gameplay API setup failed: {status}"));
+        }
+        Ok(true)
+    }
+
+    pub fn set_world_api(&self, api: WorldApiV1) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_world_api else {
+            return Ok(false);
+        };
+        // SAFETY: matching trusted managed assembly validates version and size.
+        let status = unsafe { (setter)(1, std::mem::size_of::<WorldApiV1>() as u32, &api) };
+        if status != 0 {
+            return Err(format!("managed world API setup failed: {status}"));
+        }
+        Ok(true)
     }
 
     /// Aggregated per-plugin costs accumulated since the last take. Empty when the managed
@@ -491,6 +1125,7 @@ impl Host {
             // is a valid function pointer for the duration of this synchronous call.
             let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
         }
+        EVENT_INTEREST.store(0, Ordering::Relaxed);
         cost::release_sink(self.cost_sink_token);
         self.active.store(false, Ordering::Release);
         *self
@@ -498,6 +1133,24 @@ impl Host {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         Ok(())
+    }
+
+    /// Last-resort detach after the managed host refused StopHost: release every
+    /// host-side claim (cost sink token, interest, subscriptions) so a later start
+    /// is not bricked by this leaked generation. Managed callbacks are disabled
+    /// via `active=false` before tokens are dropped.
+    pub fn force_detach(&self) {
+        EVENT_INTEREST.store(0, Ordering::Relaxed);
+        self.active.store(false, Ordering::Release);
+        if let Some(setter) = &self.set_cost_sink {
+            // SAFETY: zero context forgets the sink; the managed side may already be gone.
+            let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
+        }
+        cost::release_sink(self.cost_sink_token);
+        *self
+            .subscription_lifetime
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 }
 
@@ -533,21 +1186,57 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         1,
         e.connection_id,
         e.net_id,
-        e.player_id
+        e.player_id,
+        e.player_incarnation
     ));
     subscribe!(PlayerJoined, |h: &Host, e: &mut PlayerJoined| h.player(
         2,
         e.connection_id,
         e.net_id,
-        e.player_id
+        e.player_id,
+        e.player_incarnation
     ));
     subscribe!(PlayerLeaving, |h: &Host, e: &mut PlayerLeaving| h.player(
         3,
         e.connection_id,
         e.net_id,
-        e.player_id
+        e.player_id,
+        e.player_incarnation
     ));
     subscribe!(BeforeDamage, |h: &Host, e: &mut BeforeDamage| h.damage(e));
+    if host.role_changed.is_some() {
+        subscribe!(
+            RoleChangeCompleted,
+            |h: &Host, e: &mut RoleChangeCompleted| h.role_changed(e)
+        );
+    }
+    if host.before_role_change.is_some() {
+        subscribe!(BeforeRoleChange, |h: &Host, e: &mut BeforeRoleChange| h
+            .before_role_change(e));
+    }
+    if host.player_died.is_some() {
+        subscribe!(PlayerDied, |h: &Host, e: &mut PlayerDied| h.player_died(e));
+    }
+    if host.player_healed.is_some() {
+        subscribe!(PlayerHealed, |h: &Host, e: &mut PlayerHealed| h
+            .player_healed(e));
+    }
+    if host.effect_changed.is_some() {
+        subscribe!(
+            EffectStateChanged,
+            |h: &Host, e: &mut EffectStateChanged| h.effect_changed(e)
+        );
+    }
+    if host.plugin_command.is_some() {
+        subscribe!(
+            PluginCommandAttempt,
+            |h: &Host, e: &mut PluginCommandAttempt| h.plugin_command(e)
+        );
+        subscribe!(
+            PluginCommandListRequest,
+            |h: &Host, e: &mut PluginCommandListRequest| h.plugin_command_list(e)
+        );
+    }
     Ok(())
 }
 
@@ -585,8 +1274,60 @@ mod tests {
 
     #[test]
     fn damage_abi_layout() {
-        assert_eq!(std::mem::size_of::<NativeDamage>(), 24);
+        assert_eq!(std::mem::size_of::<NativeDamage>(), 64);
         assert_eq!(std::mem::offset_of!(NativeDamage, damage), 16);
+        assert_eq!(std::mem::offset_of!(NativeDamage, attacker_incarnation), 40);
+        assert_eq!(std::mem::offset_of!(NativeDamage, victim_incarnation), 56);
+        assert_eq!(std::mem::size_of::<NativePlayerDied>(), 64);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, damage), 40);
+        assert_eq!(
+            std::mem::offset_of!(NativePlayerDied, attacker_incarnation),
+            56
+        );
+    }
+
+    /// Sizes/offsets mirrored by SLForge.SDK VerifyLayout (x64 C layout).
+    /// Lives here because slforge-export include!()s abi_records.rs as a
+    /// single macro expression.
+    #[test]
+    fn record_layouts_match_managed() {
+        assert_eq!(std::mem::size_of::<PlayerStateV1>(), 56);
+        assert_eq!(std::mem::offset_of!(PlayerStateV1, incarnation), 48);
+        assert_eq!(std::mem::size_of::<InventoryEntryV1>(), 8);
+        assert_eq!(std::mem::size_of::<AmmoEntryV1>(), 8);
+        assert_eq!(std::mem::size_of::<FirearmStateV1>(), 32);
+        assert_eq!(std::mem::size_of::<PickupStateV1>(), 52);
+        assert_eq!(std::mem::size_of::<RoomStateV1>(), 40);
+        assert_eq!(std::mem::offset_of!(RoomStateV1, position), 24);
+        assert_eq!(std::mem::size_of::<DoorStateV1>(), 44);
+        assert_eq!(std::mem::size_of::<RoundStateV1>(), 24);
+        assert_eq!(std::mem::offset_of!(RoundStateV1, length), 16);
+        assert_eq!(std::mem::size_of::<WaveStateV1>(), 24);
+        assert_eq!(std::mem::size_of::<ToyStateV1>(), 48);
+        assert_eq!(std::mem::size_of::<WarheadStateV1>(), 24);
+        assert_eq!(std::mem::offset_of!(WarheadStateV1, remaining), 16);
+        assert_eq!(std::mem::size_of::<CombatStatsV1>(), 16);
+        assert_eq!(std::mem::size_of::<PoseV1>(), 40);
+        assert_eq!(std::mem::size_of::<PrimitiveV1>(), 64);
+        assert_eq!(std::mem::offset_of!(PrimitiveV1, shape), 56);
+        assert_eq!(std::mem::size_of::<PrivateVisualV1>(), 16);
+        assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
+        assert_eq!(std::mem::offset_of!(RaycastHitV1, distance), 24);
+        assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);
+        assert_eq!(std::mem::size_of::<CenterOfMassV1>(), 16);
+        assert_eq!(std::mem::size_of::<PlayerHitV1>(), 36);
+        assert_eq!(std::mem::offset_of!(PlayerHitV1, position), 20);
+    }
+
+    #[test]
+    fn player_extension_layout_matches_managed() {
+        assert_eq!(
+            std::mem::size_of::<PlayerApiV1>(),
+            7 * std::mem::size_of::<usize>()
+        );
+        assert_eq!(std::mem::size_of::<PlayerStateV1>(), 56);
+        assert_eq!(std::mem::size_of::<InventoryEntryV1>(), 8);
+        assert_eq!(std::mem::size_of::<AmmoEntryV1>(), 8);
     }
 
     #[test]
@@ -610,6 +1351,11 @@ mod tests {
             std::env::var_os("SLFORGE_INPROCESS_PLUGIN"),
             std::env::var_os("SLFORGE_TEST_LOG"),
         ) else {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "managed fixture env missing under SLRUSTED_STRICT_FIXTURES=1"
+            );
             eprintln!("skipped: configure the managed fixture");
             return;
         };
@@ -653,11 +1399,13 @@ mod tests {
             connection_id: 7,
             net_id: 12,
             player_id: 3,
+            player_incarnation: 0,
         });
         bus.dispatch(&mut PlayerJoined {
             connection_id: 7,
             net_id: 12,
             player_id: 3,
+            player_incarnation: 0,
         });
         // A later plugin that writes an invalid value must not erase an earlier valid mutation.
         let corrupt_dir =
@@ -692,6 +1440,7 @@ mod tests {
             connection_id: 7,
             net_id: 12,
             player_id: 3,
+            player_incarnation: 0,
         });
         let other = Arc::clone(&host);
         assert!(
@@ -728,6 +1477,7 @@ mod tests {
             connection_id: 9,
             net_id: 14,
             player_id: 5,
+            player_incarnation: 0,
         });
         let after_probe = host
             .cost_snapshot()

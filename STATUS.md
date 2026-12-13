@@ -52,7 +52,7 @@ Alpha 4: исправлены порядок вычисления contact-offset
 | ChaosCar | relay/position override, settings bool + 3 LE floats (13 bytes), recipients | 2 целевых теста, active third-client case; не полноценная клиентская приёмка |
 | Admin/config | RA, flags, list files, query, logs, reload, SSS/AdminToys | Наличие кода не означает все команды и все настройки 15.0 проверены |
 | Physics | BVH queries, Rapier, локальные compatibility paths, collisions | SCP-018, обычные drops, ragdoll edge cases и новые native traces остаются открыты |
-| SLForge | optional CLR, C ABI, SDK, generated contracts, EventBus, lifecycle | Частичный Game API; новая работа по моддингу отложена |
+| SLForge | optional CLR, C ABI 2 + negotiated Player/Gameplay/World V1 (49 функций, 15 записей), SDK-фасады с namespace по фичам, generated GameTables, EventBus, managed lifecycle (Prepare/reactivate без отката состояния), plugin commands с permission-гейтом, broadcast | Частичный Game API (нет typed BeforeDamage, firearm reload-actions, Hint/CASSIE, dynamic Rust loader); работа по прямому поручению владельца на `codex/slforge-plugin-api`; общий lifecycle двух языков не завершён |
 | Runtime | owner-thread, sequential default, opt-in workers, telemetry | Старые performance measurements относятся к своим profiles/SHAs; не обещать текущий выигрыш без замера |
 
 ## 4. Проверки: не суммировать разные прогоны

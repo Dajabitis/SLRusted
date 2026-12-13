@@ -345,7 +345,7 @@ impl Session {
         [0.0; 3]
     }
 
-    pub(super) fn current_pose(
+    pub(crate) fn current_pose(
         &self,
         conn: ConnectionId,
         role: i8,

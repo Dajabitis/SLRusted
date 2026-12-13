@@ -59,6 +59,12 @@ fn fixture(start_round: bool) -> Option<Fixture> {
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
     if paths.iter().any(|p| !p.exists()) {
+        // Strict mode must fail, never silently pass the whole file.
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
+        );
         eprintln!("skipped: extracted data missing");
         return None;
     }
@@ -1120,6 +1126,11 @@ fn ra_forcerole_scp953_requires_the_disguise_registry() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let disguises_path = root.join("world/disguises.json");
     if !disguises_path.exists() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required disguises.json missing under SLRUSTED_STRICT_FIXTURES=1"
+        );
         return;
     }
     let disguises = serde_json::from_str::<serde_json::Value>(
@@ -1392,4 +1403,716 @@ fn spawn_without_spawnpoint_preserves_yaw_and_pitch() {
             "flags {flags}: pitch after the role change"
         );
     }
+}
+
+/// Real-data regression of the same Session paths that the new ABI invokes.
+#[test]
+fn slforge_role_inventory_effect_lifecycle() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    let previous = f.session.role(1).unwrap().role;
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = events.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
+            observed.lock().unwrap().push(*event);
+        })
+        .unwrap();
+    assert!(f.session.plugin_set_role(
+        1,
+        role::CLASS_D,
+        SPAWN_USE_SPAWNPOINT,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0
+    ));
+    let event = events.lock().unwrap()[0];
+    assert_eq!(event.connection_id, 1);
+    assert_eq!(event.net_id, f.players.get(1).unwrap().net_id);
+    assert_eq!(event.previous_role, previous);
+    assert_eq!(event.new_role, role::CLASS_D);
+    assert_eq!(event.spawn_flags, SPAWN_USE_SPAWNPOINT);
+    assert_eq!(f.session.role(1).unwrap().role, role::CLASS_D);
+    assert!(!f.session.plugin_set_role(
+        1,
+        role::SCP_953,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.1
+    ));
+    assert!(!f.session.plugin_set_role(
+        1,
+        role::DRIVABLE_CHAOS_CAR,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.1
+    ));
+    assert_eq!(events.lock().unwrap().len(), 1);
+    assert!(
+        f.session
+            .strip(1, &f.players, &mut f.world, &mut f.server, 2.2)
+    );
+    assert!(
+        f.session
+            .plugin_give_item(1, 9999, 0, &f.players, &mut f.world, &mut f.server, 2.3)
+            .is_none()
+    );
+    assert!(
+        f.session
+            .plugin_give_item(
+                1,
+                item::AMMO_9,
+                0,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.3
+            )
+            .is_none()
+    );
+    assert!(
+        f.session
+            .plugin_give_item(
+                1,
+                item::MEDKIT,
+                10,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.3
+            )
+            .is_none()
+    );
+    let serial = f
+        .session
+        .plugin_give_item(
+            1,
+            item::MEDKIT,
+            0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.4,
+        )
+        .expect("give one medkit");
+    assert!(
+        f.session
+            .inventory_items(1)
+            .contains(&(serial, item::MEDKIT))
+    );
+    // Reserve ammo is reported per carried firearm (ReserveAmmoSync), so give a
+    // 9mm firearm first; the reserve amount itself is stored independently.
+    assert!(
+        f.session
+            .plugin_give_item(
+                1,
+                item::GUN_FSP9,
+                0,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.4,
+            )
+            .is_some_and(|serial| serial != 0),
+        "give one FSP-9"
+    );
+    let reserve_before = f
+        .session
+        .reserve_ammo_of(1)
+        .into_iter()
+        .find(|(ammo_type, _)| *ammo_type == item::AMMO_9)
+        .map_or(0, |(_, amount)| amount);
+    assert_eq!(
+        f.session.plugin_give_item(
+            1,
+            item::AMMO_9,
+            10,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.4
+        ),
+        Some(0)
+    );
+    assert!(
+        f.session
+            .reserve_ammo_of(1)
+            .contains(&(item::AMMO_9, reserve_before + 10))
+    );
+    assert!(
+        !f.session.plugin_set_effect(
+            1,
+            "Bleed",
+            1,
+            5.0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.5
+        ),
+        "reject prefix aliases"
+    );
+    assert!(!f.session.plugin_set_effect(
+        1,
+        "MovementBoost",
+        10,
+        f32::NAN,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.5
+    ));
+    assert!(f.session.plugin_set_effect(
+        1,
+        "MovementBoost",
+        10,
+        5.0,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.5
+    ));
+    assert_eq!(
+        f.session.plugin_effect_intensity(1, "MovementBoost"),
+        Some(10)
+    );
+    assert_eq!(f.session.plugin_effect_intensity(1, "not-an-effect"), None);
+    f.session
+        .clear_effects(1, &f.players, &mut f.world, &mut f.server);
+    assert_eq!(
+        f.session.plugin_effect_intensity(1, "MovementBoost"),
+        Some(0)
+    );
+}
+
+/// Plugin command attempts: built-in misses reach subscribers on every surface,
+/// claimed responses use the normal reply path, unclaimed names stay unknown.
+#[test]
+fn plugin_command_attempt_dispatches_on_miss_only() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PluginCommandAttempt>(move |attempt| {
+            observed.lock().unwrap().push((
+                attempt.name.clone(),
+                attempt.sender_kind,
+                attempt.connection_id,
+            ));
+            if attempt.name.eq_ignore_ascii_case("hellotest") {
+                attempt.handled = true;
+                // Query phase claims the name with no permission requirement;
+                // only the execute phase produces the actual response.
+                if !attempt.permission_query {
+                    attempt.response = Some(format!("hello {}", attempt.args.join(" ")));
+                }
+            }
+        })
+        .unwrap();
+
+    // Permission-gated command: query phase names the builtin permission.
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PluginCommandAttempt>(move |attempt| {
+            if !attempt.name.eq_ignore_ascii_case("admintest") {
+                return;
+            }
+            attempt.handled = true;
+            attempt.response = Some(if attempt.permission_query {
+                "Broadcasting".into()
+            } else {
+                "admin ok".into()
+            });
+        })
+        .unwrap();
+
+    // Server console (bare name) reaches the plugin.
+    let logs = f.console("hellotest world", 3.0);
+    assert!(
+        logs.iter().any(|line| line.contains("hello world")),
+        "{logs:?}"
+    );
+    // Remote Admin path returns the plugin response.
+    let response = f.run(&Sender::Console, "hellotest again", 3.1);
+    assert_eq!(response.as_deref(), Some("hello again"));
+    // Unclaimed names keep the built-in unknown behaviour on both paths.
+    let logs = f.console("nosuchcommandzz", 3.2);
+    assert!(
+        logs.iter().any(|line| line.contains("does not exist")),
+        "{logs:?}"
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "nosuchcommandzz", 3.3).as_deref(),
+        Some("Unknown command!")
+    );
+    // Player Remote Admin sender: kind + connection propagate.
+    let response = f.run(&Sender::Player(1), "hellotest ra", 3.35);
+    assert_eq!(response.as_deref(), Some("hello ra"));
+    // Permission gate: console (all bits) passes, a plain player is denied
+    // before the execute phase ever runs.
+    assert_eq!(
+        f.run(&Sender::Console, "admintest", 3.37).as_deref(),
+        Some("admin ok")
+    );
+    let denied = f.run(&Sender::Player(1), "admintest", 3.38);
+    assert!(
+        denied
+            .as_deref()
+            .is_some_and(|r| r.contains("do not have permission")),
+        "{denied:?}"
+    );
+    // Client console (.command) reaches plugins with the client kind.
+    f.with_ctx(
+        3.36,
+        |ctx, _| admin::process_game_console_query(ctx, 1, "hellotest client"),
+        &Sender::Player(1),
+    );
+    // Built-ins win and never reach subscribers.
+    let before = seen.lock().unwrap().len();
+    assert!(f.run(&Sender::Console, "tps", 3.4).is_some());
+    assert_eq!(seen.lock().unwrap().len(), before);
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|(name, kind, conn)| name == "hellotest"
+        && *kind == sl_plugin_api::command_sender::SERVER_CONSOLE
+        && conn.is_none()));
+    assert!(seen.iter().any(|(_, kind, conn)| *kind
+        == sl_plugin_api::command_sender::REMOTE_ADMIN
+        && *conn == Some(1)));
+    assert!(seen.iter().any(|(_, kind, conn)| *kind
+        == sl_plugin_api::command_sender::CLIENT_CONSOLE
+        && *conn == Some(1)));
+}
+
+/// Plugin broadcasts use the host player's Broadcast component like RA `broadcast`.
+#[test]
+fn plugin_broadcast_and_target_broadcast_send() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    assert!(f.session.plugin_broadcast(
+        "hello all",
+        5,
+        sl_game::admin::broadcast::flags::NORMAL,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.0,
+    ));
+    assert!(f.session.plugin_target_broadcast(
+        1,
+        "only you",
+        3,
+        sl_game::admin::broadcast::flags::TRUNCATED,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.1,
+    ));
+    assert!(!f.session.plugin_broadcast(
+        "",
+        5,
+        sl_game::admin::broadcast::flags::NORMAL,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.2,
+    ));
+    assert!(!f.session.plugin_target_broadcast(
+        999,
+        "ghost",
+        5,
+        sl_game::admin::broadcast::flags::NORMAL,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.3,
+    ));
+    // Both accepted broadcasts actually reach the wire (payload carries the text).
+    f.server.flush(4.4);
+    let mut found_all = false;
+    let mut found_target = false;
+    while let Some(tx) = f.server.poll_transmit() {
+        if tx
+            .data
+            .windows(b"hello all".len())
+            .any(|w| w == b"hello all")
+        {
+            found_all = true;
+        }
+        if tx.data.windows(b"only you".len()).any(|w| w == b"only you") {
+            found_target = true;
+        }
+    }
+    assert!(found_all, "broadcast-to-all payload never reached the wire");
+    assert!(
+        found_target,
+        "targeted broadcast payload never reached the wire"
+    );
+}
+
+/// Plugin universal damage goes through the real DealDamage pipeline.
+#[test]
+fn plugin_damage_applies_and_kills() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    assert!(f.session.plugin_set_role(
+        1,
+        role::CLASS_D,
+        SPAWN_USE_SPAWNPOINT | SPAWN_ASSIGN_INVENTORY,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        5.0
+    ));
+    let died_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let healed_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let died_seen = died_events.clone();
+    let healed_seen = healed_events.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PlayerDied>(move |e| died_seen.lock().unwrap().push(*e))
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PlayerHealed>(move |e| healed_seen.lock().unwrap().push(*e))
+        .unwrap();
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let order_died = order.clone();
+    let order_completed = order.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PlayerDied>(move |_| order_died.lock().unwrap().push("died"))
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |_| {
+            order_completed.lock().unwrap().push("completed")
+        })
+        .unwrap();
+    let before = f.session.health(1).expect("class-d health").health;
+    let died = f
+        .session
+        .plugin_damage(
+            1,
+            10.0,
+            None,
+            sl_game::damage::translation::BLEEDING,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            5.1,
+        )
+        .expect("damage accepted");
+    assert!(!died);
+    assert_eq!(f.session.health(1).unwrap().health, before - 10.0);
+    // Central add-health path reports the heal.
+    assert!(
+        f.session
+            .add_health(1, 5.0, 1.0, &f.players, &mut f.server, 5.15)
+    );
+    let healed = healed_events.lock().unwrap();
+    assert_eq!(healed.len(), 1);
+    assert_eq!(healed[0].amount, 5.0);
+    assert_eq!(healed[0].health_after, before - 5.0);
+    drop(healed);
+    let died = f
+        .session
+        .plugin_damage(
+            1,
+            10_000.0,
+            Some(1),
+            sl_game::damage::translation::UNKNOWN,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            5.2,
+        )
+        .expect("lethal damage accepted");
+    assert!(died, "lethal universal damage must kill through DealDamage");
+    let died_events = died_events.lock().unwrap();
+    assert_eq!(died_events.len(), 1);
+    assert_eq!(died_events[0].kind_tag, 2); // Universal
+    assert_eq!(
+        died_events[0].translation,
+        sl_game::damage::translation::UNKNOWN
+    );
+    assert_eq!(died_events[0].damage, 10_000.0);
+    assert_eq!(
+        order.lock().unwrap().as_slice(),
+        ["died", "completed"],
+        "PlayerDied fires once, before the spectator RoleChangeCompleted"
+    );
+    // BeforeRoleChange is covered by its own test below.
+    // Raycast contract: degenerate inputs are rejected as no-hit, never panic.
+    assert!(
+        f.session
+            .plugin_raycast([0.0; 3], [0.0; 3], 10.0, u32::MAX)
+            .is_none()
+    );
+    assert!(
+        f.session
+            .plugin_raycast([0.0; 3], [0.0, -1.0, 0.0], -1.0, u32::MAX)
+            .is_none()
+    );
+}
+
+/// Hitbox poses and player raycast use the same model data as shooting hitreg.
+#[test]
+fn plugin_hitboxes_and_player_raycast() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    assert!(f.session.plugin_set_role(
+        1,
+        role::CLASS_D,
+        SPAWN_USE_SPAWNPOINT | SPAWN_ASSIGN_INVENTORY,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        6.0
+    ));
+    let (com, _yaw, boxes) = f
+        .session
+        .plugin_hitboxes(1)
+        .expect("class-d has a hitbox model");
+    assert!(!boxes.is_empty(), "model reports hitboxes");
+    assert!(boxes.iter().all(|b| b.size.iter().all(|v| v.is_finite())));
+    assert!(com.iter().all(|v| v.is_finite()));
+    let target = boxes[0].center;
+    let origin = [target[0], target[1] + 5.0, target[2]];
+    let hit = f
+        .session
+        .plugin_raycast_players(origin, [0.0, -1.0, 0.0], 20.0, None)
+        .expect("downward ray strikes the player below");
+    assert_eq!(hit.0, 1);
+    assert!(hit.3 > 0.0 && hit.3 <= 20.0);
+    // Upward ray from the same origin misses every player.
+    assert!(
+        f.session
+            .plugin_raycast_players(origin, [0.0, 1.0, 0.0], 20.0, None)
+            .is_none()
+    );
+}
+
+/// Effect changes from the internal store paths (enable hook, expiry) and from
+/// plugin entry points each dispatch exactly once.
+#[test]
+fn effect_changes_dispatch_from_all_paths() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::EffectStateChanged>(move |e| {
+            observed
+                .lock()
+                .unwrap()
+                .push((e.effect_name.clone(), e.intensity, e.enabled));
+        })
+        .unwrap();
+
+    // Internal store path: queued by enable_effect, drained by the next update.
+    assert!(
+        f.session
+            .enable_effect(1, "Poisoned", 1.0, &f.players, &mut f.world)
+    );
+    let ready = f.ready();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 0.5);
+    {
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0], ("Poisoned".to_owned(), 1, true));
+    }
+    // Expiry in a later update produces exactly one disable event.
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 2.0);
+    {
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[1], ("Poisoned".to_owned(), 0, false));
+    }
+    // Plugin entry point: one event, queued intensity wins, no double dispatch.
+    seen.lock().unwrap().clear();
+    assert!(f.session.plugin_set_effect(
+        1,
+        "Poisoned",
+        20,
+        5.0,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.5,
+    ));
+    let events = seen.lock().unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0], ("Poisoned".to_owned(), 20, true));
+    drop(events);
+
+    // Hypothermia forced exposure mirrors into the store on the next update:
+    // exactly one store-scale event, and clear produces exactly one zero.
+    seen.lock().unwrap().clear();
+    assert!(f.session.plugin_set_effect(
+        1,
+        "Hypothermia",
+        50,
+        5.0,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.6,
+    ));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|(name, ..)| name != "Hypothermia"),
+        "forced hypothermia must not dispatch directly"
+    );
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 3.0);
+    {
+        let events = seen.lock().unwrap();
+        let hypo: Vec<_> = events
+            .iter()
+            .filter(|(name, ..)| name == "Hypothermia")
+            .collect();
+        assert_eq!(hypo.len(), 1, "{events:?}");
+        assert_eq!(hypo[0].1, 6); // store scale: 1 + 0.5/0.1
+        assert!(hypo[0].2);
+    }
+    seen.lock().unwrap().clear();
+    f.session
+        .clear_effects(1, &f.players, &mut f.world, &mut f.server);
+    let events = seen.lock().unwrap();
+    let hypo: Vec<_> = events
+        .iter()
+        .filter(|(name, ..)| name == "Hypothermia")
+        .collect();
+    assert_eq!(hypo.len(), 1, "{events:?}");
+    assert_eq!(hypo[0].1, 0);
+    assert!(!hypo[0].2);
+}
+
+/// BeforeRoleChange: cancellation keeps the old role; mutated flags commit.
+#[test]
+fn before_role_change_cancels_and_mutates() {
+    use sl_plugin_api::Cancellable;
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    let previous = f.session.role(1).unwrap().role;
+    let completed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = completed.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
+            observed.lock().unwrap().push(*event);
+        })
+        .unwrap();
+    // Round-start assignment is RNG-driven, so pick targets relative to the
+    // actual previous role (a cancelled same-role attempt would read as success).
+    let (cancel_target, commit_target) = if previous == role::CLASS_D {
+        (role::SCIENTIST, role::CLASS_D)
+    } else {
+        (role::CLASS_D, role::SCIENTIST)
+    };
+    let calls = Arc::new(std::sync::Mutex::new(0u32));
+    let counted = calls.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::BeforeRoleChange>(move |event| {
+            let mut guard = counted.lock().unwrap();
+            *guard += 1;
+            if *guard == 1 && event.new_role() == cancel_target {
+                event.cancel();
+            } else if event.new_role() == role::SCIENTIST {
+                event.set_spawn_flags(SPAWN_USE_SPAWNPOINT);
+            }
+        })
+        .unwrap();
+
+    // First attempt is cancelled: role and completed-events stay untouched.
+    assert!(!f.session.plugin_set_role(
+        1,
+        cancel_target,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        6.0
+    ));
+    assert_eq!(f.session.role(1).unwrap().role, previous);
+    assert!(completed.lock().unwrap().is_empty());
+
+    // Second attempt commits with the mutated flags (SCIENTIST) or plain flags.
+    assert!(f.session.plugin_set_role(
+        1,
+        commit_target,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        6.1
+    ));
+    assert_eq!(f.session.role(1).unwrap().role, commit_target);
+    let done = completed.lock().unwrap();
+    assert_eq!(done.len(), 1);
+    assert_eq!(
+        done[0].spawn_flags,
+        if commit_target == role::SCIENTIST {
+            SPAWN_USE_SPAWNPOINT
+        } else {
+            SPAWN_NONE
+        }
+    );
+    assert_eq!(done[0].previous_role, previous);
 }

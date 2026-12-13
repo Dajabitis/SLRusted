@@ -1,17 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace SLForge.SDK;
-
-[StructLayout(LayoutKind.Sequential)]
-public readonly struct EntityHandle(uint id, uint generation) : IEquatable<EntityHandle>
-{
-    public uint Id { get; } = id;
-    public uint Generation { get; } = generation;
-    public bool Equals(EntityHandle other) => Id == other.Id && Generation == other.Generation;
-    public override bool Equals(object? obj) => obj is EntityHandle other && Equals(other);
-    public override int GetHashCode() => HashCode.Combine(Id, Generation);
-    public override string ToString() => $"{Id}:{Generation}";
-}
+namespace SLForge.SDK.Native;
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct PlayerInfoNative
@@ -34,30 +23,56 @@ internal unsafe struct GameApiNative
     public delegate* unmanaged[Cdecl]<IntPtr, uint, EntityHandle*, int> ObjectHandle;
 }
 
-public static unsafe class SlForgeGame
+public static unsafe partial class SlForgeGame
 {
     internal static GameApiNative Api;
     internal static int ApiReady;
     static int ownerThread;
 
+    // Generated records are pinned by VerifyGeneratedLayout (sizes, alignments
+    // and every field offset, emitted by slforge-export from the Rust
+    // contracts). Only the hand-written base PlayerInfoNative is pinned here.
+    internal static void VerifyLayout()
+    {
+        VerifyGeneratedLayout();
+        if (sizeof(PlayerInfoNative) != 16 ||
+            System.Runtime.InteropServices.Marshal.OffsetOf<PlayerInfoNative>(nameof(PlayerInfoNative.PlayerId)) != 8)
+            throw new ArgumentException("ABI layout mismatch for PlayerInfoNative");
+    }
+
     internal static void SetApi(GameApiNative api)
     {
+        VerifyLayout();
+        // Preserve the ABI-2 layout; reject incomplete tables before publishing them.
+        if (api.PlayerInfo == null || api.PlayerGetHealth == null || api.PlayerSetHealth == null ||
+            api.ObjectExists == null || api.PlayerHandle == null || api.ObjectHandle == null)
+            throw new ArgumentException("Incomplete game API table", nameof(api));
+        ResetPlayerApi();
+        ResetGameplayApi();
+        ResetWorldApi();
         Api = api;
-        ApiReady = 1;
+        System.Threading.Volatile.Write(ref ApiReady, 1);
         System.Threading.Volatile.Write(ref ownerThread, Environment.CurrentManagedThreadId);
     }
     internal static void Reset()
     {
         System.Threading.Volatile.Write(ref ownerThread, 0);
+        ResetPlayerApi();
+        ResetGameplayApi();
+        ResetWorldApi();
         ApiReady = 0;
         Api = default;
     }
 
     static void Ensure()
     {
-        if (System.Threading.Volatile.Read(ref ownerThread) != Environment.CurrentManagedThreadId)
-            throw new InvalidOperationException("Game API requires the host owner thread");
-        if (ApiReady == 0) throw new InvalidOperationException("Game API is not available");
+        int owner = System.Threading.Volatile.Read(ref ownerThread);
+        if (owner == 0)
+            throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
+        if (owner != Environment.CurrentManagedThreadId)
+            throw new GameApiUnavailableException(GameApiUnavailableReason.WrongThread);
+        if (System.Threading.Volatile.Read(ref ApiReady) == 0)
+            throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
     }
 
     static void Check(int status)
@@ -65,10 +80,10 @@ public static unsafe class SlForgeGame
         if (status == 0) return;
         throw status switch
         {
-            1 => new InvalidOperationException("Game state is not available in this callback"),
-            2 => new KeyNotFoundException("Entity handle is stale or invalid"),
-            3 => new ArgumentException("Invalid game API argument"),
-            _ => new InvalidOperationException($"Game API call failed: {status}")
+            1 => new GameApiUnavailableException(GameApiUnavailableReason.ContextRejected),
+            2 => new GameEntityUnavailableException("Entity or requested component is missing or stale"),
+            3 => new GameApiArgumentException(),
+            _ => new GameApiCallException(status)
         };
     }
 
@@ -79,8 +94,9 @@ public static unsafe class SlForgeGame
         var status = Api.PlayerInfo(Api.Ctx, handle, &info);
         if (status == 2) { player = default; return false; }
         Check(status);
+        if (info.Exists == 0) { player = default; return false; }
         player = new Player(handle, info.ConnectionId, info.NetId, info.PlayerId);
-        return info.Exists != 0;
+        return true;
     }
 
     public static bool TryGetPlayer(int connectionId, out Player player)
@@ -100,8 +116,10 @@ public static unsafe class SlForgeGame
         var status = Api.ObjectHandle(Api.Ctx, netId, &handle);
         if (status == 2) { obj = default; return false; }
         Check(status);
-        obj = new GameObject(handle);
-        return obj.Exists;
+        var candidate = new GameObject(handle);
+        if (!candidate.Exists) { obj = default; return false; }
+        obj = candidate;
+        return true;
     }
 
     public static float GetPlayerHealth(EntityHandle handle)
@@ -110,6 +128,18 @@ public static unsafe class SlForgeGame
         float value = 0;
         Check(Api.PlayerGetHealth(Api.Ctx, handle, &value));
         return value;
+    }
+
+    /// <summary>Returns false for a missing entity or health component, not a rejected context.</summary>
+    public static bool TryGetPlayerHealth(EntityHandle handle, out float value)
+    {
+        Ensure();
+        float nativeValue = 0;
+        var status = Api.PlayerGetHealth(Api.Ctx, handle, &nativeValue);
+        if (status == 2) { value = default; return false; }
+        Check(status);
+        value = nativeValue;
+        return true;
     }
 
     public static void SetPlayerHealth(EntityHandle handle, float value)
@@ -127,20 +157,4 @@ public static unsafe class SlForgeGame
         Check(status);
         return exists != 0;
     }
-}
-
-public readonly struct Player(EntityHandle handle, int connectionId, uint netId, int playerId)
-{
-    public EntityHandle Handle { get; } = handle;
-    public int ConnectionId { get; } = connectionId;
-    public uint NetId { get; } = netId;
-    public int PlayerId { get; } = playerId;
-    public float Health => SlForgeGame.GetPlayerHealth(Handle);
-    public void SetHealth(float value) => SlForgeGame.SetPlayerHealth(Handle, value);
-}
-
-public readonly struct GameObject(EntityHandle handle)
-{
-    public EntityHandle Handle { get; } = handle;
-    public bool Exists => SlForgeGame.ObjectExists(Handle);
 }

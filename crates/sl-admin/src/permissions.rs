@@ -156,6 +156,14 @@ pub fn permission_value(name: &str) -> Option<u64> {
         .map(|(v, _)| *v)
 }
 
+/// ASCII case-insensitive variant for plugin-supplied permission names.
+pub fn permission_value_ci(name: &str) -> Option<u64> {
+    PERMISSION_NAMES
+        .iter()
+        .find(|(_, n)| n.eq_ignore_ascii_case(name))
+        .map(|(v, _)| *v)
+}
+
 /// The `PermissionCodes` entry of a built-in permission.
 pub fn permission_code(value: u64) -> Option<&'static str> {
     PERMISSION_CODES
@@ -757,7 +765,19 @@ impl PermissionsHandler {
     /// plugins). Registered permissions survive [`Self::reload`] (the C# loses them whenever the
     /// handler is recreated).
     pub fn register_permission(&mut self, name: &str, remote_admin: bool, refresh: bool) -> u64 {
-        self.last_perm = self.last_perm.wrapping_shl(1);
+        if let Some((_, bit)) = self
+            .permissions
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            return *bit;
+        }
+        let next = self.last_perm.wrapping_shl(1);
+        if next == 0 {
+            // Bit space exhausted: fail closed instead of wrapping to a dead zero bit.
+            return 0;
+        }
+        self.last_perm = next;
         self.full_perm |= self.last_perm;
         self.permissions.push((name.to_owned(), self.last_perm));
         if remote_admin {

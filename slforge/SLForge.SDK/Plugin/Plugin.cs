@@ -1,0 +1,397 @@
+using System.Reflection;
+using System.Text.Json;
+
+namespace SLForge.SDK.Plugin;
+
+/// <summary>Scoped, prefixed plugin logger. Writes to the server error log.</summary>
+public sealed class PluginLogger
+{
+    readonly Func<string> prefix;
+    internal PluginLogger(Func<string> prefix) => this.prefix = prefix;
+
+    void Write(string level, string message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        if (message.Length > 4096) message = message[..4096];
+        Console.Error.WriteLine($"[SLForge:{prefix()}] {level}: {message}");
+    }
+
+    public void Debug(string message) => Write("DEBUG", message);
+    public void Info(string message) => Write("INFO", message);
+    public void Warn(string message) => Write("WARN", message);
+    public void Error(string message) => Write("ERROR", message);
+}
+
+/// <summary>A managed plugin instance. The host calls lifecycle methods serially.</summary>
+public abstract class Plugin
+{
+    readonly PluginEventSubscriptions subscriptions = new();
+    readonly PluginCommandRegistry commands = new();
+
+    // Cached error reporters: allocating one delegate per dispatch would put a
+    // closure allocation on every event of every plugin.
+    readonly Action<Exception> roleChangedError;
+    readonly Action<Exception> playerError;
+    readonly Action<Exception> damageError;
+    readonly Action<Exception> beforeRoleError;
+    readonly Action<Exception> diedError;
+    readonly Action<Exception> healedError;
+    readonly Action<Exception> effectError;
+
+    protected Plugin()
+    {
+        subscriptions.DamageInterestChanged = () => DamageInterestChanged?.Invoke();
+        roleChangedError = error => Log.Error($"RoleChanged handler failed: {error}");
+        playerError = error => Log.Error($"Player event handler failed: {error}");
+        damageError = error => Log.Error($"BeforeDamage handler failed: {error}");
+        beforeRoleError = error => Log.Error($"BeforeRoleChange handler failed: {error}");
+        diedError = error => Log.Error($"PlayerDied handler failed: {error}");
+        healedError = error => Log.Error($"PlayerHealed handler failed: {error}");
+        effectError = error => Log.Error($"EffectStateChanged handler failed: {error}");
+    }
+
+    /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
+    internal event Action? DamageInterestChanged;
+
+    internal bool HasDamageSubscribers => subscriptions.HasDamageSubscribers;
+
+    internal bool HasBeforeRoleSubscribers => subscriptions.HasBeforeRoleSubscribers;
+
+    internal bool HasDiedSubscribers => subscriptions.HasDiedSubscribers;
+    internal bool HasHealedSubscribers => subscriptions.HasHealedSubscribers;
+    internal bool HasEffectSubscribers => subscriptions.HasEffectSubscribers;
+
+    internal void DispatchDiedTyped(PlayerDiedEvent value) =>
+        subscriptions.DispatchDied(value, diedError);
+
+    internal void DispatchHealedTyped(PlayerHealedEvent value) =>
+        subscriptions.DispatchHealed(value, healedError);
+
+    internal void DispatchEffectTyped(EffectStateChangedEvent value) =>
+        subscriptions.DispatchEffect(value, effectError);
+
+    internal void DispatchBeforeRoleChangeTyped(BeforeRoleChangeEvent value) =>
+        subscriptions.DispatchBeforeRoleChange(value, beforeRoleError);
+
+    internal void DispatchDamageTyped(BeforeDamageEvent value) =>
+        subscriptions.DispatchDamage(value, damageError);
+
+    IModuleContext? context;
+
+    /// <summary>Scoped services, events and commands. Available after the host loads the plugin;
+    /// accessing it before activation throws instead of returning null.</summary>
+    public IModuleContext Context => context
+        ?? throw new InvalidOperationException("Plugin is not activated yet; Context is assigned by the host before OnEnabled");
+
+    internal void Attach(IModuleContext value) => context = value;
+
+    readonly CancellationTokenSource lifetime = new();
+
+    /// <summary>Cancelled when this generation unloads (before <see cref="OnDisabled"/> runs).
+    /// Link it into your own timers/tasks instead of managing a private token source.</summary>
+    public CancellationToken LifetimeToken => lifetime.Token;
+
+    internal void CancelLifetime()
+    {
+        try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
+    }
+    /// <summary>The scoped configuration folder when loaded from a server installation.</summary>
+    public string? ConfigurationDirectory { get; internal set; }
+    /// <summary>The scoped data folder when loaded from a server installation.</summary>
+    public string? DataDirectory { get; internal set; }
+
+    /// <summary>Manifest plugin ID assigned by the host at load; empty before activation.</summary>
+    public string Id { get; internal set; } = string.Empty;
+    /// <summary>Display name. Defaults to the entry assembly name.</summary>
+    public virtual string Name => GetType().Assembly.GetName().Name ?? GetType().Name;
+    /// <summary>Short plugin description. Override to provide one.</summary>
+    public virtual string Description => string.Empty;
+    /// <summary>Plugin author from the entry assembly company attribute, if any.</summary>
+    public virtual string Author =>
+        GetType().Assembly.GetCustomAttribute<AssemblyCompanyAttribute>()?.Company ?? string.Empty;
+    /// <summary>Entry assembly version.</summary>
+    public virtual Version Version => GetType().Assembly.GetName().Version ?? new Version(0, 0, 0);
+
+    PluginLogger? log;
+
+    /// <summary>Scoped logger prefixed with this plugin's ID.</summary>
+    public PluginLogger Log => log ??= new(() => string.IsNullOrEmpty(Id) ? GetType().Name : Id);
+
+    /// <summary>Typed subscriptions bound to this instance/generation. See <see cref="IPluginEvents"/>.</summary>
+    public IPluginEvents Events => subscriptions;
+
+    /// <summary>Plugin commands bound to this instance/generation. See <see cref="IPluginCommands"/>.</summary>
+    public IPluginCommands Commands => commands;
+
+    internal bool TryDispatchCommand(PluginCommandContext context, out string? response)
+    {
+        try
+        {
+            return commands.TryDispatch(context, out response);
+        }
+        catch (Exception error)
+        {
+            Log.Error($"Command '{context.Name}' handler failed: {error}");
+            response = $"Command '{context.Name}' failed.";
+            return true;
+        }
+    }
+
+    internal bool TryGetCommandPermission(string name, out string? permission) =>
+        commands.TryGetPermission(name, out permission);
+
+    internal string[] CommandNames => commands.PrimaryNames();
+
+    internal void ClearCommandRegistrations() => commands.Clear();
+
+    internal bool HasRoleChangedSubscribers => subscriptions.HasRoleChangedSubscribers;
+
+    internal bool HasPlayerSubscribers(int kind) => subscriptions.HasPlayerSubscribers(kind);
+
+    internal void DispatchPlayerTyped(int kind, PlayerEvent value) =>
+        subscriptions.DispatchPlayer(kind, value, playerError);
+
+    internal void DispatchRoleChangedTyped(RoleChangedEvent value) =>
+        subscriptions.DispatchRoleChanged(value, roleChangedError);
+
+    internal void ClearEventSubscriptions() => subscriptions.Clear();
+
+    /// <summary>Reads settings.json, writing the supplied defaults only on first use.</summary>
+    protected T LoadOrCreateConfig<T>(T defaults) where T : class
+    {
+        var directory = ConfigurationDirectory
+            ?? throw new InvalidOperationException("This host did not provide a configuration directory");
+        var file = Path.Combine(directory, "settings.json");
+        if (!File.Exists(file))
+            WriteSettingsFile(file, defaults);
+        return JsonSerializer.Deserialize<T>(File.ReadAllText(file))
+            ?? throw new InvalidDataException($"Invalid plugin settings: {file}");
+    }
+
+    /// <summary>Writes the given value as settings.json in the configuration folder.</summary>
+    protected void SaveConfigFile<T>(T value) where T : class
+    {
+        var directory = ConfigurationDirectory
+            ?? throw new InvalidOperationException("This host did not provide a configuration directory");
+        WriteSettingsFile(Path.Combine(directory, "settings.json"), value);
+    }
+
+    static void WriteSettingsFile(string file, object value)
+    {
+        var directory = Path.GetDirectoryName(file)!;
+        Directory.CreateDirectory(directory);
+        var temporary = Path.Combine(directory, $".settings-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew))
+                JsonSerializer.Serialize(stream, value, new JsonSerializerOptions { WriteIndented = true });
+            File.Move(temporary, file, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    internal OwnerQueue OwnerWork { get; } = new();
+
+    /// <summary>Queue a synchronous callback for the next available owner-command phase.
+    /// Do not block the server thread waiting for this task.
+    /// Background workers may call this; all live SDK operations belong inside action.
+    /// A stopped generation rejects further work. Queue capacity is bounded;
+    /// exceptions are logged by the host and fault the returned task.</summary>
+    protected Task RunOnServerAsync(Action action, CancellationToken cancellation = default)
+        => OwnerWork.Enqueue(action, cancellation);
+
+    /// <summary>
+    /// Starts asynchronous work whose first segment runs on the owner thread.
+    /// Continuations after incomplete awaits run on the thread pool — post back
+    /// through this method (or <see cref="TryPostToOwner"/>) before touching live
+    /// game state again. Prefer <c>ConfigureAwait(false)</c> inside such work.
+    /// Never block on the returned task from the owner thread: it needs a later drain.
+    /// </summary>
+    protected Task RunOnServerAsync(Func<Task> work, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Unload cancels the returned task even if the work itself never finishes.
+        var lifetimeRegistration = LifetimeToken.Register(() => completion.TrySetCanceled(LifetimeToken));
+        _ = completion.Task.ContinueWith(_ => lifetimeRegistration.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        var queued = OwnerWork.Enqueue(() =>
+        {
+            Task task;
+            try { task = work() ?? Task.CompletedTask; }
+            catch (Exception error) { completion.TrySetException(error); return; }
+            _ = task.ContinueWith(t =>
+            {
+                if (t.IsCanceled) completion.TrySetCanceled();
+                else if (t.IsFaulted) completion.TrySetException(t.Exception!.InnerExceptions);
+                else completion.TrySetResult();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }, cancellation);
+        _ = queued.ContinueWith(t =>
+        {
+            if (t.IsCanceled) completion.TrySetCanceled();
+            else if (t.IsFaulted) completion.TrySetException(t.Exception!.InnerExceptions);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return completion.Task;
+    }
+
+    /// <summary>Fire-and-forget owner callback: false when the generation stopped or
+    /// the queue is full (logged). Exceptions inside the action are logged by the host.</summary>
+    protected bool TryPostToOwner(Action action, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var task = OwnerWork.Enqueue(action, cancellation);
+        if (task.IsFaulted)
+        {
+            Log.Warn($"Owner queue rejected work: {task.Exception?.GetBaseException().Message}");
+            return false;
+        }
+        return !task.IsCanceled;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> on the owner thread every <paramref name="period"/>
+    /// (fixed delay: the next tick waits for the previous one). Cancelled automatically
+    /// on unload; dispose the returned token to stop early. A discarded token still
+    /// runs until unload — that is the intended plugin-lifetime behavior.
+    /// </summary>
+    protected IDisposable RunEvery(TimeSpan period, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (period <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(period));
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken);
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(period);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
+                {
+                    _ = RunOnServerAsync(() =>
+                    {
+                        try { action(); }
+                        catch (Exception error) { Log.Error($"Periodic action failed: {error}"); }
+                    }, cts.Token);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+            finally { cts.Dispose(); }
+        }, cts.Token);
+        return new CTSRegistration(cts);
+    }
+
+    /// <summary>Runs <paramref name="action"/> once after <paramref name="delay"/> on the owner
+    /// thread. Cancelled automatically on unload.</summary>
+    protected IDisposable RunOnce(TimeSpan delay, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (delay < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(delay));
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+                _ = RunOnServerAsync(() =>
+                {
+                    try { action(); }
+                    catch (Exception error) { Log.Error($"Delayed action failed: {error}"); }
+                }, cts.Token);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+            finally { cts.Dispose(); }
+        }, cts.Token);
+        return new CTSRegistration(cts);
+    }
+
+    sealed class CTSRegistration(CancellationTokenSource source) : IDisposable
+    {
+        // Cancel only: the loop owns disposal in its finally, so a dispose racing
+        // WaitForNextTickAsync cannot surface ObjectDisposedException there.
+        public void Dispose()
+        {
+            try { source.Cancel(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    public abstract void OnEnabled();
+    public abstract void OnDisabled();
+
+    /// <summary>A Mirror connection is about to be registered. Cancelling rejects it.</summary>
+    public virtual void OnConnectionOpening(ConnectionOpeningEvent connection) { }
+    /// <summary>A Mirror connection was registered. Typed subscribers do not exist for connection events; this virtual is the only handler.</summary>
+    public virtual void OnConnectionOpened(ConnectionEvent connection) { }
+    /// <summary>A previously registered Mirror connection was removed. Virtual-only, like <see cref="OnConnectionOpened"/>.</summary>
+    public virtual void OnConnectionClosed(ConnectionEvent connection) { }
+    /// <summary>A player was added, possibly before authentication. IDs are not durable handles.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerAdded"/> handlers.</summary>
+    public virtual void OnPlayerAdded(PlayerEvent player) { }
+    /// <summary>Called after authentication online, or player creation in offline mode.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerJoined"/> handlers.</summary>
+    public virtual void OnPlayerJoined(PlayerEvent player) { }
+    /// <summary>A previously added real player is about to be removed.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerLeaving"/> handlers.</summary>
+    public virtual void OnPlayerLeaving(PlayerEvent player) { }
+    /// <summary>Role assignment finished. Copied identity only; live Game API is unavailable in dispatch.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.RoleChanged"/> handlers.</summary>
+    public virtual void OnRoleChanged(RoleChangedEvent role) { }
+    /// <summary>Runs synchronously before the Rust damage pipeline commits.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.BeforeDamage"/> handlers.</summary>
+    public virtual void OnBeforeDamage(BeforeDamageEvent damage) { }
+    /// <summary>Runs before a role assignment commits; mutate or cancel via the args.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.BeforeRoleChange"/> handlers.</summary>
+    public virtual void OnBeforeRoleChange(BeforeRoleChangeEvent change) { }
+    /// <summary>A player died (after-only). Runs after this plugin's typed <see cref="IPluginEvents.PlayerDied"/> handlers.</summary>
+    public virtual void OnPlayerDied(PlayerDiedEvent died) { }
+    /// <summary>Health increased through the central health setter (after-only).
+    /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerHealed"/> handlers.</summary>
+    public virtual void OnPlayerHealed(PlayerHealedEvent healed) { }
+    /// <summary>An effect intensity changed in the effects store (after-only).
+    /// Runs after this plugin's typed <see cref="IPluginEvents.EffectStateChanged"/> handlers.</summary>
+    public virtual void OnEffectStateChanged(EffectStateChangedEvent changed) { }
+
+    public override string ToString() => $"{Name} '{Id}' v{Version}";
+}
+
+/// <summary>
+/// Plugin with a typed JSON configuration. The host loads <see cref="Config"/> from
+/// settings.json (creating defaults on first use) before <see cref="OnPluginEnabled"/>
+/// runs; a missing configuration directory or an unreadable file falls back to defaults
+/// with a logged error.
+/// </summary>
+public abstract class Plugin<TConfig> : Plugin where TConfig : class, new()
+{
+    /// <summary>Loaded configuration. Replaced only at activation.</summary>
+    public TConfig Config { get; private set; } = new();
+
+    public sealed override void OnEnabled()
+    {
+        Config = LoadConfig();
+        OnPluginEnabled();
+    }
+
+    /// <summary>Runs after <see cref="Config"/> is loaded.</summary>
+    protected abstract void OnPluginEnabled();
+
+    protected virtual TConfig LoadConfig()
+    {
+        if (ConfigurationDirectory is null) return new TConfig();
+        try { return LoadOrCreateConfig(new TConfig()); }
+        catch (Exception error)
+        {
+            Log.Error($"Failed to load configuration, using defaults: {error.Message}");
+            return new TConfig();
+        }
+    }
+
+    /// <summary>Writes the current <see cref="Config"/> to settings.json.</summary>
+    public void SaveConfig() => SaveConfigFile(Config);
+}
+
+/// <summary>A C# module registers services that other managed plugins can consume.</summary>
+public abstract class SLForgeModule : Plugin
+{
+    public sealed override void OnEnabled() => OnRegister(Context);
+    public sealed override void OnDisabled() => OnUnregister();
+    public abstract void OnRegister(IModuleContext context);
+    public virtual void OnUnregister() { }
+}

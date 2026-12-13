@@ -1,0 +1,66 @@
+using System.Numerics;
+
+namespace SLForge.SDK.Features.Players;
+
+/// <summary>Role-backed position access, not an arbitrary Unity transform.</summary>
+public readonly struct Movement : IEquatable<Movement>
+{
+    public EntityHandle Handle { get; }
+    internal Movement(EntityHandle handle) => Handle = handle;
+
+    /// <summary>Stored role pose; not the camera or a valid world pose for every role.</summary>
+    public Vector3 StoredPosition => PlayerStateSnapshot.RoleOf(SlForgeGame.ReadPlayerState(Handle)).StoredPosition;
+    public float StoredYaw => SlForgeGame.ReadPlayerState(Handle).Yaw;
+
+    public bool TryGetStoredPosition(out Vector3 position)
+    {
+        bool ok = SlForgeGame.TryReadPlayerState(Handle, out var state);
+        position = ok ? PlayerStateSnapshot.RoleOf(state).StoredPosition : default;
+        return ok;
+    }
+
+    public bool TryGetStoredYaw(out float yaw)
+    {
+        bool ok = SlForgeGame.TryReadPlayerState(Handle, out var state);
+        yaw = ok ? state.Yaw : 0;
+        return ok;
+    }
+
+    /// <summary>Stored position and yaw from a single host read (no torn pose between two calls).</summary>
+    public (Vector3 Position, float Yaw) ReadPose()
+    {
+        var role = PlayerStateSnapshot.RoleOf(SlForgeGame.ReadPlayerState(Handle));
+        return (role.StoredPosition, role.StoredYaw);
+    }
+
+    public bool TryReadPose(out Vector3 position, out float yaw)
+    {
+        bool ok = SlForgeGame.TryReadPlayerState(Handle, out var state);
+        if (ok)
+        {
+            var role = PlayerStateSnapshot.RoleOf(state);
+            position = role.StoredPosition;
+            yaw = role.StoredYaw;
+        }
+        else
+        {
+            position = default;
+            yaw = 0;
+        }
+        return ok;
+    }
+
+    public bool Equals(Movement other) => Handle == other.Handle;
+    public override bool Equals(object? obj) => obj is Movement other && Equals(other);
+    public override int GetHashCode() => Handle.GetHashCode();
+    public static bool operator ==(Movement left, Movement right) => left.Handle == right.Handle;
+    public static bool operator !=(Movement left, Movement right) => left.Handle != right.Handle;
+
+    /// <summary>Uses the authoritative Session teleport path. False for stale or unsupported role.</summary>
+    public bool TryTeleport(Vector3 position) => SlForgeGame.TryTeleportPlayer(Handle, position);
+    public void Teleport(Vector3 position)
+    {
+        if (!TryTeleport(position))
+            throw new GameEntityUnavailableException("Player is unavailable or its role does not support teleport");
+    }
+}

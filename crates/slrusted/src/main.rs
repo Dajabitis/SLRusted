@@ -288,7 +288,13 @@ type LoadedConfig = (
 /// so the command line always wins).
 fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    // Everything after a literal "--" is passthrough for the wrapper's child
+    // (LocalAdmin forwards it verbatim); it is never ours to parse.
+    let passthrough_at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    if args[..passthrough_at]
+        .iter()
+        .any(|a| a == "--help" || a == "-h")
+    {
         println!("{USAGE}");
         std::process::exit(0);
     }
@@ -299,16 +305,35 @@ fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
     let mut ours = Vec::new();
     let mut official = args.into_iter();
     while let Some(arg) = official.next() {
+        if arg == "--" {
+            break;
+        }
         if arg.starts_with("--") || !arg.starts_with('-') {
             ours.push(arg);
         } else if OFFICIAL_ARGS_WITH_VALUE.contains(&arg.as_str()) {
             official.next();
         }
     }
+    const KNOWN_VALUE_FLAGS: &[&str] = &[
+        "--config",
+        "--bind",
+        "--port",
+        "--slots",
+        "--tickrate",
+        "--data",
+        "--seed",
+        "--title",
+    ];
     let mut it = ours.into_iter();
     while let Some(arg) = it.next() {
         if arg == "--offline" {
             overrides.push((arg, String::new()));
+            continue;
+        }
+        if !KNOWN_VALUE_FLAGS.contains(&arg.as_str()) {
+            // Unknown flag or stray value token: warn and skip instead of failing
+            // startup (wrapper passthrough shapes must not crash-loop the server).
+            eprintln!("warning: ignoring unrecognized argument '{arg}'");
             continue;
         }
         let value = it
@@ -2720,9 +2745,36 @@ fn run() -> Result<(), Box<dyn Error>> {
         // ServerConsole: commands typed while the Facility reloads wait for the new lobby.
         deferred_commands.extend(console.poll_commands());
         if restart_at.is_none() {
+            if let Some(sf) = slforge.as_mut()
+                && sf.has_pending_work()
+            {
+                match tick_runtime
+                    .as_ref()
+                    .map(|runtime| runtime.plugin_command_scope(&runtime_owner))
+                    .transpose()
+                {
+                    Ok(_owner_scope) => {
+                        let now = driver.now();
+                        sf.command_with_game_api(
+                            "slforge drain",
+                            &mut session,
+                            &mut world,
+                            &mut doors,
+                            &mut driver.mirror,
+                            &players,
+                            now,
+                        );
+                    }
+                    Err(err) => log(format!("SLForge owner queue deferred: {err}")),
+                }
+            }
             for line in std::mem::take(&mut deferred_commands) {
                 let trimmed = line.trim();
-                let handled = if trimmed.starts_with("slforge") {
+                let is_slforge = trimmed
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|first| first.eq_ignore_ascii_case("slforge"));
+                let handled = if is_slforge {
                     if let Some(sf) = slforge.as_mut() {
                         let _owner_scope = match tick_runtime
                             .as_ref()
@@ -2743,6 +2795,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             trimmed,
                             &mut session,
                             &mut world,
+                            &mut doors,
                             &mut driver.mirror,
                             &players,
                             now,
@@ -3018,6 +3071,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                     connection_id: conn,
                                     net_id: handle.net_id,
                                     player_id: handle.player_id,
+                                    player_incarnation: session.plugin_player_incarnation(conn),
                                 },
                             );
                             if !config.network.online {
@@ -3036,6 +3090,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                         connection_id: conn,
                                         net_id: handle.net_id,
                                         player_id: handle.player_id,
+                                        player_incarnation: session.plugin_player_incarnation(conn),
                                     },
                                 );
                             }
@@ -3386,6 +3441,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                     connection_id: j.conn,
                                     net_id: handle.net_id,
                                     player_id: handle.player_id,
+                                    player_incarnation: session.plugin_player_incarnation(j.conn),
                                 },
                             );
                         }
@@ -3739,6 +3795,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 connection_id: conn,
                                 net_id: handle.net_id,
                                 player_id: handle.player_id,
+                                player_incarnation: session.plugin_player_incarnation(conn),
                             });
                         if let Some(sf) = slforge.as_mut() {
                             sf.note_player_removed(conn);
@@ -3836,6 +3893,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 if toys > 0 {
                     log(format!("round restart removed {toys} admin toys"));
                 }
+                let visuals = world.destroy_all_private_visuals(&mut driver.mirror, now);
+                if visuals > 0 {
+                    log(format!("round restart removed {visuals} private visuals"));
+                }
                 for &conn in &join_order {
                     if let Some(handle) = players.get(conn) {
                         driver
@@ -3845,6 +3906,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 connection_id: conn,
                                 net_id: handle.net_id,
                                 player_id: handle.player_id,
+                                player_incarnation: session.plugin_player_incarnation(conn),
                             });
                         if let Some(sf) = slforge.as_mut() {
                             sf.note_player_removed(conn);

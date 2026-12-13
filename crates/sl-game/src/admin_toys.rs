@@ -50,6 +50,8 @@ const SMOOTHING_MULTIPLIER: f32 = 0.3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToyError {
+    #[error("private visual rejected by recipient or capacity policy")]
+    PrivateVisualRejected,
     #[error("no extracted prefab for {0}")]
     MissingPrefab(String),
     #[error("no free admin toy waypoint id")]
@@ -207,6 +209,32 @@ pub struct ToyTemplate {
     pub component: usize,
     /// `AdminToyBase.CommandName`.
     pub command: String,
+}
+
+/// Typed plugin primitive parameters, independent of the admin's camera.
+#[derive(Clone, Copy, Debug)]
+pub struct PluginPrimitive {
+    pub shape: i32,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    pub color: [f32; 4],
+    pub flags: u8,
+}
+
+impl PluginPrimitive {
+    pub fn valid(self) -> bool {
+        (0..PRIMITIVE_TYPES.len() as i32).contains(&self.shape)
+            && self.flags <= 3
+            && self
+                .position
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 100_000.0)
+            && self.rotation.iter().all(|v| v.is_finite())
+            && (self.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() <= 0.001
+            && self.scale.iter().all(|v| (0.001..=100.0).contains(v))
+            && self.color.iter().all(|v| (0.0..=1.0).contains(v))
+    }
 }
 
 /// The pose `OnSpawned` reads from the spawning admin.
@@ -501,6 +529,64 @@ impl AdminToys {
         server: &mut MirrorServer,
         now: f64,
     ) -> Result<u32, ToyError> {
+        self.spawn_inner(
+            kind, admin, args, pose, physics, world, waypoints, server, now, None,
+        )
+    }
+
+    /// Uses the same template, initial SyncVars and parent tail as the vanilla spawn path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_plugin_primitive(
+        &mut self,
+        spec: PluginPrimitive,
+        recipient: Option<ConnectionId>,
+        physics: Option<&mut PhysicsWorld>,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u32> {
+        if !spec.valid() || recipient.is_some() && spec.flags != 2 {
+            return None;
+        }
+        // Public primitives are ordinary admin toys. Private ones are visual-only and are
+        // deliberately never added to AdminToys or the physics registry.
+        self.spawn_inner(
+            ToyKind::PrimitiveObject,
+            HOST_CONNECTION,
+            &[],
+            Pose {
+                camera: spec.position,
+                camera_rotation: spec.rotation,
+                feet: spec.position,
+                yaw: 0.0,
+                fpc: false,
+                room: [0; 3],
+            },
+            physics,
+            world,
+            waypoints,
+            server,
+            now,
+            Some((spec, recipient)),
+        )
+        .ok()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_inner(
+        &mut self,
+        kind: ToyKind,
+        admin: ConnectionId,
+        args: &[&str],
+        pose: Pose,
+        physics: Option<&mut PhysicsWorld>,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        server: &mut MirrorServer,
+        now: f64,
+        plugin: Option<(PluginPrimitive, Option<ConnectionId>)>,
+    ) -> Result<u32, ToyError> {
         let Some(template) = self.templates.get(&kind).cloned() else {
             return Err(ToyError::MissingPrefab(kind.prefab().to_owned()));
         };
@@ -568,6 +654,13 @@ impl AdminToys {
             }
         };
 
+        let (position, rotation) = if let Some((spec, _)) = plugin {
+            toy_scale = spec.scale;
+            (spec.position, spec.rotation)
+        } else {
+            (position, rotation)
+        };
+
         // `AdminToyBase.OnStartServer` syncs the transform.
         set_var(
             &schema,
@@ -606,6 +699,10 @@ impl AdminToys {
                     .and_then(|t| parse_html_color(t))
                     .unwrap_or([0.5, 0.5, 0.5, 1.0]);
                 let flags = args.get(4).copied().and_then(parse_flags).unwrap_or(255);
+                let (primitive_type, color, flags) = plugin
+                    .map_or((primitive_type, color, flags), |(spec, _)| {
+                        (spec.shape, spec.color, spec.flags)
+                    });
                 primitive = Some(Primitive {
                     kind: primitive_type,
                     flags,
@@ -823,6 +920,11 @@ impl AdminToys {
         object.rotation = rotation;
         object.scale = toy_scale;
 
+        if let Some((_, Some(conn))) = plugin {
+            return world
+                .spawn_private_visual(server, object, conn, now)
+                .ok_or(ToyError::PrivateVisualRejected);
+        }
         let net_id = world.spawn(server, object, None, now);
         let mut toy = Toy {
             kind,
@@ -852,6 +954,73 @@ impl AdminToys {
         }
         self.toys.insert(net_id, toy);
         Ok(net_id)
+    }
+
+    /// Private primitive transforms and color are replicated by World, without a physics body.
+    /// All encoding is staged first so a missing field does not partially mutate live state.
+    pub fn update_private_primitive(
+        &self,
+        id: u32,
+        spec: PluginPrimitive,
+        world: &mut World,
+    ) -> bool {
+        if !spec.valid() || spec.flags != 2 || world.private_visual_recipient(id).is_none() {
+            return false;
+        }
+        let kind = ToyKind::PrimitiveObject;
+        let Some(template) = self.templates.get(&kind) else {
+            return false;
+        };
+        let Some(object) = world.get_mut(id) else {
+            return false;
+        };
+        if object.asset_id != template.template.asset_id {
+            return false;
+        }
+        let mut candidate = instantiate(&template.template);
+        let fields = [
+            ("Position", vec3_json(spec.position)),
+            ("Rotation", quat_json(spec.rotation)),
+            ("Scale", vec3_json(spec.scale)),
+            ("MaterialColor", color_json(spec.color)),
+        ];
+        let Some(component) = object.components.get_mut(template.component) else {
+            return false;
+        };
+        let behaviour = &template.template.behaviours[template.component];
+        let mut changes = Vec::with_capacity(fields.len());
+        for (field, value) in fields {
+            let Some(index) = behaviour.sync_var_index(field) else {
+                return false;
+            };
+            if set_var(
+                self.schema(),
+                &template.template,
+                &mut candidate,
+                kind.script(),
+                field,
+                value,
+            )
+            .is_err()
+            {
+                return false;
+            }
+            changes.push((
+                index,
+                candidate.components[template.component]
+                    .state()
+                    .sync_vars
+                    .get(index)
+                    .to_vec(),
+            ));
+        }
+        for (index, bytes) in changes {
+            component.state_mut().sync_vars.set(index, bytes);
+        }
+        object.position = spec.position;
+        object.rotation = spec.rotation;
+        object.scale = spec.scale;
+        true
     }
 
     /// Places the toy's collision body in the physics world. Returns whether one was added.

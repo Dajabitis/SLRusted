@@ -8,12 +8,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 
 use sl_config::{SlForgeSettings, slforge::ManagedScope};
+use sl_game::doors::Doors;
 use sl_game::players::Players;
+
+mod gameplay;
+mod world_api;
 use sl_game::session::Session;
 use sl_net::MirrorServer;
 use sl_net::world::World;
 use slforge_inprocess::production::{
-    GameApi, Handle, Host, PlayerInfo, ServiceCallFn, ServiceDrainFn, attach,
+    AmmoEntryV1, GameApi, Handle, Host, InventoryEntryV1, PLAYER_API_MAX_ENTRIES,
+    PLAYER_API_MAX_TEXT, PlayerApiV1, PlayerInfo, PlayerStateV1, ServiceCallFn, ServiceDrainFn,
+    attach,
 };
 use slforge_inprocess::resources::{
     AccessDeclaration, AccessPermit, DispatchPhase, ResourceGate, ResourceId, is_valid_plugin_id,
@@ -49,8 +55,12 @@ fn game_write_declaration() -> &'static AccessDeclaration {
         AccessDeclaration::read_write(
             DispatchPhase::OwnerCommand,
             "game_api_write",
-            &[ResourceId::World, ResourceId::Players],
-            &[ResourceId::Session, ResourceId::MirrorServer],
+            &[ResourceId::Players],
+            &[
+                ResourceId::Session,
+                ResourceId::World,
+                ResourceId::MirrorServer,
+            ],
         )
     })
 }
@@ -234,18 +244,22 @@ static NEXT_HANDLE_GENERATION: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Default)]
 struct HandleTable {
+    /// Session world identity this table was minted under. Net IDs restart with a
+    /// new World, so a table must never validate handles across worlds.
+    world_id: u64,
     epoch: Option<u64>,
     players: HashMap<u32, (u32, u32)>, // connection -> (network ID, generation)
     objects: HashMap<u32, u32>,
 }
 
 impl HandleTable {
+    /// Records the observed world epoch. The epoch bumps on every object destroy,
+    /// so it must not clear the table: generations stay valid for live identities
+    /// and stale entries are pruned against live state in `observe_world`.
+    /// Generations are never reused, and net IDs are never reused within a World,
+    /// so retaining an entry can never validate a different object.
     fn observe_epoch(&mut self, epoch: u64) {
-        if self.epoch != Some(epoch) {
-            self.players.clear();
-            self.objects.clear();
-            self.epoch = Some(epoch);
-        }
+        self.epoch = Some(epoch);
     }
 
     fn next_generation() -> Option<u32> {
@@ -280,6 +294,7 @@ pub struct GameApiContext {
     state: AtomicU8,
     session: *mut Session,
     world: *mut World,
+    doors: *mut Doors,
     server: *mut MirrorServer,
     players: *const Players,
     now: f64,
@@ -294,6 +309,7 @@ impl GameApiContext {
             state: AtomicU8::new(ApiState::Unavailable as u8),
             session: std::ptr::null_mut(),
             world: std::ptr::null_mut(),
+            doors: std::ptr::null_mut(),
             server: std::ptr::null_mut(),
             players: std::ptr::null(),
             now: 0.0,
@@ -316,6 +332,12 @@ impl GameApiContext {
         self.gate
             .set_phase(DispatchPhase::OwnerCommand)
             .map_err(|_| ())?;
+        if self.handles.world_id != session.world_id() {
+            self.handles = HandleTable {
+                world_id: session.world_id(),
+                ..HandleTable::default()
+            };
+        }
         self.session = session as *mut Session;
         self.world = world as *mut World;
         self.server = server as *mut MirrorServer;
@@ -332,6 +354,7 @@ impl GameApiContext {
             .store(ApiState::Unavailable as u8, Ordering::Release);
         self.session = std::ptr::null_mut();
         self.world = std::ptr::null_mut();
+        self.doors = std::ptr::null_mut();
         self.server = std::ptr::null_mut();
         self.players = std::ptr::null();
         self.now = 0.0;
@@ -361,7 +384,22 @@ impl GameApiContext {
     fn observe_world(&mut self) {
         // SAFETY: called only after `check_ready` under the owner-thread game guard.
         let epoch = unsafe { self.world_epoch() };
-        self.handles.observe_epoch(epoch);
+        if self.handles.epoch != Some(epoch) {
+            self.handles.observe_epoch(epoch);
+            // SAFETY: see the function contract; both pointers were published by `set`.
+            unsafe {
+                let players = &*self.players;
+                let world = &*self.world;
+                self.handles.players.retain(|conn, (net_id, _)| {
+                    players
+                        .get(*conn as i32)
+                        .is_some_and(|p| p.net_id == *net_id)
+                });
+                self.handles
+                    .objects
+                    .retain(|id, _| world.get(*id).is_some());
+            }
+        }
     }
 }
 
@@ -389,7 +427,8 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -428,7 +467,7 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
         };
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f32) -> i32 {
@@ -437,7 +476,8 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -475,7 +515,7 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
         *out = stats.health;
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32) -> i32 {
@@ -484,7 +524,8 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -524,7 +565,7 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
         }
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
@@ -533,7 +574,8 @@ unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) 
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -556,7 +598,7 @@ unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) 
         );
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut Handle) -> i32 {
@@ -565,7 +607,8 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -596,7 +639,7 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
         *out = Handle { id, generation };
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
 }
 
 unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) -> i32 {
@@ -605,7 +648,8 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
             return 1;
         };
         let Some(context) = game_ctx(ctx) else {
-            return 2;
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
         };
         let Ok(mut api) = context.try_borrow_mut() else {
             return 1;
@@ -621,7 +665,8 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
             return 3;
         }
         let world = &*api.world;
-        if world.get(net_id).is_none() {
+        if world.get(net_id).is_none() || world.private_visual_recipient(net_id).is_some() {
+            // Private visuals are not generic network objects: never mint handles for them.
             return 2;
         }
         api.observe_world();
@@ -634,7 +679,255 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
         };
         0
     }))
-    .unwrap_or(3)
+    .unwrap_or(5)
+}
+
+// Player extension V1. Each operation runs under the same owner-command gate as ABI 2.
+fn with_player_api(
+    ctx: *mut (),
+    write: bool,
+    call: impl FnOnce(&mut GameApiContext) -> i32,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(_guard) = enter_native_call(NativeCallKind::Game) else {
+            return 1;
+        };
+        let Some(context) = game_ctx(ctx) else {
+            // A bad/foreign token is a context failure, not a missing entity.
+            return 1;
+        };
+        let Ok(mut api) = context.try_borrow_mut() else {
+            return 1;
+        };
+        let rc = check_ready(&api);
+        if rc != 0 {
+            return rc;
+        }
+        let Some(_permit) = api.permit(write) else {
+            return 1;
+        };
+        call(&mut api)
+    }))
+    .unwrap_or(5)
+}
+
+/// Only called with the owner-command context and resource permit held.
+fn resolve_player_v1(api: &mut GameApiContext, handle: Handle) -> Option<i32> {
+    let conn = i32::try_from(handle.id).ok()?;
+    // SAFETY: with_player_api holds the context and read/write permit.
+    let net_id = unsafe { (&*api.world).player(conn)? };
+    if unsafe { (&*api.players).get(conn)?.net_id } != net_id {
+        return None;
+    }
+    api.observe_world();
+    (api.handles.players.get(&handle.id) == Some(&(net_id, handle.generation))).then_some(conn)
+}
+
+/// Caller supplies a valid writable buffer (trusted in-process ABI). Never copy a partial list.
+unsafe fn copy_player_buffer<T: Copy>(
+    values: &[T],
+    out: *mut T,
+    capacity: i32,
+    count: *mut i32,
+    limit: i32,
+) -> i32 {
+    if count.is_null() || !(0..=limit).contains(&capacity) || (capacity > 0 && out.is_null()) {
+        return 3;
+    }
+    if values.len() > limit as usize {
+        return 3;
+    }
+    // SAFETY: the caller provides valid writable output storage; size checked above.
+    unsafe { *count = values.len() as i32 };
+    if capacity == 0 && out.is_null() {
+        return 0;
+    }
+    if (capacity as usize) < values.len() {
+        return 4;
+    }
+    if !values.is_empty() {
+        // SAFETY: capacity is sufficient and source is a separate owned snapshot.
+        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) };
+    }
+    0
+}
+
+unsafe extern "C" fn player_list_v1(
+    ctx: *mut (),
+    out: *mut Handle,
+    capacity: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        api.observe_world();
+        let players = &*api.players;
+        let world = &*api.world;
+        let mut handles = Vec::new();
+        // Existing ABI excludes negative dummy connections, but includes the host (0).
+        for conn in players.connections().into_iter().filter(|&conn| conn >= 0) {
+            let Some(ph) = players.get(conn) else {
+                continue;
+            };
+            if world.player(conn) != Some(ph.net_id) {
+                continue;
+            }
+            if handles.len() >= PLAYER_API_MAX_ENTRIES as usize {
+                return 3;
+            }
+            let id = conn as u32;
+            let Some(generation) = api.handles.player(id, ph.net_id) else {
+                return 2;
+            };
+            handles.push(Handle { id, generation });
+        }
+        copy_player_buffer(&handles, out, capacity, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+unsafe extern "C" fn player_state_v1(ctx: *mut (), handle: Handle, out: *mut PlayerStateV1) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let session = &*api.session;
+        let Some(role) = session.role(conn) else {
+            return 2;
+        };
+        let health = session.health(conn);
+        *out = PlayerStateV1 {
+            role_id: i32::from(role.role),
+            team_id: i32::from(sl_game::roles::team_of(role.role)),
+            alive: i32::from(role.is_alive()),
+            position: role.position,
+            yaw: role.yaw,
+            has_health: i32::from(health.is_some()),
+            health: health.as_ref().map_or(0.0, |h| h.health),
+            max_health: health.as_ref().map_or(0.0, |h| h.max_health),
+            current_serial: u32::from(session.inventory_current(conn)),
+            incarnation: session.plugin_player_incarnation(conn),
+        };
+        0
+    })
+}
+
+unsafe extern "C" fn player_nickname_v1(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut u8,
+    capacity: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some(name) = (&*api.session).nickname(conn) else {
+            return 2;
+        };
+        copy_player_buffer(name.as_bytes(), out, capacity, count, PLAYER_API_MAX_TEXT)
+    })
+}
+
+unsafe extern "C" fn player_inventory_v1(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut InventoryEntryV1,
+    capacity: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let mut entries: Vec<_> = (&*api.session)
+            .inventory_items(conn)
+            .into_iter()
+            .map(|(serial, item_type)| InventoryEntryV1 {
+                serial: u32::from(serial),
+                item_type,
+            })
+            .collect();
+        entries.sort_unstable_by_key(|entry| entry.serial);
+        copy_player_buffer(&entries, out, capacity, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+unsafe extern "C" fn player_ammo_v1(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut AmmoEntryV1,
+    capacity: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let mut entries: Vec<_> = (&*api.session)
+            .reserve_ammo_of(conn)
+            .into_iter()
+            .map(|(item_type, amount)| AmmoEntryV1 {
+                item_type,
+                amount: u32::from(amount),
+            })
+            .collect();
+        entries.sort_unstable_by_key(|entry| entry.item_type);
+        copy_player_buffer(&entries, out, capacity, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+unsafe extern "C" fn player_set_max_health_v1(ctx: *mut (), handle: Handle, value: f32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !value.is_finite() || value < 0.0 {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        if (&mut *api.session).set_max_health(conn, value, &*api.players, &mut *api.server, api.now)
+        {
+            0
+        } else {
+            2
+        }
+    })
+}
+
+unsafe extern "C" fn player_teleport_v1(
+    ctx: *mut (),
+    handle: Handle,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        if (&mut *api.session).teleport(conn, [x, y, z], &mut *api.server, api.now) {
+            0
+        } else {
+            2
+        }
+    })
+}
+
+fn player_api_v1() -> PlayerApiV1 {
+    PlayerApiV1 {
+        list: player_list_v1,
+        state: player_state_v1,
+        nickname: player_nickname_v1,
+        inventory: player_inventory_v1,
+        ammo: player_ammo_v1,
+        set_max_health: player_set_max_health_v1,
+        teleport: player_teleport_v1,
+    }
 }
 
 #[derive(Default)]
@@ -643,6 +936,10 @@ struct ServiceContext {
     host: Option<Arc<Host>>,
     /// One response awaiting retry; a new operation cannot displace it.
     pending: Option<(u64, Vec<u8>, i32, Vec<u8>)>,
+    /// Consecutive mismatched attempts against a drain pending entry. After a
+    /// bounded count the entry is treated as abandoned and dropped (with a log),
+    /// so a caller that never retries cannot wedge draining forever.
+    pending_rejections: u32,
     last_request_id: u64,
 }
 
@@ -703,6 +1000,7 @@ unsafe fn finish_service(
         // SAFETY: the caller checked that out_written is a live writable i32.
         unsafe { *out_written = required };
         ctx.pending = Some((request_id, key, status, bytes.to_vec()));
+        ctx.pending_rejections = 0;
         return 3;
     }
     if !bytes.is_empty() {
@@ -715,19 +1013,38 @@ unsafe fn finish_service(
     status
 }
 
-/// A retry must have the same explicit ID and request bytes. Completed IDs cannot be replayed,
-/// and a different operation cannot evict a response awaiting a larger buffer.
+/// A retry must have the same explicit ID and request bytes. Completed IDs cannot be replayed.
+/// A caller that abandons a buffered response and moves on with a newer monotonic ID
+/// drops the pending entry instead of wedging every later request behind it.
 fn begin_service_request(
     ctx: &mut ServiceContext,
     request_id: u64,
     key: &[u8],
+    evict_on_newer: bool,
 ) -> Result<Option<(i32, Vec<u8>)>, ()> {
     if let Some((pending_id, pending_key, _, _)) = ctx.pending.as_ref() {
-        if *pending_id != request_id || pending_key != key {
+        if *pending_id == request_id {
+            if pending_key != key {
+                return Err(());
+            }
+            let (_, _, status, bytes) = ctx.pending.take().ok_or(())?;
+            ctx.pending_rejections = 0;
+            return Ok(Some((status, bytes)));
+        }
+        if request_id <= ctx.last_request_id {
             return Err(());
         }
-        let (_, _, status, bytes) = ctx.pending.take().ok_or(())?;
-        return Ok(Some((status, bytes)));
+        if !evict_on_newer {
+            ctx.pending_rejections += 1;
+            if ctx.pending_rejections <= 8 {
+                return Err(());
+            }
+            crate::log(
+                "SLForge: dropping abandoned pending service response after repeated mismatched retries",
+            );
+        }
+        ctx.pending = None;
+        ctx.pending_rejections = 0;
     }
     if request_id == 0 || request_id <= ctx.last_request_id {
         return Err(());
@@ -794,7 +1111,7 @@ unsafe extern "C" fn service_call(
         };
         let key = service_key(service, version, method, args);
 
-        match begin_service_request(ctx, request_id, &key) {
+        match begin_service_request(ctx, request_id, &key, true) {
             Ok(Some((status, bytes))) => {
                 return finish_service(
                     ctx,
@@ -854,9 +1171,11 @@ unsafe extern "C" fn service_call(
                         status,
                     )
                 } else {
-                    // A response larger than the managed cap cannot be retried by the SDK.
+                    // Managed responses are capped at MANAGED_OUTPUT_MAX: above the
+                    // cap there is nothing cacheable to retry with, so fail cleanly
+                    // (status 2) instead of leaving an unretryable pending entry.
                     *out_written = written;
-                    status
+                    2
                 }
             }
             Err(error) => {
@@ -923,7 +1242,7 @@ unsafe fn drain_service_events(
     out_written: *mut i32,
 ) -> i32 {
     let key = Vec::new();
-    match begin_service_request(ctx, request_id, &key) {
+    match begin_service_request(ctx, request_id, &key, false) {
         Ok(Some((status, bytes))) => {
             return unsafe {
                 finish_service(
@@ -992,7 +1311,9 @@ impl Runtime {
             return None;
         }
         let mut app = GameApp::default();
-        if let Err(error) = slforge_modules::register_builtin_modules(&mut app) {
+        if let Err(error) =
+            slforge_modules::register_builtin_modules_with_bus(&mut app, server.plugin_events())
+        {
             crate::log(format!("SLForge disabled: {error}"));
             release_runtime();
             return None;
@@ -1001,6 +1322,7 @@ impl Runtime {
             app,
             host: None,
             pending: None,
+            pending_rejections: 0,
             last_request_id: 0,
         }));
         let service_token = match issue_token(TokenContext::Service(Rc::clone(&service_ctx))) {
@@ -1063,6 +1385,47 @@ impl Runtime {
             let _ = host.shutdown();
             release_runtime();
             return None;
+        }
+        // Optional extensions degrade loudly, not silently: a legacy ABI-2 host
+        // keeps working on the base table, but operators must see what is missing.
+        match host.set_player_api(player_api_v1()) {
+            Ok(true) => {}
+            Ok(false) => crate::log(
+                "SLForge: managed host has no PlayerApiV1 extension; inventory/role APIs are unavailable",
+            ),
+            Err(error) => {
+                crate::log(format!("SLForge disabled: {error}"));
+                invalidate_tokens();
+                let _ = host.shutdown();
+                release_runtime();
+                return None;
+            }
+        }
+        match host.set_gameplay_api(gameplay::table()) {
+            Ok(true) => {}
+            Ok(false) => crate::log(
+                "SLForge: managed host has no GameplayApiV1 extension; gameplay APIs are unavailable",
+            ),
+            Err(error) => {
+                crate::log(format!("SLForge disabled: {error}"));
+                invalidate_tokens();
+                let _ = host.shutdown();
+                release_runtime();
+                return None;
+            }
+        }
+        match host.set_world_api(world_api::table()) {
+            Ok(true) => {}
+            Ok(false) => crate::log(
+                "SLForge: managed host has no WorldApiV1 extension; world APIs are unavailable",
+            ),
+            Err(error) => {
+                crate::log(format!("SLForge disabled: {error}"));
+                invalidate_tokens();
+                let _ = host.shutdown();
+                release_runtime();
+                return None;
+            }
         }
         if let Err(error) = attach(server.plugin_events(), &host) {
             crate::log(format!("SLForge disabled: {error}"));
@@ -1134,16 +1497,26 @@ impl Runtime {
             .unwrap_or_default()
     }
 
+    pub fn has_pending_work(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|host| host.has_pending_work())
+    }
+
     pub fn command(&self, command: &str) -> bool {
         let mut words = command.split_whitespace();
-        if words.next() != Some("slforge") {
+        if !words
+            .next()
+            .is_some_and(|first| first.eq_ignore_ascii_case("slforge"))
+        {
             return false;
         }
         if self.shutdown {
             crate::log("SLForge: runtime is shut down");
             return true;
         }
-        let request = match (words.next(), words.next(), words.next()) {
+        let subcommand = words.next().map(str::to_ascii_lowercase);
+        let request = match (subcommand.as_deref(), words.next(), words.next()) {
             (Some("costs"), None, None) => {
                 let costs = self.take_cost_snapshot();
                 if costs.is_empty() {
@@ -1164,6 +1537,7 @@ impl Runtime {
                 return true;
             }
             (Some("list"), None, None) => Ok((4, ".".to_string())),
+            (Some("drain"), None, None) => Ok((6, ".".to_string())),
             (Some("reload"), Some(id), None) => module_id(id).map(|id| (3, id.to_string())),
             (Some("unload"), Some(id), None) => module_id(id).map(|id| (2, id.to_string())),
             (Some("load"), Some(name), None) => self
@@ -1187,6 +1561,7 @@ impl Runtime {
             .ok_or_else(|| "runtime is shut down".to_string())
             .and_then(|host| request.and_then(|(operation, arg)| host.command(operation, &arg)));
         match result {
+            Ok(()) if command == "slforge drain" => {}
             Ok(()) => crate::log("SLForge command succeeded"),
             Err(error) => crate::log(format!("SLForge: {error}")),
         }
@@ -1195,11 +1570,13 @@ impl Runtime {
 
     /// Game state is published only for this direct console command, never while the
     /// server's event bus or a gameplay system is borrowed for event dispatch.
+    #[allow(clippy::too_many_arguments)]
     pub fn command_with_game_api(
         &mut self,
         command: &str,
         session: &mut Session,
         world: &mut World,
+        doors: &mut Doors,
         server: &mut MirrorServer,
         players: &Players,
         now: f64,
@@ -1209,14 +1586,47 @@ impl Runtime {
             && let Ok(mut game_api) = game_api.try_borrow_mut()
         {
             published = game_api.set(session, world, server, players, now).is_ok();
+            if published {
+                // The command graph owns all Session groups, including Facility and Network.
+                // This additional authoritative registry is borrowed only for this command.
+                game_api.doors = doors;
+            }
+        }
+        let is_drain = {
+            let mut parts = command.split_whitespace();
+            parts
+                .next()
+                .is_some_and(|f| f.eq_ignore_ascii_case("slforge"))
+                && parts
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("drain"))
+                && parts.next().is_none()
+        };
+        if !published && is_drain {
+            // Never silently swallow a drain: run it unpublished (callbacks that
+            // need game state fail per-call) and say why, throttled to ~10 s.
+            static DRAIN_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if skipped.is_multiple_of(1200) {
+                crate::log(
+                    "SLForge drain running without published game state (publication failed or borrowed)",
+                );
+            }
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
+            return match result {
+                Ok(handled) => handled,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
         }
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
         if published
             && let Some(game_api) = self.game_api.as_ref()
             && let Ok(mut game_api) = game_api.try_borrow_mut()
+            && let Err(()) = game_api.clear()
         {
-            let _ = game_api.clear();
+            crate::log("SLForge: failed to unpublish game API after command; phase may be stuck");
         }
         match result {
             Ok(handled) => handled,
@@ -1225,12 +1635,22 @@ impl Runtime {
     }
     pub fn note_player_added(&mut self, conn: i32) {
         if let Some(api) = self.game_api.as_ref() {
-            api.borrow_mut().handles.players.remove(&(conn as u32));
+            match api.try_borrow_mut() {
+                Ok(mut api) => {
+                    api.handles.players.remove(&(conn as u32));
+                }
+                Err(_) => eprintln!("SLForge: player-added note skipped (context borrowed)"),
+            }
         }
     }
     pub fn note_player_removed(&mut self, conn: i32) {
         if let Some(game_api) = self.game_api.as_ref() {
-            game_api.borrow_mut().handles.players.remove(&(conn as u32));
+            match game_api.try_borrow_mut() {
+                Ok(mut game_api) => {
+                    game_api.handles.players.remove(&(conn as u32));
+                }
+                Err(_) => eprintln!("SLForge: player-removed note skipped (context borrowed)"),
+            }
         }
     }
 }
@@ -1238,6 +1658,20 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.shutdown();
+        if !self.shutdown {
+            // The managed host refused to stop twice. Force-release the claim so a
+            // leaked manager cannot brick every later start until process restart;
+            // retire tokens so no stale callback can reach game state afterwards.
+            crate::log("SLForge: managed host refused shutdown; force-releasing runtime claim");
+            if let Some(host) = self.host.as_ref() {
+                host.force_detach();
+            }
+            invalidate_tokens();
+            self.host = None;
+            self.service_ctx = None;
+            self.game_api = None;
+            release_runtime();
+        }
     }
 }
 
@@ -1307,6 +1741,47 @@ mod tests {
     static TEST_RUNTIME_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
+    fn player_extension_buffers_are_bounded_and_never_partially_written() {
+        let values = [10_u32, 20, 30];
+        let mut count = -1;
+        let mut buffer = [99_u32; 3];
+        unsafe {
+            assert_eq!(
+                copy_player_buffer(&values, std::ptr::null_mut(), 0, &mut count, 3),
+                0
+            );
+            assert_eq!(count, 3);
+            assert_eq!(
+                copy_player_buffer(&values, buffer.as_mut_ptr(), 2, &mut count, 3),
+                4
+            );
+            assert_eq!(buffer, [99; 3]);
+            assert_eq!(count, 3);
+            assert_eq!(
+                copy_player_buffer(&values, buffer.as_mut_ptr(), 3, &mut count, 3),
+                0
+            );
+            assert_eq!(buffer, values);
+            assert_eq!(
+                copy_player_buffer(&values, buffer.as_mut_ptr(), 4, &mut count, 3),
+                3
+            );
+            assert_eq!(
+                copy_player_buffer(&values, std::ptr::null_mut(), 1, &mut count, 3),
+                3
+            );
+            assert_eq!(
+                copy_player_buffer(&values, buffer.as_mut_ptr(), 3, std::ptr::null_mut(), 3),
+                3
+            );
+            assert_eq!(
+                copy_player_buffer(&values, buffer.as_mut_ptr(), 2, &mut count, 2),
+                3
+            );
+        }
+    }
+
+    #[test]
     fn handles_do_not_recur_on_reconnect_epoch_wrap_or_runtime_restart() {
         let mut handles = HandleTable::default();
         handles.observe_epoch(0);
@@ -1316,10 +1791,10 @@ mod tests {
         let replacement = handles.player(7, 43).unwrap();
         assert_ne!(player, replacement);
         handles.observe_epoch(1u64 << 32);
-        assert!(handles.players.is_empty());
-        assert!(handles.objects.is_empty());
-        assert_ne!(handles.player(7, 42), Some(player));
-        assert_ne!(handles.object(42), Some(object));
+        // An epoch bump alone (one unrelated destroy) must not invalidate live
+        // handles; pruning against live state happens in `observe_world`.
+        assert_eq!(handles.player(7, 43), Some(replacement));
+        assert_eq!(handles.object(42), Some(object));
         let mut restarted = HandleTable::default();
         restarted.observe_epoch(0);
         assert_ne!(restarted.player(7, 42), Some(player));
@@ -1350,13 +1825,14 @@ mod tests {
             ])
         );
         assert!(read.writes.is_empty());
-        assert_eq!(
-            write.reads,
-            ResourceSet::new(&[ResourceId::World, ResourceId::Players])
-        );
+        assert_eq!(write.reads, ResourceSet::new(&[ResourceId::Players]));
         assert_eq!(
             write.writes,
-            ResourceSet::new(&[ResourceId::Session, ResourceId::MirrorServer])
+            ResourceSet::new(&[
+                ResourceId::Session,
+                ResourceId::World,
+                ResourceId::MirrorServer
+            ])
         );
         let dispatch = ResourceGate::new(DispatchPhase::Dispatch);
         assert!(dispatch.try_access(read).is_none());
@@ -1375,6 +1851,164 @@ mod tests {
         assert!(gate.try_access(write).is_some(), "borrow released");
     }
 
+    /// Runs only with the real CLR and extracted server fixtures. No client or network socket.
+    #[test]
+    #[ignore = "run slforge/tests/run-gameplay.ps1 with the .NET 8 nethost"]
+    fn managed_gameplay_round_trip() {
+        use sl_game::player::{PlayerConfig, PlayerFactory};
+        use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+        use sl_mapgen::{MapGenData, MapGenerator};
+        let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+        let data = std::env::var_os("SLRUSTED_TEST_DATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let files = [
+            "schema/schema.json",
+            "world/identities.json",
+            "world/mapgen.json",
+            "world/roles.json",
+        ]
+        .map(|name| data.join(name));
+        if let Some(missing) = files.iter().find(|p| !p.exists()) {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing {}",
+                missing.display()
+            );
+            eprintln!("skipped: missing {}", missing.display());
+            return;
+        }
+        let schema = Arc::new(sl_proto::Schema::load(&files[0]).unwrap());
+        let templates = sl_proto::Templates::load(&schema, &files[1]).unwrap();
+        let facility = MapGenerator::new(&MapGenData::load(&files[2]).unwrap())
+            .unwrap()
+            .generate(12345);
+        let roles: Vec<HumanRoleData> =
+            serde_json::from_slice(&std::fs::read(&files[3]).unwrap()).unwrap();
+        let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
+        let factory =
+            PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+        let mut players = Players::new(factory, "offline".into());
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        let mut doors = Doors::new(schema.clone());
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            spawnpoints,
+            Default::default(),
+            None,
+            20,
+        );
+        players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+        let conn = 1;
+        server.on_connected(conn, 0.0);
+        server.set_ready(conn);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap();
+        session.on_player_added(conn);
+        let root =
+            PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_FIXTURE").expect("fixture root"));
+        let scope = ManagedScope {
+            plugins: root.join("plugins"),
+            dependencies: vec![],
+            configs: root.join("configs"),
+            data: root.join("data"),
+        };
+        let settings = SlForgeSettings {
+            enabled: true,
+            host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
+                .expect("managed host")
+                .into(),
+            nethost: std::env::var_os("SLFORGE_NETHOST").expect("nethost").into(),
+            plugins: scope.plugins.clone(),
+        };
+        let mut runtime =
+            Runtime::start(&settings, vec![scope], &mut server).expect("start runtime");
+        let host = Arc::clone(runtime.host.as_ref().unwrap());
+        // Retiring a generation must discard its queued command before any mutation.
+        assert!(runtime.has_pending_work());
+        host.command(3, "roundtrip").unwrap();
+        assert!(runtime.has_pending_work());
+        host.command(2, "roundtrip").unwrap();
+        assert!(!runtime.has_pending_work());
+        host.command(1, settings.plugins.join("roundtrip").to_str().unwrap())
+            .unwrap();
+        assert!(runtime.has_pending_work());
+        runtime.command_with_game_api(
+            "slforge drain",
+            &mut session,
+            &mut world,
+            &mut doors,
+            &mut server,
+            &players,
+            1.0,
+        );
+        assert!(!runtime.has_pending_work());
+        assert_eq!(
+            session.role(conn).unwrap().role,
+            sl_game::roles::role::SCIENTIST
+        );
+        assert_eq!(session.health(conn).unwrap().health, 73.0);
+        assert_eq!(
+            std::fs::read_to_string(root.join("data/roundtrip/verified")).unwrap(),
+            "verified"
+        );
+        // A built-in miss offered on the event bus reaches the managed command handler.
+        let mut attempt = sl_plugin_api::PluginCommandAttempt {
+            name: "roundtrip-hello".into(),
+            args: vec!["world".into()],
+            sender_kind: sl_plugin_api::command_sender::SERVER_CONSOLE,
+            connection_id: None,
+            player_incarnation: 0,
+            permissions: u64::MAX,
+            permission_query: false,
+            handled: false,
+            response: None,
+        };
+        server.plugin_events().dispatch(&mut attempt);
+        assert!(
+            attempt.handled,
+            "managed plugin command did not claim the attempt"
+        );
+        assert_eq!(attempt.response.as_deref(), Some("hello world"));
+        // After unload the generation's registrations are gone: same attempt is unclaimed.
+        host.command(2, "roundtrip").unwrap();
+        let mut after_unload = sl_plugin_api::PluginCommandAttempt {
+            name: "roundtrip-hello".into(),
+            args: vec!["world".into()],
+            sender_kind: sl_plugin_api::command_sender::SERVER_CONSOLE,
+            connection_id: None,
+            player_incarnation: 0,
+            permissions: u64::MAX,
+            permission_query: false,
+            handled: false,
+            response: None,
+        };
+        server.plugin_events().dispatch(&mut after_unload);
+        assert!(
+            !after_unload.handled,
+            "unloaded plugin still claimed a command"
+        );
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn disabled_runtime_starts_no_host_and_claims_nothing() {
+        let _test_guard = TEST_RUNTIME_LOCK.lock().unwrap();
+        let settings = SlForgeSettings {
+            enabled: false,
+            ..SlForgeSettings::default()
+        };
+        let mut server = MirrorServer::new(Default::default());
+        assert!(Runtime::start(&settings, Vec::new(), &mut server).is_none());
+        // Nothing was claimed: a later enabled start can still take the claim.
+        assert!(claim_runtime());
+        release_runtime();
+    }
+
     #[test]
     fn runtime_can_restart_repeatedly_without_retaining_hosts_or_tokens() {
         let _test_guard = TEST_RUNTIME_LOCK.lock().unwrap();
@@ -1382,6 +2016,11 @@ mod tests {
             std::env::var_os("SLFORGE_INPROCESS_DIR"),
             std::env::var_os("SLFORGE_NETHOST"),
         ) else {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "managed fixture env missing under SLRUSTED_STRICT_FIXTURES=1"
+            );
             eprintln!("skipped: configure the managed fixture");
             return;
         };
@@ -1501,7 +2140,10 @@ mod tests {
     fn pending_service_response_cannot_be_replayed_or_replaced() {
         let mut ctx = ServiceContext::default();
         let key = service_key("s", 1, "m", b"args");
-        assert!(matches!(begin_service_request(&mut ctx, 1, &key), Ok(None)));
+        assert!(matches!(
+            begin_service_request(&mut ctx, 1, &key, false),
+            Ok(None)
+        ));
         let mut written = 0;
         let mut buffer = [0u8; 1];
         assert_eq!(
@@ -1519,9 +2161,11 @@ mod tests {
             },
             3
         );
-        assert!(begin_service_request(&mut ctx, 2, &key).is_err());
-        assert!(begin_service_request(&mut ctx, 1, b"different").is_err());
-        let (status, bytes) = begin_service_request(&mut ctx, 1, &key).unwrap().unwrap();
+        assert!(begin_service_request(&mut ctx, 2, &key, false).is_err());
+        assert!(begin_service_request(&mut ctx, 1, b"different", false).is_err());
+        let (status, bytes) = begin_service_request(&mut ctx, 1, &key, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(status, 0);
         assert_eq!(bytes, b"abc");
         let mut output = [0u8; 3];
@@ -1540,8 +2184,24 @@ mod tests {
             },
             0
         );
-        assert!(begin_service_request(&mut ctx, 1, &key).is_err());
-        assert!(matches!(begin_service_request(&mut ctx, 2, &key), Ok(None)));
+        assert!(begin_service_request(&mut ctx, 1, &key, false).is_err());
+        assert!(matches!(
+            begin_service_request(&mut ctx, 2, &key, false),
+            Ok(None)
+        ));
+        // Service-call semantics: a newer monotonic ID abandons the pending entry
+        // instead of wedging later requests behind a response nobody retries.
+        let mut ctx = ServiceContext::default();
+        assert!(matches!(
+            begin_service_request(&mut ctx, 1, &key, true),
+            Ok(None)
+        ));
+        ctx.pending = Some((1, key.clone(), 0, b"abc".to_vec()));
+        assert!(matches!(
+            begin_service_request(&mut ctx, 2, &key, true),
+            Ok(None)
+        ));
+        assert!(ctx.pending.is_none());
     }
     #[test]
     fn plugin_load_rejects_paths_instead_of_single_directory_names() {
@@ -1595,6 +2255,7 @@ mod tests {
             app: GameApp::default(),
             host: None,
             pending: None,
+            pending_rejections: 0,
             last_request_id: 1,
         };
         let key = service_key("s", 1, "m", &[]);

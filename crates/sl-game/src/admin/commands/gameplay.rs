@@ -1976,7 +1976,8 @@ Usage: cleareffects %player%"
     let t = targets::process(ctx, args, 0, false);
     let mut cleared = 0;
     for target in t.players {
-        ctx.session.clear_effects(target, ctx.players, ctx.world);
+        ctx.session
+            .clear_effects(target, ctx.players, ctx.world, ctx.server);
         let text = format!(
             "{} clear all effects for player {}.",
             ctx.log_name(sender),

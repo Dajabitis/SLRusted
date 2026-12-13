@@ -229,7 +229,7 @@ fn server_motor_on_the_facility() {
     send(&mut session, state::SPRINTING, None);
     let out = step(&mut session, &mut server, &mut world, &mut now, 0.2);
     assert!(stamina_updates(&out).all(|value| value >= equipped));
-    session.clear_effects(1, &players, &mut world);
+    session.clear_effects(1, &players, &mut world, &mut server);
     session.select_inventory_item(1, 0, &players, &mut world, &mut server, now);
     assert_eq!(mobility(&session), Default::default());
     let out = step(&mut session, &mut server, &mut world, &mut now, 1.0);

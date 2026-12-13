@@ -718,6 +718,10 @@ pub(crate) struct Effects {
     /// Reused plan for `advance`: ordered expiry work plus the white-candy follow-up. Computing
     /// it does not mutate the state, so it can later be prepared away from the owner.
     expiry_plan_scratch: crate::systems::effect_plan::ExpiryPlan,
+    /// Intensity changes awaiting Session dispatch to plugins, in change order.
+    /// Every authoritative mutation path records here exactly once per actual
+    /// change; disconnect cleanup (`forget`) deliberately does not.
+    pub(crate) pending_changes: Vec<(ConnectionId, Effect, u8)>,
 }
 
 impl Effects {
@@ -1022,6 +1026,7 @@ impl Effects {
         if previous == intensity {
             return false;
         }
+        self.pending_changes.push((conn, effect, intensity));
         self.intensities.insert((conn, effect), intensity);
         Self::sync(conn, effect, intensity, players, world);
         if effect == Effect::MarshmallowEffect
@@ -1167,6 +1172,9 @@ impl Effects {
         players: &Players,
         world: &mut World,
     ) {
+        if self.intensity(conn, effect) > 0 {
+            self.pending_changes.push((conn, effect, 0));
+        }
         self.ticks.remove(&(conn, effect));
         self.intensities.remove(&(conn, effect));
         if effect == Effect::Bleeding {
@@ -1298,6 +1306,9 @@ impl Effects {
                 continue;
             }
             let (conn, effect) = (expiry.connection, expiry.effect);
+            if self.intensity(conn, effect) > 0 {
+                self.pending_changes.push((conn, effect, 0));
+            }
             self.ticks.remove(&(conn, effect));
             self.intensities.remove(&(conn, effect));
             if effect == Effect::Bleeding {
@@ -1338,9 +1349,18 @@ impl Effects {
         }
         // `Blindness.OnHeal` reduces a healable intensity to its minimum.
         if item == item::SCP500 && (16..=100).contains(&self.intensity(conn, Effect::Blindness)) {
+            self.pending_changes.push((conn, Effect::Blindness, 15));
             self.intensities.insert((conn, Effect::Blindness), 15);
             Self::sync(conn, Effect::Blindness, 15, players, world);
         }
+        let healed: Vec<Effect> = self
+            .intensities
+            .iter()
+            .filter(|&(&(owner, effect), &intensity)| {
+                owner == conn && intensity > 0 && effect.heals_with(item)
+            })
+            .map(|(&(_, effect), _)| effect)
+            .collect();
         self.expires.retain(|&(owner, effect), _| {
             if owner != conn || !effect.heals_with(item) {
                 return true;
@@ -1353,6 +1373,9 @@ impl Effects {
             Self::sync(conn, effect, 0, players, world);
             false
         });
+        for effect in healed {
+            self.pending_changes.push((conn, effect, 0));
+        }
     }
 
     /// `StatusEffectBase.OnRoleChanged` disables every effect. `BecomingFlamingo` overrides it
@@ -1365,6 +1388,16 @@ impl Effects {
         world: &mut World,
         keep: Option<Effect>,
     ) {
+        let cleared: Vec<Effect> = self
+            .intensities
+            .iter()
+            .filter_map(|(&(owner, effect), &intensity)| {
+                (owner == conn && intensity > 0 && Some(effect) != keep).then_some(effect)
+            })
+            .collect();
+        for effect in cleared {
+            self.pending_changes.push((conn, effect, 0));
+        }
         self.marshmallow_holsters.retain(|&owner| owner != conn);
         self.exhausted_clamps.retain(|&owner| owner != conn);
         self.ticks
@@ -1385,6 +1418,9 @@ impl Effects {
     }
 
     pub(crate) fn forget(&mut self, conn: ConnectionId) {
+        // Disconnect cleanup records nothing and drops queued changes so a
+        // later drain cannot attribute them to a reused connection ID.
+        self.pending_changes.retain(|&(owner, _, _)| owner != conn);
         self.marshmallow_holsters.retain(|&owner| owner != conn);
         self.expires.retain(|&(owner, _), _| owner != conn);
         self.intensities.retain(|&(owner, _), _| owner != conn);

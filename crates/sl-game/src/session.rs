@@ -1188,6 +1188,12 @@ impl Session {
     /// connection whose identity/role the task reads, `object` is an optional
     /// net id, and `input_epoch` is supplied by the system that produced the
     /// input snapshot.
+    /// Monotonic per-connection player incarnation for the SLForge host.
+    /// Changes on reconnect/round restart even when the connection ID is reused.
+    pub fn plugin_player_incarnation(&self, conn: ConnectionId) -> u64 {
+        self.player_meta.incarnation(conn).unwrap_or(0)
+    }
+
     pub fn work_epoch(
         &self,
         player: Option<sl_net::ConnectionId>,
@@ -1757,6 +1763,69 @@ impl Session {
             self.searches.remove_bodies(dynamics);
         }
         count
+    }
+
+    /// Spawn a normal, unlocked pickup with a fresh serial and extracted weight.
+    pub fn plugin_spawn_pickup(
+        &mut self,
+        item_type: i32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u32> {
+        let (_, weight) = self.searches.template(item_type)?;
+        let pickup = sl_mapgen::pickups::SpawnedPickup {
+            item_type,
+            position,
+            rotation,
+            weight: *weight,
+            locked: false,
+            source: sl_mapgen::pickups::PickupSource::Spawnpoint("SLForge".to_owned()),
+            deferred: None,
+        };
+        self.place_pickup(&pickup, world, server, now).ok()
+    }
+
+    /// Explicit item retirement uses the same item state, locker, pocket and body cleanup as RA.
+    pub fn plugin_destroy_pickup(
+        &mut self,
+        net_id: u32,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let inventories = &mut self.inventories;
+        let lockers = &mut self.lockers;
+        let pocket = &mut self.pocket_dimension;
+        let removed =
+            self.searches
+                .destroy_one_retiring(net_id, world, server, now, |id, serial| {
+                    Self::retire_pickup_state(inventories, lockers, pocket, id, serial);
+                });
+        if let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) {
+            self.searches.remove_bodies(dynamics);
+        }
+        removed
+    }
+
+    /// Uses the normal held-firearm attachment path, including ammo bank and sync outbox.
+    /// A trusted server override, not a forged workstation request. Busy guns are refused.
+    pub fn plugin_set_attachments(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        code: u32,
+    ) -> Option<u32> {
+        let inv = self.inventories.as_mut()?;
+        if inv.owner_of(serial) != Some(conn) || inv.firearms.get(serial)?.busy() {
+            return None;
+        }
+        if !inv.on_workstation_attachment_change(conn, serial, code) {
+            return None;
+        }
+        Some(inv.firearms.get(serial)?.code)
     }
 
     fn retire_pickup_state(
@@ -2442,6 +2511,8 @@ impl Session {
 
     /// `PlayerEffectsController.EnableEffect<T>(duration)` by effect name. A test and admin
     /// hook: normal gameplay applies effects through the SCP and item handlers below.
+    /// Has no server handle, so plugin effect events for it drain on the next
+    /// update or entry-point drain.
     #[allow(clippy::too_many_arguments)]
     pub fn enable_effect(
         &mut self,
@@ -3198,6 +3269,34 @@ impl Session {
                 .add_toy(sync_id, pose.camera, label, vertical, horizontal, zoom);
         }
         Ok(net_id)
+    }
+
+    pub fn plugin_spawn_primitive(
+        &mut self,
+        spec: crate::admin_toys::PluginPrimitive,
+        recipient: Option<ConnectionId>,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u32> {
+        self.admin_toys.spawn_plugin_primitive(
+            spec,
+            recipient,
+            self.physics.as_mut(),
+            world,
+            &mut self.waypoints,
+            server,
+            now,
+        )
+    }
+
+    pub fn plugin_update_private_primitive(
+        &mut self,
+        id: u32,
+        spec: crate::admin_toys::PluginPrimitive,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.update_private_primitive(id, spec, world)
     }
 
     /// The `CommandName` of a spawned toy.
@@ -5017,13 +5116,6 @@ impl Session {
                 continue;
             };
             server.send_packed(conn, &scenario.message(alive_time), RELIABLE, now);
-            if let Some(summary) = &mut self.summary {
-                match scenario {
-                    Scenario::ClassD => summary.end.escaped_class_ds += 1,
-                    Scenario::Scientist => summary.end.escaped_scientists += 1,
-                    Scenario::CuffedClassD | Scenario::CuffedScientist => {}
-                }
-            }
             let role = scenario.new_role();
             // EscapeObjective: the footprint reports negative time; the wave timer advances positively.
             let (wave, time) = match scenario {
@@ -5032,6 +5124,29 @@ impl Session {
                 Scenario::CuffedClassD => (Wave::Ntf, -10.0),
                 Scenario::CuffedScientist => (Wave::Chaos, -20.0),
             };
+            let committed = self.change_role(
+                conn,
+                role,
+                players,
+                world,
+                server,
+                now,
+                &mut rand::thread_rng(),
+                self.config.keep_items_after_escaping,
+            );
+            if !committed {
+                // Plugin cancelled the escape role change: no counters, wave
+                // reward or objective may be granted for an escape that did
+                // not happen (the scenario re-evaluates next tick).
+                continue;
+            }
+            if let Some(summary) = &mut self.summary {
+                match scenario {
+                    Scenario::ClassD => summary.end.escaped_class_ds += 1,
+                    Scenario::Scientist => summary.end.escaped_scientists += 1,
+                    Scenario::CuffedClassD | Scenario::CuffedScientist => {}
+                }
+            }
             self.waves.reward(wave, -time, 5.0);
             if let Some(actor) = self.objective_hub(conn) {
                 self.send_objective(
@@ -5044,16 +5159,6 @@ impl Session {
                     now,
                 );
             }
-            self.change_role(
-                conn,
-                role,
-                players,
-                world,
-                server,
-                now,
-                &mut rand::thread_rng(),
-                self.config.keep_items_after_escaping,
-            );
             logs.push(format!(
                 "connection {conn} escaped as {scenario:?}, now {}",
                 role_name(role)
@@ -5983,6 +6088,7 @@ impl Session {
         logs.extend(self.update_waves(players, world, server, ready_clients, now));
         logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
         logs.extend(self.update_cassie(players, world, server, ready_clients, now));
+        self.drain_effect_changes(server, players);
         logs
     }
 
@@ -6213,7 +6319,7 @@ impl Session {
         rng: &mut impl Rng,
         source: &'static str,
         reason: &'static str,
-    ) {
+    ) -> bool {
         self.change_role_inner(
             conn,
             r,
@@ -6226,7 +6332,7 @@ impl Session {
             crate::roles::spawn_flags::ALL,
             source,
             reason,
-        );
+        )
     }
 
     /// `ServerSetRole` with explicit `RoleSpawnFlags` (the `(byte)RoleSpawnFlags` value,
@@ -6245,7 +6351,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
         rng: &mut impl Rng,
-    ) {
+    ) -> bool {
         self.set_role_with_flags_and_context(
             conn,
             r,
@@ -6257,7 +6363,7 @@ impl Session {
             rng,
             "test",
             "direct",
-        );
+        )
     }
 
     /// `ServerSetRole` with flags and an explicit `role_trace` context.
@@ -6274,7 +6380,7 @@ impl Session {
         rng: &mut impl Rng,
         source: &'static str,
         reason: &'static str,
-    ) {
+    ) -> bool {
         self.change_role_inner(
             conn,
             r,
@@ -6287,7 +6393,7 @@ impl Session {
             spawn_flags,
             source,
             reason,
-        );
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6301,7 +6407,7 @@ impl Session {
         now: f64,
         rng: &mut impl Rng,
         keep_escaped_items: bool,
-    ) {
+    ) -> bool {
         self.change_role_inner(
             conn,
             r,
@@ -6314,7 +6420,7 @@ impl Session {
             crate::roles::spawn_flags::ALL,
             "escape",
             "scenario",
-        );
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6331,7 +6437,48 @@ impl Session {
         spawn_flags: u8,
         source: &'static str,
         reason: &'static str,
-    ) {
+    ) -> bool {
+        let previous_role = self.role(conn).map_or(role::NONE, |state| state.role);
+        // Plugin decision point, before any teardown: handlers may cancel the
+        // assignment or replace role/flags. Replacements are re-validated below;
+        // an unsupported replacement is treated as a cancellation. The death ->
+        // Spectator transition (source "damage") is never cancellable: ragdoll
+        // and drops are already committed by kill_with_drops before it runs.
+        let (r, spawn_flags) = {
+            let mut r = r;
+            let mut spawn_flags = spawn_flags;
+            if source != "damage"
+                && server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::BeforeRoleChange>()
+            {
+                use sl_plugin_api::Cancellable;
+                let handle = players.get(conn);
+                let mut event = sl_plugin_api::BeforeRoleChange::new(
+                    conn,
+                    handle.map_or(0, |h| h.net_id),
+                    handle.map_or(0, |h| h.player_id),
+                    self.plugin_player_incarnation(conn),
+                    previous_role,
+                    r,
+                    spawn_flags,
+                    reason.to_owned(),
+                );
+                server.plugin_events().dispatch(&mut event);
+                if event.is_cancelled() {
+                    return false;
+                }
+                r = event.new_role();
+                spawn_flags = event.spawn_flags();
+                if !crate::roles::is_supported(r)
+                    || (r == crate::roles::role::SCP_953 && !self.scp953_available())
+                    || (r == crate::roles::role::DRIVABLE_CHAOS_CAR && !self.chaoscar_available())
+                {
+                    return false;
+                }
+            }
+            (r, spawn_flags)
+        };
         // `RoleSpawnpointManager.SetPosition` / `InventoryItemProvider.RoleChanged`:
         // each named bit gates exactly one effect, independently of the others.
         let use_spawnpoint = spawn_flags & crate::roles::spawn_flags::USE_SPAWNPOINT != 0;
@@ -6663,7 +6810,19 @@ impl Session {
             self.motors.remove(&conn);
         }
         let Some(target) = players.get(conn) else {
-            return;
+            // Role already committed; still report completion (identity unknown).
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::RoleChangeCompleted {
+                    connection_id: conn,
+                    net_id: 0,
+                    player_id: 0,
+                    previous_role,
+                    new_role: state.role,
+                    spawn_flags,
+                    player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
+                });
+            return true;
         };
         for &receiver in &self.order {
             if receiver == HOST_CONNECTION {
@@ -6802,6 +6961,18 @@ impl Session {
         if r == crate::scp3114::ROLE {
             self.spawn_scp3114_initial_ragdolls(conn, players, world, server, now);
         }
+        server
+            .plugin_events()
+            .dispatch(&mut sl_plugin_api::RoleChangeCompleted {
+                connection_id: conn,
+                net_id: target.net_id,
+                player_id: target.player_id,
+                previous_role,
+                new_role: state.role,
+                spawn_flags,
+                player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
+            });
+        true
     }
 
     fn reset_medicine(
@@ -7783,6 +7954,35 @@ impl Session {
         self.player_meta
             .death_screens
             .insert(victim, screen.into_bytes());
+        // Single PlayerDied dispatch for every kill path: ragdoll and drops
+        // are committed, health is zeroed, and the spectator transition (and
+        // its RoleChangeCompleted) has not run yet.
+        if let Some(health) = self.health.get_mut(&victim) {
+            health.health = 0.0;
+        }
+        if server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::PlayerDied>()
+        {
+            let (kind_tag, translation) = kill.plugin_tag();
+            let attacker_handle = attacker_conn.and_then(|conn| players.get(conn));
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::PlayerDied {
+                    connection_id: victim,
+                    net_id: handle.net_id,
+                    player_id: handle.player_id,
+                    player_incarnation: self.plugin_player_incarnation(victim),
+                    attacker: attacker_conn,
+                    attacker_net_id: attacker_handle.map_or(0, |h| h.net_id),
+                    attacker_player_id: attacker_handle.map_or(0, |h| h.player_id),
+                    attacker_incarnation: attacker_conn
+                        .map_or(0, |conn| self.plugin_player_incarnation(conn)),
+                    kind_tag,
+                    translation,
+                    damage: kill.damage,
+                });
+        }
         self.set_role_with_context(
             victim,
             role::SPECTATOR,
@@ -8254,6 +8454,33 @@ impl Session {
             },
             damage_multiplier,
         };
+        // A single canonical hook; adapters must not apply the damage themselves.
+        // Like the native Hurting event it runs before the damage-modifier
+        // death saves below, so plugins can cancel hits those would stop.
+        let (kind_tag, translation) = handler.plugin_tag();
+        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
+            .with_kind(kind_tag, translation);
+        if let Some(attacker_conn) = attacker
+            && let Some(attacker_handle) = players.get(attacker_conn)
+        {
+            event = event.with_attacker_identity(
+                attacker_handle.net_id,
+                attacker_handle.player_id,
+                self.plugin_player_incarnation(attacker_conn),
+            );
+        }
+        if let Some(victim_handle) = players.get(victim) {
+            event = event.with_victim_identity(
+                victim_handle.net_id,
+                victim_handle.player_id,
+                self.plugin_player_incarnation(victim),
+            );
+        }
+        server.plugin_events().dispatch(&mut event);
+        if sl_plugin_api::Cancellable::is_cancelled(&event) {
+            return (Outcome::Nothing, 0.0);
+        }
+        handler.damage = event.damage();
         // `Scp1509Resurrected.GetDamageModifier`: a `StandardDamageHandler` with -1 damage is
         // always applied, everything else takes nothing during the 3 s window that starts
         // when the resurrection effect is enabled (not when it is later disabled).
@@ -8280,13 +8507,6 @@ impl Session {
                 return (Outcome::Nothing, 0.0);
             }
         }
-        // A single canonical hook; adapters must not apply the damage themselves.
-        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage);
-        server.plugin_events().dispatch(&mut event);
-        if sl_plugin_api::Cancellable::is_cancelled(&event) {
-            return (Outcome::Nothing, 0.0);
-        }
-        handler.damage = event.damage();
         // `AntiScp207.GetDamageModifier`: the cola's death save and its immunity windows.
         match self.anti_scp207_modifier(
             victim, &handler, &mut stats, &info, players, world, server, now,
@@ -8408,6 +8628,7 @@ impl Session {
                 if role == role::SCP_096 && handler.attacker.is_some() {
                     self.on_scp096_damaged(victim, attacker, players, world, server, now);
                 }
+                // PlayerDied dispatches inside kill_with_drops (all kill paths).
                 self.kill(victim, &handler, players, world, server, now);
             }
         }
