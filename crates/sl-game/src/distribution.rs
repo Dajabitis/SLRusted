@@ -52,21 +52,18 @@ pub fn door_names(
 ) -> HashMap<u32, String> {
     let mut names = HashMap::new();
     for (i, room) in facility.rooms.iter().enumerate() {
-        for tag in &data.room(&room.room).door_nametags {
-            if !tag.active || tag.nametag.is_empty() {
-                continue;
-            }
+        for (tag_path, name) in data.room(&room.room).door_tags(room.position) {
             // The nametag sits on the door's identity or below it.
             let door = owners
                 .iter()
                 .filter(|((instance, path), _)| {
                     *instance == i
-                        && (tag.path == *path || tag.path.starts_with(&format!("{path}/")))
+                        && (tag_path == *path || tag_path.starts_with(&format!("{path}/")))
                 })
                 .max_by_key(|((_, path), _)| path.len())
                 .map(|(_, id)| *id);
             if let Some(door) = door {
-                names.insert(door, tag.nametag.clone());
+                names.insert(door, name.to_owned());
             }
         }
     }

@@ -108,9 +108,64 @@ pub struct AtlasData {
     pub rows: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct NestedRoom {
+    pub prefab: String,
+    pub name: i32,
+    pub zone: i32,
+    pub shape: i32,
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckpointPart {
+    pub name: String,
+    pub position: [f32; 3],
+    pub max_distance: f32,
+}
+
+impl RoomData {
+    /// `CheckpointPartNamer.Start` applies every matching part in order.
+    pub fn checkpoint_name(&self, position: [f32; 3]) -> Option<&str> {
+        self.checkpoint_parts
+            .iter()
+            .rev()
+            .find(|p| {
+                crate::math::sub(position, p.position)
+                    .iter()
+                    .map(|x| x * x)
+                    .sum::<f32>()
+                    .sqrt()
+                    <= p.max_distance
+            })
+            .map(|p| p.name.as_str())
+    }
+
+    pub fn door_tags(&self, position: [f32; 3]) -> impl Iterator<Item = (&str, &str)> {
+        let checkpoint = self.checkpoint_name(position);
+        self.door_nametags
+            .iter()
+            .filter(|t| t.active)
+            .map(move |t| {
+                let name = if t.checkpoint {
+                    checkpoint.unwrap_or(&t.nametag)
+                } else {
+                    &t.nametag
+                };
+                (t.path.as_str(), name)
+            })
+            .filter(|(_, name)| !name.is_empty())
+    }
+}
+
 /// `MapGeneration.SpawnableRoom` together with its `RoomIdentifier`.
 #[derive(Debug, Deserialize)]
 pub struct RoomData {
+    #[serde(default)]
+    pub nested_rooms: Vec<NestedRoom>,
+    #[serde(default)]
+    pub checkpoint_parts: Vec<CheckpointPart>,
     pub prefab: String,
     pub name: i32,
     pub shape: i32,
@@ -389,6 +444,8 @@ pub struct StructureSpawnpointData {
 /// `DoorNametagExtension` of a door inside a room prefab.
 #[derive(Clone, Debug, Deserialize)]
 pub struct DoorNametagData {
+    #[serde(default)]
+    pub checkpoint: bool,
     pub path: String,
     pub active: bool,
     pub nametag: String,

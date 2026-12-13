@@ -6,7 +6,11 @@
 
 use std::path::Path;
 
-fn load_extended() -> Option<(serde_json::Value, sl_mapgen::Facility)> {
+fn load_extended() -> Option<(
+    serde_json::Value,
+    sl_mapgen::Facility,
+    sl_mapgen::MapGenData,
+)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let extended = root.join("oracle/extended.json");
     let mapgen = root.join("world/mapgen.json");
@@ -17,15 +21,14 @@ fn load_extended() -> Option<(serde_json::Value, sl_mapgen::Facility)> {
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&extended).unwrap()).unwrap();
     let seed = value["seed"].as_i64().unwrap_or(12345) as i32;
-    let facility = sl_mapgen::MapGenerator::new(&sl_mapgen::MapGenData::load(&mapgen).unwrap())
-        .unwrap()
-        .generate(seed);
-    Some((value, facility))
+    let data = sl_mapgen::MapGenData::load(&mapgen).unwrap();
+    let facility = sl_mapgen::MapGenerator::new(&data).unwrap().generate(seed);
+    Some((value, facility, data))
 }
 
 #[test]
 fn rooms_match_the_official_server() {
-    let Some((value, facility)) = load_extended() else {
+    let Some((value, facility, data)) = load_extended() else {
         return;
     };
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/schema/schema.json");
@@ -42,7 +45,7 @@ fn rooms_match_the_official_server() {
     };
     let oracle_rooms = value["rooms"].as_array().unwrap();
     let mut ours: Vec<_> = facility
-        .rooms
+        .room_identifiers(&data)
         .iter()
         .map(|r| (r.name, r.zone, r.shape))
         .collect();
@@ -63,7 +66,7 @@ fn rooms_match_the_official_server() {
 
 #[test]
 fn raycasts_match_under_the_same_conditions() {
-    let Some((value, facility)) = load_extended() else {
+    let Some((value, facility, _)) = load_extended() else {
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");

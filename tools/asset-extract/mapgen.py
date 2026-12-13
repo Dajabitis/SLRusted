@@ -274,6 +274,16 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
         raise RuntimeError(f"room {go.m_Name} has no RoomIdentifier; components: {seen}")
 
     h = _hierarchy(ex, go)
+    parts = []
+    for component in go.m_Component:
+        obj = component.component.deref()
+        if obj.type.name == "MonoBehaviour" and ex.script_name(obj) == "Interactables.Interobjects.CheckpointPartNamer":
+            namer = ex.typetree(obj, ex.script_name(obj))
+            targets = [p["m_PathID"] for p in namer["Nametag"]]
+            parts = [{"name": p["Name"], "position": _vec(p["Position"], "xyz"),
+                      "max_distance": p["MaxDistance"]} for p in namer["Parts"]]
+            for tag in h["door_nametags"]:
+                tag["checkpoint"] = tag["component_id"] in targets
     ex.room_game_objects[key] = go
     rooms[key] = {}  # reserve before recursing into variants
     variants = [
@@ -285,6 +295,15 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
         "prefab": go.m_Name,
         "name": identifier["Name"],
         "shape": identifier["Shape"],
+        # Nested identifiers share their parent prefab's identities and colliders.
+        "checkpoint_parts": parts,
+        "nested_rooms": [
+            {"prefab": c["path"].rsplit("/", 1)[-1],
+             "name": c["tree"]["Name"], "shape": c["tree"]["Shape"], "zone": c["tree"]["Zone"],
+             "local_position": c["local_position"], "local_rotation": c["local_rotation"]}
+            for c in h["components"] if c["script"] in ROOM_IDENTIFIER_SCRIPTS
+            and c["active"] and "/" in c["path"]
+        ],
         "zone": identifier["Zone"],
         # `RoomLink.Valid` needs a `CullableRoom` on each linked room's root.
         "cullable": any(
@@ -350,7 +369,7 @@ def _hierarchy(ex, root_go) -> dict:
     scp079_cameras, scp079_speakers = [], []
     scp079_recontainer = None
 
-    def walk(go, path: str, matrix, rotation, active: bool, blocked_above: bool = False, canvas: bool = False):
+    def walk(go, path: str, matrix, rotation, active: bool, blocked_above: bool = False, canvas: bool = False, parent_matrix=None):
         nonlocal scp079_interactables, scp079_recontainer
         active = active and bool(go.m_IsActive)
         # StaticBaker: the outermost object with an Animator, AutoMoveAndRotate or an
@@ -415,6 +434,13 @@ def _hierarchy(ex, root_go) -> dict:
             elif script == SCRIPT_SCP079_RECONTAINER and active:
                 scp079_recontainer = _recontainer(ex, reader, path)
             elif script == "Mirror.NetworkIdentity":
+                # AlphaWarheadOutsitePanel.Start overrides the prefab local position.
+                if parent_matrix is not None and any(
+                    part.component.deref().type.name == "MonoBehaviour"
+                    and ex.script_name(part.component.deref()) == "AlphaWarheadOutsitePanel"
+                    for part in go.m_Component
+                ):
+                    local_position = [row[3] + 9.0 * row[2] for row in parent_matrix[:3]]
                 # StaticBaker reparents extracted objects to a scale-1 root keeping their world
                 # pose, so their spawn localScale is the accumulated (lossy) scale, not their own.
                 identities.append({"path": path, "source_key": _key(reader), "object": go.m_Name, "local_position": local_position,
@@ -453,8 +479,8 @@ def _hierarchy(ex, root_go) -> dict:
                 })
             elif script == SCRIPT_DOOR_NAMETAG:
                 tree = ex.typetree(reader, script)
-                nametags.append({"path": path, "active": active, "nametag": tree["_nametag"]})
-            elif script in RAW_COMPONENT_SCRIPTS:
+                nametags.append({"component_id": reader.path_id, "path": path, "active": active, "nametag": tree["_nametag"]})
+            elif script in RAW_COMPONENT_SCRIPTS or script in ROOM_IDENTIFIER_SCRIPTS:
                 components.append({
                     "script": script, "reader": reader, "path": path, "active": active,
                     "tree": ex.typetree(reader, script),
@@ -467,7 +493,7 @@ def _hierarchy(ex, root_go) -> dict:
             child_go = child.m_GameObject.read()
             q = child.m_LocalRotation
             walk(child_go, f"{path}/{child_go.m_Name}", _mul(matrix, _trs(child)),
-                 _qmul(rotation, [q.x, q.y, q.z, q.w]), active, blocked_above or blocking, canvas)
+                 _qmul(rotation, [q.x, q.y, q.z, q.w]), active, blocked_above or blocking, canvas, matrix)
 
     root_transform = next(
         c.component.read() for c in root_go.m_Component if c.component.deref().type.name in ("Transform", "RectTransform")

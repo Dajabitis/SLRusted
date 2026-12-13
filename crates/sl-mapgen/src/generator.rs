@@ -137,6 +137,49 @@ pub struct Facility {
     pub warnings: Vec<String>,
 }
 
+/// Active Unity RoomIdentifier, including children sharing one spawned prefab.
+pub struct RoomIdentifier {
+    pub object: String,
+    pub name: i32,
+    pub zone: i32,
+    pub shape: i32,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub nested: bool,
+}
+
+impl Facility {
+    /// Keep prefab ownership separate so nested rooms never duplicate network objects.
+    pub fn room_identifiers(&self, data: &MapGenData) -> Vec<RoomIdentifier> {
+        let mut result = Vec::with_capacity(self.rooms.len());
+        for r in &self.rooms {
+            let template = data.room(&r.room);
+            result.push(RoomIdentifier {
+                object: template
+                    .checkpoint_name(r.position)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{}(Clone)", r.prefab)),
+                name: r.name,
+                zone: r.zone,
+                shape: r.shape,
+                position: r.position,
+                rotation: r.rotation,
+                nested: false,
+            });
+            result.extend(template.nested_rooms.iter().map(|child| RoomIdentifier {
+                object: child.prefab.clone(),
+                name: child.name,
+                zone: child.zone,
+                shape: child.shape,
+                position: add(r.position, rotate(r.rotation, child.local_position)),
+                rotation: qmul(r.rotation, child.local_rotation),
+                nested: true,
+            }));
+        }
+        result
+    }
+}
+
 /// Facility generator with the atlases decoded once.
 pub struct MapGenerator<'a> {
     data: &'a MapGenData,

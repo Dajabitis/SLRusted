@@ -85,9 +85,8 @@ pub fn named_doors(data: &MapGenData, facility: &Facility) -> HashSet<String> {
     let in_rooms = facility
         .rooms
         .iter()
-        .flat_map(|room| data.room(&room.room).door_nametags.iter())
-        .filter(|n| n.active && !n.nametag.is_empty())
-        .map(|n| n.nametag.clone());
+        .flat_map(|room| data.room(&room.room).door_tags(room.position))
+        .map(|(_, name)| name.to_owned());
     let on_connectors = facility.connectors.iter().filter_map(|c| {
         let is_door = data
             .connectors

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use sl_mapgen::connectors::spawn_connectors;
+use sl_mapgen::generator::RoomIdentifier;
 use sl_mapgen::{Facility, MapGenData, MapGenerator, SpawnedRoom};
 
 #[derive(Deserialize)]
@@ -70,8 +71,8 @@ fn same_rotation(a: [f32; 4], b: [f32; 4]) -> bool {
     close(1.0) || close(-1.0)
 }
 
-fn describe(r: &SpawnedRoom) -> String {
-    format!("{} at {:?} rot {:?}", r.prefab, r.position, r.rotation)
+fn describe(r: &RoomIdentifier) -> String {
+    format!("{} at {:?} rot {:?}", r.object, r.position, r.rotation)
 }
 
 #[test]
@@ -97,7 +98,9 @@ fn layouts_match_official_server() {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         // Negative control: a neighbouring seed must not reproduce this layout.
         if !compare(
-            &generator.generate(oracle.seed.wrapping_add(1)).rooms,
+            &generator
+                .generate(oracle.seed.wrapping_add(1))
+                .room_identifiers(&data),
             &oracle,
         )
         .is_empty()
@@ -106,7 +109,8 @@ fn layouts_match_official_server() {
         }
         let facility = generator.generate(oracle.seed);
         let mut problems = facility.warnings.clone();
-        problems.extend(compare(&facility.rooms, &oracle));
+        let identifiers = facility.room_identifiers(&data);
+        problems.extend(compare(&identifiers, &oracle));
         let (checked, error, identity_problems) = compare_identities(&facility.rooms, &oracle);
         identities_checked += checked;
         let (stats, connector_problems) = compare_connectors(&facility, &data, &oracle);
@@ -126,7 +130,7 @@ fn layouts_match_official_server() {
             failures.push(format!(
                 "seed {} ({} generated / {} expected):\n    {}",
                 oracle.seed,
-                facility.rooms.len(),
+                identifiers.len(),
                 oracle.rooms.len(),
                 problems.join("\n    ")
             ));
@@ -160,14 +164,18 @@ fn layouts_match_official_server() {
 }
 
 /// Differences between generated rooms and the oracle's, matched by prefab, exact position and rotation.
-fn compare(rooms: &[SpawnedRoom], oracle: &OracleMap) -> Vec<String> {
+fn compare(rooms: &[RoomIdentifier], oracle: &OracleMap) -> Vec<String> {
     let mut problems = Vec::new();
     let mut expected: Vec<&OracleRoom> = oracle.rooms.iter().collect();
     for room in rooms {
-        let object = format!("{}(Clone)", room.prefab);
         let found = expected.iter().position(|o| {
-            o.object == object
-                && o.position == room.position
+            o.object == room.object
+                && (o.position == room.position
+                    || (room.nested
+                        && o.position
+                            .iter()
+                            .zip(room.position)
+                            .all(|(a, b)| (a - b).abs() <= POSITION_TOLERANCE)))
                 && same_rotation(o.rotation, room.rotation)
         });
         match found {
