@@ -117,4 +117,22 @@ game_records! {
         pub layer: i32,
         pub group: u32,
     }
+    HitboxStateV1 {
+        pub kind: i32,
+        pub index: i32,
+        pub center: [f32; 3],
+        pub size: [f32; 3],
+    }
+    CenterOfMassV1 {
+        pub position: [f32; 3],
+        pub yaw: f32,
+    }
+    PlayerHitV1 {
+        pub handle: Handle,
+        pub kind: i32,
+        pub index: i32,
+        pub distance: f32,
+        pub position: [f32; 3],
+        pub hit: i32,
+    }
 }

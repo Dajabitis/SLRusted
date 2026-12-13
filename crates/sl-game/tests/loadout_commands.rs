@@ -1838,6 +1838,49 @@ fn plugin_damage_applies_and_kills() {
     );
 }
 
+/// Hitbox poses and player raycast use the same model data as shooting hitreg.
+#[test]
+fn plugin_hitboxes_and_player_raycast() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    assert!(f.session.plugin_set_role(
+        1,
+        role::CLASS_D,
+        SPAWN_USE_SPAWNPOINT | SPAWN_ASSIGN_INVENTORY,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        6.0
+    ));
+    let (com, _yaw, boxes) = f
+        .session
+        .plugin_hitboxes(1)
+        .expect("class-d has a hitbox model");
+    assert!(!boxes.is_empty(), "model reports hitboxes");
+    assert!(boxes.iter().all(|b| b.size.iter().all(|v| v.is_finite())));
+    assert!(com.iter().all(|v| v.is_finite()));
+    let target = boxes[0].center;
+    let origin = [target[0], target[1] + 5.0, target[2]];
+    let hit = f
+        .session
+        .plugin_raycast_players(origin, [0.0, -1.0, 0.0], 20.0)
+        .expect("downward ray strikes the player below");
+    assert_eq!(hit.0, 1);
+    assert!(hit.3 > 0.0 && hit.3 <= 20.0);
+    // Upward ray from the same origin misses every player.
+    assert!(
+        f.session
+            .plugin_raycast_players(origin, [0.0, 1.0, 0.0], 20.0)
+            .is_none()
+    );
+}
+
 /// BeforeRoleChange: cancellation keeps the old role; mutated flags commit.
 #[test]
 fn before_role_change_cancels_and_mutates() {

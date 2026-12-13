@@ -26,7 +26,7 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNative) == 29 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 32 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -46,6 +46,7 @@ internal static unsafe partial class Program
             ForceWave = &GWave, Toys = &GToys, Warhead = &GWarhead, CombatStats = &GCombat,
             Broadcast = &GBroadcast, TargetBroadcast = &GBroadcastTarget,
             Damage = &GDamage, Raycast = &GRaycast,
+            Hitboxes = &GHitboxes, CenterOfMass = &GCenterOfMass, RaycastPlayers = &GRaycastPlayers,
         });
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
@@ -112,6 +113,11 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => p.TryDamage(float.NaN, out _));
         Check(Physics.TryRaycast(new(0, 10, 0), new(0, -2, 0), 20f, out var rayHit) && rayHit.Distance == 20f && rayHit.Point.Y == -10f && rayHit.Normal.Y == 1f && rayHit.Layer == 3, "raycast hit fields");
         Check(!Physics.TryRaycast(new(0, 10, 0), new(0, -1, 0), 0.5f, out _), "raycast miss beyond max distance");
+        Check(p.TryGetHitboxes(out var hitboxes) && hitboxes.Boxes.Count == 2 && hitboxes.Boxes[0].Type == HitboxType.Headshot && hitboxes.Boxes[0].Index == 5 && hitboxes.CenterOfMass.Y == 0.95f && hitboxes.YawDegrees == 90, "player hitboxes and center of mass");
+        raycastPlayersHit = true;
+        Check(Physics.TryRaycastPlayers(new(0, 1.6f, 0), new(0, 0, 1), 50f, out var playerHit) && playerHit.Hitbox == HitboxType.Headshot && playerHit.Distance == 3f && playerHit.TryGetPlayer(out var struck) && struck == p, "raycast players hits headshot");
+        raycastPlayersHit = false;
+        Check(!Physics.TryRaycastPlayers(new(0, 1.6f, 0), new(0, 1, 0), 50f, out _), "raycast players miss");
         contextReady = false;
         ExpectReason(GameApiUnavailableReason.ContextRejected, () => _ = Doors.List);
         contextReady = true;
@@ -194,6 +200,33 @@ internal static unsafe partial class Program
         int s = GPlayer(victim);
         if (s == 0 && attacker.Generation != 0) s = GPlayer(attacker);
         if (s == 0) { lastDamageAmount = amount; lastDamageTranslation = translation; *died = amount >= 100 ? 1 : 0; health -= amount; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GHitboxes(IntPtr c, EntityHandle h, HitboxStateNative* o, int cap, int* n)
+    {
+        int s = GPlayer(h);
+        return s != 0 ? s : Copy(new[] {
+            new HitboxStateNative { Kind = 2, Index = 5, CenterY = 1.6f, SizeX = 0.4f, SizeY = 0.3f, SizeZ = 0.4f },
+            new HitboxStateNative { Kind = 0, Index = 0, CenterY = 0.9f, SizeX = 0.6f, SizeY = 1.0f, SizeZ = 0.4f },
+        }, o, cap, n);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCenterOfMass(IntPtr c, EntityHandle h, CenterOfMassNative* o)
+    {
+        int s = GPlayer(h);
+        if (s == 0) *o = new() { PositionY = 0.95f, Yaw = 90 };
+        return s;
+    }
+    static bool raycastPlayersHit;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GRaycastPlayers(IntPtr c, float ox, float oy, float oz, float dx, float dy, float dz, float max, PlayerHitNative* o)
+    {
+        int s = Status();
+        if (s == 0)
+        {
+            *o = new() { Handle = new(ConnectionId, playerGeneration), Kind = 2, Index = 5, Distance = 3f, PositionX = ox, PositionY = oy - 3, PositionZ = oz, Hit = raycastPlayersHit ? 1 : 0 };
+        }
         return s;
     }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

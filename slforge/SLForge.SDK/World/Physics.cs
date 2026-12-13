@@ -1,4 +1,5 @@
 using System.Numerics;
+using SLForge.SDK.Features.Players;
 
 namespace SLForge.SDK.World;
 
@@ -29,4 +30,19 @@ public static class Physics
 
     public static RaycastHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, uint mask = uint.MaxValue) =>
         TryRaycast(origin, direction, maxDistance, out var hit, mask) ? hit : null;
+
+    /// <summary>
+    /// Nearest player hitbox along the ray, using the same model/pose path as
+    /// shooting hitreg and capped by world geometry. Direction need not be normalized.
+    /// </summary>
+    public static bool TryRaycastPlayers(Vector3 origin, Vector3 direction, float maxDistance, out PlayerHit hit)
+    {
+        bool ok = SlForgeGame.RaycastPlayers(origin, direction, maxDistance, out var raw);
+        hit = ok ? new PlayerHit(raw.Handle, (HitboxType)raw.Kind, raw.Index, raw.Distance,
+            new(raw.PositionX, raw.PositionY, raw.PositionZ)) : default;
+        return ok;
+    }
+
+    public static PlayerHit? RaycastPlayers(Vector3 origin, Vector3 direction, float maxDistance) =>
+        TryRaycastPlayers(origin, direction, maxDistance, out var hit) ? hit : null;
 }

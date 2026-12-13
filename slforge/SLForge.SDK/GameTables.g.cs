@@ -173,6 +173,33 @@ internal partial struct RaycastHitNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal partial struct HitboxStateNative
+{
+    public int Kind;
+    public int Index;
+    public float CenterX, CenterY, CenterZ;
+    public float SizeX, SizeY, SizeZ;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal partial struct CenterOfMassNative
+{
+    public float PositionX, PositionY, PositionZ;
+    public float Yaw;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal partial struct PlayerHitNative
+{
+    public EntityHandle Handle;
+    public int Kind;
+    public int Index;
+    public float Distance;
+    public float PositionX, PositionY, PositionZ;
+    public int Hit;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct PlayerApiNative
 {
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle*, int, int*, int> List;
@@ -216,6 +243,9 @@ internal unsafe struct GameplayApiNative
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, byte*, int, int, uint, int> TargetBroadcast;
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, EntityHandle, float, int, int*, int> Damage;
     public delegate* unmanaged[Cdecl]<IntPtr, float, float, float, float, float, float, float, uint, RaycastHitNative*, int> Raycast;
+    public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, HitboxStateNative*, int, int*, int> Hitboxes;
+    public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, CenterOfMassNative*, int> CenterOfMass;
+    public delegate* unmanaged[Cdecl]<IntPtr, float, float, float, float, float, float, float, PlayerHitNative*, int> RaycastPlayers;
 }
 
 [StructLayout(LayoutKind.Sequential)]

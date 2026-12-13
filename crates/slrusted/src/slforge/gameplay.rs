@@ -3,9 +3,9 @@
 use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_api};
 use sl_game::{respawn::Wave, session::Session};
 use slforge_inprocess::production::{
-    CombatStatsV1, DoorStateV1, FirearmStateV1, GameplayApiV1, Handle, PLAYER_API_MAX_ENTRIES,
-    PickupStateV1, RaycastHitV1, RoomStateV1, RoundStateV1, ToyStateV1, WarheadStateV1,
-    WaveStateV1,
+    CenterOfMassV1, CombatStatsV1, DoorStateV1, FirearmStateV1, GameplayApiV1, Handle,
+    HitboxStateV1, PLAYER_API_MAX_ENTRIES, PickupStateV1, PlayerHitV1, RaycastHitV1, RoomStateV1,
+    RoundStateV1, ToyStateV1, WarheadStateV1, WaveStateV1,
 };
 
 fn accepted(value: bool) -> i32 {
@@ -810,6 +810,120 @@ unsafe extern "C" fn raycast(
     })
 }
 
+unsafe extern "C" fn hitboxes(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut HitboxStateV1,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some((_, _, poses)) = (&*api.session).plugin_hitboxes(conn) else {
+            return 2;
+        };
+        if poses.len() > PLAYER_API_MAX_ENTRIES as usize {
+            return 3;
+        }
+        let result: Vec<HitboxStateV1> = poses
+            .into_iter()
+            .map(|pose| HitboxStateV1 {
+                kind: i32::from(pose.kind),
+                index: i32::from(pose.index),
+                center: pose.center,
+                size: pose.size,
+            })
+            .collect();
+        copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
+unsafe extern "C" fn center_of_mass(
+    ctx: *mut (),
+    handle: Handle,
+    out: *mut CenterOfMassV1,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some((position, yaw, _)) = (&*api.session).plugin_hitboxes(conn) else {
+            return 2;
+        };
+        *out = CenterOfMassV1 { position, yaw };
+        0
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn raycast_players(
+    ctx: *mut (),
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    max_distance: f32,
+    out: *mut PlayerHitV1,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null()
+            || ![ox, oy, oz, dx, dy, dz, max_distance].iter().all(|v| v.is_finite())
+            || max_distance < 0.0
+            || max_distance > 4096.0
+        {
+            return 3;
+        }
+        match (&*api.session).plugin_raycast_players([ox, oy, oz], [dx, dy, dz], max_distance) {
+            Some((conn, kind, index, distance)) => {
+                let Some(handle) = object_handle_for_conn(api, conn) else {
+                    return 2;
+                };
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                let unit = [dx / len, dy / len, dz / len];
+                *out = PlayerHitV1 {
+                    handle,
+                    kind: i32::from(kind),
+                    index: i32::from(index),
+                    distance,
+                    position: [
+                        ox + unit[0] * distance,
+                        oy + unit[1] * distance,
+                        oz + unit[2] * distance,
+                    ],
+                    hit: 1,
+                };
+                0
+            }
+            None => {
+                *out = PlayerHitV1 {
+                    hit: 0,
+                    ..Default::default()
+                };
+                0
+            }
+        }
+    })
+}
+
+fn object_handle_for_conn(api: &mut GameApiContext, conn: i32) -> Option<Handle> {
+    // SAFETY: called only with the live owner-command permit.
+    unsafe {
+        let net_id = (&*api.world).player(conn)?;
+        let generation = api.handles.player(conn as u32, net_id)?;
+        Some(Handle {
+            id: conn as u32,
+            generation,
+        })
+    }
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -841,6 +955,9 @@ pub(super) fn table() -> GameplayApiV1 {
         target_broadcast,
         damage,
         raycast,
+        hitboxes,
+        center_of_mass,
+        raycast_players,
     }
 }
 
@@ -852,9 +969,12 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            29 * std::mem::size_of::<usize>()
+            32 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
+        assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);
+        assert_eq!(std::mem::size_of::<CenterOfMassV1>(), 16);
+        assert_eq!(std::mem::size_of::<PlayerHitV1>(), 36);
         assert_eq!(std::mem::size_of::<FirearmStateV1>(), 32);
         assert_eq!(std::mem::size_of::<PickupStateV1>(), 52);
         assert_eq!(std::mem::size_of::<RoomStateV1>(), 40);

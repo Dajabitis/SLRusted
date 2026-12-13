@@ -46,6 +46,37 @@ pub struct ModelHit {
     pub kind: u8,
 }
 
+/// One hitbox in world space (see `ModelHitboxes::hitboxes_world`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitboxPose {
+    /// `HitboxIdentity` index.
+    pub index: u8,
+    /// `HitboxType` value.
+    pub kind: u8,
+    pub center: Vec3,
+    /// Full size along model axes, scaled.
+    pub size: Vec3,
+}
+
+fn shape_center_size(shape: &ShapeData) -> (Vec3, Vec3) {
+    match shape {
+        ShapeData::Box { center, size } => (*center, *size),
+        ShapeData::Sphere { center, radius } => (*center, [*radius * 2.0; 3]),
+        ShapeData::Capsule {
+            center,
+            radius,
+            height,
+            direction,
+        } => {
+            let mut size = [*radius * 2.0; 3];
+            let axis = (*direction as usize).min(2);
+            size[axis] = height + radius * 2.0;
+            (*center, size)
+        }
+        ShapeData::Mesh { .. } | ShapeData::Terrain { .. } => ([0.0; 3], [0.0; 3]),
+    }
+}
+
 /// A role's hitboxes in model space.
 #[derive(Clone, Debug)]
 pub struct ModelHitboxes {
@@ -279,6 +310,39 @@ impl ModelHitboxes {
     /// The `HitboxType` of a `HitboxIdentity` index.
     pub fn hitbox_kind(&self, index: u8) -> u8 {
         self.kinds.get(&(index as usize)).copied().unwrap_or(0)
+    }
+
+    /// World-space pose of every hitbox collider for a player at `center` facing
+    /// `yaw` with the given model scale. Sizes are in model axes (pre-yaw), scaled
+    /// per axis; centers are world positions. Mesh/terrain shapes report size 0.
+    pub fn hitboxes_world(&self, center: Vec3, yaw: f32, scale: Vec3) -> Vec<HitboxPose> {
+        let body = yaw_rotation(yaw);
+        let offset = [
+            self.local_position[0] * scale[0],
+            self.local_position[1] * scale[1],
+            self.local_position[2] * scale[2],
+        ];
+        let root_position = add(center, rotate(body, offset));
+        // Forward rotation is the conjugate of model_ray's inverse.
+        let forward = conjugate(conjugate(multiply(self.local_rotation, body)));
+        self.colliders
+            .iter()
+            .filter_map(|collider| {
+                let (local_center, size) = shape_center_size(&collider.shape);
+                let model_point = Affine::from_rows(&collider.matrix).point(local_center);
+                let scaled = [
+                    model_point[0] * scale[0],
+                    model_point[1] * scale[1],
+                    model_point[2] * scale[2],
+                ];
+                Some(HitboxPose {
+                    index: u8::try_from(collider.hitbox).ok()?,
+                    kind: collider.kind,
+                    center: add(root_position, rotate(forward, scaled)),
+                    size: [size[0] * scale[0], size[1] * scale[1], size[2] * scale[2]],
+                })
+            })
+            .collect()
     }
 
     /// `Physics.OverlapSphere` against the model's hitboxes: the indices of the hitboxes the

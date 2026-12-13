@@ -39,7 +39,10 @@ public static unsafe partial class SlForgeGame
             api.Broadcast == null ||
             api.TargetBroadcast == null ||
             api.Damage == null ||
-            api.Raycast == null)
+            api.Raycast == null ||
+            api.Hitboxes == null ||
+            api.CenterOfMass == null ||
+            api.RaycastPlayers == null)
             throw new ArgumentException("Incomplete gameplay extension", nameof(api));
         gameplayApi = api;
         System.Threading.Volatile.Write(ref gameplayApiReady, 1);

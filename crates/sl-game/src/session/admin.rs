@@ -205,6 +205,75 @@ impl Session {
         )
     }
 
+    /// World-space hitboxes of one player (static model pose; animated locomotion
+    /// poses are used by shooting hitreg but not reflected here) plus capsule center
+    /// of mass and view yaw. `None` when the player has no role/model.
+    pub fn plugin_hitboxes(
+        &self,
+        conn: ConnectionId,
+    ) -> Option<([f32; 3], f32, Vec<crate::hitboxes::HitboxPose>)> {
+        let state = self.role(conn)?;
+        let model = self.spawnpoints.model(state.role as i32)?;
+        let scale = self.scale(conn);
+        let yaw = self.view_yaw(conn, state.yaw);
+        let stats = self.spawnpoints.stats(state.role as i32);
+        let height = stats.map_or(1.8, |s| s.height) * scale[1];
+        let center_of_mass = [
+            state.position[0],
+            state.position[1] + height / 2.0,
+            state.position[2],
+        ];
+        Some((center_of_mass, yaw, model.hitboxes_world(state.position, yaw, scale)))
+    }
+
+    /// Nearest player hit along a ray, using the same model/pose path as shooting
+    /// hitreg (animated pose when available), capped by world geometry.
+    /// Returns (connection, hitbox kind, hitbox index, distance).
+    pub fn plugin_raycast_players(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        max_distance: f32,
+    ) -> Option<(ConnectionId, u8, u8, f32)> {
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        if !len.is_finite() || len == 0.0 || !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+        let dir = [dir[0] / len, dir[1] / len, dir[2] / len];
+        let wall = self
+            .physics
+            .as_ref()
+            .and_then(|p| {
+                let mask = p.layers().mask(&["Default", "Glass", "CCTV", "Door"]);
+                p.raycast(origin, dir, max_distance, mask)
+            })
+            .map_or(max_distance, |h| h.distance);
+        let mut best: Option<(f32, ConnectionId, u8, u8)> = None;
+        for &conn in &self.order {
+            if conn == HOST_CONNECTION || !self.fpc.contains_key(&conn) {
+                continue;
+            }
+            let Some(state) = self.roles.get(&conn).filter(|r| r.is_alive()) else {
+                continue;
+            };
+            let Some(model) = self.spawnpoints.model(state.role as i32) else {
+                continue;
+            };
+            let yaw = self.view_yaw(conn, state.yaw);
+            let scale = self.scale(conn);
+            let hit = match self.current_pose(conn, state.role, self.simulation_now) {
+                Some(pose) => model.raycast_in_pose_scaled(state.position, yaw, pose, scale, origin, dir, wall),
+                None => model.raycast_scaled(state.position, yaw, scale, origin, dir, wall),
+            };
+            if let Some(hit) = hit
+                && best.is_none_or(|b| hit.distance < b.0)
+            {
+                best = Some((hit.distance, conn, hit.kind, hit.index));
+            }
+        }
+        best.map(|(distance, conn, kind, index)| (conn, kind, index, distance))
+    }
+
     /// `Broadcast.RpcAddElement` for everyone, via the host player's Broadcast component
     /// (the same path the RA `broadcast` command uses). Duration is whole seconds.
     #[allow(clippy::too_many_arguments)]
