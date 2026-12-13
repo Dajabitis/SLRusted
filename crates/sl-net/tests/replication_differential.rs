@@ -275,7 +275,8 @@ fn spawn_destroy_recreate_and_owner_payloads_match_legacy() {
 
 /// A `server_only` object must never reach a client: no Spawn is sent for it, so an
 /// EntityState delta would reference a net id the client does not know. Regression:
-/// `prepare_tick` (and the legacy model below) used to filter only on observers/dirty.
+/// `prepare_tick` (and the legacy model below) used to filter only on observers/dirty;
+/// the round-2 review also found observer tracking leaked Rpc/ChangeOwner/destroy.
 #[test]
 fn server_only_object_never_sends_entity_state() {
     let mut pair = Pair::new();
@@ -285,6 +286,42 @@ fn server_only_object_never_sends_entity_state() {
     let normal = pair.spawn(0x11, None, 0.0);
     pair.set_value(secret, 0x78);
     pair.set_value(normal, 0x12);
+    // RPC, owner transfer and destroy must likewise never reach the client for it.
+    pair.optimized.send_rpc(
+        &mut pair.optimized_server,
+        mirror_proto::messages::RemoteCall {
+            net_id: secret,
+            component_index: 0,
+            function_hash: 7,
+            payload: vec![1],
+        },
+        true,
+        sl_net::server::RELIABLE,
+        1.0,
+    );
+    pair.reference.send_rpc(
+        &mut pair.reference_server,
+        mirror_proto::messages::RemoteCall {
+            net_id: secret,
+            component_index: 0,
+            function_hash: 7,
+            payload: vec![1],
+        },
+        true,
+        sl_net::server::RELIABLE,
+        1.0,
+    );
+    pair.transfer_owner(secret, Some(1), 1.0);
+    pair.optimized.destroy(&mut pair.optimized_server, secret, 1.0);
+    pair.reference.destroy(&mut pair.reference_server, secret, 1.0);
+    for server in [&mut pair.optimized_server, &mut pair.reference_server] {
+        while let Some(transmit) = server.poll_transmit() {
+            assert!(
+                !transmit.data.windows(4).any(|w| w == secret.to_be_bytes()),
+                "server-only object leaked a client message"
+            );
+        }
+    }
 
     // The connected client observes both objects internally, but only the normal
     // object's delta may be emitted on either path.

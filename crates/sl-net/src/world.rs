@@ -392,6 +392,12 @@ fn add_observer_to_object(
     scratch: &mut SerializationScratch,
     spawn_writer: &mut NetworkWriter,
 ) -> bool {
+    // Server-only objects have no client presence at all: never track observers for
+    // them, so RPC/ChangeOwner/destroy paths that iterate observers cannot leak
+    // messages for a net id clients never spawned.
+    if object.server_only {
+        return false;
+    }
     if !object.observers.insert(conn) {
         return false;
     }
@@ -928,6 +934,11 @@ impl World {
         let Some(object) = self.objects.get(&call.net_id) else {
             return;
         };
+        // Defence in depth alongside the observer gate: a server-only object must
+        // never receive client messages even via an explicit target.
+        if object.server_only {
+            return;
+        }
         let Some(conn) = conn.or(object.owner) else {
             return;
         };
