@@ -2894,7 +2894,7 @@ fn wave_set(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         }),
         WaveFlag::Trigger => {
             ctx.session
-                .trigger_wave_animation(wave, ctx.server, ctx.now);
+                .trigger_wave_animation(wave, ctx.world, ctx.server, ctx.now);
             true
         }
         WaveFlag::None => parse_float_any(value).is_some_and(|influence| {

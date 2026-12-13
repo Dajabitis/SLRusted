@@ -18,6 +18,9 @@ impl Session {
         room: Option<usize>,
         world: &mut World,
     ) {
+        if template.behaviour_index(super::NTF_ANIMATOR).is_some() {
+            self.ntf_animator = Some((id, template.clone()));
+        }
         self.facility
             .add(id, template, position, rotation, room, &self.schema, world);
         self.windows

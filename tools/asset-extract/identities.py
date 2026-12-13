@@ -97,6 +97,13 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "Christmas.Scp2536.Scp2536Controller": ("_minDistanceSqr", "_maxDistanceSqr"),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script.endswith(".NtfHelicopter.HelicopterSequenceAnimator"):
+                    # Misc.GetDuration reads the final key of the progress curve.
+                    curve = tree["_arrivalAnimation"]["<ProgressCurve>k__BackingField"]
+                    entry["settings"] = {
+                        "arrival_duration": curve["m_Curve"][-1]["time"],
+                        "_serverAutoReturnTime": tree["_serverAutoReturnTime"],
+                    }
                 if script == "MapGeneration.Spawnables.BreakableGlass":
                     # 15.0 replaced BreakableWindow; Health is an auto-property
                     # serialized under its backing-field name.

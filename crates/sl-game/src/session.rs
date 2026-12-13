@@ -106,6 +106,8 @@ use sl_physics::PhysicsWorld;
 use sl_physics::dynamics::Motion;
 use sl_proto::{ObjectTemplate, Schema};
 
+const NTF_ANIMATOR: &str = "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.HelicopterSequenceAnimator";
+
 use crate::announcements::Part;
 use crate::damage::{
     Attacker, DamageHandler, DeadPlayer, Health, Hitbox, Kind, Outcome, Ragdolls, Victim,
@@ -787,6 +789,9 @@ pub struct Session {
     pub(crate) ragdoll_records: HashMap<u32, crate::damage::RagdollRecord>,
     /// The facility's collisions, when colliders.json is available.
     pub(crate) physics: Option<PhysicsWorld>,
+    /// Surface room identity with HelicopterSequenceAnimator.
+    ntf_animator: Option<(u32, ObjectTemplate)>,
+    ntf_return_at: Option<f64>,
     /// The OH-58D animator driving the chopper's dynamic collision body.
     chopper: Option<crate::chopper::Chopper>,
     /// Door collision states last applied to the physics world.
@@ -1039,6 +1044,8 @@ impl Session {
             ragdolls_alive: Vec::new(),
             ragdoll_records: HashMap::new(),
             physics: None,
+            ntf_animator: None,
+            ntf_return_at: None,
             chopper: None,
             phones: Vec::new(),
             phone_users: HashMap::new(),
@@ -5457,11 +5464,51 @@ impl Session {
         self.broadcast_wave_update(server, now, &packet);
     }
 
-    /// `WaveSetCommand.PlayAnimation`: the trigger update without a server-side animation.
-    /// The same `UpdateMessageFlags.Trigger` is the only client-side command observed to start the
-    /// OH-58D's `Play` transition; the link is documented in `docs/qa-physics-round2.md`.
-    pub fn trigger_wave_animation(&mut self, wave: Wave, server: &mut MirrorServer, now: f64) {
-        if let Some(chopper) = self.chopper.as_mut() {
+    /// `HelicopterSequenceAnimator.ServerSetArriving` encodes direction in the time sign.
+    fn sync_ntf_flight(&mut self, world: &mut World, wave: Wave, time: f64) {
+        if wave == Wave::Ntf
+            && let Some((id, template)) = &self.ntf_animator
+            && let Some(object) = world.get_mut(*id)
+            && let Some(index) = template.behaviour_index(NTF_ANIMATOR)
+        {
+            if let Err(error) = set_sync_var(
+                &self.schema,
+                template,
+                object,
+                NTF_ANIMATOR,
+                "_syncTime",
+                serde_json::json!(time),
+            ) {
+                eprintln!("NTF flight sync failed: {error}");
+                return;
+            }
+            // HelicopterSequenceAnimator.Update returns an unclaimed flight automatically.
+            let settings = &template.behaviours[index].settings;
+            self.ntf_return_at = match (
+                settings.get("arrival_duration"),
+                settings.get("_serverAutoReturnTime"),
+            ) {
+                (Some(duration), Some(delay)) if time.is_sign_positive() => duration
+                    .as_f64()
+                    .zip(delay.as_f64())
+                    .map(|(duration, delay)| time + duration + delay),
+                _ => None,
+            };
+        }
+    }
+
+    /// `WaveSetCommand.PlayAnimation` triggers the same arrival as a timed wave.
+    pub fn trigger_wave_animation(
+        &mut self,
+        wave: Wave,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.sync_ntf_flight(world, wave, now);
+        if self.ntf_animator.is_none()
+            && let Some(chopper) = self.chopper.as_mut()
+        {
             chopper.play();
         }
         let packet = self.waves.trigger_update(wave);
@@ -5564,11 +5611,13 @@ impl Session {
             }
         }
         self.active_wave = Some(wave);
+        let flags = wave.spawn_flags(self.ntf_return_at.is_some());
         let mut committed = 0;
         for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
-            if !self.set_role_with_context(
+            if !self.set_role_with_flags_and_context(
                 conn,
                 role,
+                flags,
                 players,
                 world,
                 server,
@@ -5666,11 +5715,13 @@ impl Session {
         );
         let log = match event {
             Some(respawn::Event::Trigger(wave)) => {
+                self.sync_ntf_flight(world, wave, now);
                 self.deadman.on_wave_spawned(wave.is_mini());
                 Some(format!("{wave:?} reinforcement wave incoming"))
             }
             Some(respawn::Event::Spawn(wave)) => {
                 let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now);
+                self.sync_ntf_flight(world, wave, -now);
                 Some(format!(
                     "{wave:?} reinforcement wave spawned {count} players"
                 ))
@@ -6206,6 +6257,9 @@ impl Session {
             }
         }
         self.sync_locker_physics();
+        if self.ntf_return_at.is_some_and(|deadline| now > deadline) {
+            self.sync_ntf_flight(world, Wave::Ntf, -now);
+        }
         self.sync_chopper_physics(simulation_dt.max(0.0) as f32);
         #[cfg(feature = "profiling")]
         let pickup_span = sl_profiling::begin(sl_profiling::scopes::PICKUP_DYNAMICS);

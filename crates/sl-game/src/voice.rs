@@ -22,7 +22,7 @@ const RADIO_TAIL: f64 = 0.1;
 pub const SCP_PROXIMITY_RANGE: f32 = 110.0;
 // `FpcVisibilityController.NormalMaxRangeSqr` / `SurfaceMaxRangeSqr`.
 pub const VISIBILITY_RANGE_SQR: f32 = 1300.0;
-pub const VISIBILITY_SURFACE_RANGE_SQR: f32 = 4900.0;
+pub const VISIBILITY_SURFACE_RANGE_SQR: f32 = 10_000.0;
 /// `OverwatchSettingsController.OverwatchSettingsInfoMessage`.
 pub const OVERWATCH_SETTINGS: &str =
     "PlayerRoles.Spectating.OverwatchSettingsController+OverwatchSettingsInfoMessage";
@@ -68,12 +68,14 @@ pub fn active_flags(ctx: &VisibilityContext) -> u32 {
         flags |= invisibility::SCP106_SINKHOLE;
     }
     if ctx.speaker_fpc && ctx.listener_fpc {
-        let max = if ctx.listener_on_surface {
-            VISIBILITY_SURFACE_RANGE_SQR
-        } else {
-            VISIBILITY_RANGE_SQR
-        };
-        if crate::geometry::sqr_distance(ctx.speaker, ctx.listener) > max {
+        // FpcVisibilityController.IsInRange limits vertical separation even on Surface.
+        let distance = crate::geometry::sqr_distance(ctx.speaker, ctx.listener);
+        let dy = ctx.speaker[1] - ctx.listener[1];
+        let in_range = distance < VISIBILITY_RANGE_SQR
+            || (ctx.listener_on_surface
+                && distance < VISIBILITY_SURFACE_RANGE_SQR
+                && dy * dy < VISIBILITY_RANGE_SQR);
+        if !in_range {
             flags |= invisibility::OUT_OF_RANGE;
         }
     }
@@ -859,7 +861,19 @@ mod tests {
 
     #[test]
     fn proximity_visibility_ranges_match_the_visibility_controller() {
-        // 1300 square units indoors (36 m), 4900 on the surface (70 m).
+        for (listener, visible) in [
+            ([99.0, 0.0, 0.0], true),
+            ([100.0, 0.0, 0.0], false),
+            ([0.0, 37.0, 0.0], false),
+        ] {
+            assert_eq!(
+                proximity_visible(&VisibilityContext {
+                    listener,
+                    ..visibility(true)
+                }),
+                visible
+            );
+        }
         let indoors = visibility(false);
         assert!(proximity_visible(&VisibilityContext {
             listener: [30.0, 0.0, 0.0],

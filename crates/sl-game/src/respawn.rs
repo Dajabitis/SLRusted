@@ -152,9 +152,22 @@ impl Wave {
         }
     }
 
+    /// `NtfSpawnWave.SpawnFlags` leaves inventory and spawnpoint assignment enabled.
+    pub(crate) fn spawn_flags(self, helicopter_playing: bool) -> u8 {
+        use crate::roles::spawn_flags;
+        if self == Self::Ntf && helicopter_playing {
+            spawn_flags::ALL & !spawn_flags::SHOW_INTRO_SCREEN
+        } else {
+            spawn_flags::ALL
+        }
+    }
+
     pub fn animation_duration(self) -> f64 {
-        match self.primary() {
-            Self::Ntf => 17.95,
+        match self {
+            // NtfSpawnWave.AnimationDuration is a Single promoted to server time.
+            Self::Ntf => f64::from(14.1_f32),
+            // NtfMiniWave.AnimationDuration still uses the previous timing.
+            Self::NtfMini => f64::from(17.95_f32),
             _ => 13.49,
         }
     }
@@ -824,6 +837,29 @@ mod tests {
     }
 
     #[test]
+    fn ntf_intro_is_hidden_only_during_primary_flight() {
+        use crate::roles::spawn_flags;
+        for wave in Wave::ALL {
+            assert_eq!(wave.spawn_flags(false), spawn_flags::ALL);
+            let cleared = spawn_flags::ALL ^ wave.spawn_flags(true);
+            assert_eq!(
+                cleared,
+                if wave == Wave::Ntf {
+                    spawn_flags::SHOW_INTRO_SCREEN
+                } else {
+                    spawn_flags::NONE
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn ntf_helicopter_duration_matches_public_beta() {
+        assert_eq!(Wave::Ntf.animation_duration() as f32, 14.1);
+        assert_eq!(Wave::NtfMini.animation_duration() as f32, 17.95);
+    }
+
+    #[test]
     fn ready_wave_waits_for_its_timed_and_deadman_pauses() {
         let mut waves = Waves::default();
         waves.begin(0.0);
@@ -847,9 +883,9 @@ mod tests {
         assert_eq!(waves.advance(339.9, true), None);
         assert_eq!(waves.advance(340.0, false), None);
         assert_eq!(waves.advance(341.0, true), Some(Event::Trigger(Wave::Ntf)));
-        assert_eq!(waves.advance(358.94, true), None);
-        assert_eq!(waves.advance(359.0, false), None);
-        assert_eq!(waves.advance(359.1, true), Some(Event::Spawn(Wave::Ntf)));
+        assert_eq!(waves.advance(355.09, true), None);
+        assert_eq!(waves.advance(355.11, false), None);
+        assert_eq!(waves.advance(355.12, true), Some(Event::Spawn(Wave::Ntf)));
         waves.complete_spawn(Wave::Ntf, 4);
         assert_eq!(waves.clocks[Wave::Ntf as usize].tokens, 0);
         assert_eq!(waves.clocks[Wave::Ntf as usize].interval, 370.0);
