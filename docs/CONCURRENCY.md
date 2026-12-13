@@ -235,10 +235,10 @@ Production defaults **не изменены** (Sequential). Кандидат д�
 
 ## 11. Ревью и проверки
 
-- **Круг 1** (3 независимых агента): найдены percentile-граница, idle в missed_deadlines, TCP closing-drain, query stale-окно, metrics serve trickle, pocket-degradation — исправлено в `5d82d89`.
-- **Круг 2** (2 независимых агента): подтверждена одна остаточная race (query resurrection republish) — исправлено generation-gate в `d1c1163`; TCP/pocket остатки закрыты или задокументированы выше.
-- **Тесты:** `sl-console` 42 ✓, `sl-metrics` 8 ✓, `sl-net` с `network-thread-experiment` 58 lib + интеграционные ✓, `slrusted --bin` 42 ✓, `fmt --check` ✓, clippy затронутых компонентов (вкл. experimental features) `-D warnings` ✓.
-- **Полный workspace**: прогон прерван по таймауту инструмента во время выполнения (вывод не получен) — **не заявляется как PASS**; требуется отдельный полный strict-прогон на целевой машине перед интеграцией в Alpha 5.
+- **Круги 1–2** (5 субагентов): percentile-граница, idle в missed_deadlines, TCP closing-drain, query stale-окно, metrics serve trickle, pocket-degradation, query resurrection race — исправлено в `5d82d89`/`d1c1163`.
+- **Финальное независимое ревью** (10 субагентов, HEAD `3dfa4a2`): P0 нет; подтверждено и исправлено в этой ветке — scheduler mandatory (`78a7c25`), query generation-в-сообщении/poison/disconnect-sync/feed-prune (`2d6f0c9`), collision Option-payload+pocket+generation-between-phases+physics-gate (`331b93a`), TCP FIFO/coalesced-heartbeat/chunked-deadlines/join-reader (`f8ae922`), thread-transport shutdown-drain+per-peer-overflow (`45d20be`), server_only observers/RPC (`bdefcec`), gameplay jitter+serve chunked write (`7ac420a`), deferred cap (`cbbd661`). Уникальных подтверждённых: P1×4 (scheduler sticky Emergency, collision окно без физики, transport shutdown-loss, TCP trickle-join), P2×9, остальное P3/задокументировано.
+- **Тесты:** `sl-console` 45 ✓, `sl-metrics` 8 ✓, `sl-net` с `network-thread-experiment` 58 lib + интеграционные ✓, `slrusted --bin` 42 ✓, `fmt --check` ✓, clippy затронутых компонентов `-D warnings` ✓.
+- **Полный strict workspace** (`SLRUSTED_STRICT_FIXTURES=1`, данные 15.0, `--no-fail-fast`, exit 101): **2191 passed / 9 failed / 4 ignored** (217 бинарей). Все 9 падений предсуществующие или средовые, не регрессии ветки: smoke×4 + `config_hot_reload` (challenge не приходит за 40 с — воспроизведено на базе `d99c2e7` без наших изменений), `every_template_builds_and_serializes` 24≠25 (данные), locker oracle fixture отсутствует, `data/oracle/extended.json` отсутствует, sl-bot ждёт release-бинарь в debug-прогоне.
 - Heads срезов на момент аудита: миграция `d99c2e7`, `codex/slforge-plugin-api` `4bfad9b` (+грязный), `feature/alpha5-scp096-scp106-parity` `ae7184f` — не затрагивались.
 
 ## 12. Приоритетный план дальнейших работ
