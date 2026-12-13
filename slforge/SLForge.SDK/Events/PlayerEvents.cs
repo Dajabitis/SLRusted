@@ -51,6 +51,11 @@ public readonly record struct PlayerIncarnationIdentity(int ConnectionId, uint N
 /// </summary>
 public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId, ulong PlayerIncarnation)
 {
+    /// <summary>Connection ID (non-negative; 0 is the legitimate host connection in tests).</summary>
+    public int ConnectionId { get; init; } = ConnectionId >= 0
+        ? ConnectionId
+        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "Connection ID must be non-negative");
+
     /// <summary>This incarnation as a resolvable identity value.</summary>
     public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 

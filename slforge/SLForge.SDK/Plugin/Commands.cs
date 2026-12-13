@@ -1,3 +1,5 @@
+using SLForge.SDK.Events;
+
 namespace SLForge.SDK.Plugin;
 
 /// <summary>Where a plugin command was invoked from.</summary>
@@ -44,20 +46,22 @@ public sealed class PluginCommandContext
     /// <summary>Effective permission mask of the sender (console = all bits).</summary>
     public ulong Permissions { get; }
 
+    /// <summary>
+    /// Sender incarnation as a resolvable identity (NetId/PlayerId unknown here);
+    /// null for console/query senders.
+    /// </summary>
+    public PlayerIncarnationIdentity? Identity =>
+        ConnectionId is null ? null : new(ConnectionId.Value, 0, 0, PlayerIncarnation);
+
     /// <summary>Resolves the sending player, requiring owner-command context and a matching incarnation.</summary>
     public bool TryGetPlayer(out Player player)
     {
-        if (ConnectionId is null || !Players.TryGetByConnectionId(ConnectionId.Value, out player))
+        if (Identity is not { } identity)
         {
             player = default;
             return false;
         }
-        if (!player.TryReadIncarnation(out var incarnation) || incarnation != PlayerIncarnation)
-        {
-            player = default;
-            return false;
-        }
-        return true;
+        return identity.TryResolve(out player);
     }
 
     public Player GetPlayer() => TryGetPlayer(out var player) ? player

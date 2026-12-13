@@ -34,6 +34,11 @@ internal static unsafe partial class Program
 
     static int Main()
     {
+        if (Environment.GetEnvironmentVariable("SLFORGE_BENCH") == "1")
+        {
+            BenchDispatch();
+            return 0;
+        }
         try
         {
             Check(sizeof(EntityHandle) == 8, "handle ABI size");
@@ -66,6 +71,43 @@ internal static unsafe partial class Program
             return 1;
         }
         finally { SlForgeGame.Reset(); }
+    }
+
+    /// <summary>Dispatch micro-benchmark: SLFORGE_BENCH=1 dotnet run --project this project.
+    /// Prints elapsed and allocated bytes per dispatch for 0/1/10/100 subscribers.</summary>
+    static void BenchDispatch()
+    {
+        var evt = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD,
+            RoleTypeId.Scientist, RoleSpawnFlags.None, 7);
+        foreach (int subscribers in new[] { 0, 1, 10, 100 })
+        {
+            var plugin = new CountingPlugin();
+            var tokens = new List<IDisposable>();
+            for (int i = 0; i < subscribers; i++)
+                tokens.Add(plugin.Events.RoleChanged(_ => { }, priority: i % 7));
+            const int iterations = 100000;
+            for (int i = 0; i < 1000; i++) plugin.DispatchRoleChangedTyped(evt);
+            double bestMs = double.MaxValue;
+            long allocated = 0;
+            for (int rep = 0; rep < 3; rep++)
+            {
+                GC.Collect();
+                long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < iterations; i++) plugin.DispatchRoleChangedTyped(evt);
+                stopwatch.Stop();
+                allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+                bestMs = Math.Min(bestMs, stopwatch.Elapsed.TotalMilliseconds);
+            }
+            var stopwatchBest = TimeSpan.FromMilliseconds(bestMs);
+            Console.WriteLine(
+                $"BENCH subscribers={subscribers} iterations={iterations} best_of_3 " +
+                $"elapsed_ms={stopwatchBest.TotalMilliseconds:F2} " +
+                $"ns_per_event={stopwatchBest.TotalNanoseconds / iterations:F1} " +
+                $"allocated_bytes_per_event={(double)allocated / iterations:F1}");
+            foreach (var token in tokens) token.Dispose();
+            plugin.ClearEventSubscriptions();
+        }
     }
 
     static void PluginTests()

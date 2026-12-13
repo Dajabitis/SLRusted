@@ -10,6 +10,11 @@ namespace SLForge.SDK.Events;
 public sealed record RoleChangedEvent(int ConnectionId, uint NetId, int PlayerId,
     RoleTypeId PreviousRole, RoleTypeId NewRole, RoleSpawnFlags SpawnFlags, ulong PlayerIncarnation)
 {
+    /// <summary>Connection ID (non-negative; 0 is the legitimate host connection in tests).</summary>
+    public int ConnectionId { get; init; } = ConnectionId >= 0
+        ? ConnectionId
+        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "Connection ID must be non-negative");
+
     /// <summary>The subject incarnation as a resolvable identity value.</summary>
     public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 

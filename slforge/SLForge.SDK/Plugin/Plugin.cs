@@ -28,9 +28,26 @@ public abstract class Plugin
     readonly PluginEventSubscriptions subscriptions = new();
     readonly PluginCommandRegistry commands = new();
 
+    // Cached error reporters: allocating one delegate per dispatch would put a
+    // closure allocation on every event of every plugin.
+    readonly Action<Exception> roleChangedError;
+    readonly Action<Exception> playerError;
+    readonly Action<Exception> damageError;
+    readonly Action<Exception> beforeRoleError;
+    readonly Action<Exception> diedError;
+    readonly Action<Exception> healedError;
+    readonly Action<Exception> effectError;
+
     protected Plugin()
     {
         subscriptions.DamageInterestChanged = () => DamageInterestChanged?.Invoke();
+        roleChangedError = error => Log.Error($"RoleChanged handler failed: {error}");
+        playerError = error => Log.Error($"Player event handler failed: {error}");
+        damageError = error => Log.Error($"BeforeDamage handler failed: {error}");
+        beforeRoleError = error => Log.Error($"BeforeRoleChange handler failed: {error}");
+        diedError = error => Log.Error($"PlayerDied handler failed: {error}");
+        healedError = error => Log.Error($"PlayerHealed handler failed: {error}");
+        effectError = error => Log.Error($"EffectStateChanged handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -45,19 +62,19 @@ public abstract class Plugin
     internal bool HasEffectSubscribers => subscriptions.HasEffectSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
-        subscriptions.DispatchDied(value, error => Log.Error($"PlayerDied handler failed: {error}"));
+        subscriptions.DispatchDied(value, diedError);
 
     internal void DispatchHealedTyped(PlayerHealedEvent value) =>
-        subscriptions.DispatchHealed(value, error => Log.Error($"PlayerHealed handler failed: {error}"));
+        subscriptions.DispatchHealed(value, healedError);
 
     internal void DispatchEffectTyped(EffectStateChangedEvent value) =>
-        subscriptions.DispatchEffect(value, error => Log.Error($"EffectStateChanged handler failed: {error}"));
+        subscriptions.DispatchEffect(value, effectError);
 
     internal void DispatchBeforeRoleChangeTyped(BeforeRoleChangeEvent value) =>
-        subscriptions.DispatchBeforeRoleChange(value, error => Log.Error($"BeforeRoleChange handler failed: {error}"));
+        subscriptions.DispatchBeforeRoleChange(value, beforeRoleError);
 
     internal void DispatchDamageTyped(BeforeDamageEvent value) =>
-        subscriptions.DispatchDamage(value, error => Log.Error($"BeforeDamage handler failed: {error}"));
+        subscriptions.DispatchDamage(value, damageError);
 
     IModuleContext? context;
 
@@ -132,10 +149,10 @@ public abstract class Plugin
     internal bool HasPlayerSubscribers(int kind) => subscriptions.HasPlayerSubscribers(kind);
 
     internal void DispatchPlayerTyped(int kind, PlayerEvent value) =>
-        subscriptions.DispatchPlayer(kind, value, error => Log.Error($"Player event handler failed: {error}"));
+        subscriptions.DispatchPlayer(kind, value, playerError);
 
     internal void DispatchRoleChangedTyped(RoleChangedEvent value) =>
-        subscriptions.DispatchRoleChanged(value, error => Log.Error($"RoleChanged handler failed: {error}"));
+        subscriptions.DispatchRoleChanged(value, roleChangedError);
 
     internal void ClearEventSubscriptions() => subscriptions.Clear();
 
