@@ -44,10 +44,16 @@ sealed unsafe class PluginManager : IDisposable
 
     void PublishDamageInterest(Plugin? extra = null)
     {
-        var anyDamage = plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
-            || extra?.HasDamageSubscribers == true;
+        // Bit 1: damage handlers. Bit 2: before-role-change handlers.
+        uint mask = 0;
+        if (plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
+            || extra?.HasDamageSubscribers == true)
+            mask |= 1u;
+        if (plugins.Values.Any(p => p.BeforeRoleOverride || p.Instance.HasBeforeRoleSubscribers)
+            || extra?.HasBeforeRoleSubscribers == true)
+            mask |= 2u;
         var sink = interestSink;
-        if (sink != null) sink(interestContext, anyDamage ? 1u : 0u);
+        if (sink != null) sink(interestContext, mask);
     }
 
     void RebuildIds()
@@ -334,7 +340,7 @@ sealed unsafe class PluginManager : IDisposable
             var roleChangedOverride=Overrides(nameof(Plugin.OnRoleChanged));
             plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest,roleChangedOverride,generationTag,
                 Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving)),
-                ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage))));
+                ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage)),Overrides(nameof(Plugin.OnBeforeRoleChange))));
             RebuildIds();
         }
         catch
@@ -654,6 +660,50 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    /// <summary>Staged before-role-change dispatch: typed handlers then virtual per
+    /// plugin, mutations validated per step, cancellation sticky.</summary>
+    internal void BeforeRoleChange(ref NativeBeforeRoleChange value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var stagedRole = value.NewRole;
+            var stagedFlags = value.Flags;
+            bool cancelled = false;
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.BeforeRoleOverride && !item.Instance.HasBeforeRoleSubscribers) continue;
+                var args = new BeforeRoleChangeEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                    (RoleTypeId)value.PreviousRole, (RoleTypeId)stagedRole,
+                    RoleSpawnFlagsWire.FromWireByte((byte)stagedFlags), value.Reason, cancelled);
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    WithTag(item.GenerationTag, () =>
+                    {
+                        item.Instance.DispatchBeforeRoleChangeTyped(args);
+                        if (item.BeforeRoleOverride) item.Instance.OnBeforeRoleChange(args);
+                    });
+                    int newRole = (int)args.NewRole;
+                    byte flags = RoleSpawnFlagsWire.ToWireByte(args.SpawnFlags);
+                    if (newRole is < -128 or > 127)
+                        throw new ArgumentOutOfRangeException(nameof(args.NewRole), "Role does not fit the wire format");
+                    stagedRole = newRole;
+                    stagedFlags = flags;
+                    cancelled = args.IsCancelled;
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} before role change: {error}"); }
+                finally { Measure(id, "before_role_change", started); }
+            }
+            value.NewRole = stagedRole;
+            value.Flags = stagedFlags;
+            value.Cancelled = cancelled ? 1 : 0;
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -798,7 +848,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

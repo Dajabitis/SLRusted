@@ -105,6 +105,17 @@ internal static unsafe partial class Program
         Expect<ArgumentException>(() => commandPlugin.Commands.Register("/leading", _ => null));
         registration.Dispose();
         Check(!commandPlugin.TryDispatchCommand(commandContext, out _), "disposed command registration removed");
+        var roleOrder = new List<string>();
+        var rolePlugin = new CountingPlugin();
+        rolePlugin.Events.BeforeRoleChange(e => { roleOrder.Add("low"); e.NewRole = RoleTypeId.ClassD; });
+        rolePlugin.Events.BeforeRoleChange(e => roleOrder.Add("high"), priority: 10);
+        var roleArgs = new BeforeRoleChangeEvent(0, NetId, PlayerId, 7, RoleTypeId.Spectator, RoleTypeId.Scientist, RoleSpawnFlags.None, "test");
+        rolePlugin.DispatchBeforeRoleChangeTyped(roleArgs);
+        Check(string.Join(",", roleOrder) == "high,low" && roleArgs.NewRole == RoleTypeId.ClassD, "BeforeRoleChange typed priority and mutation");
+        Check(rolePlugin.HasBeforeRoleSubscribers, "BeforeRoleChange interest visible");
+        rolePlugin.ClearEventSubscriptions();
+        Check(!rolePlugin.HasBeforeRoleSubscribers, "BeforeRoleChange cleared with generation");
+
         var permPlugin = new CountingPlugin();
         permPlugin.Commands.Register("kickme", _ => "kicked", "KickingAndShortTermBanning");
         Check(permPlugin.TryGetCommandPermission("kickme", out var required) && required == "KickingAndShortTermBanning",

@@ -38,6 +38,11 @@ public abstract class Plugin
 
     internal bool HasDamageSubscribers => subscriptions.HasDamageSubscribers;
 
+    internal bool HasBeforeRoleSubscribers => subscriptions.HasBeforeRoleSubscribers;
+
+    internal void DispatchBeforeRoleChangeTyped(BeforeRoleChangeEvent value) =>
+        subscriptions.DispatchBeforeRoleChange(value, error => Log.Error($"BeforeRoleChange handler failed: {error}"));
+
     internal void DispatchDamageTyped(BeforeDamageEvent value) =>
         subscriptions.DispatchDamage(value, error => Log.Error($"BeforeDamage handler failed: {error}"));
 
@@ -298,6 +303,9 @@ public abstract class Plugin
     public virtual void OnRoleChanged(RoleChangedEvent role) { }
     /// <summary>Runs synchronously before the Rust damage pipeline commits.</summary>
     public virtual void OnBeforeDamage(BeforeDamageEvent damage) { }
+    /// <summary>Runs before a role assignment commits; mutate or cancel via the args.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.BeforeRoleChange"/> handlers.</summary>
+    public virtual void OnBeforeRoleChange(BeforeRoleChangeEvent change) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

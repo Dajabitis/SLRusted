@@ -6,7 +6,8 @@ use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
-    BeforeDamage, Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus,
+    BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed, ConnectionOpened,
+    ConnectionOpening, EventBus,
     PlayerAdded, PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
     RegistrationExhausted,
     RoleChangeCompleted,
@@ -76,6 +77,24 @@ struct NativePluginCommand {
 
 type ManagedPluginCommand = unsafe extern "system" fn(*const NativePluginCommand) -> i32;
 
+/// Mutable role-change decision passed by pointer (staged copy in, verdict out).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeBeforeRoleChange {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    previous_role: i32,
+    new_role: i32,
+    flags: u32,
+    incarnation: u64,
+    reason_ptr: *const u8,
+    reason_len: i32,
+    cancelled: i32,
+}
+
+type ManagedBeforeRoleChange = unsafe extern "system" fn(*mut NativeBeforeRoleChange) -> i32;
+
 type RoleChanged = unsafe extern "C" fn(*const NativeRoleChanged) -> i32;
 type ManagedRoleChanged = unsafe extern "system" fn(*const NativeRoleChanged) -> i32;
 type Connection = unsafe extern "C" fn(i32, i32) -> i32;
@@ -100,6 +119,8 @@ type ManagedSetCostSink = unsafe extern "system" fn(usize, CostSinkFn) -> i32;
 
 /// Managed interest bit: any loaded plugin overrides the damage virtual.
 pub const INTEREST_DAMAGE: u32 = 1;
+/// Managed interest bit: any loaded plugin handles before-role-change.
+pub const INTEREST_BEFORE_ROLE: u32 = 2;
 static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
@@ -254,6 +275,7 @@ pub struct Host {
     player: ManagedFunction<ManagedPlayer>,
     role_changed: Option<ManagedFunction<ManagedRoleChanged>>,
     plugin_command: Option<ManagedFunction<ManagedPluginCommand>>,
+    before_role_change: Option<ManagedFunction<ManagedBeforeRoleChange>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -312,6 +334,12 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<ManagedPluginCommand>(
                 name,
                 pdcstr!("HostPluginCommand"),
+            )
+            .ok();
+        let before_role_change = loader
+            .get_function_with_unmanaged_callers_only::<ManagedBeforeRoleChange>(
+                name,
+                pdcstr!("HostBeforeRoleChange"),
             )
             .ok();
         let connection = loader
@@ -462,6 +490,7 @@ impl Host {
             player,
             role_changed,
             plugin_command,
+            before_role_change,
             connection,
             connection_opening,
             damage,
@@ -668,6 +697,47 @@ impl Host {
             handled != 0,
             String::from_utf8_lossy(&buffer[..shown]).into_owned(),
         ))
+    }
+
+    fn before_role_change(&self, event: &mut BeforeRoleChange) -> Result<(), String> {
+        let Some(callback) = &self.before_role_change else {
+            return Ok(());
+        };
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_BEFORE_ROLE == 0
+        {
+            return Ok(());
+        }
+        let reason = event.change_reason();
+        let mut value = NativeBeforeRoleChange {
+            connection_id: event.connection_id(),
+            net_id: event.net_id(),
+            player_id: event.player_id(),
+            previous_role: i32::from(event.previous_role()),
+            new_role: i32::from(event.new_role()),
+            flags: u32::from(event.spawn_flags()),
+            incarnation: event.player_incarnation(),
+            reason_ptr: reason.as_ptr(),
+            reason_len: reason.len() as i32,
+            cancelled: 0,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: the struct is a stack copy borrowed for this synchronous call;
+        // the reason string outlives it (owned by the event).
+        let status = unsafe { (callback)(&mut value) };
+        if status != 0
+            || !(0..=1).contains(&value.cancelled)
+            || !(-128..=127).contains(&value.new_role)
+            || value.flags > u32::from(u8::MAX)
+        {
+            return Err("invalid managed before-role-change response".into());
+        }
+        event.set_new_role(value.new_role as i8);
+        event.set_spawn_flags(value.flags as u8);
+        if value.cancelled != 0 {
+            event.cancel();
+        }
+        Ok(())
     }
 
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
@@ -944,6 +1014,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(
             RoleChangeCompleted,
             |h: &Host, e: &mut RoleChangeCompleted| h.role_changed(e)
+        );
+    }
+    if host.before_role_change.is_some() {
+        subscribe!(
+            BeforeRoleChange,
+            |h: &Host, e: &mut BeforeRoleChange| h.before_role_change(e)
         );
     }
     if host.plugin_command.is_some() {

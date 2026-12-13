@@ -1824,6 +1824,7 @@ fn plugin_damage_applies_and_kills() {
         )
         .expect("lethal damage accepted");
     assert!(died, "lethal universal damage must kill through DealDamage");
+    // BeforeRoleChange is covered by its own test below.
     // Raycast contract: degenerate inputs are rejected as no-hit, never panic.
     assert!(
         f.session
@@ -1835,4 +1836,70 @@ fn plugin_damage_applies_and_kills() {
             .plugin_raycast([0.0; 3], [0.0, -1.0, 0.0], -1.0, u32::MAX)
             .is_none()
     );
+}
+
+/// BeforeRoleChange: cancellation keeps the old role; mutated flags commit.
+#[test]
+fn before_role_change_cancels_and_mutates() {
+    use sl_plugin_api::Cancellable;
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    let previous = f.session.role(1).unwrap().role;
+    let completed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = completed.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
+            observed.lock().unwrap().push(*event);
+        })
+        .unwrap();
+    let calls = Arc::new(std::sync::Mutex::new(0u32));
+    let counted = calls.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::BeforeRoleChange>(move |event| {
+            let mut guard = counted.lock().unwrap();
+            *guard += 1;
+            if *guard == 1 && event.new_role() == role::CLASS_D {
+                event.cancel();
+            } else if event.new_role() == role::SCIENTIST {
+                event.set_spawn_flags(SPAWN_USE_SPAWNPOINT);
+            }
+        })
+        .unwrap();
+
+    // First attempt is cancelled: role and completed-events stay untouched.
+    assert!(!f.session.plugin_set_role(
+        1,
+        role::CLASS_D,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        6.0
+    ));
+    assert_eq!(f.session.role(1).unwrap().role, previous);
+    assert!(completed.lock().unwrap().is_empty());
+
+    // Second attempt commits with the mutated flags.
+    assert!(f.session.plugin_set_role(
+        1,
+        role::SCIENTIST,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        6.1
+    ));
+    assert_eq!(f.session.role(1).unwrap().role, role::SCIENTIST);
+    let done = completed.lock().unwrap();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].spawn_flags, SPAWN_USE_SPAWNPOINT);
+    assert_eq!(done[0].previous_role, previous);
 }

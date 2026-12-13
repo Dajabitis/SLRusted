@@ -26,6 +26,9 @@ public interface IPluginEvents
     /// order, then the virtual runs; invalid mutations discard only that plugin's step.
     /// </summary>
     IDisposable BeforeDamage(Action<BeforeDamageEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes before a role assignment commits. Same staged rules as <see cref="BeforeDamage"/>.</summary>
+    IDisposable BeforeRoleChange(Action<BeforeRoleChangeEvent> handler, int priority = 0);
 }
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
@@ -40,6 +43,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     bool stopped;
 
     sealed record DamageEntry(Action<BeforeDamageEvent> Handler, int Priority, long Sequence);
+
+    readonly List<RoleChangeEntry> roleChangeHandlers = new();
+
+    sealed record RoleChangeEntry(Action<BeforeRoleChangeEvent> Handler, int Priority, long Sequence);
 
     /// <summary>Notified (outside the gate) whenever damage subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -154,6 +161,50 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         }
     }
 
+    public IDisposable BeforeRoleChange(Action<BeforeRoleChangeEvent> handler, int priority = 0)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        RoleChangeEntry entry;
+        lock (gate)
+        {
+            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
+            entry = new RoleChangeEntry(handler, priority, sequence++);
+            roleChangeHandlers.Add(entry);
+        }
+        DamageInterestChanged?.Invoke();
+        return new RoleChangeSubscription(this, entry);
+    }
+
+    internal bool HasBeforeRoleSubscribers
+    {
+        get { lock (gate) return roleChangeHandlers.Count != 0; }
+    }
+
+    internal void DispatchBeforeRoleChange(BeforeRoleChangeEvent value, Action<Exception> onError)
+    {
+        RoleChangeEntry[] snapshot;
+        lock (gate)
+        {
+            if (roleChangeHandlers.Count == 0) return;
+            snapshot = roleChangeHandlers.OrderByDescending(e => e.Priority).ThenBy(e => e.Sequence).ToArray();
+        }
+        foreach (var entry in snapshot)
+        {
+            try { entry.Handler(value); }
+            catch (Exception error) { onError(error); }
+        }
+    }
+
+    sealed class RoleChangeSubscription(PluginEventSubscriptions owner, RoleChangeEntry entry) : IDisposable
+    {
+        public void Dispose()
+        {
+            bool removed;
+            lock (owner.gate) removed = owner.roleChangeHandlers.Remove(entry);
+            if (removed) owner.DamageInterestChanged?.Invoke();
+        }
+    }
+
     sealed class DamageSubscription(PluginEventSubscriptions owner, DamageEntry entry) : IDisposable
     {
         public void Dispose()
@@ -194,6 +245,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
             stopped = true;
             roleChanged.Clear();
             damageHandlers.Clear();
+            roleChangeHandlers.Clear();
             playerAdded.Clear();
             playerJoined.Clear();
             playerLeaving.Clear();

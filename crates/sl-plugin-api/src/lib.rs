@@ -404,6 +404,91 @@ impl Cancellable for BeforeDamage {
     }
 }
 
+/// A role assignment about to commit, before any teardown of the old role.
+/// Handlers may cancel it or replace the new role / spawn flags; the caller
+/// re-validates the replacement (supported role, availability gates) and
+/// treats an invalid replacement as a cancellation. Fires for every role
+/// change path (round start, respawn, death, escape, admin/plugin) when
+/// subscribed — cancelling during round-start assignment is the plugin's
+/// explicit choice, exactly as in EXILED's ChangingRole.
+#[derive(Debug)]
+pub struct BeforeRoleChange {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    player_incarnation: u64,
+    previous_role: i8,
+    new_role: i8,
+    spawn_flags: u8,
+    change_reason: String,
+    cancelled: bool,
+}
+
+impl BeforeRoleChange {
+    pub fn new(
+        connection_id: i32,
+        net_id: u32,
+        player_id: i32,
+        player_incarnation: u64,
+        previous_role: i8,
+        new_role: i8,
+        spawn_flags: u8,
+        change_reason: String,
+    ) -> Self {
+        Self {
+            connection_id,
+            net_id,
+            player_id,
+            player_incarnation,
+            previous_role,
+            new_role,
+            spawn_flags,
+            change_reason,
+            cancelled: false,
+        }
+    }
+
+    pub fn connection_id(&self) -> i32 {
+        self.connection_id
+    }
+    pub fn net_id(&self) -> u32 {
+        self.net_id
+    }
+    pub fn player_id(&self) -> i32 {
+        self.player_id
+    }
+    pub fn player_incarnation(&self) -> u64 {
+        self.player_incarnation
+    }
+    pub fn previous_role(&self) -> i8 {
+        self.previous_role
+    }
+    pub fn new_role(&self) -> i8 {
+        self.new_role
+    }
+    pub fn set_new_role(&mut self, role: i8) {
+        self.new_role = role;
+    }
+    pub fn spawn_flags(&self) -> u8 {
+        self.spawn_flags
+    }
+    pub fn set_spawn_flags(&mut self, flags: u8) {
+        self.spawn_flags = flags;
+    }
+    pub fn change_reason(&self) -> &str {
+        &self.change_reason
+    }
+}
+
+impl Cancellable for BeforeRoleChange {
+    fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -79,6 +79,24 @@ public unsafe struct NativePluginCommand
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeBeforeRoleChange
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public int PreviousRole;
+    public int NewRole;
+    public uint Flags;
+    public ulong Incarnation;
+    public byte* ReasonPtr;
+    public int ReasonLen;
+    public int Cancelled;
+
+    public string Reason => ReasonLen <= 0 || ReasonPtr == null ? string.Empty
+        : new System.Text.UTF8Encoding(false, true).GetString(new ReadOnlySpan<byte>(ReasonPtr, ReasonLen));
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -284,6 +302,26 @@ public static unsafe class EntryPoint
             {
                 *value->ResponseLen = StrictUtf8.GetByteCount(response);
             }
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// <summary>Optional before-role-change export. The struct is a staged copy:
+    /// NewRole/Flags/Cancelled written back only after every plugin ran.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostBeforeRoleChange(NativeBeforeRoleChange* value)
+    {
+        try
+        {
+            if (value == null || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 ||
+                value->Flags > 255 || value->Cancelled is < 0 or > 1 ||
+                value->ReasonLen < 0 || value->ReasonLen > 4096 ||
+                (value->ReasonLen > 0 && value->ReasonPtr == null))
+                return 1;
+            var staged = *value;
+            (manager ?? throw new InvalidOperationException("Host is not started")).BeforeRoleChange(ref staged);
+            *value = staged;
             return 0;
         }
         catch (Exception) { return 2; }

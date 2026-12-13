@@ -6233,6 +6233,43 @@ impl Session {
         reason: &'static str,
     ) {
         let previous_role = self.role(conn).map_or(role::NONE, |state| state.role);
+        // Plugin decision point, before any teardown: handlers may cancel the
+        // assignment or replace role/flags. Replacements are re-validated below;
+        // an unsupported replacement is treated as a cancellation.
+        let (r, spawn_flags) = {
+            let mut r = r;
+            let mut spawn_flags = spawn_flags;
+            if server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::BeforeRoleChange>()
+            {
+                use sl_plugin_api::Cancellable;
+                let handle = players.get(conn);
+                let mut event = sl_plugin_api::BeforeRoleChange::new(
+                    conn,
+                    handle.map_or(0, |h| h.net_id),
+                    handle.map_or(0, |h| h.player_id),
+                    self.plugin_player_incarnation(conn),
+                    previous_role,
+                    r,
+                    spawn_flags,
+                    reason.to_owned(),
+                );
+                server.plugin_events().dispatch(&mut event);
+                if event.is_cancelled() {
+                    return;
+                }
+                r = event.new_role();
+                spawn_flags = event.spawn_flags();
+                if !crate::roles::is_supported(r)
+                    || (r == crate::roles::role::SCP_953 && !self.scp953_available())
+                    || (r == crate::roles::role::DRIVABLE_CHAOS_CAR && !self.chaoscar_available())
+                {
+                    return;
+                }
+            }
+            (r, spawn_flags)
+        };
         // `RoleSpawnpointManager.SetPosition` / `InventoryItemProvider.RoleChanged`:
         // each named bit gates exactly one effect, independently of the others.
         let use_spawnpoint = spawn_flags & crate::roles::spawn_flags::USE_SPAWNPOINT != 0;

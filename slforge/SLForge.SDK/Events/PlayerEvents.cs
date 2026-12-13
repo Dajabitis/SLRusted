@@ -25,6 +25,43 @@ public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId, ulo
             $"Player for connection {ConnectionId} is no longer the incarnation reported by this event");
 }
 
+/// <summary>
+/// A role assignment about to commit, before any teardown of the old role.
+/// Set <see cref="NewRole"/>/<see cref="SpawnFlags"/> to change the assignment
+/// (re-validated by the host; unsupported replacements cancel) or call
+/// <see cref="Cancel"/> to keep the current role. Fires for every assignment
+/// path when handled — including round-start assignment.
+/// </summary>
+public sealed class BeforeRoleChangeEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public RoleTypeId PreviousRole { get; }
+    public RoleTypeId NewRole { get; set; }
+    public RoleSpawnFlags SpawnFlags { get; set; }
+    public string ChangeReason { get; }
+    public bool IsCancelled { get; private set; }
+
+    internal BeforeRoleChangeEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        RoleTypeId previousRole, RoleTypeId newRole, RoleSpawnFlags spawnFlags, string changeReason,
+        bool cancelled = false)
+    {
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        PreviousRole = previousRole;
+        NewRole = newRole;
+        SpawnFlags = spawnFlags;
+        ChangeReason = changeReason;
+        IsCancelled = cancelled;
+    }
+
+    public void Cancel() => IsCancelled = true;
+}
+
 public sealed class BeforeDamageEvent
 {
     public const double MaxDamage = 1_000_000;
