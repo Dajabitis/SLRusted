@@ -81,8 +81,9 @@ public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId, ulo
 /// A role assignment about to commit, before any teardown of the old role.
 /// Set <see cref="NewRole"/>/<see cref="SpawnFlags"/> to change the assignment
 /// (re-validated by the host; unsupported replacements cancel) or call
-/// <see cref="Cancel"/> to keep the current role. Fires for every assignment
-/// path when handled — including round-start assignment.
+/// <see cref="Cancel"/> to keep the current role. Fires for every cancellable
+/// assignment path when handled — including round-start assignment. The
+/// death-to-Spectator transition never fires it.
 /// </summary>
 public sealed class BeforeRoleChangeEvent
 {
@@ -135,7 +136,11 @@ public sealed class BeforeRoleChangeEvent
     }
 }
 
-/// <summary>A player died through the damage pipeline (after-only; death committed).</summary>
+/// <summary>
+/// A player died (after-only; ragdoll/drops committed and health zeroed, the
+/// spectator role transition follows). Fires for every kill path, before
+/// <see cref="RoleChangedEvent"/> for the death transition.
+/// </summary>
 public sealed class PlayerDiedEvent
 {
     public int ConnectionId { get; }
@@ -188,7 +193,7 @@ public sealed class PlayerDiedEvent
     }
 }
 
-/// <summary>Health increased through the central add-health path.</summary>
+/// <summary>Health increased through the central health setter (admin/plugin heals and add-health funnels).</summary>
 public sealed class PlayerHealedEvent
 {
     public int ConnectionId { get; }

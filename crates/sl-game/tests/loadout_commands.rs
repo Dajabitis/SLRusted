@@ -1807,6 +1807,19 @@ fn plugin_damage_applies_and_kills() {
         .plugin_events()
         .subscribe::<sl_plugin_api::PlayerHealed>(move |e| healed_seen.lock().unwrap().push(*e))
         .unwrap();
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let order_died = order.clone();
+    let order_completed = order.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PlayerDied>(move |_| order_died.lock().unwrap().push("died"))
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |_| {
+            order_completed.lock().unwrap().push("completed")
+        })
+        .unwrap();
     let before = f.session.health(1).expect("class-d health").health;
     let died = f
         .session
@@ -1855,6 +1868,11 @@ fn plugin_damage_applies_and_kills() {
         sl_game::damage::translation::UNKNOWN
     );
     assert_eq!(died_events[0].damage, 10_000.0);
+    assert_eq!(
+        order.lock().unwrap().as_slice(),
+        ["died", "completed"],
+        "PlayerDied fires once, before the spectator RoleChangeCompleted"
+    );
     // BeforeRoleChange is covered by its own test below.
     // Raycast contract: degenerate inputs are rejected as no-hit, never panic.
     assert!(
@@ -1972,6 +1990,51 @@ fn effect_changes_dispatch_from_all_paths() {
     let events = seen.lock().unwrap();
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0], ("Poisoned".to_owned(), 20, true));
+    drop(events);
+
+    // Hypothermia forced exposure mirrors into the store on the next update:
+    // exactly one store-scale event, and clear produces exactly one zero.
+    seen.lock().unwrap().clear();
+    assert!(f.session.plugin_set_effect(
+        1,
+        "Hypothermia",
+        50,
+        5.0,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.6,
+    ));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|(name, ..)| name != "Hypothermia"),
+        "forced hypothermia must not dispatch directly"
+    );
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 3.0);
+    {
+        let events = seen.lock().unwrap();
+        let hypo: Vec<_> = events
+            .iter()
+            .filter(|(name, ..)| name == "Hypothermia")
+            .collect();
+        assert_eq!(hypo.len(), 1, "{events:?}");
+        assert_eq!(hypo[0].1, 6); // store scale: 1 + 0.5/0.1
+        assert!(hypo[0].2);
+    }
+    seen.lock().unwrap().clear();
+    f.session
+        .clear_effects(1, &f.players, &mut f.world, &mut f.server);
+    let events = seen.lock().unwrap();
+    let hypo: Vec<_> = events
+        .iter()
+        .filter(|(name, ..)| name == "Hypothermia")
+        .collect();
+    assert_eq!(hypo.len(), 1, "{events:?}");
+    assert_eq!(hypo[0].1, 0);
+    assert!(!hypo[0].2);
 }
 
 /// BeforeRoleChange: cancellation keeps the old role; mutated flags commit.

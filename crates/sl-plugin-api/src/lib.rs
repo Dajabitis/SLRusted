@@ -381,8 +381,9 @@ pub struct PlayerDied {
     pub damage: f32,
 }
 
-/// Health increased through the central add-health path (admin/plugin heals,
-/// SSS/candy/medicine funnels). Internal stat writes bypass this event.
+/// Health increased through the central health setter (admin/plugin heals and
+/// the add-health funnels). Direct stat writes in some SCP/item handlers
+/// bypass this event.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerHealed {
     pub connection_id: i32,
@@ -543,10 +544,11 @@ impl Cancellable for BeforeDamage {
 /// A role assignment about to commit, before any teardown of the old role.
 /// Handlers may cancel it or replace the new role / spawn flags; the caller
 /// re-validates the replacement (supported role, availability gates) and
-/// treats an invalid replacement as a cancellation. Fires for every role
-/// change path (round start, respawn, death, escape, admin/plugin) when
-/// subscribed — cancelling during round-start assignment is the plugin's
-/// explicit choice, exactly as in EXILED's ChangingRole.
+/// treats an invalid replacement as a cancellation. Fires for every
+/// cancellable role change path (round start, respawn, escape, admin/plugin)
+/// when subscribed — cancelling during round-start assignment is the plugin's
+/// explicit choice, exactly as in EXILED's ChangingRole. The death ->
+/// Spectator transition never fires it (ragdoll/drops are already committed).
 #[derive(Debug)]
 pub struct BeforeRoleChange {
     connection_id: i32,

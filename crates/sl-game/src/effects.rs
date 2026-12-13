@@ -1418,6 +1418,9 @@ impl Effects {
     }
 
     pub(crate) fn forget(&mut self, conn: ConnectionId) {
+        // Disconnect cleanup records nothing and drops queued changes so a
+        // later drain cannot attribute them to a reused connection ID.
+        self.pending_changes.retain(|&(owner, _, _)| owner != conn);
         self.marshmallow_holsters.retain(|&owner| owner != conn);
         self.expires.retain(|&(owner, _), _| owner != conn);
         self.intensities.retain(|&(owner, _), _| owner != conn);

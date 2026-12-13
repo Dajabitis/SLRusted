@@ -7590,6 +7590,35 @@ impl Session {
         self.player_meta
             .death_screens
             .insert(victim, screen.into_bytes());
+        // Single PlayerDied dispatch for every kill path: ragdoll and drops
+        // are committed, health is zeroed, and the spectator transition (and
+        // its RoleChangeCompleted) has not run yet.
+        if let Some(health) = self.health.get_mut(&victim) {
+            health.health = 0.0;
+        }
+        if server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::PlayerDied>()
+        {
+            let (kind_tag, translation) = kill.plugin_tag();
+            let attacker_handle = attacker_conn.and_then(|conn| players.get(conn));
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::PlayerDied {
+                    connection_id: victim,
+                    net_id: handle.net_id,
+                    player_id: handle.player_id,
+                    player_incarnation: self.plugin_player_incarnation(victim),
+                    attacker: attacker_conn,
+                    attacker_net_id: attacker_handle.map_or(0, |h| h.net_id),
+                    attacker_player_id: attacker_handle.map_or(0, |h| h.player_id),
+                    attacker_incarnation: attacker_conn
+                        .map_or(0, |conn| self.plugin_player_incarnation(conn)),
+                    kind_tag,
+                    translation,
+                    damage: kill.damage,
+                });
+        }
         self.set_role_with_context(
             victim,
             role::SPECTATOR,
@@ -8061,6 +8090,33 @@ impl Session {
             },
             damage_multiplier,
         };
+        // A single canonical hook; adapters must not apply the damage themselves.
+        // Like the native Hurting event it runs before the damage-modifier
+        // death saves below, so plugins can cancel hits those would stop.
+        let (kind_tag, translation) = handler.plugin_tag();
+        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
+            .with_kind(kind_tag, translation);
+        if let Some(attacker_conn) = attacker
+            && let Some(attacker_handle) = players.get(attacker_conn)
+        {
+            event = event.with_attacker_identity(
+                attacker_handle.net_id,
+                attacker_handle.player_id,
+                self.plugin_player_incarnation(attacker_conn),
+            );
+        }
+        if let Some(victim_handle) = players.get(victim) {
+            event = event.with_victim_identity(
+                victim_handle.net_id,
+                victim_handle.player_id,
+                self.plugin_player_incarnation(victim),
+            );
+        }
+        server.plugin_events().dispatch(&mut event);
+        if sl_plugin_api::Cancellable::is_cancelled(&event) {
+            return (Outcome::Nothing, 0.0);
+        }
+        handler.damage = event.damage();
         // `Scp1509Resurrected.GetDamageModifier`: a `StandardDamageHandler` with -1 damage is
         // always applied, everything else takes nothing during the 3 s window that starts
         // when the resurrection effect is enabled (not when it is later disabled).
@@ -8087,31 +8143,6 @@ impl Session {
                 return (Outcome::Nothing, 0.0);
             }
         }
-        // A single canonical hook; adapters must not apply the damage themselves.
-        let (kind_tag, translation) = handler.plugin_tag();
-        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
-            .with_kind(kind_tag, translation);
-        if let Some(attacker_conn) = attacker
-            && let Some(attacker_handle) = players.get(attacker_conn)
-        {
-            event = event.with_attacker_identity(
-                attacker_handle.net_id,
-                attacker_handle.player_id,
-                self.plugin_player_incarnation(attacker_conn),
-            );
-        }
-        if let Some(victim_handle) = players.get(victim) {
-            event = event.with_victim_identity(
-                victim_handle.net_id,
-                victim_handle.player_id,
-                self.plugin_player_incarnation(victim),
-            );
-        }
-        server.plugin_events().dispatch(&mut event);
-        if sl_plugin_api::Cancellable::is_cancelled(&event) {
-            return (Outcome::Nothing, 0.0);
-        }
-        handler.damage = event.damage();
         // `AntiScp207.GetDamageModifier`: the cola's death save and its immunity windows.
         match self.anti_scp207_modifier(
             victim, &handler, &mut stats, &info, players, world, server, now,
@@ -8228,33 +8259,8 @@ impl Session {
                 // `PlayerStats.DealDamage` raises `OnAnyPlayerDamaged` before `OnAnyPlayerDied`.
                 self.queue_friendly_fire_damage(victim, &handler, attacker, handler.damage);
                 self.health.insert(victim, stats);
+                // PlayerDied dispatches inside kill_with_drops (all kill paths).
                 self.kill(victim, &handler, players, world, server, now);
-                // After-only: death is committed (health inserted, kill ran), so
-                // handlers observe the dead state they are documented to see.
-                if server
-                    .plugin_events()
-                    .has_handlers::<sl_plugin_api::PlayerDied>()
-                {
-                    let handle = players.get(victim);
-                    let (kind_tag, translation) = handler.plugin_tag();
-                    let attacker_handle = attacker.and_then(|conn| players.get(conn));
-                    server
-                        .plugin_events()
-                        .dispatch(&mut sl_plugin_api::PlayerDied {
-                            connection_id: victim,
-                            net_id: handle.map_or(0, |h| h.net_id),
-                            player_id: handle.map_or(0, |h| h.player_id),
-                            player_incarnation: self.plugin_player_incarnation(victim),
-                            attacker,
-                            attacker_net_id: attacker_handle.map_or(0, |h| h.net_id),
-                            attacker_player_id: attacker_handle.map_or(0, |h| h.player_id),
-                            attacker_incarnation: attacker
-                                .map_or(0, |conn| self.plugin_player_incarnation(conn)),
-                            kind_tag,
-                            translation,
-                            damage: handler.damage,
-                        });
-                }
             }
         }
         if let Some(fall_damage) = metal_fall {

@@ -109,12 +109,7 @@ impl Session {
 
     pub fn plugin_effect_intensity(&self, conn: ConnectionId, name: &str) -> Option<u8> {
         self.roles.get(&conn)?;
-        let effect = Self::plugin_effect(name)?;
-        Some(if effect == crate::effects::Effect::Hypothermia {
-            self.hypothermia_intensity(conn)
-        } else {
-            self.effects.intensity(conn, effect)
-        })
+        Some(self.effects.intensity(conn, Self::plugin_effect(name)?))
     }
 
     /// Reuse RA's special PocketCorroding / Hypothermia paths. Success means the request
@@ -678,9 +673,42 @@ impl Session {
         let Some(h) = self.health.get_mut(&conn) else {
             return false;
         };
+        let before = h.health;
         h.health = value.clamp(0.0, h.max_health);
+        let after = h.health;
         self.send_health(conn, players, server, now);
+        self.dispatch_player_healed(conn, before, after, players, server);
         true
+    }
+
+    /// Reports a health increase through the central health setter. Direct
+    /// stat writes in some SCP/item handlers bypass this event.
+    pub(crate) fn dispatch_player_healed(
+        &self,
+        conn: ConnectionId,
+        before: f32,
+        after: f32,
+        players: &Players,
+        server: &mut MirrorServer,
+    ) {
+        if after <= before
+            || !server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::PlayerHealed>()
+        {
+            return;
+        }
+        let handle = players.get(conn);
+        server
+            .plugin_events()
+            .dispatch(&mut sl_plugin_api::PlayerHealed {
+                connection_id: conn,
+                net_id: handle.map_or(0, |h| h.net_id),
+                player_id: handle.map_or(0, |h| h.player_id),
+                player_incarnation: self.plugin_player_incarnation(conn),
+                amount: after - before,
+                health_after: after,
+            });
     }
 
     /// `HealthStat.MaxValue`.
@@ -770,35 +798,9 @@ impl Session {
         removed
     }
 
-    /// Hypothermia forced exposure lives outside the effects store, so it
-    /// dispatches directly; every store effect drains via the pending queue.
-    fn dispatch_hypothermia_changed(
-        &self,
-        server: &mut MirrorServer,
-        players: &Players,
-        conn: ConnectionId,
-    ) {
-        let effect = crate::effects::Effect::Hypothermia;
-        if !server
-            .plugin_events()
-            .has_handlers::<sl_plugin_api::EffectStateChanged>()
-        {
-            return;
-        }
-        let intensity = self.hypothermia_intensity(conn);
-        let handle = players.get(conn);
-        server
-            .plugin_events()
-            .dispatch(&mut sl_plugin_api::EffectStateChanged {
-                connection_id: conn,
-                net_id: handle.map_or(0, |h| h.net_id),
-                player_id: handle.map_or(0, |h| h.player_id),
-                player_incarnation: self.plugin_player_incarnation(conn),
-                effect_name: effect.name().to_owned(),
-                intensity,
-                enabled: intensity > 0,
-            });
-    }
+    // Hypothermia forced exposure is mirrored into the effects store by
+    // update_cold, so its events flow through the pending queue like every
+    // other effect (single source, no direct dispatch).
 
     /// `StatusEffectBase.ServerSetState` for the `effect` command.
     #[allow(clippy::too_many_arguments)]
@@ -821,11 +823,7 @@ impl Session {
             self.effects
                 .set_state(conn, effect, intensity, duration, now, players, world);
         }
-        if effect == crate::effects::Effect::Hypothermia {
-            self.dispatch_hypothermia_changed(server, players, conn);
-        } else {
-            self.drain_effect_changes(server, players);
-        }
+        self.drain_effect_changes(server, players);
     }
 
     /// Dispatches queued effects-store changes to plugins in change order.
@@ -842,13 +840,18 @@ impl Session {
             return;
         }
         for (conn, effect, intensity) in pending {
-            let handle = players.get(conn);
+            // Skip changes whose connection is gone (or reused): identity is
+            // captured at drain time, so a stale entry must never resolve to
+            // a different player.
+            let Some(handle) = players.get(conn) else {
+                continue;
+            };
             server
                 .plugin_events()
                 .dispatch(&mut sl_plugin_api::EffectStateChanged {
                     connection_id: conn,
-                    net_id: handle.map_or(0, |h| h.net_id),
-                    player_id: handle.map_or(0, |h| h.player_id),
+                    net_id: handle.net_id,
+                    player_id: handle.player_id,
                     player_incarnation: self.plugin_player_incarnation(conn),
                     effect_name: effect.name().to_owned(),
                     intensity,
@@ -865,13 +868,9 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
     ) {
-        let hypothermia_active = self.hypothermia_intensity(conn) > 0;
         self.clear_forced_cold(conn);
         self.pocket_dimension.forget(conn);
         self.effects.reset(conn, players, world, None);
-        if hypothermia_active {
-            self.dispatch_hypothermia_changed(server, players, conn);
-        }
         self.drain_effect_changes(server, players);
     }
 
@@ -888,29 +887,10 @@ impl Session {
         let Some(h) = self.health.get(&conn) else {
             return false;
         };
-        let before = h.health;
         let max = h.max_health * percentage_cap.clamp(0.0, 1.0);
         let value = (h.health + amount).clamp(0.0, max.max(0.0));
-        let applied = self.set_health(conn, value, players, server, now);
-        if applied
-            && value > before
-            && server
-                .plugin_events()
-                .has_handlers::<sl_plugin_api::PlayerHealed>()
-        {
-            let handle = players.get(conn);
-            server
-                .plugin_events()
-                .dispatch(&mut sl_plugin_api::PlayerHealed {
-                    connection_id: conn,
-                    net_id: handle.map_or(0, |h| h.net_id),
-                    player_id: handle.map_or(0, |h| h.player_id),
-                    player_incarnation: self.plugin_player_incarnation(conn),
-                    amount: value - before,
-                    health_after: value,
-                });
-        }
-        applied
+        // PlayerHealed dispatch is centralized in set_health.
+        self.set_health(conn, value, players, server, now)
     }
 
     /// `KillCommand`: `DealDamage(new UniversalDamageHandler(-1, DeathTranslations.Unknown))`.
@@ -925,6 +905,7 @@ impl Session {
     ) -> bool {
         let handler = DamageHandler::universal(crate::damage::KILL, translation::UNKNOWN);
         let (outcome, _) = self.deal_damage(conn, handler, None, players, world, server, now);
+        self.drain_effect_changes(server, players);
         outcome == Outcome::Death
     }
 
@@ -946,6 +927,7 @@ impl Session {
         if let Some(inv) = &mut self.inventories {
             inv.clear(conn, players, world, server, now);
         }
+        self.drain_effect_changes(server, players);
         true
     }
 
