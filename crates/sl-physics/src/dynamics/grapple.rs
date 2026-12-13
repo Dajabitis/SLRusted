@@ -46,6 +46,12 @@ pub struct BodyState {
     pub angular_velocity: Vec3,
 }
 
+/// Unity Rigidbody.m_UseGravity is per body, including within a single rig.
+fn rigid_body(values: &Value) -> Option<r::RigidBodyBuilder> {
+    let gravity = values["m_UseGravity"].as_bool()?;
+    Some(r::RigidBodyBuilder::dynamic().gravity_scale(if gravity { 1. } else { 0. }))
+}
+
 fn number(v: &Value) -> Option<f32> {
     let f = v.as_f64()? as f32;
     f.is_finite().then_some(f)
@@ -252,7 +258,7 @@ impl Rig {
                     vector(&b["m_InertiaTensor"])?,
                 ));
             }
-            let mut builder = r::RigidBodyBuilder::dynamic()
+            let mut builder = rigid_body(b)?
                 .pose(transform)
                 .linear_damping(number(&b["m_LinearDamping"])?)
                 .angular_damping(number(&b["m_AngularDamping"])?);
@@ -397,5 +403,22 @@ impl Articulation {
         let root = &mut self.world.bodies[self.handles[0]];
         root.reset_forces(false);
         root.reset_torques(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn grapple_preserves_individual_gravity_flags() {
+        for (enabled, scale) in [(true, 1.), (false, 0.)] {
+            let body = rigid_body(&json!({"m_UseGravity": enabled}))
+                .unwrap()
+                .build();
+            assert_eq!(body.gravity_scale(), scale);
+        }
+        assert!(rigid_body(&Value::Null).is_none());
     }
 }
