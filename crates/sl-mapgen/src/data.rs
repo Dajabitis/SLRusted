@@ -118,6 +118,10 @@ pub struct RoomData {
     /// Each active `MeshRenderer`'s box in the room frame: center, then three half-axes.
     #[serde(default)]
     pub renderer_bounds: Vec<[[f32; 3]; 4]>,
+    /// The room prefab carries a `CullableRoom` (`RoomLink.Valid` needs one on
+    /// each linked room; the surface ArtPass room has none).
+    #[serde(default)]
+    pub cullable: bool,
     pub min_amount: i32,
     pub max_amount: i32,
     pub chance_multiplier: f32,
@@ -469,6 +473,10 @@ pub struct ConnectorTemplate {
     pub asset_id: Option<u32>,
     /// The template carries a `DoorVariant` (it receives the spawnpoint's nametag).
     pub is_door: bool,
+    /// The template hierarchy carries a `RoomCullingConnection` (only such
+    /// connectors enter `AllInstances` and can form a valid `RoomLink`).
+    #[serde(default)]
+    pub has_culling_connection: bool,
     #[serde(rename = "type")]
     pub connector_type: u8,
     pub min_instances: i32,

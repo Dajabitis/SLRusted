@@ -91,6 +91,8 @@ pub struct SpawnedRoom {
     pub rotation: [f32; 4],
     /// `RoomIdentifier.WorldspaceBounds` as world minimum and maximum.
     pub world_bounds: Option<[[f32; 3]; 2]>,
+    /// The room prefab carries a `CullableRoom` (`RoomLink.Valid` needs one).
+    pub cullable: bool,
     /// `SpawnableRoom.DuplicateId`: how many of this prefab were spawned before it in its zone.
     pub duplicate_id: i32,
     /// Grid coordinates within the zone atlas (`None` for single-room zones).
@@ -236,6 +238,7 @@ impl<'a> MapGenerator<'a> {
             position,
             rotation,
             world_bounds: room_world_bounds(&data.renderer_bounds, position, rotation),
+            cullable: data.cullable,
             duplicate_id,
             coords,
             identities,

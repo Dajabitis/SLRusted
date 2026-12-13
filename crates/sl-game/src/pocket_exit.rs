@@ -54,6 +54,31 @@ pub struct Pose {
 pub struct ConnectorPose {
     pub position: Vec3,
     pub rotation: [f32; 4],
+    /// The spawned template carries a `RoomCullingConnection`; without one the
+    /// connector never enters `AllInstances` and cannot form a `RoomLink`.
+    pub has_culling_connection: bool,
+}
+
+/// `RoomCullingConnection.OnRoomsRegistered` + `RoomLink.Valid`: a connector
+/// links exactly two grid-neighbour rooms, both carrying a `CullableRoom`.
+/// Returns the linked room pair when valid.
+pub fn connector_link(rooms: &Rooms, pose: &ConnectorPose) -> Option<[usize; 2]> {
+    if !pose.has_culling_connection {
+        return None;
+    }
+    let mut linked: Vec<usize> = Vec::with_capacity(2);
+    for offset in CONNECTOR_OFFSETS {
+        if let Some(room) = rooms.grid_room(coords(add(pose.position, offset)))
+            && !linked.contains(&room)
+        {
+            linked.push(room);
+        }
+    }
+    if linked.len() == 2 && linked.iter().all(|&r| rooms.room_cullable(r)) {
+        Some([linked[0], linked[1]])
+    } else {
+        None
+    }
 }
 
 /// `Scp106PocketExitFinder.GetRaycastRange`.
@@ -71,17 +96,12 @@ pub fn poses_for_zone(
 ) -> Vec<Pose> {
     let mut poses: Vec<Pose> = Vec::new();
     for connector in connectors {
-        // `RoomConnector.RegisterRooms`: the grid cells next to the transform, no raycasts.
-        let mut linked: Vec<usize> = Vec::with_capacity(2);
-        for offset in CONNECTOR_OFFSETS {
-            if let Some(room) = rooms.grid_room(coords(add(connector.position, offset)))
-                && !linked.contains(&room)
-            {
-                linked.push(room);
-            }
-        }
-        // `RoomCullingConnection.RoomLink.Valid` needs two rooms; both must be valid.
-        if linked.len() != 2 || !linked.iter().all(|&room| valid_room(rooms, room, zone)) {
+        // `ValidateDestinationConnection`: valid link, and the zone filter
+        // applies to both linked rooms.
+        let Some(linked) = connector_link(rooms, connector) else {
+            continue;
+        };
+        if !linked.iter().all(|&room| valid_room(rooms, room, zone)) {
             continue;
         }
         push_pose(
@@ -235,6 +255,7 @@ impl Session {
             .map(|connector| ConnectorPose {
                 position: connector.position,
                 rotation: connector.rotation,
+                has_culling_connection: connector.has_culling_connection,
             })
             .collect();
     }
@@ -297,6 +318,7 @@ mod tests {
             position,
             rotation: [0.0, 0.0, 0.0, 1.0],
             world_bounds: None,
+            cullable: true,
             duplicate_id: 0,
             coords: None,
             identities: Vec::new(),
@@ -330,16 +352,19 @@ mod tests {
             ConnectorPose {
                 position: [7.5, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
+                has_culling_connection: true,
             },
             // Links HCZ and the blacklisted HczTesla room: rejected.
             ConnectorPose {
                 position: [22.5, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
+                has_culling_connection: true,
             },
             // Inside a single room: only one grid cell, so `RoomLink.Valid` is false.
             ConnectorPose {
                 position: [3.0, 0.0, 3.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
+                has_culling_connection: true,
             },
         ];
         let poses = poses_for_zone(&rooms, &connectors, &[], zone::HEAVY_CONTAINMENT);
@@ -347,6 +372,43 @@ mod tests {
         assert_eq!(poses[0].position, [7.5, 0.0, 0.0]);
         // The same connectors are not LCZ poses.
         assert!(poses_for_zone(&rooms, &connectors, &[], zone::LIGHT_CONTAINMENT).is_empty());
+    }
+
+    #[test]
+    fn connector_links_need_the_culling_connection_and_cullable_rooms() {
+        let mut plain = room(0, zone::HEAVY_CONTAINMENT, [15.0, 0.0, 0.0]);
+        plain.cullable = false;
+        let unlinked = rooms(vec![
+            room(0, zone::HEAVY_CONTAINMENT, [0.0, 0.0, 0.0]),
+            plain,
+        ]);
+        let with_rcc = ConnectorPose {
+            position: [7.5, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            has_culling_connection: true,
+        };
+        let without_rcc = ConnectorPose {
+            has_culling_connection: false,
+            ..with_rcc
+        };
+        assert!(
+            connector_link(&unlinked, &with_rcc).is_none(),
+            "a non-cullable linked room invalidates the link"
+        );
+
+        let linked_rooms = rooms(vec![
+            room(0, zone::HEAVY_CONTAINMENT, [0.0, 0.0, 0.0]),
+            room(0, zone::HEAVY_CONTAINMENT, [15.0, 0.0, 0.0]),
+        ]);
+        let link = connector_link(&linked_rooms, &with_rcc).expect("both rooms cullable");
+        assert!(link.contains(&0) && link.contains(&1));
+        assert!(
+            connector_link(&linked_rooms, &without_rcc).is_none(),
+            "no RoomCullingConnection, no candidate"
+        );
+        assert!(
+            poses_for_zone(&linked_rooms, &[without_rcc], &[], zone::HEAVY_CONTAINMENT).is_empty()
+        );
     }
 
     #[test]
@@ -383,6 +445,7 @@ mod tests {
         let connector = ConnectorPose {
             position: [7.5, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
+            has_culling_connection: true,
         };
         let door = ExitDoor {
             position: [7.5, 0.0, 0.0],

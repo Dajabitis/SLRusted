@@ -273,20 +273,10 @@ impl Session {
             }
         };
         for pose in &self.connector_poses {
-            let mut linked: Vec<usize> = Vec::new();
-            for offset in crate::pocket_exit::CONNECTOR_OFFSETS {
-                if let Some(r) = self
-                    .rooms
-                    .grid_room(crate::zones::coords(crate::geometry::add(
-                        pose.position,
-                        offset,
-                    )))
-                    && !linked.contains(&r)
-                {
-                    linked.push(r);
-                }
-            }
-            if linked.len() == 2 && linked.contains(&room) {
+            // `SafeLocationFinder` only sees valid `RoomLink`s (`ValidateDestinationConnection`).
+            if let Some(linked) = crate::pocket_exit::connector_link(&self.rooms, pose)
+                && linked.contains(&room)
+            {
                 push(0, pose.position, &mut out);
             }
         }

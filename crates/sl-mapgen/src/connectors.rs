@@ -35,6 +35,8 @@ pub struct SpawnedConnector {
     /// Set when the type was picked with `UnityEngine.Random`: the possible types.
     /// `connector_type` is then the first candidate.
     pub unseeded_candidates: Option<Vec<u8>>,
+    /// The template carries a `RoomCullingConnection`.
+    pub has_culling_connection: bool,
 }
 
 /// A live spawnpoint instance (`RoomConnectorSpawnpointBase` after `Awake`).
@@ -334,6 +336,7 @@ fn spawn(
         nametag: (!sp.nametag.is_empty()).then(|| sp.nametag.clone()),
         spawnpoint: sp.data.path.clone(),
         unseeded_candidates: unseeded,
+        has_culling_connection: template.has_culling_connection,
     })
 }
 

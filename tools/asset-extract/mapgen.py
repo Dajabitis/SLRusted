@@ -204,6 +204,7 @@ def extract_connectors(ex) -> list[dict]:
             "script": ex.script_name(reader),
             "asset_id": asset_id,
             "is_door": is_door,
+            "has_culling_connection": _has_culling_connection(ex, go),
             "type": data["ConnectorType"],
             "min_instances": data["MinInstances"],
             "max_instances": data["MaxInstances"],
@@ -211,6 +212,24 @@ def extract_connectors(ex) -> list[dict]:
             "max_percent": data["MaxPercent"],
         })
     return result
+
+
+def _has_culling_connection(ex, root_go) -> bool:
+    """`RoomCullingConnection` anywhere in the connector prefab hierarchy.
+
+    Only such connectors enter `RoomCullingConnection.AllInstances` (and thus
+    the atlas/pocket safe-location candidates); the rest must not be offered.
+    """
+    queue = [root_go]
+    while queue:
+        go = queue.pop(0)
+        for comp in go.m_Component:
+            reader = comp.component.deref()
+            if reader.type.name == "MonoBehaviour" and ex.script_name(reader).endswith("RoomCullingConnection"):
+                return True
+            if reader.type.name == "Transform":
+                queue.extend(child.read().m_GameObject.read() for child in reader.read().m_Children)
+    return False
 
 
 def _key(reader) -> str:
@@ -267,6 +286,12 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
         "name": identifier["Name"],
         "shape": identifier["Shape"],
         "zone": identifier["Zone"],
+        # `RoomLink.Valid` needs a `CullableRoom` on each linked room's root.
+        "cullable": any(
+            c.component.deref().type.name == "MonoBehaviour"
+            and ex.script_name(c.component.deref()).endswith("CullableRoom")
+            for c in go.m_Component
+        ),
         "min_amount": tree["MinAmount"],
         "max_amount": tree["MaxAmount"],
         "chance_multiplier": tree["ChanceMultiplier"],
