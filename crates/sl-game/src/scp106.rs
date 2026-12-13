@@ -1584,4 +1584,21 @@ mod tests {
         assert!(!s.atlas_active);
         assert!(out.is_empty());
     }
+
+    #[test]
+    fn pooled_state_round_trips_into_the_next_spawn() {
+        // The pooled subroutine objects keep SyncDamage, the stalk RPC type and
+        // the movement-detector anchor across lives (`ResetObject` clears none).
+        let p = params();
+        let mut a = Scp106::spawn(&p, [1.0, 2.0, 3.0]);
+        a.sync_damage.insert(7, 42);
+        a.stalk_rpc_type = stalk_rpc::INACTIVE;
+        a.last_position = [4.0, 5.0, 6.0];
+
+        let mut b = Scp106::spawn(&p, [0.0; 3]);
+        b.restore_pool_state(a.sync_damage.clone(), a.stalk_rpc_type(), a.last_position());
+        assert_eq!(b.sync_damage.get(&7), Some(&42));
+        assert_eq!(b.stalk_rpc_type(), stalk_rpc::INACTIVE);
+        assert_eq!(b.last_position(), [4.0, 5.0, 6.0]);
+    }
 }

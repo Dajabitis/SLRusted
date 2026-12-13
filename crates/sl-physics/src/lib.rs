@@ -3418,6 +3418,109 @@ mod tests {
         assert_eq!(w.sphere_overlap_normal([0.0, 1.0, 2.3], 0.5, solid), None);
     }
 
+    #[test]
+    fn sphere_overlap_normal_inside_a_scaled_box_reports_up() {
+        // Regression: a sphere center inside a scaled box must report the up
+        // fallback, not a horizontal normal manufactured from float noise in the
+        // inverse-transform roundtrip (which stalled motor sweeps).
+        let w = PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".to_owned()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![(
+                Shape::Box,
+                Affine([
+                    [30.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, -0.5],
+                    [0.0, 0.0, 30.0, 0.0],
+                ]),
+                0,
+                false,
+                0,
+                0,
+            )],
+        );
+        let solid = Filter::solid(1);
+        assert_eq!(
+            w.sphere_overlap_normal([0.3833333, -0.2987, 0.0], 0.36, solid),
+            Some([0.0, 1.0, 0.0])
+        );
+        // Near the top face from inside is still the inside case.
+        assert_eq!(
+            w.sphere_overlap_normal([0.3833333, -0.01, 0.0], 0.36, solid),
+            Some([0.0, 1.0, 0.0])
+        );
+    }
+
+    #[test]
+    fn solid_excluding_skips_only_the_named_instance() {
+        // Three boxes in a row; the middle one has group 0 (the case group-based
+        // exclusion could never skip). Excluding its instance lets the ray reach
+        // the far box; excluding the near box lets it reach the middle one.
+        let placed = |x: f32, group: u32| {
+            (
+                Shape::Box,
+                Affine([
+                    [1.0, 0.0, 0.0, x],
+                    [0.0, 3.0, 0.0, 0.0],
+                    [0.0, 0.0, 3.0, 0.0],
+                ]),
+                0,
+                false,
+                group,
+                0,
+            )
+        };
+        let w = PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".to_owned()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![placed(0.0, 5), placed(2.0, 0), placed(4.0, 5)],
+        );
+        let all = w.overlap_sphere([2.0, 0.0, 0.0], 5.0, u32::MAX);
+        let index_at = |x: f32| {
+            all.iter()
+                .map(|o| o.instance)
+                .find(|&i| {
+                    let b = w.instance(i).unwrap().bounds;
+                    ((b.min[0] + b.max[0]) / 2.0 - x).abs() < 1e-6
+                })
+                .expect("placed box overlaps the probe")
+        };
+        // From between the near and middle boxes, excluding the middle (group 0)
+        // instance reaches the far box behind it.
+        let mut excluded = [u32::MAX; 16];
+        excluded[0] = u32::try_from(index_at(2.0)).unwrap();
+        let hit = w
+            .raycast(
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                10.0,
+                Filter::solid_excluding(1, excluded),
+            )
+            .expect("the far box is hit through the excluded middle");
+        assert!((hit.distance - 2.5).abs() < 1e-4, "{hit:?}");
+        assert_eq!(hit.group, 5);
+
+        // Excluding the near box alone reaches the middle, group-0 one.
+        let mut excluded = [u32::MAX; 16];
+        excluded[0] = u32::try_from(index_at(0.0)).unwrap();
+        let hit = w
+            .raycast(
+                [-2.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                10.0,
+                Filter::solid_excluding(1, excluded),
+            )
+            .expect("the middle box is hit through the excluded near box");
+        assert!((hit.distance - 3.5).abs() < 1e-4, "{hit:?}");
+        assert_eq!(hit.group, 0);
+    }
+
     /// A sphere thinner than 5 cm must still be swept: `Physics.SphereCast(0.025)` (SCP-173's
     /// teleport pilot) and `SphereCast(0.0467)` (SCP-018) are real callers. Before the fix this
     /// silently degraded to a center ray, delaying the hit by up to the radius and losing

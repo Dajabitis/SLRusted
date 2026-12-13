@@ -19,6 +19,7 @@ pub fn missing(reason: &str) {
 use sl_game::{players::Players, session::Session};
 use sl_net::{MirrorServer, world::World};
 
+#[allow(dead_code)]
 pub fn reconnect(
     session: &mut Session,
     players: &mut Players,
@@ -39,6 +40,7 @@ pub fn reconnect(
     session.on_ready_client(1, players, world, server, now);
 }
 
+#[allow(dead_code)]
 pub fn restart(previous: &mut Session, next: &mut Session) {
     assert!(previous.note_round_restart_requested());
     next.carry_role_history(previous);

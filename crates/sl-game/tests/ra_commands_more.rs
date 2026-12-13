@@ -2,6 +2,8 @@
 //! `remoteconsole`, the `elevator` group, `stare`, `096state` and `scp3114history`, through the
 //! dispatcher. Needs the extracted data for the SCP fixtures (skipped otherwise).
 
+mod scp_fixtures;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -43,7 +45,7 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let names = [
         "schema/schema.json",
         "world/identities.json",
@@ -52,7 +54,7 @@ fn fixture() -> Option<Fixture> {
     ];
     let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
     if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+        scp_fixtures::missing("extracted data missing");
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());

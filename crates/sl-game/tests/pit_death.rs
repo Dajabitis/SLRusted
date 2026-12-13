@@ -1,4 +1,6 @@
-use std::path::Path;
+mod scp_fixtures;
+
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -25,8 +27,8 @@ const CLEAR: [f32; 3] = [-8.0, 4.0, 0.0];
 const PIT_DEATH: &str = "PitDeath";
 const ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-fn data_dir() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+fn data_dir() -> PathBuf {
+    scp_fixtures::root()
 }
 
 fn test_physics() -> PhysicsWorld {
@@ -86,7 +88,7 @@ impl TestData {
         ]
         .map(|path| data_dir().join(path));
         if paths.iter().any(|path| !path.exists()) {
-            eprintln!("skipped: extracted player data missing");
+            scp_fixtures::missing("extracted player data missing");
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -408,7 +410,7 @@ fn disconnect_and_scene_reload_discard_pending_death() {
 fn extracted_facility_places_pit_killers_and_the_motor_activates_one() {
     let paths = ["world/mapgen.json", "world/colliders.json"].map(|file| data_dir().join(file));
     if paths.iter().any(|path| !path.exists()) {
-        eprintln!("skipped: extracted map data missing");
+        scp_fixtures::missing("extracted map data missing");
         return;
     }
     let Some(test_data) = TestData::load() else {

@@ -1205,8 +1205,207 @@ fn scp106_passes_through_a_closed_passable_door() {
         x106 > 2.5,
         "SCP-106 crossed the closed door panel: x={x106}"
     );
+    // Passing the closed door at exact state 0 also queues `ServerSpawnForAllDoor`.
+    assert!(
+        f.session.take_scp106_spawn_doors().contains(&door_id),
+        "passing the closed passable door queues its spawn"
+    );
     let xd = walk(&mut f, 2);
     assert!(xd < 2.0, "Class-D is stopped by the same panel: x={xd}");
+
+    let layers = || {
+        let mut names = vec![String::new(); 32];
+        names[0] = "Default".into();
+        names[8] = "Player".into();
+        names[14] = "Glass".into();
+        names[27] = "Door".into();
+        Layers {
+            names,
+            collision_matrix: vec![u32::MAX; 32],
+        }
+    };
+
+    // Box glass without a group (the checkpoint panes) is passable the same way:
+    // per-instance exclusion does not skip group 0 the way groups did.
+    f.session.set_physics(
+        PhysicsWorld::new(
+            layers(),
+            vec![],
+            vec![
+                (Shape::Box, floor, 0, false, 0, 0),
+                (Shape::Box, panel, 14, false, 0, 0),
+            ],
+        ),
+        &f.world,
+    );
+    let xg = walk(&mut f, 1);
+    assert!(xg > 2.5, "SCP-106 crosses group-0 box glass: x={xg}");
+
+    // Mesh glass is not a BoxCollider: it blocks SCP-106 like any wall.
+    // The pane extends far below the floor line the falling capsule crosses it at.
+    let pane = sl_physics::TriangleMesh::new(
+        vec![
+            [2.0, -30.0, -1.2],
+            [2.0, 2.0, -1.2],
+            [2.0, 2.0, 1.2],
+            [2.0, -30.0, 1.2],
+        ],
+        vec![[0, 1, 2], [0, 2, 3]],
+    );
+    f.session.set_physics(
+        PhysicsWorld::new(
+            layers(),
+            vec![pane],
+            vec![
+                (Shape::Box, floor, 0, false, 0, 0),
+                (Shape::Mesh(0), Affine::IDENTITY, 14, false, 0, 0),
+            ],
+        ),
+        &f.world,
+    );
+    let xm = walk(&mut f, 1);
+    assert!(xm < 2.0, "mesh glass blocks SCP-106: x={xm}");
+
+    // A Door-layer panel whose door was never registered as passable blocks too.
+    let other_door = f.world.spawn(
+        &mut f.server,
+        sl_game::objects::instantiate(&door_template),
+        None,
+        0.0,
+    );
+    // Tall like the mesh pane: the falling capsule must meet the panel face-on.
+    let tall_panel = Affine([
+        [0.2, 0.0, 0.0, 2.0],
+        [0.0, 32.0, 0.0, -14.0],
+        [0.0, 0.0, 1.2, 0.0],
+    ]);
+    f.session.set_physics(
+        PhysicsWorld::new(
+            layers(),
+            vec![],
+            vec![
+                (Shape::Box, floor, 0, false, 0, 0),
+                (Shape::Box, tall_panel, 27, false, other_door, 0),
+            ],
+        ),
+        &f.world,
+    );
+    let xb = walk(&mut f, 1);
+    assert!(xb < 2.0, "non-passable door blocks SCP-106: x={xb}");
+}
+
+/// `Scp106Role.ProcessDamageHandler`: while hidden in the sinkhole, firearm,
+/// explosion, MicroHID and Tesla damage (and SCP-018 while stalking) is replaced
+/// by a zero-damage handler; other damage still lands, and so does damage during
+/// the submerge animation itself (the gate is `IsHidden`, not `Submerged`).
+#[test]
+fn submerged_scp106_takes_no_firearm_or_blast_damage() {
+    use sl_game::damage::{DamageHandler, Hitbox, Kind, translation};
+
+    let Some(mut f) = fixture() else { return };
+    f.session.config.spawn_protect.enabled = false;
+    let now = start_stalk(&mut f);
+    let toggle = now + 0.1;
+
+    let deal = |f: &mut Fixture, handler: DamageHandler, t: f64| {
+        f.session
+            .deal_damage(
+                1,
+                handler,
+                Some(2),
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                t,
+            )
+            .1
+    };
+
+    // Mid-submerge the sinkhole is not hidden yet: Tesla damage lands.
+    let mut t = toggle;
+    for _ in 0..10 {
+        t += 0.1;
+        f.update(t);
+    }
+    let dealt = deal(
+        &mut f,
+        DamageHandler::universal(10.0, translation::TESLA),
+        t,
+    );
+    assert!(
+        dealt > 0.0,
+        "damage during the submerge animation lands: {dealt}"
+    );
+
+    // Fully submerged (3.1 s stalk transition): the banned kinds deal nothing.
+    for _ in 0..22 {
+        t += 0.1;
+        f.update(t);
+    }
+    for (label, handler) in [
+        (
+            "firearm",
+            DamageHandler {
+                attacker: None,
+                damage: 50.0,
+                kind: Kind::Firearm {
+                    weapon: 0,
+                    ammo: 0,
+                    hitbox: Hitbox::Body,
+                    direction: [0, 0],
+                    penetration: 0.0,
+                    use_hitbox_multipliers: true,
+                },
+            },
+        ),
+        (
+            "explosion",
+            DamageHandler {
+                attacker: None,
+                damage: 50.0,
+                kind: Kind::Explosion {
+                    force: [0.0; 3],
+                    explosion_type: 0,
+                },
+            },
+        ),
+        (
+            "microhid",
+            DamageHandler {
+                attacker: None,
+                damage: 50.0,
+                kind: Kind::MicroHid {
+                    firing_mode: 0,
+                    disintegrate: false,
+                },
+            },
+        ),
+        ("tesla", DamageHandler::universal(50.0, translation::TESLA)),
+        (
+            "scp018",
+            DamageHandler {
+                attacker: None,
+                damage: 50.0,
+                kind: Kind::Scp018 {
+                    impact_velocity: [0.0; 3],
+                    ignore_ff: false,
+                },
+            },
+        ),
+    ] {
+        let dealt = deal(&mut f, handler, t);
+        assert_eq!(dealt, 0.0, "{label} damage is absorbed while submerged");
+    }
+    // Control: an ordinary universal handler still lands.
+    let dealt = deal(
+        &mut f,
+        DamageHandler::universal(10.0, translation::UNKNOWN),
+        t,
+    );
+    assert!(
+        dealt > 0.0,
+        "non-banned damage lands while submerged: {dealt}"
+    );
 }
 
 /// `Doors::atlas_candidate_doors`: only passable doors whose registered-room

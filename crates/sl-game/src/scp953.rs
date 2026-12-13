@@ -2166,4 +2166,36 @@ mod tests {
         assert!(s.can_change_disguise(&p, 0, 2.0, true).is_ok());
         assert_eq!(disguise_error::ALREADY_ACTIVE, 5);
     }
+
+    #[test]
+    fn disguise_as_106_gates_on_the_transition_and_eases_the_slowdown() {
+        // `Scp106Disguise`: only a fully disguised 953 is SCP-106 for colliders,
+        // and its speed multiplier lerps toward the detected slowdown at 5.5/s.
+        let mut p = params();
+        let mut d106 = disguise("Scp106", i32::from(crate::roles::role::SCP_106), 0.0);
+        d106.slowdown_speed_multiplier = Some(0.5);
+        p.disguises[0] = d106;
+
+        let mut s = Scp953::spawn(10.0, 0);
+        s.transition_end = 11.0;
+        assert!(
+            !s.disguised_as_106(&p, 10.5),
+            "mid-transition is not disguised"
+        );
+        assert!(s.disguised_as_106(&p, 11.0));
+
+        s.note_disguise_slowdown(1.0, 0.1);
+        let (mul, _) = s.speed_modifiers(&p, 11.0);
+        assert!(
+            (mul - 0.725).abs() < 1e-6,
+            "partial slowdown lerps halfway: {mul}"
+        );
+
+        s.note_disguise_slowdown(1.0, 1.0);
+        let (mul, _) = s.speed_modifiers(&p, 11.0);
+        assert!(
+            (mul - 0.5).abs() < 1e-6,
+            "full slowdown reaches the multiplier: {mul}"
+        );
+    }
 }

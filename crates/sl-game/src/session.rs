@@ -8863,6 +8863,33 @@ mod view_yaw_tests {
     use crate::waypoints::RelativePosition;
     use std::sync::Arc;
 
+    /// `MovementTracer.GenerateBounds`: 0.08 s record cadence, quantized sample
+    /// counts, and the wrap off-by-one that skips slot 14.
+    #[test]
+    fn movement_tracer_quantizes_and_wraps_like_the_original() {
+        let mut t = MovementTracerRing::new();
+        t.record(0.0, [1.0, 0.0, 0.0]);
+        // Inside the 0.08 s cadence the record is dropped.
+        t.record(0.04, [99.0, 0.0, 0.0]);
+        assert_eq!(t.bounds(0.0).min, [1.0, 0.0, 0.0]);
+        assert_eq!(t.bounds(0.0).max, [1.0, 0.0, 0.0]);
+
+        // Sixteen records 0.1 s apart; the 14th is an outlier that the wrap skips.
+        let mut t = MovementTracerRing::new();
+        for k in 1..=16 {
+            let x = if k == 14 { 1000.0 } else { k as f32 };
+            t.record(f64::from(k) * 0.1, [x, 0.0, 0.0]);
+        }
+        // floor(0.35 / 0.08) = 4 samples back from the clock: x = 16, 15, 13, 12.
+        let b = t.bounds(0.35);
+        assert_eq!(b.min[0], 12.0);
+        assert_eq!(b.max[0], 16.0);
+        // The full window still never reaches slot 14's outlier.
+        let b = t.bounds(99.0);
+        assert_eq!(b.max[0], 16.0);
+        assert_eq!(b.min[0], 2.0);
+    }
+
     /// A client pressed against a wall can cross into a rotated waypoint while the server's
     /// sweep still holds the previous one. `FpcMouseLook` resolves the yaw in the frame of the
     /// *received* position, so the camera and the damage hitboxes must not follow the stale pose.

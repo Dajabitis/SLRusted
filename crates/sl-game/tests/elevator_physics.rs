@@ -2,8 +2,9 @@
 //! acceleration, travel, the shaft transfer and the stop, and grenade throws before, during and
 //! after that transfer. Needs the extracted data (skipped otherwise).
 
+mod scp_fixtures;
+
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::{
@@ -71,7 +72,7 @@ impl Fixture {
     }
 
     fn new_for_group(kinds: &[i32], group: i32) -> Option<Self> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = scp_fixtures::root();
         let paths = [
             root.join("schema/schema.json"),
             root.join("world/identities.json"),
@@ -82,7 +83,7 @@ impl Fixture {
             root.join("world/roles.json"),
         ];
         if paths.iter().any(|p| !p.exists()) {
-            eprintln!("skipped: extracted data missing");
+            scp_fixtures::missing("extracted data missing");
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
