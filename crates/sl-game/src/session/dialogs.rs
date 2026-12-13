@@ -5,7 +5,7 @@ use sl_net::ConnectionId;
 pub const MESSAGE: &str = "Dialogs.DialogStateMessage";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Report {
+pub(super) struct Report {
     visual: u8,
     // Current width, current height, target width, target height.
     dimensions: [u16; 4],
