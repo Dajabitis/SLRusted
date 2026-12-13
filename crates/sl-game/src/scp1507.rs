@@ -576,7 +576,7 @@ mod tests {
                     p.attack,
                     payload.as_bytes(),
                     &me,
-                    &[viewer.clone()],
+                    std::slice::from_ref(&viewer),
                 )
                 .expect("peck command");
             actions

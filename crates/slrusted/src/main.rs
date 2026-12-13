@@ -2079,7 +2079,16 @@ fn build_round(
         }
     };
     match sl_game::scp953::Scp953Params::from_roles(&roles, scp953_disguises) {
-        Some(p) => session.set_scp953(p),
+        Some(p) => {
+            session.set_scp953(p);
+            if let Err(e) =
+                session.load_scp953_rig(&config.world.data.join("world/grapple-rig-v2.json"))
+            {
+                log(format!(
+                    "SCP-953 terminal physics unavailable: {e}. Run tools/asset-extract/grapple_rig.py"
+                ));
+            }
+        }
         None => log("roles.json/disguises.json have no SCP-953 data: re-run tools/asset-extract"),
     }
     match sl_game::chaoscar::ChaosCarParams::from_roles(&roles) {

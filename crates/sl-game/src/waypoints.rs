@@ -579,7 +579,7 @@ impl Waypoints {
     }
 
     /// `WaypointBase.GetWorldRotation`: movable waypoints and admin toys change orientation.
-    pub(crate) fn world_rotation(&self, id: u8, rotation: [f32; 4]) -> [f32; 4] {
+    pub fn world_rotation(&self, id: u8, rotation: [f32; 4]) -> [f32; 4] {
         self.frame_rotation(id)
             .map_or(rotation, |frame| crate::geometry::multiply(frame, rotation))
     }

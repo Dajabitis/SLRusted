@@ -7,6 +7,7 @@ mod contacts;
 mod free_fall;
 mod geometry;
 pub(crate) use geometry::shape_pose;
+pub mod grapple;
 mod parallel;
 
 use std::collections::{HashMap, HashSet};
@@ -353,7 +354,7 @@ impl Clone for Dynamics {
 }
 
 /// Bound catch-up work after a delayed server frame. Game timers still use their own clocks.
-const MAX_STEPS_PER_UPDATE: u32 = 4;
+pub const MAX_STEPS_PER_UPDATE: u32 = 4;
 
 /// Default share of one update's stepped simulation time reserved for Rapier when the owner has
 /// not published a budget. Keeping half of the frame for gameplay is conservative and prevents a

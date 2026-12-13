@@ -108,16 +108,16 @@ fn require(f: Option<Fixture>) -> Option<Fixture> {
 }
 
 fn fixture() -> Option<Fixture> {
-    fixture_inner(true, true)
+    fixture_inner(true, true, true)
 }
 
 /// A fixture without the pre-assigned SCP-953/Class-D roles (flag tests assign
 /// their own), optionally without registering the SCP-953 params at all.
 fn fixture_bare(with_params: bool) -> Option<Fixture> {
-    fixture_inner(false, with_params)
+    fixture_inner(false, with_params, false)
 }
 
-fn fixture_inner(assign_roles: bool, with_params: bool) -> Option<Fixture> {
+fn fixture_inner(assign_roles: bool, with_params: bool, with_rig: bool) -> Option<Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
         root.join("schema/schema.json"),
@@ -163,6 +163,11 @@ fn fixture_inner(assign_roles: bool, with_params: bool) -> Option<Fixture> {
     );
     if with_params {
         session.set_scp953(params.clone());
+    }
+    if with_rig {
+        session
+            .load_scp953_rig(&root.join("world/grapple-rig-v2.json"))
+            .expect("extract the 15.0 grapple prefab");
     }
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
     let items_json = std::fs::read_to_string(&paths[5]).unwrap();
@@ -1250,6 +1255,33 @@ fn abandoned_after_attacker_disconnect_new_ready_retains_the_terminal_simulator(
     );
     let _rot = sl_game::geometry::read_low_precision_quaternion(&mut r).unwrap();
     assert_eq!(r.remaining(), 0);
+    let (root, rotation) = f
+        .session
+        .scp953_simulator_root(sim)
+        .expect("live solver root");
+    assert_eq!(pos, f.session.waypoints.relative(root));
+    assert!(
+        root[1].is_finite() && root[1] >= 0.,
+        "root below floor {root:?}"
+    );
+    let world_rotation = f.session.waypoints.world_rotation(pos.waypoint, _rot);
+    let dot: f32 = rotation
+        .iter()
+        .zip(world_rotation)
+        .map(|(a, b)| a * b)
+        .sum();
+    assert!(
+        dot.abs() > 0.999,
+        "snapshot must carry full solver rotation"
+    );
+    f.session
+        .on_ready_client(newcomer, &f.players, &mut f.world, &mut f.server, t);
+    f.server.flush(t);
+    assert!(
+        !f.messages(t)
+            .iter()
+            .any(|(_, m)| unpack(m).is_ok_and(|(kind, _)| kind == id))
+    );
 }
 
 /// A second Ready from the same Mirror hub is not PlayerAdded. A fresh hub reusing
@@ -1309,5 +1341,241 @@ fn active_ready_is_once_per_hub_but_reused_connection_gets_a_snapshot() {
         ready(&mut f),
         packets,
         "connection id reuse is a different hub"
+    );
+}
+
+/// Second-attacker variant of `grapple_hexed_victim` (connections 3 -> 4 at
+/// x=10, physics floor already installed by the first grapple): funds essence,
+/// reveals, fox-hunt hexes, charged pounce. Returns (landing time, sim serial
+/// from the grapple's own SimulatorSpawnMessage).
+fn grapple_hexed_victim_second(f: &mut Fixture, start: f64) -> (f64, u16) {
+    let attacker4 = Attacker {
+        net_id: f.players.get(4).unwrap().net_id,
+        player_id: f.players.get(4).unwrap().player_id,
+        nickname: "Victim".into(),
+        role: role::CLASS_D,
+        unit_name_id: 0,
+    };
+    let handler = DamageHandler::scp953(
+        attacker4,
+        1000.0,
+        sl_game::damage::scp953_damage::SLASH,
+        RelativePosition::NONE,
+    );
+    f.session.deal_damage(
+        3,
+        handler,
+        Some(4),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        start,
+    );
+    f.step_frames(start, 360);
+    let cmd_at = start + 6.1;
+    let mut payload = NetworkWriter::new();
+    payload
+        .write_i32(f.params.reveal_index as i32)
+        .write_u8(sl_game::scp953::disguise_request::NORMAL);
+    f.command(3, f.params.polymorphic, payload.as_bytes(), cmd_at);
+    f.step_frames(cmd_at, 60);
+    let mut t = cmd_at + 1.0;
+
+    assert!(f.session.teleport(4, [10.0, 0.9, 2.0], &mut f.server, t));
+    let y = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_953))
+        .unwrap()
+        .movement
+        .as_ref()
+        .unwrap()
+        .height
+        * 0.5;
+    assert!(f.session.teleport(3, [10.0, y, 0.0], &mut f.server, t));
+    t += 0.1;
+    f.update(t);
+    f.command(3, f.params.fox_hunt, &[], t);
+    f.step_frames(t, 90);
+    t += 1.5;
+    assert!(
+        f.session
+            .effect_intensity_for_test(4, "CustomPlayerEffects.Hexed")
+            > 0,
+        "fox hunt must hex the victim in range"
+    );
+    f.command(3, f.params.fox_hunt, &[], t);
+    f.step_frames(t, 45);
+    t += 0.75;
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true).write_bool(false);
+    f.command(3, f.params.pounce, hold.as_bytes(), t);
+    f.step_frames(t, 110);
+    t += 110.0 / 60.0;
+    let mut req = NetworkWriter::new();
+    req.write_bool(true).write_bool(true);
+    f.command(3, f.params.pounce, req.as_bytes(), t);
+    let spawn_id = message_id(
+        "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+SimulatorSpawnMessage",
+    );
+    let mut grappled = false;
+    let mut sim = 0u16;
+    for _ in 0..90 {
+        t += 1.0 / 60.0;
+        let cur = f.session.role(3).unwrap().position;
+        let next = [cur[0], cur[1], cur[2] + 0.25];
+        let mut packet = NetworkWriter::new();
+        SyncData {
+            movement_state: 1,
+            position: Some(f.session.waypoints.relative(next)),
+            rotation: None,
+            custom: false,
+        }
+        .write(&mut packet);
+        assert!(f.session.on_fpc_from_client(3, packet.as_bytes()));
+        f.update(t);
+        for (_, m) in f.messages(t) {
+            let (kind, body) = unpack(&m).unwrap();
+            if kind == spawn_id {
+                let mut r = NetworkReader::new(body);
+                let _attacker = r.read_u32().unwrap();
+                let _victim = r.read_u32().unwrap();
+                sim = r.read_u16().unwrap();
+            }
+        }
+        if f.session
+            .effect_intensity_for_test(4, "CustomPlayerEffects.Grappled")
+            > 0
+        {
+            grappled = true;
+            break;
+        }
+    }
+    assert!(grappled, "second pounce must grapple the hexed victim");
+    assert_ne!(sim, 0, "SimulatorSpawnMessage must carry the sim serial");
+    (t, sim)
+}
+
+/// Without a rig the missing terminal record must never suppress active delivery.
+#[test]
+fn ready_after_an_abandoned_terminal_still_snapshots_the_active_grapple() {
+    mixed_grapples(false);
+}
+
+#[test]
+fn ready_with_physics_includes_active_and_abandoned_once() {
+    mixed_grapples(true);
+}
+
+fn mixed_grapples(with_rig: bool) {
+    let mut f =
+        fixture_inner(true, true, with_rig).expect("required extracted 15.0 server fixture");
+    if with_rig {
+        // Force different simulator and corpse serials before this grapple.
+        seed_prior_corpse(&mut f);
+    }
+    let mut t = grapple_hexed_victim(&mut f, 3.0).expect("actual gameplay capture");
+    let _ = f.messages(t);
+    lethal_hit(&mut f, 1, 2, t);
+    let fates = drain_until_abandoned(&mut f, &mut t);
+    let terminal_sim = fates[0].0;
+    assert!(
+        fates
+            .iter()
+            .any(|&(_, fate, _)| fate == sl_game::scp953::fate::ABANDONED),
+        "first grapple must reach Abandoned: {fates:?}"
+    );
+    if with_rig {
+        let corpse = fates
+            .iter()
+            .find(|(_, fate, _)| *fate == sl_game::scp953::fate::ABANDONED)
+            .unwrap()
+            .2;
+        assert_ne!(corpse, 0);
+        assert_ne!(
+            terminal_sim, corpse,
+            "fixture must distinguish the two serials"
+        );
+    }
+    let departed = f.players.get(1).unwrap().net_id;
+    f.session.on_disconnected(1, Some(departed));
+    f.players.on_disconnected(&mut f.world, &mut f.server, 1, t);
+    f.ready.retain(|(conn, _)| *conn != 1);
+    assert!(f.players.get(1).is_none());
+
+    for conn in [3, 4] {
+        f.server.on_connected(conn, t);
+        f.players
+            .on_add_player(&mut f.world, &mut f.server, conn, t)
+            .unwrap()
+            .unwrap();
+        f.session.on_player_added(conn);
+    }
+    f.session.set_role(
+        3,
+        role::SCP_953,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        t,
+        &mut f.rng,
+    );
+    f.session.set_role(
+        4,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        t,
+        &mut f.rng,
+    );
+    let (t, active_sim) = grapple_hexed_victim_second(&mut f, t + 1.0);
+    assert_ne!(active_sim, terminal_sim);
+    let _ = f.messages(t);
+
+    f.server.on_connected(5, t);
+    f.world.on_ready(&mut f.server, 5, t);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 5, t)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(5);
+    let id = message_id(
+        "PlayerRoles.PlayableScps.Scp953.Scp953GrapplePhysicsSynchronizer+NewConnectionSpawnMessage",
+    );
+    let ready = |f: &mut Fixture| {
+        f.session
+            .on_ready_client(5, &f.players, &mut f.world, &mut f.server, t);
+        f.server.flush(t);
+        f.messages(t)
+            .into_iter()
+            .filter_map(|(to, p)| {
+                let (kind, body) = unpack(&p).ok()?;
+                (kind == id).then(|| (to, body.to_owned()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let packets = ready(&mut f);
+    assert_eq!(
+        packets.len(),
+        1,
+        "new Ready gets exactly one collection (the active grapple)"
+    );
+    assert_eq!(packets[0].0, 5);
+    let mut rd = NetworkReader::new(&packets[0].1);
+    assert_eq!(rd.read_u16().unwrap(), if with_rig { 2 } else { 1 });
+    assert_eq!(rd.read_u16().unwrap(), active_sim);
+    assert_eq!(rd.read_u8().unwrap(), sl_game::scp953::fate::DRAGGED_ALIVE);
+    assert_eq!(rd.read_u32().unwrap(), f.players.get(3).unwrap().net_id);
+    assert_eq!(rd.read_u32().unwrap(), f.players.get(4).unwrap().net_id);
+    if with_rig {
+        assert_eq!(rd.read_u16().unwrap(), terminal_sim);
+        assert_eq!(rd.read_u8().unwrap(), sl_game::scp953::fate::ABANDONED);
+        assert_eq!(rd.read_u16().unwrap(), terminal_sim);
+        let pos = RelativePosition::read(&mut rd).unwrap();
+        assert_ne!(pos.waypoint, 0);
+        sl_game::geometry::read_low_precision_quaternion(&mut rd).unwrap();
+    }
+    assert_eq!(rd.remaining(), 0);
+    assert!(
+        ready(&mut f).is_empty(),
+        "repeated Ready is not PlayerAdded"
     );
 }

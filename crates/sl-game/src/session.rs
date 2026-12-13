@@ -681,7 +681,9 @@ pub struct Session {
     scp953_params: Option<crate::scp953::Scp953Params>,
     chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
+    scp953_prefab: Option<crate::scp953::physics::GrapplePrefab>,
     scp953_serial_clock: u16,
+    scp953_simulators: std::collections::BTreeMap<u16, crate::scp953::physics::Simulator>,
     scp953_snapshot_receivers: HashMap<ConnectionId, u32>,
     /// Moved, not copied: an attacker death and its role change cannot enqueue twice.
     scp953_pending_gone: VecDeque<scp953::DepartedGrapple>,
@@ -976,7 +978,9 @@ impl Session {
             scp953_params: None,
             chaoscar_params: None,
             scp953: HashMap::new(),
+            scp953_prefab: None,
             scp953_serial_clock: 0,
+            scp953_simulators: Default::default(),
             scp953_snapshot_receivers: HashMap::new(),
             scp953_pending_gone: VecDeque::new(),
             tantrum_template: None,
@@ -1293,7 +1297,13 @@ impl Session {
         self.pocket_dimension = crate::pocket_dimension::PocketDimension::new(count);
     }
 
-    /// Enables SCP-939's abilities.
+    /// Load the grapple rig alongside the other extracted role data.
+    pub fn load_scp953_rig(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        self.scp953_prefab = Some(serde_json::from_slice(&std::fs::read(path)?)?);
+        Ok(())
+    }
+
+    /// Enables SCP-953's abilities.
     pub fn set_scp953(&mut self, params: crate::scp953::Scp953Params) {
         self.scp953_params = Some(params);
         // Valid registry data: SCP-953 may enter the round-start pool. Without
@@ -6182,6 +6192,7 @@ impl Session {
         #[cfg(feature = "profiling")]
         let pickup_span = sl_profiling::begin(sl_profiling::scopes::PICKUP_DYNAMICS);
         self.update_pickup_dynamics(world, server, now, simulation_dt);
+        self.simulate_scp953(simulation_dt);
         self.publish_scp939_pickup_ripples(players, server);
         #[cfg(feature = "profiling")]
         drop(pickup_span);

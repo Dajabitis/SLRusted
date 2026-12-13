@@ -2,15 +2,15 @@
 //! bewitch, the grapple/drag with its kill-or-disguise decision, the essence economy
 //! and the polymorphic disguises.
 //!
-//! The grapple's client-side ragdoll simulation is visual; the server keeps the
-//! authoritative state (victim position follows the attacker, decision timing,
-//! fate replication messages) and the clients render the drag from the spawn/fate
-//! messages.
+//! Terminal snapshots use the independent Rapier rig root. Its joint and contact
+//! response is approximate and diverges from native PhysX after spawn.
 //!
 //! `LongerGrappleCommand.ExtraDecisionTime` (an admin toggle) always reads 0 here:
 //! the decision window is the native 6 s (server fallback 6.5 s).
 
 use std::collections::HashMap;
+
+pub mod physics;
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use serde::Deserialize;
