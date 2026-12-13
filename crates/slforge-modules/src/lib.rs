@@ -4,8 +4,10 @@
 pub mod abi;
 
 use serde::{Deserialize, Serialize};
+use sl_plugin_api::{EventBus, SubscriptionGroup};
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 const MAX_EVENTS: usize = 256;
 // Together with MAX_EVENTS and the payload limit, these bound one encoded event drain.
@@ -124,6 +126,9 @@ struct Entry {
 struct ModuleEntry {
     version: u32,
     dependencies: Vec<String>,
+    group: Option<SubscriptionGroup>,
+    #[allow(dead_code)]
+    lifetime: Option<Arc<()>>,
 }
 
 #[derive(Default)]
@@ -137,6 +142,9 @@ pub struct GameApp {
 pub struct ModuleContext<'a> {
     owner: &'a str,
     app: &'a mut GameApp,
+    bus: Option<&'a mut EventBus>,
+    group: Option<SubscriptionGroup>,
+    lifetime: Option<Arc<()>>,
 }
 
 impl ModuleContext<'_> {
@@ -168,10 +176,48 @@ impl ModuleContext<'_> {
         );
         Ok(())
     }
+
+    /// Subscribes to a typed server event, bound to this module's group and lifetime:
+    /// `unregister_module_with_bus` removes it. Requires registration through
+    /// `GameApp::register_module_with_bus`; the plain `register_module` path has no bus.
+    pub fn subscribe<E: Any + Send>(
+        &mut self,
+        handler: impl FnMut(&mut E) + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        self.subscribe_with_priority(0, handler)
+    }
+
+    pub fn subscribe_with_priority<E: Any + Send>(
+        &mut self,
+        priority: i32,
+        handler: impl FnMut(&mut E) + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let (Some(bus), Some(group), Some(lifetime)) =
+            (self.bus.as_deref_mut(), self.group, self.lifetime.as_ref())
+        else {
+            return Err("no event bus bound to this module registration".into());
+        };
+        bus.subscribe_scoped::<E>(Some(group), priority, Arc::downgrade(lifetime), handler)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl GameApp {
+    /// Registers without an event bus: `ModuleContext::subscribe` calls fail.
+    /// Kept for service-only modules and tests.
     pub fn register_module(&mut self, module: &impl GameModule) -> Result<(), String> {
+        let mut local_bus = EventBus::default();
+        self.register_module_with_bus(module, Some(&mut local_bus))
+    }
+
+    /// Registers with the server event bus: module subscriptions are group-scoped
+    /// and removed by `unregister_module_with_bus`.
+    pub fn register_module_with_bus(
+        &mut self,
+        module: &impl GameModule,
+        bus: Option<&mut EventBus>,
+    ) -> Result<(), String> {
         let id = module.id();
         if id.is_empty() || module.version() == 0 || self.modules.contains_key(id) {
             return Err("invalid or duplicate module".into());
@@ -181,10 +227,24 @@ impl GameApp {
                 return Err(format!("missing module {dependency} version {version}"));
             }
         }
-        if let Err(error) = module.register(&mut ModuleContext {
+        let (group, lifetime) = match bus.as_deref() {
+            Some(bus_ref) => {
+                let group = bus_ref.new_group().map_err(|e| e.to_string())?;
+                (Some(group), Some(Arc::new(())))
+            }
+            None => (None, None),
+        };
+        let mut context = ModuleContext {
             owner: id,
             app: self,
-        }) {
+            bus,
+            group,
+            lifetime: lifetime.clone(),
+        };
+        if let Err(error) = module.register(&mut context) {
+            if let (Some(bus_ref), Some(group)) = (context.bus.as_deref_mut(), group) {
+                bus_ref.unsubscribe_group(group);
+            }
             self.services.retain(|_, entry| entry.owner != id);
             return Err(error);
         }
@@ -197,9 +257,21 @@ impl GameApp {
                     .iter()
                     .map(|(id, _)| (*id).into())
                     .collect(),
+                group,
+                lifetime,
             },
         );
         Ok(())
+    }
+
+    /// Removes the module and every bus subscription it registered.
+    pub fn unregister_module_with_bus(&mut self, id: &str, bus: &mut EventBus) -> bool {
+        let group = self.modules.get(id).and_then(|entry| entry.group);
+        let removed = self.unregister_module(id);
+        if removed && let Some(group) = group {
+            bus.unsubscribe_group(group);
+        }
+        removed
     }
 
     pub fn unregister_module(&mut self, id: &str) -> bool {
@@ -297,6 +369,14 @@ pub struct CounterModule;
 /// Modules deliberately linked into the server and available to the exporter.
 pub fn register_builtin_modules(app: &mut GameApp) -> Result<(), String> {
     app.register_module(&CounterModule)
+}
+
+/// Builtins on the server bus, so Rust modules can subscribe like managed plugins.
+pub fn register_builtin_modules_with_bus(
+    app: &mut GameApp,
+    bus: &mut EventBus,
+) -> Result<(), String> {
+    app.register_module_with_bus(&CounterModule, Some(bus))
 }
 
 impl GameModule for CounterModule {
@@ -483,6 +563,9 @@ mod tests {
         let mut context = ModuleContext {
             owner: "test",
             app: &mut app,
+            bus: None,
+            group: None,
+            lifetime: None,
         };
         assert!(
             context
@@ -597,5 +680,41 @@ mod tests {
         assert!(app.register_module(&Failing).is_err());
         assert!(app.contracts().is_empty());
         assert!(app.register_module(&CounterModule).is_ok());
+    }
+
+    #[test]
+    fn module_bus_subscription_lives_and_dies_with_registration() {
+        use std::sync::{Arc, Mutex};
+        struct Subscriber(Arc<Mutex<Vec<i32>>>);
+        impl GameModule for Subscriber {
+            fn id(&self) -> &str {
+                "test.subscriber"
+            }
+            fn version(&self) -> u32 {
+                1
+            }
+            fn register(&self, ctx: &mut ModuleContext<'_>) -> Result<(), String> {
+                let seen = Arc::clone(&self.0);
+                ctx.subscribe::<sl_plugin_api::ConnectionOpened>(move |event| {
+                    seen.lock().unwrap().push(event.connection_id);
+                })
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut app = GameApp::default();
+        let mut bus = EventBus::default();
+        app.register_module_with_bus(&Subscriber(Arc::clone(&seen)), Some(&mut bus))
+            .unwrap();
+        assert_eq!(
+            bus.dispatch(&mut sl_plugin_api::ConnectionOpened { connection_id: 7 }),
+            1
+        );
+        assert_eq!(*seen.lock().unwrap(), vec![7]);
+        assert!(app.unregister_module_with_bus("test.subscriber", &mut bus));
+        assert_eq!(
+            bus.dispatch(&mut sl_plugin_api::ConnectionOpened { connection_id: 8 }),
+            0
+        );
+        assert_eq!(*seen.lock().unwrap(), vec![7]);
     }
 }

@@ -1311,7 +1311,9 @@ impl Runtime {
             return None;
         }
         let mut app = GameApp::default();
-        if let Err(error) = slforge_modules::register_builtin_modules(&mut app) {
+        if let Err(error) =
+            slforge_modules::register_builtin_modules_with_bus(&mut app, server.plugin_events())
+        {
             crate::log(format!("SLForge disabled: {error}"));
             release_runtime();
             return None;
