@@ -290,6 +290,20 @@ fn load_collisions(
                 for m in &missing {
                     log(format!("WARNING: no colliders for {m}"));
                 }
+                // Rooms/connectors/elevators are mandatory geometry: a build that
+                // silently lacks them is not a usable world (renamed/mismatched
+                // extract). Deliver the parsed file with no world (fatal on receipt)
+                // instead of settling gameplay on partial geometry.
+                if missing
+                    .iter()
+                    .any(|m| m.starts_with("room:") || m.starts_with("connector:") || m.starts_with("elevator:"))
+                {
+                    log("collision physics build is missing mandatory room/connector/elevator colliders");
+                    if current_collision_generation() == generation {
+                        let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
+                    }
+                    return;
+                }
                 log(format!(
                     "collision world: {} colliders, {} triangles ({} ms)",
                     physics.instances().len(),
@@ -2132,6 +2146,19 @@ fn build_round(
         collisions,
         pending_pocket_teleports,
     })
+}
+
+/// A successfully built world can still be unusable: a valid-but-empty file, or one
+/// whose dynamics section is absent, must not settle gameplay as "ready". Returns the
+/// fatal reason, if any.
+fn collider_world_fatal_reason(physics: &sl_physics::PhysicsWorld) -> Option<&'static str> {
+    if physics.instances().is_empty() || physics.triangle_count() == 0 {
+        return Some("built world has no collision geometry");
+    }
+    if physics.dynamics().is_none() {
+        return Some("built world has no rigid-body dynamics");
+    }
+    None
 }
 
 /// The pocket room's `PocketDimensionTeleport` trigger radius for one room prefab and
@@ -4186,6 +4213,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                         .into(),
                 );
             }
+            if let Some(reason) =
+                physics.as_ref().and_then(|p| collider_world_fatal_reason(p))
+            {
+                return Err(format!(
+                    "collision world unavailable: {reason}; regenerate world/colliders.json"
+                )
+                .into());
+            }
             {
                 // Pocket teleports resolve their radii from this same parsed file.
                 for pending in pending_pocket_teleports.drain(..) {
@@ -4831,5 +4866,19 @@ mod elevator_command_tests {
         assert_eq!(elevator_collider(&[1, 0, 0, 0, 7]), Some(7));
         assert_eq!(elevator_collider(&[1, 0, 0, 0]), None);
         assert_eq!(elevator_collider(&[1, 0, 0, 0, 7, 0]), None);
+    }
+
+    #[test]
+    fn empty_built_world_is_fatal_not_settled() {
+        use sl_physics::{Layers, PhysicsWorld};
+        let layers = Layers {
+            names: vec!["Default".to_string()],
+            collision_matrix: vec![u32::MAX],
+        };
+        let empty = PhysicsWorld::new(layers, Vec::new(), Vec::new());
+        assert_eq!(
+            super::collider_world_fatal_reason(&empty),
+            Some("built world has no collision geometry")
+        );
     }
 }
