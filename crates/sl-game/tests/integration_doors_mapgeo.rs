@@ -244,6 +244,7 @@ fn door_panels_register_once_and_never_duplicate_as_static() {
 /// when fully open and blocks it when closed: the swept broad-phase bounds of the panels are
 /// never a solid wall, and the reconstructed room walls do not block the door plane.
 #[test]
+#[allow(clippy::type_complexity)]
 fn open_doors_clear_their_doorway_against_probuilder_walls() {
     let Some(mut f) = Fixture::new() else {
         return;
