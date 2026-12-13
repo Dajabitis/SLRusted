@@ -168,8 +168,8 @@ impl Session {
             };
             let camera = self.camera(conn, state);
             // `CheckAttachments`: the held item emits light — a switched-on
-            // flashlight/lantern, or a firearm whose flashlight attachment (or
-            // disruptor ADS) emits (`ModularAutosyncItem` is `ILightEmittingItem`).
+            // flashlight/lantern, or anything `ILightEmittingItem` on a firearm
+            // (flashlight attachment, night-vision scope past ADS 0.6, disruptor ADS).
             let viewer_light = self.inventories.as_ref().is_some_and(|inv| {
                 inv.current(conn).is_some_and(|(serial, item)| {
                     (matches!(

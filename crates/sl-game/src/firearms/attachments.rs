@@ -88,6 +88,7 @@ pub struct AttachmentTable {
     pub impacts: Option<ImpactEffects>,
     pub flashlight_sync_id: Option<u8>,
     pub reflex_sight_sync_id: Option<u8>,
+    pub night_vision_scope_sync_id: Option<u8>,
     /// For each entry of `attachments`, its `AllSubcomponents` index (`SyncId`); the vector
     /// position is the attachment's code bit (`Attachment.Index`).
     pub attachment_sync_ids: Vec<u8>,
@@ -161,6 +162,9 @@ impl AttachmentTable {
         let reflex_sight_sync_id = raw
             .subcomponent_index(".ReflexSightAttachment")
             .map(|i| i as u8);
+        let night_vision_scope_sync_id = raw
+            .subcomponent_index(".NightVisionScopeAttachment")
+            .map(|i| i as u8);
         Self {
             base_weight,
             base_length,
@@ -169,6 +173,7 @@ impl AttachmentTable {
             impacts,
             flashlight_sync_id,
             reflex_sight_sync_id,
+            night_vision_scope_sync_id,
             attachment_sync_ids,
         }
     }
@@ -388,6 +393,15 @@ impl AttachmentTable {
             .iter()
             .position(|id| *id == sync_id)?;
         (index < 32).then_some(1 << index)
+    }
+
+    /// `NightVisionScopeAttachment.IsEnabled` for a code: the scope subcomponent
+    /// is in the attachment code.
+    pub fn night_vision_scope_enabled(&self, code: u32) -> bool {
+        let Some(id) = self.night_vision_scope_sync_id else {
+            return false;
+        };
+        self.code_bit(id).is_some_and(|bit| code & bit != 0)
     }
 }
 
