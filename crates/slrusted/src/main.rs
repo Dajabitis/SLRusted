@@ -2460,11 +2460,18 @@ fn run() -> Result<(), Box<dyn Error>> {
     // Gameplay (movement/hitreg/explosions) must not run against a not-yet-arrived
     // collision world: without physics the motor accepts client positions as-is and
     // shots pass through walls. The round waits (network/preauth still run) until the
-    // build lands or is confirmed unavailable; with no build at all it is settled now.
-    let mut physics_settled = collisions.is_none();
-    if physics_settled {
-        pending_pocket_teleports.clear();
+    // build lands. A build that definitively fails (no file, spawn failure, load or
+    // build error, stale result, or timeout) is fatal: there is no safe degraded
+    // gameplay without collision geometry, and retrying a deterministic file error
+    // inside the process would only loop.
+    if collisions.is_none() {
+        return Err(
+            "collision world unavailable: no surviving build channel (check world/colliders.json; regenerate with tools/asset-extract)"
+                .into(),
+        );
     }
+    let mut physics_settled = false;
+    let mut collision_build_started = Instant::now();
     let monotonic_now = Instant::now();
     let mut idle = IdleMode::new(
         IdleSettings {
@@ -4003,11 +4010,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                     collisions,
                     pending_pocket_teleports,
                 } = next;
-                physics_settled = collisions.is_none();
-                previous_gameplay_start = None;
-                if physics_settled {
-                    pending_pocket_teleports.clear();
+                if collisions.is_none() {
+                    return Err(
+                        "collision world unavailable after round restart (check world/colliders.json; regenerate with tools/asset-extract)"
+                            .into(),
+                    );
                 }
+                physics_settled = false;
+                collision_build_started = Instant::now();
+                previous_gameplay_start = None;
                 players.override_password_enabled = admin_data.permissions.override_enabled();
                 let now = driver.now();
                 driver.mirror.finish_scene_reload(now);
@@ -4090,6 +4101,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log(l);
             }
         }
+        // A build that never answers must not freeze the round forever.
+        if !physics_settled && collision_build_started.elapsed() > Duration::from_secs(30) {
+            return Err(
+                "collision world unavailable: build did not finish within 30 s (check world/colliders.json)"
+                    .into(),
+            );
+        }
         // Distinguish "not ready yet" (Empty) from "the build thread died" (Disconnected):
         // the latter is logged once and clears the receiver instead of polling a dead
         // channel every frame (which the old `.ok()` hid entirely).
@@ -4100,26 +4118,36 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Some(world)
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    collisions = None;
-                    physics_settled = true;
-                    // The pending pocket teleports can never be resolved now; drop them
-                    // explicitly instead of leaving them dangling for the whole round.
-                    pending_pocket_teleports.clear();
-                    log(
-                        "collision world thread ended without delivering a world; walls, physics and pocket teleports stay unavailable this round",
+                    // No world will ever arrive on this channel (load error or dead
+                    // build thread): gameplay without collision geometry trusts
+                    // client positions and lets shots through walls, so this is fatal
+                    // rather than a degraded round.
+                    return Err(
+                        "collision world unavailable: build thread ended without delivering a world (check world/colliders.json)"
+                            .into(),
                     );
-                    None
                 }
                 Err(mpsc::TryRecvError::Empty) => None,
             },
             None => None,
         };
         if let Some((physics, walls, colliders, chopper, generation)) = arrived_collisions {
-            // A build superseded by a newer round must never be applied (the receiver
-            // is also replaced on restart, so this is belt-and-braces).
+            // A build superseded by a newer round must never be applied. Consuming the
+            // receiver without settling would freeze gameplay forever (the only sender
+            // is gone), so a stale result is a fatal unavailable outcome, not a wait.
             if generation != current_collision_generation() {
-                log("discarding a stale collision world from a previous round");
-            } else {
+                return Err(
+                    "collision world unavailable: stale build result discarded".into(),
+                );
+            }
+            if physics.is_none() {
+                // Parsed file, failed build: no safe gameplay exists without geometry.
+                return Err(
+                    "collision world unavailable: physics build failed (see log above); regenerate world/colliders.json if it persists"
+                        .into(),
+                );
+            }
+            {
                 // Pocket teleports resolve their radii from this same parsed file.
                 for pending in pending_pocket_teleports.drain(..) {
                     if let Some(radius) = pocket_teleport_radius(
