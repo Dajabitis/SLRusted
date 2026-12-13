@@ -83,27 +83,34 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 /// `TextOutputEntry.Offset`: the colour byte and the length in front of the text.
 pub const TEXT_HEADER_SIZE: usize = 5;
 
-/// Our own cap on a LocalAdmin command frame. The C# has none (it would wait for the bytes
-/// forever); LocalAdmin refuses to send anything longer than its `-rxbuffer` anyway.
-const MAX_COMMAND_LENGTH: usize = 16 * 1024 * 1024;
-
 /// How often the writer checks for shutdown while idle (`TcpConsole.Send` sleeps 25 ms).
 const SEND_POLL: Duration = Duration::from_millis(25);
 
-/// How long dropping the console waits for queued output to reach LocalAdmin.
+/// Total wall time dropping the console spends flushing queued output before giving up
+/// (checked between write chunks, so a trickling peer cannot extend it indefinitely).
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Per-entry write deadline on the socket. Without it a LocalAdmin that stopped reading
-/// wedges the writer thread forever and log entries accumulate behind it; with it the
-/// write fails, the link is marked disconnected, and later entries shed at the queue.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Per-syscall socket write timeout. Entries are written in small chunks so the writer
+/// rechecks logical deadlines between chunks instead of blocking inside one
+/// `write_all` (a trickling peer resets per-syscall timeouts forever).
+const WRITE_POLL: Duration = Duration::from_millis(100);
 
-/// Bounded queue depths. Text output sheds (with a counter) when full so the game loop
-/// never blocks on a stalled LocalAdmin; control entries travel on their own small
-/// priority queue so heartbeats and exit actions still get through a log flood; inbound
-/// commands block the *reader* thread (backpressure to LocalAdmin, never the owner).
-const MAX_QUEUED_TEXT: usize = 4096;
-const MAX_QUEUED_CONTROL: usize = 64;
+/// Absolute deadline for writing one entry in normal operation. Generous enough that a
+/// transient LocalAdmin pause (GC, log write) never kills the link mid-frame; the
+/// remainder of the entry is retried until it expires instead of `write_all` failing
+/// on the first timeout.
+const WRITE_ENTRY_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Chunk size for entry writes: bounds how long a heartbeat can be delayed behind one
+/// large text entry and how often the writer rechecks its deadlines.
+const WRITE_CHUNK: usize = 16 * 1024;
+
+/// Bounded output queue: entry count and total bytes. Sheds (with a counter) when full
+/// so the game loop never blocks on a stalled LocalAdmin, and memory stays bounded
+/// even with maximum-size entries. Inbound commands block the reader thread via a
+/// bounded queue (backpressure to LocalAdmin, never the owner).
+const MAX_QUEUED_ENTRIES: usize = 4096;
+const MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_QUEUED_COMMANDS: usize = 1024;
 
 /// `TextOutputEntry.GetBytes`.
@@ -176,19 +183,53 @@ struct Shared {
     connected: AtomicBool,
     /// Set when the console is dropped: the writer flushes and stops.
     closing: AtomicBool,
+    /// Bytes currently charged to the FIFO output queue (approximate budget; the
+    /// writer releases each entry's bytes after writing it).
+    queued_bytes: std::sync::atomic::AtomicUsize,
+    /// Entries shed (queue full, byte budget exceeded, or left behind at shutdown).
+    dropped: std::sync::atomic::AtomicUsize,
 }
 
 /// A cloneable, thread-safe handle that queues output for LocalAdmin.
 #[derive(Clone)]
 pub struct TcpConsoleSender {
-    text_tx: mpsc::SyncSender<Vec<u8>>,
-    control_tx: mpsc::SyncSender<Vec<u8>>,
-    dropped: Arc<std::sync::atomic::AtomicUsize>,
+    /// FIFO for text and stateful control codes, preserving the original wire order.
+    tx: mpsc::SyncSender<Vec<u8>>,
+    /// Coalesced heartbeat slot (capacity 1): at most one heartbeat is ever pending,
+    /// so heartbeats can neither flood out stateful codes nor accumulate stale beats.
+    heartbeat_tx: mpsc::SyncSender<Vec<u8>>,
     shared: Arc<Shared>,
     max_text_log_size: usize,
 }
 
 impl TcpConsoleSender {
+    fn enqueue(&self, entry: Vec<u8>) {
+        // Producers after shutdown (logger clones outlive the console in `main`) must
+        // not encode and queue into a closing link.
+        if self.shared.closing.load(Ordering::Acquire) || !self.is_connected() {
+            return;
+        }
+        let len = entry.len();
+        let charged = self
+            .shared
+            .queued_bytes
+            .fetch_add(len, Ordering::Relaxed)
+            + len;
+        if charged > MAX_QUEUED_BYTES {
+            self.shared
+                .queued_bytes
+                .fetch_sub(len, Ordering::Relaxed);
+            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if self.tx.try_send(entry).is_err() {
+            self.shared
+                .queued_bytes
+                .fetch_sub(len, Ordering::Relaxed);
+            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// `TcpConsole.AddLog`: queues a text entry. Empty and whitespace-only text is dropped.
     /// Never blocks the caller: when the bounded queue is full (LocalAdmin stalled) the
     /// entry is shed and counted in [`TcpConsoleSender::dropped`].
@@ -197,29 +238,26 @@ impl TcpConsoleSender {
             return;
         }
         for piece in split_text(text, self.max_text_log_size) {
-            if self.text_tx.try_send(encode_text(piece, color)).is_err() {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-            }
+            self.enqueue(encode_text(piece, color));
         }
     }
 
-    /// `ServerConsole.AddOutputEntry` with a control entry. Travels on the priority
-    /// queue drained before text, so heartbeats and exit actions are not stuck behind
-    /// a log flood. Never blocks; sheds only when even that queue is full.
+    /// `ServerConsole.AddOutputEntry` with a control entry. Heartbeats coalesce on
+    /// their own slot (never shed-counted, never displacing stateful codes); every
+    /// other code joins the FIFO in submission order, exactly as the original
+    /// single-queue `TcpConsole.Send` wrote them.
     pub fn send_code(&self, code: OutputCode) {
-        if self
-            .control_tx
-            .try_send(encode_code(code).to_vec())
-            .is_err()
-        {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+        if code == OutputCode::Heartbeat {
+            let _ = self.heartbeat_tx.try_send(encode_code(code).to_vec());
+            return;
         }
+        self.enqueue(encode_code(code).to_vec());
     }
 
     /// Entries shed because the peer stopped draining the queues. Observable so a
     /// stalled LocalAdmin is visible instead of an silently growing backlog.
     pub fn dropped(&self) -> usize {
-        self.dropped.load(Ordering::Relaxed)
+        self.shared.dropped.load(Ordering::Relaxed)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -234,6 +272,7 @@ pub struct TcpConsole {
     commands: Mutex<mpsc::Receiver<String>>,
     stream: TcpStream,
     writer: Option<JoinHandle<()>>,
+    reader: Option<JoinHandle<()>>,
     receive_buffer_size: usize,
     send_buffer_size: usize,
 }
@@ -258,36 +297,55 @@ impl TcpConsole {
         socket.set_send_buffer_size(send_buffer_size)?;
         socket.connect(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)).into())?;
         let stream: TcpStream = socket.into();
-        // A deadline from the start: a write to a LocalAdmin that stopped reading must
-        // fail instead of wedging the writer (and the flush at drop) forever.
-        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        // Short per-syscall timeout: the writer writes in chunks and rechecks absolute
+        // logical deadlines between chunks, so a trickling peer cannot roll the
+        // deadline forward forever (which a single `write_all` timeout would allow).
+        stream.set_write_timeout(Some(WRITE_POLL))?;
 
         let shared = Arc::new(Shared {
             connected: AtomicBool::new(true),
             closing: AtomicBool::new(false),
+            queued_bytes: std::sync::atomic::AtomicUsize::new(0),
+            dropped: std::sync::atomic::AtomicUsize::new(0),
         });
-        let (text_tx, text_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_TEXT);
-        let (control_tx, control_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_CONTROL);
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_ENTRIES);
+        let (heartbeat_tx, heartbeat_rx) = mpsc::sync_channel::<Vec<u8>>(1);
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<String>(MAX_QUEUED_COMMANDS);
-        let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        let reader = stream.try_clone()?;
+        let reader_stream = stream.try_clone()?;
         let reader_shared = shared.clone();
-        std::thread::Builder::new()
+        let reader_cap = receive_buffer_size.max(1);
+        let reader = std::thread::Builder::new()
             .name("Dedicated server console input".into())
-            .spawn(move || receive_loop(reader, cmd_tx, reader_shared))?;
+            .spawn(move || receive_loop(reader_stream, cmd_tx, reader_shared, reader_cap))?;
 
-        let writer = stream.try_clone()?;
+        let writer_stream = match stream.try_clone() {
+            Ok(writer_stream) => writer_stream,
+            Err(e) => {
+                let _ = stream.shutdown(Shutdown::Both);
+                let _ = reader.join();
+                return Err(e);
+            }
+        };
         let writer_shared = shared.clone();
         let writer = std::thread::Builder::new()
             .name("Dedicated server console output".into())
-            .spawn(move || send_loop(writer, control_rx, text_rx, writer_shared))?;
+            .spawn(move || send_loop(writer_stream, heartbeat_rx, rx, writer_shared));
+        let writer = match writer {
+            Ok(writer) => writer,
+            Err(e) => {
+                let _ = stream.shutdown(Shutdown::Both);
+                let _ = reader.join();
+                return Err(io::Error::other(format!(
+                    "could not start the console output thread: {e}"
+                )));
+            }
+        };
 
         Ok(Self {
             sender: TcpConsoleSender {
-                text_tx,
-                control_tx,
-                dropped,
+                tx,
+                heartbeat_tx,
                 shared,
                 // TcpConsole._maxTextLogSize = sendBufferSize - TextOutputEntry.Offset.
                 max_text_log_size: send_buffer_size.saturating_sub(TEXT_HEADER_SIZE),
@@ -295,6 +353,7 @@ impl TcpConsole {
             commands: Mutex::new(cmd_rx),
             stream,
             writer: Some(writer),
+            reader: Some(reader),
             receive_buffer_size,
             send_buffer_size,
         })
@@ -340,30 +399,78 @@ impl TcpConsole {
 
 impl Drop for TcpConsole {
     /// `TcpConsole.Dispose`. Unlike the C#, which aborts its threads, queued output is flushed
-    /// first (bounded by a write timeout) so a final exit action reaches LocalAdmin.
+    /// first (bounded by absolute deadlines inside the writer) so a final exit action
+    /// reaches LocalAdmin. The reader is joined after the socket shutdown unblocks it;
+    /// its command-send loop also polls `closing`, so a full command queue cannot
+    /// strand it either.
     fn drop(&mut self) {
-        let _ = self.stream.set_write_timeout(Some(FLUSH_TIMEOUT));
         self.sender.shared.closing.store(true, Ordering::Release);
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
         }
         let _ = self.stream.shutdown(Shutdown::Both);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 
 /// `TcpConsole.Receive`. The bounded command queue backpressures this thread (never the
-/// game loop) when the owner falls behind; a dropped receiver ends the loop.
-fn receive_loop(mut stream: TcpStream, commands: mpsc::SyncSender<String>, shared: Arc<Shared>) {
-    while let Ok(Some(command)) = read_command(&mut stream) {
-        if commands.send(command).is_err() {
+/// game loop) when the owner falls behind; the send polls `closing` so a full queue
+/// cannot strand the reader past console drop.
+fn receive_loop(
+    mut stream: TcpStream,
+    commands: mpsc::SyncSender<String>,
+    shared: Arc<Shared>,
+    max_command_length: usize,
+) {
+    // Short read timeout + peek: between frames the reader polls `closing` instead of
+    // blocking forever in `read_exact`, so `Drop` joins promptly without depending on
+    // socket shutdown interrupting a blocked recv (not portable). Once a frame's first
+    // byte is visible the whole frame is read normally.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    'receive: loop {
+        if shared.closing.load(Ordering::Acquire) {
             break;
+        }
+        match stream.peek(&mut [0u8; 1]) {
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        }
+        let Ok(Some(command)) = read_command(&mut stream, max_command_length) else {
+            break;
+        };
+        let mut pending = Some(command);
+        while let Some(command) = pending.take() {
+            match commands.try_send(command) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    if shared.closing.load(Ordering::Acquire) {
+                        break 'receive;
+                    }
+                    pending = Some(returned);
+                    std::thread::sleep(SEND_POLL);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => break 'receive,
+            }
         }
     }
     shared.connected.store(false, Ordering::Release);
 }
 
-/// Reads one LocalAdmin frame. `Ok(None)` when the connection is gone or the frame is invalid.
-fn read_command(stream: &mut impl Read) -> io::Result<Option<String>> {
+/// Reads one LocalAdmin frame, capped at the negotiated receive buffer size (frames
+/// longer than that are a protocol violation and end the link). The body is grown
+/// incrementally instead of preallocating the announced length. `Ok(None)` when the
+/// connection is gone or the frame is invalid.
+fn read_command(stream: &mut impl Read, max_command_length: usize) -> io::Result<Option<String>> {
     let mut header = [0u8; 4];
     if let Err(e) = stream.read_exact(&mut header) {
         return if e.kind() == io::ErrorKind::UnexpectedEof {
@@ -375,98 +482,132 @@ fn read_command(stream: &mut impl Read) -> io::Result<Option<String>> {
     let Ok(length) = usize::try_from(i32::from_le_bytes(header)) else {
         return Ok(None);
     };
-    if length > MAX_COMMAND_LENGTH {
+    if length > max_command_length {
         return Ok(None);
     }
-    let mut body = vec![0u8; length];
-    stream.read_exact(&mut body)?;
+    let mut body = Vec::with_capacity(length.min(8192));
+    let mut chunk = [0u8; 8192];
+    while body.len() < length {
+        let want = (length - body.len()).min(chunk.len());
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => return Ok(None),
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
     // Utf8.GetString: invalid sequences become U+FFFD.
     Ok(Some(String::from_utf8_lossy(&body).into_owned()))
 }
 
-/// `TcpConsole.Send`: writes queued entries in order. Control entries (heartbeats, exit
-/// actions) drain before text so they are not stuck behind a log backlog; the original
-/// single queue preserved strict FIFO, this keeps FIFO within each class.
+/// Writes one entry in chunks against absolute deadlines. Returns `false` when the
+/// link is dead (deadline expiry or socket error) — remaining bytes of the entry are
+/// abandoned and the connection is marked disconnected, because a partially written
+/// frame must never be resumed against a peer that may have desynchronized. A
+/// transient stall retries the remainder until `WRITE_ENTRY_DEADLINE`, or the shorter
+/// closing flush deadline once shutdown begins, so neither joint can hang: the
+/// per-syscall timeout is only `WRITE_POLL`, and deadlines are rechecked per chunk.
+fn write_entry(stream: &mut TcpStream, entry: &[u8], shared: &Shared) -> bool {
+    let started = Instant::now();
+    let mut closing_deadline: Option<Instant> = None;
+    let mut offset = 0usize;
+    while offset < entry.len() {
+        if shared.closing.load(Ordering::Acquire) && closing_deadline.is_none() {
+            closing_deadline = Some(Instant::now() + FLUSH_TIMEOUT);
+        }
+        let deadline = closing_deadline
+            .map(|d| d.min(started + WRITE_ENTRY_DEADLINE))
+            .unwrap_or_else(|| started + WRITE_ENTRY_DEADLINE);
+        if Instant::now() >= deadline {
+            shared.connected.store(false, Ordering::Release);
+            return false;
+        }
+        let end = (offset + WRITE_CHUNK).min(entry.len());
+        match stream.write(&entry[offset..end]) {
+            Ok(0) => {
+                shared.connected.store(false, Ordering::Release);
+                return false;
+            }
+            Ok(n) => offset += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => {
+                shared.connected.store(false, Ordering::Release);
+                return false;
+            }
+        }
+    }
+    shared
+        .queued_bytes
+        .fetch_sub(entry.len(), Ordering::Relaxed);
+    true
+}
+
+/// Counts whatever remains in a queue at writer exit into `dropped` (shutdown losses
+/// stay observable instead of vanishing silently).
+fn count_remaining(queue: &mpsc::Receiver<Vec<u8>>, shared: &Shared) {
+    let mut remaining = 0usize;
+    while queue.try_recv().is_ok() {
+        remaining += 1;
+    }
+    if remaining > 0 {
+        shared.dropped.fetch_add(remaining, Ordering::Relaxed);
+    }
+}
+
+/// `TcpConsole.Send`: one FIFO for text and stateful control codes (the original wire
+/// order), with the coalesced heartbeat checked between entries. All writes go
+/// through chunked deadline-aware `write_entry`, so shutdown joins are bounded even
+/// against a trickling peer.
 fn send_loop(
     mut stream: TcpStream,
-    control: mpsc::Receiver<Vec<u8>>,
-    text: mpsc::Receiver<Vec<u8>>,
+    heartbeat: mpsc::Receiver<Vec<u8>>,
+    queue: mpsc::Receiver<Vec<u8>>,
     shared: Arc<Shared>,
 ) {
-    let mut write = |entry: &[u8]| -> bool {
-        if stream.write_all(entry).is_err() {
-            shared.connected.store(false, Ordering::Release);
-            false
-        } else {
-            true
-        }
-    };
     'outer: loop {
-        // Drain pending control first, then a batch of text. Both are count-bounded so
-        // a flooding producer cannot starve the other class or delay shutdown checks.
-        let mut progressed = false;
-        for _ in 0..MAX_QUEUED_CONTROL {
-            match control.try_recv() {
-                Ok(entry) => {
-                    progressed = true;
-                    if !write(&entry) {
-                        return;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        for _ in 0..256 {
-            match text.try_recv() {
-                Ok(entry) => {
-                    progressed = true;
-                    if !write(&entry) {
-                        return;
-                    }
-                }
-                Err(_) => break,
-            }
+        if let Ok(beat) = heartbeat.try_recv()
+            && !write_entry(&mut stream, &beat, &shared)
+        {
+            return;
         }
         if shared.closing.load(Ordering::Acquire) {
-            // Shutdown: flush whatever is still queued, bounded by count AND total
-            // wall time (a trickling peer resets each write timeout, so the count
-            // alone would not bound the join in `Drop`).
-            let flush_deadline = Instant::now() + FLUSH_TIMEOUT;
+            // Flush what is queued (heartbeat first, then FIFO), bounded by the
+            // writer's own closing deadline inside `write_entry`.
             let mut flushed = 0usize;
-            while flushed < MAX_QUEUED_TEXT && Instant::now() < flush_deadline {
-                let entry = match control.try_recv().or_else(|_| text.try_recv()) {
+            while flushed < MAX_QUEUED_ENTRIES {
+                let entry = match heartbeat.try_recv().or_else(|_| queue.try_recv()) {
                     Ok(entry) => entry,
                     Err(_) => break,
                 };
                 flushed += 1;
-                if !write(&entry) {
+                if !write_entry(&mut stream, &entry, &shared) {
+                    count_remaining(&queue, &shared);
                     return;
                 }
             }
+            count_remaining(&queue, &shared);
             break;
         }
-        if progressed {
-            continue 'outer;
-        }
-        match control.recv_timeout(SEND_POLL) {
+        match queue.recv_timeout(SEND_POLL) {
             Ok(entry) => {
-                if !write(&entry) {
+                if !write_entry(&mut stream, &entry, &shared) {
                     return;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // `closing` flipped during the sleep: loop back so the closing flush
-                // above drains whatever arrived in the window instead of losing it.
-                if shared.closing.load(Ordering::Acquire) {
-                    continue 'outer;
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue 'outer,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // All senders gone: flush whatever text remains, then stop.
-                while let Ok(entry) = text.try_recv() {
-                    if !write(&entry) {
-                        return;
-                    }
+                // All senders gone: flush the coalesced heartbeat (if any), then stop.
+                if let Ok(beat) = heartbeat.try_recv()
+                    && !write_entry(&mut stream, &beat, &shared)
+                {
+                    return;
                 }
                 break;
             }
@@ -518,14 +659,17 @@ mod tests {
     fn command_frames() {
         assert_eq!(encode_command("ls"), vec![2, 0, 0, 0, b'l', b's']);
         let mut wire: &[u8] = &[3, 0, 0, 0, b'h', b'e', b'y', 1, 0, 0, 0, 0xFF];
-        assert_eq!(read_command(&mut wire).unwrap().as_deref(), Some("hey"));
+        assert_eq!(read_command(&mut wire, 1024).unwrap().as_deref(), Some("hey"));
         assert_eq!(
-            read_command(&mut wire).unwrap().as_deref(),
+            read_command(&mut wire, 1024).unwrap().as_deref(),
             Some("\u{FFFD}")
         );
-        assert_eq!(read_command(&mut wire).unwrap(), None);
+        assert_eq!(read_command(&mut wire, 1024).unwrap(), None);
         let mut negative: &[u8] = &[0xFF, 0xFF, 0xFF, 0xFF];
-        assert_eq!(read_command(&mut negative).unwrap(), None);
+        assert_eq!(read_command(&mut negative, 1024).unwrap(), None);
+        // Over the negotiated cap: rejected without allocating the announced body.
+        let mut oversized: &[u8] = &[0xFF, 0xFF, 0x0F, 0x00];
+        assert_eq!(read_command(&mut oversized, 1024).unwrap(), None);
     }
 
     #[test]
