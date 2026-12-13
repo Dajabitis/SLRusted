@@ -11,10 +11,11 @@ public enum HitboxType
 }
 
 /// <summary>
-/// One hitbox of a player in world space at capture time. <see cref="Size"/> is
-/// along model axes (pre-yaw), scaled by the player's model scale; <see cref="Yaw"/>
-/// on <see cref="PlayerHitboxes"/> turns them. Static model pose — animated
-/// locomotion poses used by shooting hitreg are not reflected here.
+/// One hitbox of a player in world space at capture time (merged per
+/// HitboxIdentity index). <see cref="Size"/> is the world-axis extents of the
+/// rotated, scaled shape; <see cref="Yaw"/> on <see cref="PlayerHitboxes"/> is the
+/// facing used for the pose. Static model pose — animated locomotion poses used
+/// by shooting hitreg are not reflected here.
 /// </summary>
 public readonly record struct Hitbox(int Index, HitboxType Type, Vector3 Center, Vector3 Size)
 {

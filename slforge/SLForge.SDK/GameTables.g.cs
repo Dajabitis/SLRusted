@@ -245,7 +245,7 @@ internal unsafe struct GameplayApiNative
     public delegate* unmanaged[Cdecl]<IntPtr, float, float, float, float, float, float, float, uint, RaycastHitNative*, int> Raycast;
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, HitboxStateNative*, int, int*, int> Hitboxes;
     public delegate* unmanaged[Cdecl]<IntPtr, EntityHandle, CenterOfMassNative*, int> CenterOfMass;
-    public delegate* unmanaged[Cdecl]<IntPtr, float, float, float, float, float, float, float, PlayerHitNative*, int> RaycastPlayers;
+    public delegate* unmanaged[Cdecl]<IntPtr, float, float, float, float, float, float, float, EntityHandle, PlayerHitNative*, int> RaycastPlayers;
 }
 
 [StructLayout(LayoutKind.Sequential)]

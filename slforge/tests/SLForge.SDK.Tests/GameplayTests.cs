@@ -220,7 +220,7 @@ internal static unsafe partial class Program
     }
     static bool raycastPlayersHit;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GRaycastPlayers(IntPtr c, float ox, float oy, float oz, float dx, float dy, float dz, float max, PlayerHitNative* o)
+    static int GRaycastPlayers(IntPtr c, float ox, float oy, float oz, float dx, float dy, float dz, float max, EntityHandle exclude, PlayerHitNative* o)
     {
         int s = Status();
         if (s == 0)

@@ -44,6 +44,12 @@ sealed unsafe class PluginManager : IDisposable
 
     void PublishDamageInterest(Plugin? extra = null)
     {
+        // Subscription changes can arrive from background threads; the plugins
+        // dictionary is owner-thread state. Off-thread publishes are deferred to
+        // the next owner-thread load/unload/subscribe (stale-on is safe: it only
+        // costs crossings, never blocks a needed one for existing subscribers -
+        // and a brand-new off-thread subscriber republishes on its next action).
+        if (Environment.CurrentManagedThreadId != thread) return;
         // Bit 1: damage handlers. Bit 2: before-role-change handlers.
         uint mask = 0;
         if (plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
@@ -359,9 +365,10 @@ sealed unsafe class PluginManager : IDisposable
                     catch(Exception cleanup) { Console.Error.WriteLine($"Plugin {manifest.Id} cleanup OnDisabled: {cleanup}"); }
                 }
                 // After OnDisabled, mirroring UnloadCore: anything it subscribed or spawned dies too.
-                PluginObjectTracker.DestroyTagged(generationTag);
                 SlForgeNative.RemoveHandlersTagged(generationTag);
             }
+            // Even when construction itself threw, ctor-time spawns under the tag die here.
+            PluginObjectTracker.DestroyTagged(generationTag);
             if(scope is not null) Remove(scope);
             prepared.Context.Unload();
             throw;
@@ -671,7 +678,7 @@ sealed unsafe class PluginManager : IDisposable
         {
             var stagedRole = value.NewRole;
             var stagedFlags = value.Flags;
-            bool cancelled = false;
+            bool cancelled = value.Cancelled != 0;
             foreach (var id in Ids)
             {
                 var item = plugins[id];

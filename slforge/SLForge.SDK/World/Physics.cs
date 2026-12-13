@@ -35,14 +35,15 @@ public static class Physics
     /// Nearest player hitbox along the ray, using the same model/pose path as
     /// shooting hitreg and capped by world geometry. Direction need not be normalized.
     /// </summary>
-    public static bool TryRaycastPlayers(Vector3 origin, Vector3 direction, float maxDistance, out PlayerHit hit)
+    public static bool TryRaycastPlayers(Vector3 origin, Vector3 direction, float maxDistance, out PlayerHit hit,
+        Player? exclude = null)
     {
-        bool ok = SlForgeGame.RaycastPlayers(origin, direction, maxDistance, out var raw);
+        bool ok = SlForgeGame.RaycastPlayers(origin, direction, maxDistance, exclude?.Handle ?? default, out var raw);
         hit = ok ? new PlayerHit(raw.Handle, (HitboxType)raw.Kind, raw.Index, raw.Distance,
             new(raw.PositionX, raw.PositionY, raw.PositionZ)) : default;
         return ok;
     }
 
-    public static PlayerHit? RaycastPlayers(Vector3 origin, Vector3 direction, float maxDistance) =>
-        TryRaycastPlayers(origin, direction, maxDistance, out var hit) ? hit : null;
+    public static PlayerHit? RaycastPlayers(Vector3 origin, Vector3 direction, float maxDistance, Player? exclude = null) =>
+        TryRaycastPlayers(origin, direction, maxDistance, out var hit, exclude) ? hit : null;
 }

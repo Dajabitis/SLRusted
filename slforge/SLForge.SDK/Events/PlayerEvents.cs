@@ -37,6 +37,9 @@ public sealed class BeforeRoleChangeEvent
     public int ConnectionId { get; }
     public uint NetId { get; }
     public int PlayerId { get; }
+    /// <summary>Incarnation before this assignment's touch: deferred rechecks against
+    /// it will (correctly) fail after the change commits — resolve the player here
+    /// or re-resolve from the completed event instead of storing this value.</summary>
     public ulong PlayerIncarnation { get; }
     public RoleTypeId PreviousRole { get; }
     public RoleTypeId NewRole { get; set; }

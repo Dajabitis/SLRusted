@@ -295,7 +295,12 @@ impl Session {
         }
     }
 
-    pub(crate) fn current_pose(&self, conn: ConnectionId, role: i8, now: f64) -> Option<&[[f32; 12]]> {
+    pub(crate) fn current_pose(
+        &self,
+        conn: ConnectionId,
+        role: i8,
+        now: f64,
+    ) -> Option<&[[f32; 12]]> {
         let motion = self.hitbox_motion.get(&conn)?;
         let (mode, yaw) = self.hitbox_motion_input(conn, now)?;
         if motion.restarts(mode, yaw) {

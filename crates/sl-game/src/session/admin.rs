@@ -108,7 +108,12 @@ impl Session {
 
     pub fn plugin_effect_intensity(&self, conn: ConnectionId, name: &str) -> Option<u8> {
         self.roles.get(&conn)?;
-        Some(self.effects.intensity(conn, Self::plugin_effect(name)?))
+        let effect = Self::plugin_effect(name)?;
+        Some(if effect == crate::effects::Effect::Hypothermia {
+            self.hypothermia_intensity(conn)
+        } else {
+            self.effects.intensity(conn, effect)
+        })
     }
 
     /// Reuse RA's special PocketCorroding / Hypothermia paths. Success means the request
@@ -178,7 +183,30 @@ impl Session {
         now: f64,
     ) -> Option<bool> {
         self.health.get(&victim)?;
-        let handler = DamageHandler::universal(amount, translation);
+        let mut handler = DamageHandler::universal(amount, translation);
+        // Real attacker footprint when supplied, so friendly-fire rules, the FF
+        // detector and kill credit behave exactly like native damage. Self-damage
+        // (attacker == victim) deliberately skips the footprint: native handlers
+        // zero self-damage, but an explicit plugin suicide must still apply (the
+        // event still reports the attacker).
+        if let Some(attacker_conn) = attacker.filter(|a| *a != victim)
+            && let Some(handle) = players.get(attacker_conn)
+        {
+            handler.attacker = Some(crate::damage::Attacker {
+                net_id: handle.net_id,
+                player_id: handle.player_id,
+                nickname: self
+                    .nicknames
+                    .get(&attacker_conn)
+                    .cloned()
+                    .unwrap_or_default(),
+                role: self
+                    .roles
+                    .get(&attacker_conn)
+                    .map_or(crate::roles::role::NONE, |r| r.role),
+                unit_name_id: self.roles.get(&attacker_conn).map_or(0, |r| r.unit_name_id),
+            });
+        }
         let (outcome, _) = self.deal_damage(victim, handler, attacker, players, world, server, now);
         Some(outcome == Outcome::Death)
     }
@@ -212,7 +240,7 @@ impl Session {
         &self,
         conn: ConnectionId,
     ) -> Option<([f32; 3], f32, Vec<crate::hitboxes::HitboxPose>)> {
-        let state = self.role(conn)?;
+        let state = self.role(conn).filter(|r| r.is_alive())?;
         let model = self.spawnpoints.model(state.role as i32)?;
         let scale = self.scale(conn);
         let yaw = self.view_yaw(conn, state.yaw);
@@ -223,17 +251,24 @@ impl Session {
             state.position[1] + height / 2.0,
             state.position[2],
         ];
-        Some((center_of_mass, yaw, model.hitboxes_world(state.position, yaw, scale)))
+        Some((
+            center_of_mass,
+            yaw,
+            model.hitboxes_world(state.position, yaw, scale),
+        ))
     }
 
-    /// Nearest player hit along a ray, using the same model/pose path as shooting
-    /// hitreg (animated pose when available), capped by world geometry.
+    /// Nearest player hit along a ray, mirroring shooting hitreg: capsule gate,
+    /// animated pose when available, model-less capsule fallback by relative
+    /// height, capped by world geometry. `exclude` skips one connection (the
+    /// shooter's own capsule), like hitreg's owner skip.
     /// Returns (connection, hitbox kind, hitbox index, distance).
     pub fn plugin_raycast_players(
         &self,
         origin: [f32; 3],
         dir: [f32; 3],
         max_distance: f32,
+        exclude: Option<ConnectionId>,
     ) -> Option<(ConnectionId, u8, u8, f32)> {
         let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
         if !len.is_finite() || len == 0.0 || !max_distance.is_finite() || max_distance < 0.0 {
@@ -250,25 +285,69 @@ impl Session {
             .map_or(max_distance, |h| h.distance);
         let mut best: Option<(f32, ConnectionId, u8, u8)> = None;
         for &conn in &self.order {
-            if conn == HOST_CONNECTION || !self.fpc.contains_key(&conn) {
+            if conn == HOST_CONNECTION || Some(conn) == exclude || !self.fpc.contains_key(&conn) {
                 continue;
             }
             let Some(state) = self.roles.get(&conn).filter(|r| r.is_alive()) else {
                 continue;
             };
-            let Some(model) = self.spawnpoints.model(state.role as i32) else {
-                continue;
-            };
-            let yaw = self.view_yaw(conn, state.yaw);
+            let stats = self.spawnpoints.stats(state.role as i32);
+            let (radius0, height0) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
             let scale = self.scale(conn);
-            let hit = match self.current_pose(conn, state.role, self.simulation_now) {
-                Some(pose) => model.raycast_in_pose_scaled(state.position, yaw, pose, scale, origin, dir, wall),
-                None => model.raycast_scaled(state.position, yaw, scale, origin, dir, wall),
+            let radius = radius0 * scale[0].max(scale[2]);
+            let height = height0 * scale[1];
+            let yaw = self.view_yaw(conn, state.yaw);
+            let center = state.position;
+            let hit = match self.spawnpoints.model(state.role as i32) {
+                Some(model) => crate::geometry::ray_capsule(
+                    origin,
+                    dir,
+                    wall,
+                    center,
+                    height / 2.0,
+                    radius + 1.0,
+                )
+                .and_then(
+                    |_| match self.current_pose(conn, state.role, self.simulation_now) {
+                        Some(pose) => model
+                            .raycast_in_pose_scaled(center, yaw, pose, scale, origin, dir, wall),
+                        None => model.raycast_scaled(center, yaw, scale, origin, dir, wall),
+                    },
+                )
+                .map(|h| (h.distance, h.kind, h.index)),
+                None => crate::geometry::ray_capsule(
+                    origin,
+                    dir,
+                    wall,
+                    center,
+                    height / 2.0,
+                    radius + 0.1,
+                )
+                .map(|d| {
+                    let point = [
+                        origin[0] + dir[0] * d,
+                        origin[1] + dir[1] * d,
+                        origin[2] + dir[2] * d,
+                    ];
+                    let relative = (point[1] - (center[1] - height / 2.0)) / height;
+                    let kind = if relative >= 0.85 {
+                        crate::damage::Hitbox::Headshot as u8
+                    } else if relative < 0.45 {
+                        crate::damage::Hitbox::Limb as u8
+                    } else {
+                        crate::damage::Hitbox::Body as u8
+                    };
+                    let index = self
+                        .spawnpoints
+                        .stats(state.role as i32)
+                        .map_or(0, |s| s.hitbox_index[kind as usize]);
+                    (d, kind, index)
+                }),
             };
-            if let Some(hit) = hit
-                && best.is_none_or(|b| hit.distance < b.0)
+            if let Some((distance, kind, index)) = hit
+                && best.is_none_or(|b| distance < b.0)
             {
-                best = Some((hit.distance, conn, hit.kind, hit.index));
+                best = Some((distance, conn, kind, index));
             }
         }
         best.map(|(distance, conn, kind, index)| (conn, kind, index, distance))
@@ -700,17 +779,23 @@ impl Session {
         {
             return;
         }
-        let intensity = self.effects.intensity(conn, effect);
+        let intensity = if effect == crate::effects::Effect::Hypothermia {
+            self.hypothermia_intensity(conn)
+        } else {
+            self.effects.intensity(conn, effect)
+        };
         let handle = players.get(conn);
-        server.plugin_events().dispatch(&mut sl_plugin_api::EffectStateChanged {
-            connection_id: conn,
-            net_id: handle.map_or(0, |h| h.net_id),
-            player_id: handle.map_or(0, |h| h.player_id),
-            player_incarnation: self.plugin_player_incarnation(conn),
-            effect_name: effect.name().to_owned(),
-            intensity,
-            enabled: intensity > 0,
-        });
+        server
+            .plugin_events()
+            .dispatch(&mut sl_plugin_api::EffectStateChanged {
+                connection_id: conn,
+                net_id: handle.map_or(0, |h| h.net_id),
+                player_id: handle.map_or(0, |h| h.player_id),
+                player_incarnation: self.plugin_player_incarnation(conn),
+                effect_name: effect.name().to_owned(),
+                intensity,
+                enabled: intensity > 0,
+            });
     }
 
     /// `StatusEffectBase.ServerSetState` for the `effect` command.
@@ -747,7 +832,13 @@ impl Session {
     ) {
         let active: Vec<crate::effects::Effect> = crate::effects::ALL
             .into_iter()
-            .filter(|effect| self.effects.intensity(conn, *effect) > 0)
+            .filter(|effect| {
+                if *effect == crate::effects::Effect::Hypothermia {
+                    self.hypothermia_intensity(conn) > 0
+                } else {
+                    self.effects.intensity(conn, *effect) > 0
+                }
+            })
             .collect();
         self.clear_forced_cold(conn);
         self.pocket_dimension.forget(conn);
@@ -781,14 +872,16 @@ impl Session {
                 .has_handlers::<sl_plugin_api::PlayerHealed>()
         {
             let handle = players.get(conn);
-            server.plugin_events().dispatch(&mut sl_plugin_api::PlayerHealed {
-                connection_id: conn,
-                net_id: handle.map_or(0, |h| h.net_id),
-                player_id: handle.map_or(0, |h| h.player_id),
-                player_incarnation: self.plugin_player_incarnation(conn),
-                amount: value - before,
-                health_after: value,
-            });
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::PlayerHealed {
+                    connection_id: conn,
+                    net_id: handle.map_or(0, |h| h.net_id),
+                    player_id: handle.map_or(0, |h| h.player_id),
+                    player_incarnation: self.plugin_player_incarnation(conn),
+                    amount: value - before,
+                    health_after: value,
+                });
         }
         applied
     }

@@ -109,7 +109,7 @@ public static unsafe partial class SlForgeGame
         bool ok=Accepted(worldApi.PickupSpawn(Api.Ctx,(int)type,&pose,&handle)); obj=ok?new(handle):default; if(ok) PluginObjectTracker.TrackPickup(handle); return ok;
     }
     internal static bool DestroyPickup(EntityHandle handle)
-    { EnsureWorldApi(); return Accepted(worldApi.PickupDestroy(Api.Ctx,handle)); }
+    { EnsureWorldApi(); bool ok=Accepted(worldApi.PickupDestroy(Api.Ctx,handle)); if(ok) PluginObjectTracker.UntrackPickup(handle); return ok; }
     internal static bool SpawnPrimitive(PrimitiveSettings settings, out GameObject obj)
     {
         EnsureWorldApi(); Finite(settings.Pose, nameof(settings)); Finite(settings.Color, nameof(settings)); var value=PrimitiveNative.From(settings); EntityHandle handle=default;
@@ -118,7 +118,7 @@ public static unsafe partial class SlForgeGame
     internal static bool TransformToy(EntityHandle handle,ObjectPose pose)
     { EnsureWorldApi(); Finite(pose, nameof(pose)); var value=PoseNative.From(pose); return Accepted(worldApi.ToyTransform(Api.Ctx,handle,&value)); }
     internal static bool DestroyToy(EntityHandle handle)
-    { EnsureWorldApi(); return Accepted(worldApi.ToyDestroy(Api.Ctx,handle)); }
+    { EnsureWorldApi(); bool ok=Accepted(worldApi.ToyDestroy(Api.Ctx,handle)); if(ok) PluginObjectTracker.UntrackPrimitiveToy(handle); return ok; }
     internal static bool ColorToy(EntityHandle handle,Vector4 color)
     {
         EnsureWorldApi(); Finite(color, nameof(color)); float* values=stackalloc float[4]{color.X,color.Y,color.Z,color.W};
@@ -144,5 +144,5 @@ public static unsafe partial class SlForgeGame
         return Accepted(worldApi.PrivateUpdate(Api.Ctx,id,&value,values));
     }
     internal static bool DestroyPrivatePrimitive(PrivateVisualNative id)
-    { EnsureWorldApi(); return Accepted(worldApi.PrivateDestroy(Api.Ctx,id)); }
+    { EnsureWorldApi(); bool ok=Accepted(worldApi.PrivateDestroy(Api.Ctx,id)); if(ok) PluginObjectTracker.UntrackPrivateVisual(id); return ok; }
 }

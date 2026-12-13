@@ -469,32 +469,34 @@ impl DamageHandler {
     }
 
     /// Stable plugin-facing (kind tag, translation) pair. Tags follow the
-    /// `Kind` declaration order; translation is meaningful only for
-    /// Universal/Scp kinds and 0 otherwise.
+    /// `Kind` declaration order. Translation is the death translation for
+    /// Universal/Scp/CustomReasonFirearm kinds and `UNKNOWN` otherwise
+    /// (never the Recontained sentinel 0).
     pub fn plugin_tag(&self) -> (u8, u8) {
+        let unknown = translation::UNKNOWN;
         match self.kind {
-            Kind::Recontained => (0, 0),
-            Kind::Warhead => (1, 0),
+            Kind::Recontained => (0, translation::RECONTAINED),
+            Kind::Warhead => (1, unknown),
             Kind::Universal { translation, .. } => (2, translation),
             Kind::Scp { translation } => (3, translation),
-            Kind::Scp049 { .. } => (4, 0),
-            Kind::Scp096 { .. } => (5, 0),
-            Kind::Scp939 { .. } => (6, 0),
-            Kind::Scp953 { .. } => (7, 0),
-            Kind::GrayCandy => (8, 0),
-            Kind::Explosion { .. } => (9, 0),
-            Kind::Firearm { .. } => (10, 0),
-            Kind::CustomReasonFirearm { .. } => (11, 0),
-            Kind::MicroHid { .. } => (12, 0),
-            Kind::Scp018 { .. } => (13, 0),
-            Kind::Disruptor { .. } => (14, 0),
-            Kind::Jailbird { .. } => (15, 0),
-            Kind::Snowball { .. } => (16, 0),
-            Kind::Scp1509 { .. } => (17, 0),
-            Kind::Scp1507 => (18, 0),
-            Kind::Marshmallow => (19, 0),
-            Kind::Scp956 { .. } => (20, 0),
-            Kind::Scp3114 { .. } => (21, 0),
+            Kind::Scp049 { .. } => (4, unknown),
+            Kind::Scp096 { .. } => (5, unknown),
+            Kind::Scp939 { .. } => (6, unknown),
+            Kind::Scp953 { .. } => (7, unknown),
+            Kind::GrayCandy => (8, unknown),
+            Kind::Explosion { .. } => (9, unknown),
+            Kind::Firearm { .. } => (10, unknown),
+            Kind::CustomReasonFirearm { translation, .. } => (11, translation),
+            Kind::MicroHid { .. } => (12, unknown),
+            Kind::Scp018 { .. } => (13, unknown),
+            Kind::Disruptor { .. } => (14, unknown),
+            Kind::Jailbird { .. } => (15, unknown),
+            Kind::Snowball { .. } => (16, unknown),
+            Kind::Scp1509 { .. } => (17, unknown),
+            Kind::Scp1507 => (18, unknown),
+            Kind::Marshmallow => (19, unknown),
+            Kind::Scp956 { .. } => (20, unknown),
+            Kind::Scp3114 { .. } => (21, unknown),
         }
     }
 

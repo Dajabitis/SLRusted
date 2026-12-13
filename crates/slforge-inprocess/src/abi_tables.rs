@@ -41,7 +41,7 @@ game_tables! {
         pub raycast: unsafe extern "C" fn(*mut (), f32, f32, f32, f32, f32, f32, f32, u32, *mut RaycastHitV1) -> i32,
         pub hitboxes: unsafe extern "C" fn(*mut (), Handle, *mut HitboxStateV1, i32, *mut i32) -> i32,
         pub center_of_mass: unsafe extern "C" fn(*mut (), Handle, *mut CenterOfMassV1) -> i32,
-        pub raycast_players: unsafe extern "C" fn(*mut (), f32, f32, f32, f32, f32, f32, f32, *mut PlayerHitV1) -> i32,
+        pub raycast_players: unsafe extern "C" fn(*mut (), f32, f32, f32, f32, f32, f32, f32, Handle, *mut PlayerHitV1) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u32, *mut u32) -> i32,

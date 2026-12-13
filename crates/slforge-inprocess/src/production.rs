@@ -7,10 +7,9 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed, ConnectionOpened,
-    ConnectionOpening, EffectStateChanged, EventBus, PlayerDied, PlayerHealed,
-    PlayerAdded, PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
-    RegistrationExhausted,
-    RoleChangeCompleted,
+    ConnectionOpening, EffectStateChanged, EventBus, PlayerAdded, PlayerDied, PlayerHealed,
+    PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
+    RegistrationExhausted, RoleChangeCompleted,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -696,7 +695,8 @@ impl Host {
         // The caller (sl-game dispatch) runs a query attempt first and checks the
         // required permission itself; this adapter only reports (query) or runs (execute).
         let mode = if event.permission_query { 1 } else { 0 };
-        let (handled, response) = self.call_plugin_command(callback, event, &args_joined, mode)?;
+        let (handled, response, _) =
+            self.call_plugin_command(callback, event, &args_joined, mode)?;
         if handled {
             event.handled = true;
             event.response = Some(response);
@@ -720,11 +720,19 @@ impl Host {
             response: None,
         };
         let _guard = self.enter_callback()?;
-        let (claimed, response) = self.call_plugin_command(callback, &empty, "", 2)?;
+        let (claimed, response, truncated) = self.call_plugin_command(callback, &empty, "", 2)?;
         if claimed {
-            event
-                .names
-                .extend(response.lines().filter(|line| !line.is_empty()).map(str::to_owned));
+            let mut lines: Vec<&str> = response.lines().filter(|line| !line.is_empty()).collect();
+            // A truncated final line is a fragment, not a command name.
+            if truncated {
+                lines.pop();
+            }
+            event.names.extend(
+                lines
+                    .into_iter()
+                    .map(str::to_owned)
+                    .filter(|name| !name.contains(',')),
+            );
         }
         Ok(())
     }
@@ -735,7 +743,7 @@ impl Host {
         event: &PluginCommandAttempt,
         args_joined: &str,
         mode: i32,
-    ) -> Result<(bool, String), String> {
+    ) -> Result<(bool, String, bool), String> {
         let mut handled = 0i32;
         let mut response_len = 0i32;
         let mut buffer = vec![0u8; 8192];
@@ -760,9 +768,11 @@ impl Host {
             return Err(format!("managed plugin command failed: {status}"));
         }
         let shown = usize::try_from(response_len).unwrap_or(0).min(buffer.len());
+        let truncated = usize::try_from(response_len).unwrap_or(0) > buffer.len();
         Ok((
             handled != 0,
             String::from_utf8_lossy(&buffer[..shown]).into_owned(),
+            truncated,
         ))
     }
 
@@ -770,8 +780,7 @@ impl Host {
         let Some(callback) = &self.before_role_change else {
             return Ok(());
         };
-        if self.interest_gated
-            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_BEFORE_ROLE == 0
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_BEFORE_ROLE == 0
         {
             return Ok(());
         }
@@ -786,7 +795,7 @@ impl Host {
             incarnation: event.player_incarnation(),
             reason_ptr: reason.as_ptr(),
             reason_len: reason.len() as i32,
-            cancelled: 0,
+            cancelled: i32::from(event.is_cancelled()),
         };
         let _guard = self.enter_callback()?;
         // SAFETY: the struct is a stack copy borrowed for this synchronous call;
@@ -1154,10 +1163,8 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         );
     }
     if host.before_role_change.is_some() {
-        subscribe!(
-            BeforeRoleChange,
-            |h: &Host, e: &mut BeforeRoleChange| h.before_role_change(e)
-        );
+        subscribe!(BeforeRoleChange, |h: &Host, e: &mut BeforeRoleChange| h
+            .before_role_change(e));
     }
     if host.player_died.is_some() {
         subscribe!(PlayerDied, |h: &Host, e: &mut PlayerDied| h.player_died(e));
@@ -1167,8 +1174,10 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
             .player_healed(e));
     }
     if host.effect_changed.is_some() {
-        subscribe!(EffectStateChanged, |h: &Host, e: &mut EffectStateChanged| h
-            .effect_changed(e));
+        subscribe!(
+            EffectStateChanged,
+            |h: &Host, e: &mut EffectStateChanged| h.effect_changed(e)
+        );
     }
     if host.plugin_command.is_some() {
         subscribe!(

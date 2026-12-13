@@ -189,10 +189,28 @@ impl EventBus {
             .is_some_and(|handlers| !handlers.is_empty())
     }
 
+    /// Dispatches in registration order and stops invoking further handlers as
+    /// soon as `stop` returns true for the event (first-claim semantics).
+    pub fn dispatch_first<E: Any + Send>(
+        &mut self,
+        event: &mut E,
+        stop: impl Fn(&E) -> bool,
+    ) -> usize {
+        self.dispatch_inner(event, &stop)
+    }
+
     /// Dispatch to all handlers for this type, even if an earlier handler cancelled the event.
     /// Returns the number of handlers actually invoked. A scoped handler whose owner disappears
     /// during this dispatch is skipped rather than called after its lifetime has ended.
     pub fn dispatch<E: Any + Send>(&mut self, event: &mut E) -> usize {
+        self.dispatch_inner(event, &|_| false)
+    }
+
+    fn dispatch_inner<E: Any + Send>(
+        &mut self,
+        event: &mut E,
+        stop: &impl Fn(&E) -> bool,
+    ) -> usize {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::EVENT_DISPATCH);
         let Some(handlers) = self.handlers.get_mut(&TypeId::of::<E>()) else {
@@ -215,6 +233,9 @@ impl EventBus {
             }
             (handler.callback)(event);
             invoked += 1;
+            if stop(event) {
+                break;
+            }
         }
         invoked
     }

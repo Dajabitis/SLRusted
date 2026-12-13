@@ -6235,13 +6235,16 @@ impl Session {
         let previous_role = self.role(conn).map_or(role::NONE, |state| state.role);
         // Plugin decision point, before any teardown: handlers may cancel the
         // assignment or replace role/flags. Replacements are re-validated below;
-        // an unsupported replacement is treated as a cancellation.
+        // an unsupported replacement is treated as a cancellation. The death ->
+        // Spectator transition (source "damage") is never cancellable: ragdoll
+        // and drops are already committed by kill_with_drops before it runs.
         let (r, spawn_flags) = {
             let mut r = r;
             let mut spawn_flags = spawn_flags;
-            if server
-                .plugin_events()
-                .has_handlers::<sl_plugin_api::BeforeRoleChange>()
+            if source != "damage"
+                && server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::BeforeRoleChange>()
             {
                 use sl_plugin_api::Cancellable;
                 let handle = players.get(conn);
@@ -8083,8 +8086,8 @@ impl Session {
         }
         // A single canonical hook; adapters must not apply the damage themselves.
         let (kind_tag, translation) = handler.plugin_tag();
-        let mut event =
-            sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage).with_kind(kind_tag, translation);
+        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
+            .with_kind(kind_tag, translation);
         server.plugin_events().dispatch(&mut event);
         if sl_plugin_api::Cancellable::is_cancelled(&event) {
             return (Outcome::Nothing, 0.0);
@@ -8199,23 +8202,6 @@ impl Session {
                 self.send_health(victim, players, server, now);
             }
             Outcome::Death => {
-                if server
-                    .plugin_events()
-                    .has_handlers::<sl_plugin_api::PlayerDied>()
-                {
-                    let handle = players.get(victim);
-                    let (kind_tag, translation) = handler.plugin_tag();
-                    server.plugin_events().dispatch(&mut sl_plugin_api::PlayerDied {
-                        connection_id: victim,
-                        net_id: handle.map_or(0, |h| h.net_id),
-                        player_id: handle.map_or(0, |h| h.player_id),
-                        player_incarnation: self.plugin_player_incarnation(victim),
-                        attacker,
-                        kind_tag,
-                        translation,
-                        damage: handler.damage,
-                    });
-                }
                 self.on_scp953_victim_died(victim, attacker, players, world, server, now);
                 if role == role::SCP_953 {
                     self.scp953_queue_gone(victim, players);
@@ -8224,6 +8210,27 @@ impl Session {
                 self.queue_friendly_fire_damage(victim, &handler, attacker, handler.damage);
                 self.health.insert(victim, stats);
                 self.kill(victim, &handler, players, world, server, now);
+                // After-only: death is committed (health inserted, kill ran), so
+                // handlers observe the dead state they are documented to see.
+                if server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::PlayerDied>()
+                {
+                    let handle = players.get(victim);
+                    let (kind_tag, translation) = handler.plugin_tag();
+                    server
+                        .plugin_events()
+                        .dispatch(&mut sl_plugin_api::PlayerDied {
+                            connection_id: victim,
+                            net_id: handle.map_or(0, |h| h.net_id),
+                            player_id: handle.map_or(0, |h| h.player_id),
+                            player_incarnation: self.plugin_player_incarnation(victim),
+                            attacker,
+                            kind_tag,
+                            translation,
+                            damage: handler.damage,
+                        });
+                }
             }
         }
         if let Some(fall_damage) = metal_fall {

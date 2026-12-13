@@ -68,9 +68,10 @@ fn shape_center_size(shape: &ShapeData) -> (Vec3, Vec3) {
             height,
             direction,
         } => {
+            // Physics treats `height` as the total capsule length.
             let mut size = [*radius * 2.0; 3];
             let axis = (*direction as usize).min(2);
-            size[axis] = height + radius * 2.0;
+            size[axis] = *height;
             (*center, size)
         }
         ShapeData::Mesh { .. } | ShapeData::Terrain { .. } => ([0.0; 3], [0.0; 3]),
@@ -325,24 +326,62 @@ impl ModelHitboxes {
         let root_position = add(center, rotate(body, offset));
         // Forward rotation is the conjugate of model_ray's inverse.
         let forward = conjugate(conjugate(multiply(self.local_rotation, body)));
-        self.colliders
-            .iter()
-            .filter_map(|collider| {
-                let (local_center, size) = shape_center_size(&collider.shape);
-                let model_point = Affine::from_rows(&collider.matrix).point(local_center);
-                let scaled = [
-                    model_point[0] * scale[0],
-                    model_point[1] * scale[1],
-                    model_point[2] * scale[2],
+        // Several colliders can share one HitboxIdentity: merge per index below.
+        let mut poses: Vec<HitboxPose> = Vec::new();
+        for collider in &self.colliders {
+            if matches!(
+                collider.shape,
+                ShapeData::Mesh { .. } | ShapeData::Terrain { .. }
+            ) {
+                continue;
+            }
+            let Some(index) = u8::try_from(collider.hitbox).ok() else {
+                continue;
+            };
+            let affine = Affine::from_rows(&collider.matrix);
+            let (local_center, size) = shape_center_size(&collider.shape);
+            let model_point = affine.point(local_center);
+            let scaled = [
+                model_point[0] * scale[0],
+                model_point[1] * scale[1],
+                model_point[2] * scale[2],
+            ];
+            let center = add(root_position, rotate(forward, scaled));
+            // Extents: rotate the size vector by the collider matrix linear part
+            // (axis-aligned bound of the rotated box), then by the forward model
+            // rotation, then scale - so Size stays meaningful for rotated limbs.
+            let scaled_size = [size[0] * scale[0], size[1] * scale[1], size[2] * scale[2]];
+            let mut extents = [0.0f32; 3];
+            for axis in 0..3 {
+                let basis = [
+                    if axis == 0 { 1.0 } else { 0.0 },
+                    if axis == 1 { 1.0 } else { 0.0 },
+                    if axis == 2 { 1.0 } else { 0.0 },
                 ];
-                Some(HitboxPose {
-                    index: u8::try_from(collider.hitbox).ok()?,
+                let rotated = rotate(forward, affine.vector(basis));
+                for component in 0..3 {
+                    extents[component] += rotated[component].abs() * scaled_size[axis];
+                }
+            }
+            if let Some(existing) = poses.iter_mut().find(|p| p.index == index) {
+                existing.center = [
+                    (existing.center[0] + center[0]) / 2.0,
+                    (existing.center[1] + center[1]) / 2.0,
+                    (existing.center[2] + center[2]) / 2.0,
+                ];
+                for component in 0..3 {
+                    existing.size[component] = existing.size[component].max(extents[component]);
+                }
+            } else {
+                poses.push(HitboxPose {
+                    index,
                     kind: collider.kind,
-                    center: add(root_position, rotate(forward, scaled)),
-                    size: [size[0] * scale[0], size[1] * scale[1], size[2] * scale[2]],
-                })
-            })
-            .collect()
+                    center,
+                    size: extents,
+                });
+            }
+        }
+        poses
     }
 
     /// `Physics.OverlapSphere` against the model's hitboxes: the indices of the hitboxes the

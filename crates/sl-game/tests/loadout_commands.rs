@@ -1589,7 +1589,8 @@ fn slforge_role_inventory_effect_lifecycle() {
         Some(10)
     );
     assert_eq!(f.session.plugin_effect_intensity(1, "not-an-effect"), None);
-    f.session.clear_effects(1, &f.players, &mut f.world, &mut f.server);
+    f.session
+        .clear_effects(1, &f.players, &mut f.world, &mut f.server);
     assert_eq!(
         f.session.plugin_effect_intensity(1, "MovementBoost"),
         Some(0)
@@ -1823,7 +1824,10 @@ fn plugin_damage_applies_and_kills() {
     assert!(!died);
     assert_eq!(f.session.health(1).unwrap().health, before - 10.0);
     // Central add-health path reports the heal.
-    assert!(f.session.add_health(1, 5.0, 1.0, &f.players, &mut f.server, 5.15));
+    assert!(
+        f.session
+            .add_health(1, 5.0, 1.0, &f.players, &mut f.server, 5.15)
+    );
     let healed = healed_events.lock().unwrap();
     assert_eq!(healed.len(), 1);
     assert_eq!(healed[0].amount, 5.0);
@@ -1896,14 +1900,14 @@ fn plugin_hitboxes_and_player_raycast() {
     let origin = [target[0], target[1] + 5.0, target[2]];
     let hit = f
         .session
-        .plugin_raycast_players(origin, [0.0, -1.0, 0.0], 20.0)
+        .plugin_raycast_players(origin, [0.0, -1.0, 0.0], 20.0, None)
         .expect("downward ray strikes the player below");
     assert_eq!(hit.0, 1);
     assert!(hit.3 > 0.0 && hit.3 <= 20.0);
     // Upward ray from the same origin misses every player.
     assert!(
         f.session
-            .plugin_raycast_players(origin, [0.0, 1.0, 0.0], 20.0)
+            .plugin_raycast_players(origin, [0.0, 1.0, 0.0], 20.0, None)
             .is_none()
     );
 }
@@ -1929,6 +1933,13 @@ fn before_role_change_cancels_and_mutates() {
             observed.lock().unwrap().push(*event);
         })
         .unwrap();
+    // Round-start assignment is RNG-driven, so pick targets relative to the
+    // actual previous role (a cancelled same-role attempt would read as success).
+    let (cancel_target, commit_target) = if previous == role::CLASS_D {
+        (role::SCIENTIST, role::CLASS_D)
+    } else {
+        (role::CLASS_D, role::SCIENTIST)
+    };
     let calls = Arc::new(std::sync::Mutex::new(0u32));
     let counted = calls.clone();
     f.server
@@ -1936,7 +1947,7 @@ fn before_role_change_cancels_and_mutates() {
         .subscribe::<sl_plugin_api::BeforeRoleChange>(move |event| {
             let mut guard = counted.lock().unwrap();
             *guard += 1;
-            if *guard == 1 && event.new_role() == role::CLASS_D {
+            if *guard == 1 && event.new_role() == cancel_target {
                 event.cancel();
             } else if event.new_role() == role::SCIENTIST {
                 event.set_spawn_flags(SPAWN_USE_SPAWNPOINT);
@@ -1947,7 +1958,7 @@ fn before_role_change_cancels_and_mutates() {
     // First attempt is cancelled: role and completed-events stay untouched.
     assert!(!f.session.plugin_set_role(
         1,
-        role::CLASS_D,
+        cancel_target,
         SPAWN_NONE,
         &f.players,
         &mut f.world,
@@ -1957,19 +1968,26 @@ fn before_role_change_cancels_and_mutates() {
     assert_eq!(f.session.role(1).unwrap().role, previous);
     assert!(completed.lock().unwrap().is_empty());
 
-    // Second attempt commits with the mutated flags.
+    // Second attempt commits with the mutated flags (SCIENTIST) or plain flags.
     assert!(f.session.plugin_set_role(
         1,
-        role::SCIENTIST,
+        commit_target,
         SPAWN_NONE,
         &f.players,
         &mut f.world,
         &mut f.server,
         6.1
     ));
-    assert_eq!(f.session.role(1).unwrap().role, role::SCIENTIST);
+    assert_eq!(f.session.role(1).unwrap().role, commit_target);
     let done = completed.lock().unwrap();
     assert_eq!(done.len(), 1);
-    assert_eq!(done[0].spawn_flags, SPAWN_USE_SPAWNPOINT);
+    assert_eq!(
+        done[0].spawn_flags,
+        if commit_target == role::SCIENTIST {
+            SPAWN_USE_SPAWNPOINT
+        } else {
+            SPAWN_NONE
+        }
+    );
     assert_eq!(done[0].previous_role, previous);
 }

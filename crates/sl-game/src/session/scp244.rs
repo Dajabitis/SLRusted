@@ -106,6 +106,23 @@ impl Session {
         }
     }
 
+    /// Effective forced-hypothermia intensity (0..=100 scale of the requested
+    /// value) while a forced exposure is latched and unexpired.
+    pub(super) fn hypothermia_intensity(&self, conn: ConnectionId) -> u8 {
+        let Some(cold) = self.cold.get(&conn) else {
+            return 0;
+        };
+        if cold
+            .forced
+            .until
+            .is_some_and(|until| self.simulation_now < until)
+        {
+            (cold.forced.requested * 100.0).round().clamp(0.0, 255.0) as u8
+        } else {
+            0
+        }
+    }
+
     pub(super) fn clear_forced_cold(&mut self, conn: ConnectionId) {
         if let Some(cold) = self.cold.get_mut(&conn) {
             cold.forced.until = None;

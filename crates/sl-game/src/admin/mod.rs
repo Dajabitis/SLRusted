@@ -619,23 +619,41 @@ fn plugin_command(
     };
     // Phase 1 (query): who claims this name, and which permission do they require?
     // Builtin names resolve statically; custom names allocate a handler bit on
-    // first sight (persisting across permission reloads, by design).
+    // first sight (persisting across permission reloads, by design). Both phases
+    // stop at the first claimant, so the permission verdict binds the executor
+    // that the query phase saw (registry mutations between phases are the
+    // claimant's own doing and re-run the same first-claim scan).
     let mut query = make_attempt(true);
-    ctx.server.plugin_events().dispatch(&mut query);
+    ctx.server
+        .plugin_events()
+        .dispatch_first(&mut query, |e| e.handled);
     if !query.handled {
         return None;
     }
     let required = query.response.unwrap_or_default();
     if !required.is_empty() {
-        let bit = sl_admin::permissions::permission_value_ci(&required)
-            .unwrap_or_else(|| ctx.data.permissions.register_permission(&required, false, false));
+        let valid_name = required.len() <= 64
+            && !required
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control());
+        let bit = if valid_name {
+            sl_admin::permissions::permission_value_ci(&required).unwrap_or_else(|| {
+                ctx.data
+                    .permissions
+                    .register_permission(&required, false, false)
+            })
+        } else {
+            0
+        };
         if bit == 0 || !sl_admin::PermissionsHandler::is_permitted(permissions, bit) {
             return Some("You do not have permission to execute this command.".to_owned());
         }
     }
     // Phase 2 (execute): the claiming handler runs exactly once, here.
     let mut attempt = make_attempt(false);
-    ctx.server.plugin_events().dispatch(&mut attempt);
+    ctx.server
+        .plugin_events()
+        .dispatch_first(&mut attempt, |e| e.handled);
     attempt
         .handled
         .then(|| attempt.response.unwrap_or_default())

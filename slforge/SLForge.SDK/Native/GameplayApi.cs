@@ -228,15 +228,17 @@ public static unsafe partial class SlForgeGame
         return ok;
     }
 
-    internal static bool RaycastPlayers(Vector3 origin, Vector3 direction, float maxDistance, out PlayerHitNative hit)
+    internal static bool RaycastPlayers(Vector3 origin, Vector3 direction, float maxDistance, EntityHandle exclude, out PlayerHitNative hit)
     {
         EnsureGameplayApi();
         if (!float.IsFinite(origin.X) || !float.IsFinite(origin.Y) || !float.IsFinite(origin.Z) ||
             !float.IsFinite(direction.X) || !float.IsFinite(direction.Y) || !float.IsFinite(direction.Z) ||
             !float.IsFinite(maxDistance) || maxDistance < 0 || maxDistance > 4096)
             throw new ArgumentOutOfRangeException(nameof(maxDistance));
+        if (direction.LengthSquared() == 0)
+            throw new ArgumentOutOfRangeException(nameof(direction));
         var result = default(PlayerHitNative);
-        bool ok = Accepted(gameplayApi.RaycastPlayers(Api.Ctx, origin.X, origin.Y, origin.Z, direction.X, direction.Y, direction.Z, maxDistance, &result));
+        bool ok = Accepted(gameplayApi.RaycastPlayers(Api.Ctx, origin.X, origin.Y, origin.Z, direction.X, direction.Y, direction.Z, maxDistance, exclude, &result));
         hit = result;
         return ok && hit.Hit != 0;
     }

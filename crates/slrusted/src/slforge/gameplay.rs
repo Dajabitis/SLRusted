@@ -731,7 +731,7 @@ unsafe extern "C" fn damage(
     with_player_api(ctx, true, |api| unsafe {
         if died_out.is_null()
             || !amount.is_finite()
-            || amount < 0.0
+            || !(0.0..=1_000_000.0).contains(&amount)
             || !(0..=255).contains(&translation)
         {
             return 3;
@@ -784,6 +784,7 @@ unsafe extern "C" fn raycast(
                 .all(|v| v.is_finite())
             || max_distance < 0.0
             || max_distance > 4096.0
+            || (dx * dx + dy * dy + dz * dz) == 0.0
         {
             return 3;
         }
@@ -840,11 +841,7 @@ unsafe extern "C" fn hitboxes(
     })
 }
 
-unsafe extern "C" fn center_of_mass(
-    ctx: *mut (),
-    handle: Handle,
-    out: *mut CenterOfMassV1,
-) -> i32 {
+unsafe extern "C" fn center_of_mass(ctx: *mut (), handle: Handle, out: *mut CenterOfMassV1) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
         if out.is_null() {
             return 3;
@@ -870,17 +867,34 @@ unsafe extern "C" fn raycast_players(
     dy: f32,
     dz: f32,
     max_distance: f32,
+    exclude: Handle,
     out: *mut PlayerHitV1,
 ) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
         if out.is_null()
-            || ![ox, oy, oz, dx, dy, dz, max_distance].iter().all(|v| v.is_finite())
+            || ![ox, oy, oz, dx, dy, dz, max_distance]
+                .iter()
+                .all(|v| v.is_finite())
             || max_distance < 0.0
             || max_distance > 4096.0
+            || (dx * dx + dy * dy + dz * dz) == 0.0
         {
             return 3;
         }
-        match (&*api.session).plugin_raycast_players([ox, oy, oz], [dx, dy, dz], max_distance) {
+        let exclude_conn = if exclude.generation == 0 {
+            None
+        } else {
+            match resolve_player_v1(api, exclude) {
+                Some(conn) => Some(conn),
+                None => return 2,
+            }
+        };
+        match (&*api.session).plugin_raycast_players(
+            [ox, oy, oz],
+            [dx, dy, dz],
+            max_distance,
+            exclude_conn,
+        ) {
             Some((conn, kind, index, distance)) => {
                 let Some(handle) = object_handle_for_conn(api, conn) else {
                     return 2;
