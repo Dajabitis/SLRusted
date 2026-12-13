@@ -691,6 +691,10 @@ pub(crate) fn run(
         round.world.objects().count(),
         round.session.pickup_views(&round.world).len()
     );
+    // Differential control: order-sensitive hash of every movement packet emitted.
+    // Identical across runs proves identical authoritative movement state even when
+    // batch packing (batched bytes) varies with HashMap iteration order.
+    println!("movement replay hash: {:#018x}", round.movement_wire);
     if let Some(physics) = round.session.physics() {
         println!(
             "physics: {} colliders, {} rigid bodies ({} active)",
