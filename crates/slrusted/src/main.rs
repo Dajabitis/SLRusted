@@ -3467,6 +3467,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::session::dialogs::MESSAGE) =>
+                {
+                    if !session.on_dialog_state(conn, players.get(conn).is_some(), &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
                 ServerEvent::Message { conn, id, payload } if id == session.preferences_id() => {
                     if !session.on_preferences(conn, &payload) {
                         driver.mirror.disconnect(conn);

@@ -8,12 +8,12 @@ use std::collections::HashMap;
 use rand::Rng;
 use rand::seq::SliceRandom;
 
+use crate::roles::role::{SCP_049, SCP_079, SCP_096, SCP_106, SCP_173, SCP_939, SCP_953, SCP_3114};
+
 /// SCP roles in `PlayerRoleLoader.AllRoles` order (by `RoleTypeId`): 173, 106, 049, 079, 096, 939, 3114, 953.
-pub const SPAWNABLE_SCPS: [i8; 8] = [0, 3, 5, 7, 9, 16, 23, 30];
-const SCP_079: i8 = 7;
-const SCP_096: i8 = 9;
-const SCP_3114: i8 = 23;
-const SCP_953: i8 = 30;
+pub const SPAWNABLE_SCPS: [i8; 8] = [
+    SCP_173, SCP_106, SCP_049, SCP_079, SCP_096, SCP_939, SCP_3114, SCP_953,
+];
 
 /// `ScpPlayerPicker.DefaultTickets` / `HumanTicketBonus`.
 const DEFAULT_TICKETS: i64 = 10;
@@ -69,14 +69,8 @@ fn spawn_chance(scp: i8, already: &[i8], active_holiday: i32) -> f32 {
                 0.0
             }
         }
-        // `Scp953Role.GetSpawnChance`: only after another SCP, never with 079.
-        SCP_953 => {
-            if !already.is_empty() && !already.contains(&SCP_079) {
-                1.0
-            } else {
-                0.0
-            }
-        }
+        // Scp953Role.GetSpawnChance in the December 12 public beta.
+        SCP_953 => 2.0,
         _ => 1.0,
     }
 }
@@ -304,6 +298,16 @@ mod tests {
     }
 
     #[test]
+    fn scp953_weight_is_independent_of_previous_roles() {
+        for prior in [&[][..], &[SCP_079], &[SCP_173, SCP_096]] {
+            assert_eq!(
+                spawn_chance(SCP_953, prior, crate::seasonal::holiday::NONE),
+                2.0
+            );
+        }
+    }
+
+    #[test]
     fn scp953_never_picked_without_disguise_data() {
         use rand::{SeedableRng, rngs::StdRng};
 
@@ -326,8 +330,6 @@ mod tests {
                 "SCP-953 picked without disguise data: {picked:?}"
             );
         }
-        // Available: the native chance rule (after another SCP, never with 079)
-        // must be able to pick it.
         let mut spawner = ScpSpawner::default();
         spawner.set_scp953_available(true);
         let mut seen = false;
@@ -335,9 +337,6 @@ mod tests {
             let picked =
                 spawner.spawn_scps(&candidates, 3, crate::seasonal::holiday::NONE, &mut rng);
             if picked.iter().any(|(_, s)| *s == SCP_953) {
-                // `Scp953Role.GetSpawnChance` refuses only when 079 was already
-                // enqueued at its pick; 079's own chance does not check 953, so
-                // a later 079 pick remains possible in the native spawner too.
                 seen = true;
             }
         }

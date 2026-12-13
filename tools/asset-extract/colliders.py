@@ -150,6 +150,7 @@ class _Collector:
         self.terrains: list[dict] = []
         self.materials: dict[tuple[str, int], dict] = {}
         self.failures = 0
+        self.empty_meshes = []
 
     def material(self, collider):
         ref = collider.m_Material
@@ -184,7 +185,16 @@ class _Collector:
         key = (reader.assets_file.name, reader.path_id)
         if key not in self.mesh_index:
             try:
-                h = MeshHandler(reader.read())
+                mesh = reader.read()
+                # Empty render meshes may still have cooked collision geometry.
+                if (not mesh.m_VertexData.m_VertexCount and not mesh.m_IndexBuffer
+                        and not mesh.m_BakedTriangleCollisionMesh and not mesh.m_BakedConvexCollisionMesh
+                        and not mesh.m_CompressedMesh.m_Vertices.m_NumItems
+                        and not any(s.vertexCount or s.indexCount for s in mesh.m_SubMeshes)):
+                    self.empty_meshes.append({"file": key[0], "mesh": key[1], "name": mesh.m_Name,
+                                              "object": collider.m_GameObject.m_PathID})
+                    return None
+                h = MeshHandler(mesh)
                 h.process()
                 vertices = [c for v in h.m_Vertices for c in v[:3]]
                 indices = [i for group in h.get_triangles() for tri in group for i in tri]
@@ -556,6 +566,7 @@ def extract_colliders(ex) -> dict:
         "connector_walls": connector_walls,
         "primitive_meshes": primitive_meshes,
         "failures": collector.failures,
+        "empty_meshes": collector.empty_meshes,
     }
 
 

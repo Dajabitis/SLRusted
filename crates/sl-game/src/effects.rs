@@ -156,10 +156,11 @@ pub enum Effect {
     /// `BarbedWire`: the barbed-wire hazard's ticking slow + damage.
     BarbedWire,
     AntiScp207,
+    Rappelling,
 }
 
 /// `PlayerEffectsController.AllEffects` (and `_syncEffectsIntensity`) in prefab order.
-pub(crate) const ALL: [Effect; 77] = [
+pub(crate) const ALL: [Effect; 78] = [
     Effect::Scp1853,
     Effect::AmnesiaVision,
     Effect::AmnesiaItems,
@@ -237,6 +238,7 @@ pub(crate) const ALL: [Effect; 77] = [
     Effect::Grappled,
     Effect::BarbedWire,
     Effect::AntiScp207,
+    Effect::Rappelling,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -254,23 +256,23 @@ const AVAILABLE: [&[usize]; 4] = [
     &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 45, 46, 47, 51, 52,
-        53, 54, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+        53, 54, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77,
     ],
     &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-        48, 49, 50, 51, 52, 53, 54, 60, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+        48, 49, 50, 51, 52, 53, 54, 60, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77,
     ],
     &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 45, 46, 47, 51,
         52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
-        75, 76,
+        75, 76, 77,
     ],
     &[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-        49, 50, 51, 52, 53, 54, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+        49, 50, 51, 52, 53, 54, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77,
     ],
 ];
 
@@ -306,6 +308,7 @@ impl Effect {
             Self::Invigorated => "Invigorated",
             Self::Poisoned => "Poisoned",
             Self::Scp207 => "Scp207",
+            Self::Rappelling => "Rappelling",
             Self::AntiScp207 => "AntiScp207",
             Self::Invisible => "Invisible",
             Self::Sinkhole => "Sinkhole",
@@ -389,6 +392,9 @@ impl Effect {
             Self::Invigorated => "CustomPlayerEffects.Invigorated",
             Self::Poisoned => "CustomPlayerEffects.Poisoned",
             Self::Scp207 => "CustomPlayerEffects.Scp207",
+            Self::Rappelling => {
+                "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequences.NtfHelicopter.Rappelling"
+            }
             Self::AntiScp207 => "CustomPlayerEffects.AntiScp207",
             Self::Invisible => "CustomPlayerEffects.Invisible",
             Self::Sinkhole => "CustomPlayerEffects.Sinkhole",
@@ -545,7 +551,7 @@ impl Effect {
             Self::Asphyxiated => modifiers.stamina_regen_multiplier = 0.0,
             // Ensnared: MovementSpeedMultiplier = 0, MovementSpeedLimit = 0,
             // SprintingDisabled = true.
-            Self::Ensnared => {
+            Self::Ensnared | Self::Rappelling => {
                 modifiers.movement_speed_multiplier = 0.0;
                 modifiers.movement_speed_limit = 0.0;
                 modifiers.sprinting_disabled = true;
@@ -751,6 +757,7 @@ impl Effects {
             Effect::Corroding,
             Effect::Decontaminating,
             Effect::PitDeath,
+            Effect::Rappelling,
             Effect::PocketCorroding,
             Effect::SeveredEyes,
             Effect::SeveredHands,
@@ -1103,6 +1110,7 @@ impl Effects {
             Effect::CardiacArrest,
             Effect::Asphyxiated,
             Effect::Ensnared,
+            Effect::Rappelling,
             Effect::Stained,
             Effect::Strangled,
             Effect::Scp559Effect,
@@ -1534,7 +1542,15 @@ mod tests {
 
     #[test]
     fn all_schema_effects_have_a_variant_and_a_stock_index() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = std::env::var_os("SLRUSTED_TEST_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        if std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_some() {
+            assert!(
+                root.join("schema/schema.json").exists()
+                    && root.join("world/identities.json").exists()
+            );
+        }
         if !root.join("schema/schema.json").exists() {
             return;
         }
@@ -1544,7 +1560,7 @@ mod tests {
             schema.status_effects.len(),
             "regenerate schema.json and update Effect::ALL"
         );
-        assert_eq!(ALL.len(), 77);
+        assert_eq!(ALL.len(), 78);
         for script in schema.status_effects.keys() {
             assert!(
                 Effect::from_script(script).is_some(),

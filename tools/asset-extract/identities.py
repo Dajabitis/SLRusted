@@ -57,6 +57,42 @@ def _transform(go):
     return None
 
 
+def _ntf_deployment(ex, reader, tree, root_go):
+    from facility import relative_transform
+
+    def component(key):
+        obj = ex.pptr(reader, tree[key]).deref()
+        return obj, ex.typetree(obj, ex.script_name(obj))
+
+    animator, animation = component("_sequenceAnimator")
+    dummy_reader, dummy = component("_dummyTemplate")
+    arrival = animation["_arrivalAnimation"]
+    path = ex.pptr(animator, arrival["<Path>k__BackingField"]).deref()
+    waypoints = ex.typetree(path, ex.script_name(path))["<Waypoints>k__BackingField"]
+    hover = relative_transform(ex, path, waypoints[-1], root_go)
+    helicopter = ex.pptr(animator, animation["_helicopterPrefab"]).read()
+    components = (c.component.deref() for c in helicopter.m_Component)
+    details = next(c for c in components if c.type.name == "MonoBehaviour"
+                   and ex.script_name(c).endswith(".NtfHelicopter.HelicopterDetailsAnims"))
+    ropes = ex.typetree(details, ex.script_name(details))["_ropes"]
+    from ntf_motion import deployment_motion
+    motion = deployment_motion(ex, path, ex.typetree(path, ex.script_name(path)), root_go,
+                               arrival, details, ropes, helicopter, dummy_reader, dummy)
+    delay = tree["_minMaxDeployDelay"]
+    return {
+        "motion": motion,
+        "waiting": relative_transform(ex, reader, tree["_undeployedSpawnpoint"], root_go)["local_position"],
+        "points": [relative_transform(ex, reader, p, root_go)["local_position"] for p in tree["_spawnpoints"]],
+        "hover": hover["local_position"], "rotation": hover["local_rotation"],
+        "ropes": [relative_transform(ex, details, r, helicopter)["local_position"] for r in ropes],
+        "delay": [delay["x"], delay["y"]],
+        "durations": [dummy[k]["<ToggleOnDuration>k__BackingField"]
+                      for k in ("_jumpOut", "_rappelling", "_restoring")],
+        "speed": dummy["_moveSpeed"], "acceleration": dummy["_moveAcceleration"],
+        "move_time": dummy["_serverMoveToSpawnTime"],
+    }
+
+
 def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
     result = []
 
@@ -97,6 +133,15 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "Christmas.Scp2536.Scp2536Controller": ("_minDistanceSqr", "_maxDistanceSqr"),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script.endswith(".NtfHelicopter.HelicopterSequenceSpawner"):
+                    entry["settings"]["deployment"] = _ntf_deployment(ex, reader, tree, root_go)
+                if script.endswith(".NtfHelicopter.HelicopterSequenceAnimator"):
+                    # Misc.GetDuration reads the final key of the progress curve.
+                    curve = tree["_arrivalAnimation"]["<ProgressCurve>k__BackingField"]
+                    entry["settings"] = {
+                        "arrival_duration": curve["m_Curve"][-1]["time"],
+                        "_serverAutoReturnTime": tree["_serverAutoReturnTime"],
+                    }
                 if script == "MapGeneration.Spawnables.BreakableGlass":
                     # 15.0 replaced BreakableWindow; Health is an auto-property
                     # serialized under its backing-field name.

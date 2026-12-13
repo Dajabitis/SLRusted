@@ -14,6 +14,12 @@ use std::time::{Duration, Instant};
 // `server_ops` binary, whose live servers otherwise starve this one's sockets.
 static SERVER_TEST: Mutex<()> = Mutex::new(());
 
+fn smoke_data() -> std::path::PathBuf {
+    std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+}
+
 fn server_test_guard() -> (LiveServerLock, std::sync::MutexGuard<'static, ()>) {
     let mutex = SERVER_TEST
         .lock()
@@ -76,6 +82,7 @@ fn connect_logging(
     // A config of its own, listening on loopback only.
     let config = std::env::temp_dir().join(format!("slrusted-smoke-{port}.toml"));
     std::fs::write(&config, settings).unwrap();
+    let output = log.map(|path| std::fs::File::create(path).unwrap());
     let child = Command::new(env!("CARGO_BIN_EXE_slrusted"))
         .arg("--config")
         .arg(&config)
@@ -93,8 +100,12 @@ fn connect_logging(
         // Remote Admin files and server logs go to a temporary app folder.
         .arg("-appdatapath")
         .arg(std::env::temp_dir().join(format!("slrusted-smoke-{port}")))
-        .stdout(match log {
-            Some(path) => Stdio::from(std::fs::File::create(path).unwrap()),
+        .stderr(match &output {
+            Some(file) => Stdio::from(file.try_clone().unwrap()),
+            None => Stdio::inherit(),
+        })
+        .stdout(match output {
+            Some(file) => Stdio::from(file),
             None => Stdio::inherit(),
         })
         .stdin(Stdio::piped())
@@ -207,7 +218,7 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
     };
 
     let _guard = server_test_guard();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         return;
     }
@@ -310,7 +321,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
     use sl_game::{roles::role, round_end};
 
     let _guard = server_test_guard();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         return;
     }
@@ -372,7 +383,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
                 }
                 match Message::decode(msg).unwrap() {
                     Some(Message::Scene { scene_name, .. }) => {
-                        assert_eq!(scene_name.as_deref(), Some("Facility"));
+                        assert_eq!(scene_name.as_deref(), Some("Assets/_Scenes/Facility.unity"));
                         if scenes > 0 {
                             assert!(not_ready);
                             reloads += 1;
@@ -434,7 +445,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
 #[test]
 fn client_joins_the_server_binary() {
     let _guard = server_test_guard();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         eprintln!("skipped: extracted data missing");
         return;
@@ -500,7 +511,7 @@ fn client_joins_the_server_binary() {
                 }
                 match Message::decode(m).unwrap() {
                     Some(Message::Scene { scene_name, .. }) => {
-                        scene = scene_name.as_deref() == Some("Facility")
+                        scene = scene_name.as_deref() == Some("Assets/_Scenes/Facility.unity")
                     }
                     Some(Message::Spawn(s)) => {
                         if let Some(o) = client_map
@@ -823,7 +834,7 @@ fn client_messages_are_handled_without_log_lines() {
     use std::io::Write;
 
     let _guard = server_test_guard();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         eprintln!("skipped: extracted data missing");
         return;
@@ -850,7 +861,7 @@ fn client_messages_are_handled_without_log_lines() {
                 }
                 match Message::decode(m).unwrap() {
                     Some(Message::Scene { scene_name, .. }) => {
-                        scene = scene_name.as_deref() == Some("Facility")
+                        scene = scene_name.as_deref() == Some("Assets/_Scenes/Facility.unity")
                     }
                     Some(Message::Spawn(s)) if s.is_local_player => own_net_id = s.net_id,
                     _ => {}
@@ -891,6 +902,13 @@ fn client_messages_are_handled_without_log_lines() {
     let mut b = Batcher::new(usize::MAX);
     b.add_message(
         &pack(
+            message_id("Dialogs.DialogStateMessage"),
+            &[0xf0, 0, 4, 0, 3, 0, 4, 0, 3],
+        ),
+        0.0,
+    );
+    b.add_message(
+        &pack(
             message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage"),
             &[1 | 2 | 4],
         ),
@@ -922,7 +940,7 @@ fn client_messages_are_handled_without_log_lines() {
             &b.take_batch().unwrap(),
         )
         .unwrap();
-    // All three payloads deserialize: none of them disconnects the caller.
+    // All payloads deserialize without disconnecting the caller.
     let until = Instant::now() + Duration::from_secs(1);
     while Instant::now() < until {
         client.poll().unwrap();
@@ -942,7 +960,12 @@ fn client_messages_are_handled_without_log_lines() {
     assert!(server.0.wait().unwrap().success());
 
     let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        !text.contains("has no usable settings"),
+        "invalid phone registration"
+    );
     for name in [
+        "Dialogs.DialogStateMessage",
         "VoiceChatPrivacySettings+VcPrivacyMessage",
         "Scp1344StatusMessage",
         "NicknameSync::CmdSetNick(System.String)",

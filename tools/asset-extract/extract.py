@@ -364,7 +364,7 @@ def write_colliders(ex, out_dir: Path, asset_files: list[str]) -> None:
     count = sum(len(c) for c in colliders["prefabs"].values())
     print(f"colliders.json     {count} colliders in {len(colliders['prefabs'])} prefabs, "
           f"{len(colliders['meshes'])} meshes, {len(colliders['terrains'])} terrains, "
-          f"{colliders['failures']} unreadable")
+          f"{colliders['failures']} unreadable, {len(colliders['empty_meshes'])} empty meshes")
     write_chopper(ex, out_dir, asset_files)
 
 

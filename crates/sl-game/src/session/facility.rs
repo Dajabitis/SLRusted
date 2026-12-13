@@ -18,6 +18,15 @@ impl Session {
         room: Option<usize>,
         world: &mut World,
     ) {
+        if template.behaviour_index(super::NTF_ANIMATOR).is_some() {
+            self.deployment = super::deployment::Deployment::load(id, template, position, rotation);
+            if self.deployment.is_none() {
+                eprintln!(
+                    "NTF deployment unavailable at {id}: regenerate identities.json with rope motion"
+                );
+            }
+            self.ntf_animator = Some((id, template.clone()));
+        }
         self.facility
             .add(id, template, position, rotation, room, &self.schema, world);
         self.windows

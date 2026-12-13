@@ -1,5 +1,11 @@
 # Changelog
 
+## Alpha 5 December beta sync — unpublished
+
+- Schedule primary NTF rappelling from the extracted helicopter rig and send deployment and cleanup RPCs. Wait for the last dummy before departure.
+- Apply the updated SCP-953 selection weight while preserving the availability check.
+- Report empty collision assets separately from failed decodes.
+
 ## Alpha 5 integration — unpublished, 2026-12-13
 
 - Integrate gameplay, SLForge and concurrency with the Phase 2 movement, elevator, observer, ChaosCar and grapple changes.
