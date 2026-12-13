@@ -506,6 +506,7 @@ pub struct BeforeRoleChange {
 }
 
 impl BeforeRoleChange {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         connection_id: i32,
         net_id: u32,

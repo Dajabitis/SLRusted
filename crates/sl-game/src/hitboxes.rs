@@ -352,15 +352,15 @@ impl ModelHitboxes {
             // rotation, then scale - so Size stays meaningful for rotated limbs.
             let scaled_size = [size[0] * scale[0], size[1] * scale[1], size[2] * scale[2]];
             let mut extents = [0.0f32; 3];
-            for axis in 0..3 {
+            for (axis, &axis_size) in scaled_size.iter().enumerate() {
                 let basis = [
-                    if axis == 0 { 1.0 } else { 0.0 },
-                    if axis == 1 { 1.0 } else { 0.0 },
-                    if axis == 2 { 1.0 } else { 0.0 },
+                    f32::from(axis == 0),
+                    f32::from(axis == 1),
+                    f32::from(axis == 2),
                 ];
                 let rotated = rotate(forward, affine.vector(basis));
-                for component in 0..3 {
-                    extents[component] += rotated[component].abs() * scaled_size[axis];
+                for (extent, component) in extents.iter_mut().zip(rotated) {
+                    *extent += component.abs() * axis_size;
                 }
             }
             if let Some(existing) = poses.iter_mut().find(|p| p.index == index) {
@@ -369,8 +369,8 @@ impl ModelHitboxes {
                     (existing.center[1] + center[1]) / 2.0,
                     (existing.center[2] + center[2]) / 2.0,
                 ];
-                for component in 0..3 {
-                    existing.size[component] = existing.size[component].max(extents[component]);
+                for (size, extent) in existing.size.iter_mut().zip(extents) {
+                    *size = size.max(extent);
                 }
             } else {
                 poses.push(HitboxPose {
