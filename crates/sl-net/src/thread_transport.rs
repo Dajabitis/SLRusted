@@ -610,11 +610,20 @@ fn run(mut udp: UdpHost, shared: &Shared) {
             }
             let bytes = event.bytes();
             if let Err(event) = push(&mut state.events, event, bytes, shared.limits) {
-                // Per-peer isolation: shed this event and disconnect only its peer in
-                // Host; the transport keeps serving everyone else (later events of
-                // that peer are generation-guarded after its Disconnected).
                 state.stats.overflows += 1;
-                if let Some(key) = event.peer_key() {
+                if event.peer_key().is_none() || !matches!(event, TransportEvent::Receive { .. }) {
+                    // Lifecycle/control events (Request/Connected/Disconnected) must
+                    // never be shed: losing a Disconnected strands the owner's Mirror
+                    // connection forever. Force-deliver past the limit (accounted).
+                    state.events.entries.push_back(Envelope {
+                        value: event,
+                        bytes,
+                        created: Instant::now(),
+                    });
+                    state.events.bytes += bytes;
+                } else if let Some(key) = event.peer_key() {
+                    // Data event from a flooding peer: shed it and disconnect only
+                    // that peer in Host; the transport keeps serving everyone else.
                     udp.host.disconnect(key.peer, &[]);
                 }
             }
