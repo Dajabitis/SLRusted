@@ -15,7 +15,15 @@ internal static class PluginObjectTracker
 
     static readonly object Gate = new();
     static readonly List<Entry> Entries = new();
-    static readonly HashSet<object> RetiredTags = new(ReferenceEqualityComparer.Instance);
+    // Weak tombstones: a dead tag can only be presented by a live holder, so
+    // collected entries are pruned lazily and never pin a generation.
+    static readonly List<WeakReference<object>> RetiredTags = new();
+
+    static bool IsRetiredLocked(object tag)
+    {
+        RetiredTags.RemoveAll(w => !w.TryGetTarget(out _));
+        return RetiredTags.Any(w => w.TryGetTarget(out var retired) && ReferenceEquals(retired, tag));
+    }
 
     static void Track(OwnedKind kind, EntityHandle handle, PrivateVisualNative visual = default)
     {
@@ -24,7 +32,7 @@ internal static class PluginObjectTracker
         bool retired;
         lock (Gate)
         {
-            retired = RetiredTags.Contains(tag);
+            retired = IsRetiredLocked(tag);
             if (!retired) Entries.Add(new Entry(tag, kind, handle, visual));
         }
         // Spawned from a continuation that outlived its generation: destroy now
@@ -68,7 +76,8 @@ internal static class PluginObjectTracker
         Entry[] mine;
         lock (Gate)
         {
-            RetiredTags.Add(tag);
+            RetiredTags.RemoveAll(w => !w.TryGetTarget(out _));
+            RetiredTags.Add(new WeakReference<object>(tag));
             mine = Entries.Where(e => ReferenceEquals(e.Tag, tag)).ToArray();
             Entries.RemoveAll(e => ReferenceEquals(e.Tag, tag));
         }

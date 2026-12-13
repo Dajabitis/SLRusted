@@ -27,6 +27,9 @@ struct NativeDamage {
     attacker_net_id: u32,
     attacker_player_id: i32,
     attacker_incarnation: u64,
+    victim_net_id: u32,
+    victim_player_id: i32,
+    victim_incarnation: u64,
 }
 
 #[repr(C)]
@@ -967,6 +970,9 @@ impl Host {
             attacker_net_id: event.attacker_net_id(),
             attacker_player_id: event.attacker_player_id(),
             attacker_incarnation: event.attacker_incarnation(),
+            victim_net_id: event.victim_net_id(),
+            victim_player_id: event.victim_player_id(),
+            victim_incarnation: event.victim_incarnation(),
         };
         // SAFETY: the value is a C-layout stack object borrowed for the synchronous call.
         let status = unsafe { (self.damage)(&mut value) };
@@ -1268,9 +1274,10 @@ mod tests {
 
     #[test]
     fn damage_abi_layout() {
-        assert_eq!(std::mem::size_of::<NativeDamage>(), 48);
+        assert_eq!(std::mem::size_of::<NativeDamage>(), 64);
         assert_eq!(std::mem::offset_of!(NativeDamage, damage), 16);
         assert_eq!(std::mem::offset_of!(NativeDamage, attacker_incarnation), 40);
+        assert_eq!(std::mem::offset_of!(NativeDamage, victim_incarnation), 56);
         assert_eq!(std::mem::size_of::<NativePlayerDied>(), 64);
         assert_eq!(std::mem::offset_of!(NativePlayerDied, damage), 40);
         assert_eq!(

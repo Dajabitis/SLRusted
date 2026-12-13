@@ -429,6 +429,9 @@ pub struct BeforeDamage {
     attacker_net_id: u32,
     attacker_player_id: i32,
     attacker_incarnation: u64,
+    victim_net_id: u32,
+    victim_player_id: i32,
+    victim_incarnation: u64,
 }
 
 impl BeforeDamage {
@@ -443,7 +446,30 @@ impl BeforeDamage {
             attacker_net_id: 0,
             attacker_player_id: 0,
             attacker_incarnation: 0,
+            victim_net_id: 0,
+            victim_player_id: 0,
+            victim_incarnation: 0,
         }
+    }
+
+    /// Sets the victim identity captured at dispatch (0 fields = not captured).
+    pub fn with_victim_identity(mut self, net_id: u32, player_id: i32, incarnation: u64) -> Self {
+        self.victim_net_id = net_id;
+        self.victim_player_id = player_id;
+        self.victim_incarnation = incarnation;
+        self
+    }
+
+    pub fn victim_net_id(&self) -> u32 {
+        self.victim_net_id
+    }
+
+    pub fn victim_player_id(&self) -> i32 {
+        self.victim_player_id
+    }
+
+    pub fn victim_incarnation(&self) -> u64 {
+        self.victim_incarnation
     }
 
     /// Sets the attacker identity captured at dispatch (0 fields = not captured).

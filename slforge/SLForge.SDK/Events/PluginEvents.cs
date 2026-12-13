@@ -44,11 +44,15 @@ public interface IPluginEvents
 /// One event's subscription list with copy-on-write dispatch.
 /// The sorted handler array is rebuilt only when subscriptions change and is
 /// published with a volatile write; dispatch reads it lock-free, so the hot
-/// path performs no allocation, sorting or locking. Disposing a token or
-/// clearing the channel marks entries inactive before the new snapshot is
-/// published, so a handler captured by an in-flight dispatch never runs after
-/// its generation unloaded. Subscribing during dispatch is safe and takes
-/// effect from the next dispatch.
+/// path performs no allocation, sorting or locking. Each entry carries a
+/// lease: dispatch increments the in-flight count before invoking and
+/// re-checks disposal, while Dispose/Clear marks the entry disposed and
+/// (from a thread that is not itself dispatching this channel) waits for
+/// in-flight invocations to finish. A handler therefore never *starts*
+/// after its token was disposed or its generation cleared, on any thread.
+/// Subscribing during dispatch is safe and takes effect from the next
+/// dispatch. Nested dispatch of the same channel on the same thread is
+/// rejected through the error callback instead of recursing.
 /// </summary>
 internal sealed class EventChannel<T>(Action? onChanged = null)
 {
@@ -57,7 +61,8 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
         public Action<T> Handler { get; } = handler;
         public int Priority { get; } = priority;
         public long Sequence { get; } = sequence;
-        public volatile bool Active = true;
+        public int Disposed;
+        public int InFlight;
     }
 
     readonly object gate = new();
@@ -65,6 +70,9 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
     volatile Entry[] snapshot = Array.Empty<Entry>();
     long sequence;
     bool stopped;
+
+    [ThreadStatic]
+    static int dispatchDepth;
 
     public IDisposable Subscribe(Action<T> handler, int priority)
     {
@@ -74,6 +82,8 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
         {
             if (stopped)
                 throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
+            if (sequence == long.MaxValue)
+                throw new InvalidOperationException("Subscription sequence exhausted");
             entry = new Entry(handler, priority, sequence++);
             entries.Add(entry);
             PublishLocked();
@@ -99,48 +109,106 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
 
     public bool HasSubscribers => snapshot.Length != 0;
 
+    static bool TryEnter(Entry entry)
+    {
+        if (Volatile.Read(ref entry.Disposed) != 0) return false;
+        Interlocked.Increment(ref entry.InFlight);
+        if (Volatile.Read(ref entry.Disposed) != 0)
+        {
+            Interlocked.Decrement(ref entry.InFlight);
+            return false;
+        }
+        return true;
+    }
+
+    static void Exit(Entry entry) => Interlocked.Decrement(ref entry.InFlight);
+
+    static void WaitDrained(Entry entry)
+    {
+        // Only called from threads not dispatching this channel; a handler
+        // disposing its own token on the dispatch thread skips the wait.
+        while (Volatile.Read(ref entry.InFlight) > 0) Thread.Yield();
+    }
+
     public void Dispatch(T value, Action<Exception> onError)
     {
-        foreach (var entry in snapshot)
+        if (dispatchDepth != 0)
         {
-            if (!entry.Active) continue;
-            try { entry.Handler(value); }
-            catch (Exception error) { onError(error); }
+            onError(new InvalidOperationException("Nested dispatch of the same event is not allowed"));
+            return;
         }
+        dispatchDepth++;
+        try
+        {
+            foreach (var entry in snapshot)
+            {
+                if (!TryEnter(entry)) continue;
+                try { entry.Handler(value); }
+                catch (Exception error) { onError(error); }
+                finally { Exit(entry); }
+            }
+        }
+        finally { dispatchDepth--; }
     }
 
     /// <summary>
     /// Staged dispatch: each handler runs against a snapshot of the mutable
     /// args state; a throwing handler's partial mutations (including Cancel)
     /// are rolled back before the error is reported, while valid mutations
-    /// from earlier handlers stand.
+    /// from earlier handlers stand. When <paramref name="validate"/> is
+    /// given, a handler leaving invalid state is rolled back the same way.
     /// </summary>
     public void DispatchStaged<TState>(T value, Func<T, TState> capture,
-        Action<T, TState> restore, Action<Exception> onError)
+        Action<T, TState> restore, Action<Exception> onError,
+        Func<T, TState, bool>? validate = null)
     {
-        foreach (var entry in snapshot)
+        if (dispatchDepth != 0)
         {
-            if (!entry.Active) continue;
-            var state = capture(value);
-            try { entry.Handler(value); }
-            catch (Exception error)
+            onError(new InvalidOperationException("Nested dispatch of the same event is not allowed"));
+            return;
+        }
+        dispatchDepth++;
+        try
+        {
+            foreach (var entry in snapshot)
             {
-                restore(value, state);
-                onError(error);
+                if (!TryEnter(entry)) continue;
+                var state = capture(value);
+                try
+                {
+                    entry.Handler(value);
+                    if (validate is not null && !validate(value, state))
+                    {
+                        restore(value, state);
+                        onError(new ArgumentOutOfRangeException(nameof(value),
+                            "Staged mutation left invalid argument state; handler changes were rolled back"));
+                    }
+                }
+                catch (Exception error)
+                {
+                    restore(value, state);
+                    onError(error);
+                }
+                finally { Exit(entry); }
             }
         }
+        finally { dispatchDepth--; }
     }
 
     public void Clear()
     {
+        Entry[] drained;
         lock (gate)
         {
             stopped = true;
-            foreach (var entry in entries) entry.Active = false;
+            drained = entries.ToArray();
+            foreach (var entry in drained) Interlocked.Exchange(ref entry.Disposed, 1);
             entries.Clear();
             snapshot = Array.Empty<Entry>();
         }
         onChanged?.Invoke();
+        if (dispatchDepth == 0)
+            foreach (var entry in drained) WaitDrained(entry);
     }
 
     void Remove(Entry entry)
@@ -148,11 +216,12 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
         bool removed;
         lock (gate)
         {
-            entry.Active = false;
+            Interlocked.Exchange(ref entry.Disposed, 1);
             removed = entries.Remove(entry);
             if (removed) PublishLocked();
         }
         if (removed) onChanged?.Invoke();
+        if (dispatchDepth == 0) WaitDrained(entry);
     }
 
     sealed class Subscription(EventChannel<T> channel, Entry subscribed) : IDisposable
@@ -247,13 +316,17 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         damageHandlers.DispatchStaged(value,
             static args => (args.Damage, args.IsCancelled),
             static (args, state) => args.RestoreState(state.Damage, state.IsCancelled),
-            onError);
+            onError,
+            static (args, state) => args.Damage.Equals(state.Damage)
+                || double.IsFinite(args.Damage) && args.Damage is >= 0 and <= BeforeDamageEvent.MaxDamage);
 
     internal void DispatchBeforeRoleChange(BeforeRoleChangeEvent value, Action<Exception> onError) =>
         roleChangeHandlers.DispatchStaged(value,
             static args => (args.NewRole, args.SpawnFlags, args.IsCancelled),
             static (args, state) => args.RestoreState(state.NewRole, state.SpawnFlags, state.IsCancelled),
-            onError);
+            onError,
+            static (args, _) => (int)args.NewRole is >= -128 and <= 127
+                && ((int)args.SpawnFlags == -1 || (int)args.SpawnFlags is >= 0 and <= 255));
 
     internal void DispatchDied(PlayerDiedEvent value, Action<Exception> onError) =>
         diedHandlers.Dispatch(value, onError);

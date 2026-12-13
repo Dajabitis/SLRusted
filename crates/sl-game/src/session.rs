@@ -8100,6 +8100,13 @@ impl Session {
                 self.plugin_player_incarnation(attacker_conn),
             );
         }
+        if let Some(victim_handle) = players.get(victim) {
+            event = event.with_victim_identity(
+                victim_handle.net_id,
+                victim_handle.player_id,
+                self.plugin_player_incarnation(victim),
+            );
+        }
         server.plugin_events().dispatch(&mut event);
         if sl_plugin_api::Cancellable::is_cancelled(&event) {
             return (Outcome::Nothing, 0.0);

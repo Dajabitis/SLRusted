@@ -50,13 +50,15 @@ public sealed class PluginCommandContext
     /// Sender incarnation as a resolvable identity (NetId/PlayerId unknown here);
     /// null for console/query senders.
     /// </summary>
-    public PlayerIncarnationIdentity? Identity =>
+    public PlayerIncarnationIdentity? IncarnationIdentity =>
         ConnectionId is null ? null : new(ConnectionId.Value, 0, 0, PlayerIncarnation);
 
-    /// <summary>Resolves the sending player, requiring owner-command context and a matching incarnation.</summary>
+    /// <summary>Resolves the sending player, requiring owner-command context and a matching incarnation.
+    /// Returns false for non-player senders and when the player is gone or reused (out is default);
+    /// context and native errors throw.</summary>
     public bool TryGetPlayer(out Player player)
     {
-        if (Identity is not { } identity)
+        if (IncarnationIdentity is not { } identity)
         {
             player = default;
             return false;
@@ -64,8 +66,11 @@ public sealed class PluginCommandContext
         return identity.TryResolve(out player);
     }
 
+    /// <summary>Resolves the sending player; throws when the sender is not a player or no longer resolves.</summary>
     public Player GetPlayer() => TryGetPlayer(out var player) ? player
-        : throw new GameEntityUnavailableException("Command sender is no longer the player who invoked it");
+        : ConnectionId is null
+            ? throw new InvalidOperationException("Command sender is not a player (console or query)")
+            : throw new GameEntityUnavailableException("Command sender is no longer the player who invoked it");
 }
 
 /// <summary>Plugin command registration, bound to the plugin instance/generation.</summary>

@@ -87,9 +87,32 @@ public static unsafe class SlForgeNative
         set => subscriptionTag.Value = value;
     }
 
+    static readonly List<WeakReference<object>> RetiredTags = new();
+
+    static bool IsRetiredTag(object? tag)
+    {
+        if (tag is null) return false;
+        lock (EventGate)
+        {
+            RetiredTags.RemoveAll(w => !w.TryGetTarget(out _));
+            return RetiredTags.Any(w => w.TryGetTarget(out var retired) && ReferenceEquals(retired, tag));
+        }
+    }
+
     internal static void RemoveHandlersTagged(object tag)
     {
-        lock (EventGate) EventHandlers.RemoveAll(h => ReferenceEquals(h.Tag, tag));
+        lock (EventGate)
+        {
+            RetiredTags.RemoveAll(w => !w.TryGetTarget(out _));
+            RetiredTags.Add(new WeakReference<object>(tag));
+            EventHandlers.RemoveAll(h => ReferenceEquals(h.Tag, tag));
+        }
+    }
+
+    sealed class InertSubscription : IDisposable
+    {
+        public static readonly InertSubscription Instance = new();
+        public void Dispose() { }
     }
 
     internal static int HandlerCount
@@ -152,7 +175,11 @@ public static unsafe class SlForgeNative
     public static IDisposable Subscribe(string service, uint version, string name, Action<byte[]> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        var entry = new EventEntry(service, version, name, handler, SubscriptionTag);
+        var tag = SubscriptionTag;
+        // A continuation that outlived its generation must not resurrect a
+        // dead handler: return an inert token instead of registering.
+        if (IsRetiredTag(tag)) return InertSubscription.Instance;
+        var entry = new EventEntry(service, version, name, handler, tag);
         lock (EventGate) EventHandlers.Add(entry);
         return new Subscription(entry);
     }

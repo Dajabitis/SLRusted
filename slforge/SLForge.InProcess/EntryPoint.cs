@@ -44,6 +44,9 @@ public struct NativeDamage
     public uint AttackerNetId;
     public int AttackerPlayerId;
     public ulong AttackerIncarnation;
+    public uint VictimNetId;
+    public int VictimPlayerId;
+    public ulong VictimIncarnation;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -380,7 +383,7 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 ||
+            if (value == null || value->ConnectionId < 0 || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 ||
                 value->Flags > 255 || value->Cancelled is < 0 or > 1 ||
                 value->ReasonLen < 0 || value->ReasonLen > 4096 ||
                 (value->ReasonLen > 0 && value->ReasonPtr == null))
@@ -398,7 +401,8 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null || value->HasAttacker is < 0 or > 1) return 1;
+            if (value == null || value->HasAttacker is < 0 or > 1 || value->ConnectionId < 0 ||
+                (value->HasAttacker == 1 && value->Attacker < 0) || !double.IsFinite(value->Damage)) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).PlayerDied(*value);
             return 0;
         }
@@ -410,7 +414,9 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null) return 1;
+            if (value == null || value->ConnectionId < 0 ||
+                !float.IsFinite(value->Amount) || value->Amount < 0 ||
+                !float.IsFinite(value->HealthAfter) || value->HealthAfter < 0) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).PlayerHealed(*value);
             return 0;
         }
@@ -461,7 +467,9 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (damage == null || damage->HasAttacker is < 0 or > 1 || damage->Cancelled is < 0 or > 1) return 1;
+            if (damage == null || damage->HasAttacker is < 0 or > 1 || damage->Cancelled is < 0 or > 1 ||
+                damage->Victim < 0 || (damage->HasAttacker == 1 && damage->Attacker < 0) ||
+                !double.IsFinite(damage->Damage)) return 1;
             var result = *damage;
             (manager ?? throw new InvalidOperationException("Host is not started")).Damage(ref result);
             *damage = result;
@@ -550,7 +558,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 2;
+    public static int AbiVersion() => 3;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

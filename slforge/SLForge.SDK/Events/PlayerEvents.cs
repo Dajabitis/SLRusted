@@ -11,7 +11,19 @@ namespace SLForge.SDK.Events;
 /// </summary>
 public readonly record struct PlayerIncarnationIdentity(int ConnectionId, uint NetId, int PlayerId, ulong Incarnation)
 {
-    /// <summary>Resolves the same player incarnation, requiring owner-command context.</summary>
+    /// <summary>Connection ID (non-negative).</summary>
+    public int ConnectionId { get; init; } = ConnectionId >= 0
+        ? ConnectionId
+        : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "Connection ID must be non-negative");
+
+    /// <summary>True when an incarnation was captured (non-zero); zero-incarnation identities match by connection only.</summary>
+    public bool HasIncarnation => Incarnation != 0;
+
+    /// <summary>True when both incarnation and net ID were captured; partial identities degrade to connection-only matching.</summary>
+    public bool IsComplete => Incarnation != 0 && NetId != 0;
+
+    /// <summary>Resolves the same player incarnation, requiring owner-command context.
+    /// Returns false when gone or reused (out is default); context and native errors throw.</summary>
     public bool TryResolve(out Player player)
     {
         if (!Players.TryGetByConnectionId(ConnectionId, out player))
@@ -57,12 +69,12 @@ public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId, ulo
         : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "Connection ID must be non-negative");
 
     /// <summary>This incarnation as a resolvable identity value.</summary>
-    public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 
     /// <summary>Resolves this player incarnation, requiring owner-command context.</summary>
-    public bool TryGetPlayer(out Player player) => Identity.TryResolve(out player);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
 
-    public Player GetPlayer() => Identity.Resolve();
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
 
 /// <summary>
@@ -105,13 +117,13 @@ public sealed class BeforeRoleChangeEvent
     }
 
     /// <summary>This incarnation as a resolvable identity value (pre-touch; resolve during dispatch).</summary>
-    public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 
     /// <summary>Resolves the player as of this dispatch, requiring owner-command context.</summary>
-    public bool TryGetPlayer(out Player player) => Identity.TryResolve(out player);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
 
     /// <summary>Resolves the player as of this dispatch; throws when gone or reused.</summary>
-    public Player GetPlayer() => Identity.Resolve();
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
 
     public void Cancel() => IsCancelled = true;
 
@@ -159,9 +171,13 @@ public sealed class PlayerDiedEvent
     }
 
     /// <summary>The victim incarnation as a resolvable identity value.</summary>
-    public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 
-    public bool TryGetPlayer(out Player player) => Identity.TryResolve(out player);
+    /// <summary>Resolves the victim; false when gone or reused (out is default); context errors throw.</summary>
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+
+    /// <summary>Resolves the victim; throws when gone or reused.</summary>
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
 
     /// <summary>Resolves the attacker incarnation captured at death; false when none or reused.</summary>
     public bool TryGetAttacker(out Player attacker)
@@ -200,9 +216,13 @@ public sealed class PlayerHealedEvent
     }
 
     /// <summary>The healed incarnation as a resolvable identity value.</summary>
-    public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 
-    public bool TryGetPlayer(out Player player) => Identity.TryResolve(out player);
+    /// <summary>Resolves the healed player; false when gone or reused (out is default); context errors throw.</summary>
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+
+    /// <summary>Resolves the healed player; throws when gone or reused.</summary>
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
 
 /// <summary>
@@ -238,20 +258,36 @@ public sealed class EffectStateChangedEvent
     }
 
     /// <summary>The subject incarnation as a resolvable identity value.</summary>
-    public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 
-    public bool TryGetPlayer(out Player player) => Identity.TryResolve(out player);
+    /// <summary>Resolves the subject player; false when gone or reused (out is default); context errors throw.</summary>
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+
+    /// <summary>Resolves the subject player; throws when gone or reused.</summary>
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
 
+/// <summary>
+/// A damage attempt after server-side protection and before application.
+/// <see cref="Damage"/> is the pre-armor base amount a replacement is
+/// re-multiplied through; it may carry the -1 instant-kill sentinel exactly
+/// as delivered by the host (replacements via <see cref="SetDamage"/> are
+/// always validated ordinary damage). Staged rules: a handler that throws
+/// has its partial mutations (including <see cref="Cancel"/>) rolled back;
+/// <see cref="Cancel"/> is sticky across handlers and plugins.
+/// </summary>
 public sealed class BeforeDamageEvent
 {
     public const double MaxDamage = 1_000_000;
-    /// <summary>Victim connection ID (not a durable handle).</summary>
-    public int Victim { get; }
+    /// <summary>Victim connection ID (not durable): prefer <see cref="VictimIdentity"/>.</summary>
+    public int VictimConnectionId { get; }
     /// <summary>Attacker connection ID, when the damage has one. Not durable: prefer <see cref="AttackerIdentity"/>.</summary>
-    public int? Attacker { get; }
+    public int? AttackerConnectionId { get; }
+    /// <summary>Victim incarnation captured at dispatch.</summary>
+    public PlayerIncarnationIdentity VictimIdentity { get; }
     /// <summary>Attacker incarnation captured at dispatch, when the damage has an attacker.</summary>
     public PlayerIncarnationIdentity? AttackerIdentity { get; }
+    /// <summary>Base damage amount; -1 is the host instant-kill sentinel, preserved as delivered.</summary>
     public double Damage { get; private set; }
     public bool IsCancelled { get; private set; }
     /// <summary>Damage handler kind of this attempt.</summary>
@@ -259,16 +295,19 @@ public sealed class BeforeDamageEvent
     /// <summary>Death translation for Universal/Scp kinds; Unknown otherwise.</summary>
     public DamageTranslation Translation { get; }
 
-    public BeforeDamageEvent(int victim, int? attacker, double damage, bool cancelled = false,
+    internal BeforeDamageEvent(int victim, int? attacker, double damage, bool cancelled = false,
         DamageKind kind = DamageKind.Universal, DamageTranslation translation = DamageTranslation.Unknown,
-        uint attackerNetId = 0, int attackerPlayerId = 0, ulong attackerIncarnation = 0)
+        uint attackerNetId = 0, int attackerPlayerId = 0, ulong attackerIncarnation = 0,
+        uint victimNetId = 0, int victimPlayerId = 0, ulong victimIncarnation = 0,
+        bool validateDamage = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(victim);
         if (attacker is < 0)
             throw new ArgumentOutOfRangeException(nameof(attacker), "Attacker connection ID must be non-negative");
-        ValidateDamage(damage);
-        Victim = victim;
-        Attacker = attacker;
+        if (validateDamage) ValidateDamage(damage);
+        VictimConnectionId = victim;
+        AttackerConnectionId = attacker;
+        VictimIdentity = new(victim, victimNetId, victimPlayerId, victimIncarnation);
         AttackerIdentity = attacker is null ? null
             : new(attacker.Value, attackerNetId, attackerPlayerId, attackerIncarnation);
         Damage = damage;
@@ -277,7 +316,21 @@ public sealed class BeforeDamageEvent
         Translation = translation;
     }
 
-    /// <summary>Resolves the attacker incarnation captured at dispatch; false when none or reused.</summary>
+    /// <summary>Host construction preserving the raw amount (sentinels included).</summary>
+    internal static BeforeDamageEvent FromHost(int victim, uint victimNetId, int victimPlayerId,
+        ulong victimIncarnation, int? attacker, uint attackerNetId, int attackerPlayerId,
+        ulong attackerIncarnation, double damage, bool cancelled,
+        DamageKind kind, DamageTranslation translation) =>
+        new(victim, attacker, damage, cancelled, kind, translation,
+            attackerNetId, attackerPlayerId, attackerIncarnation,
+            victimNetId, victimPlayerId, victimIncarnation, validateDamage: false);
+
+    /// <summary>Resolves the victim incarnation captured at dispatch; false when gone or reused.
+    /// Context and native errors throw.</summary>
+    public bool TryGetVictim(out Player victim) => VictimIdentity.TryResolve(out victim);
+
+    /// <summary>Resolves the attacker incarnation captured at dispatch; false when none or reused.
+    /// Context and native errors throw.</summary>
     public bool TryGetAttacker(out Player attacker)
     {
         if (AttackerIdentity is { } identity) return identity.TryResolve(out attacker);

@@ -42,14 +42,21 @@ sealed unsafe class PluginManager : IDisposable
 
     readonly Dictionary<Plugin, Action> damageInterestHandlers = new();
 
+    volatile bool interestDirty;
+
     void PublishDamageInterest(Plugin? extra = null)
     {
         // Subscription changes can arrive from background threads; the plugins
-        // dictionary is owner-thread state. Off-thread publishes are deferred to
-        // the next owner-thread load/unload/subscribe (stale-on is safe: it only
-        // costs crossings, never blocks a needed one for existing subscribers -
-        // and a brand-new off-thread subscriber republishes on its next action).
-        if (Environment.CurrentManagedThreadId != thread) return;
+        // dictionary is owner-thread state. Off-thread changes only mark the
+        // interest mask dirty; the owner thread republishes on the next tick
+        // poll (HasPendingWork) or work drain, so a background subscriber's
+        // handlers become reachable without any lifecycle event.
+        if (Environment.CurrentManagedThreadId != thread)
+        {
+            interestDirty = true;
+            return;
+        }
+        interestDirty = false;
         // Bit 1: damage handlers. Bit 2: before-role-change handlers.
         uint mask = 0;
         if (plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
@@ -66,6 +73,11 @@ sealed unsafe class PluginManager : IDisposable
     {
         idsCache = plugins.Keys.Order(StringComparer.Ordinal).ToArray();
         PublishDamageInterest();
+    }
+
+    void FlushInterestDirty()
+    {
+        if (interestDirty) PublishDamageInterest();
     }
 
     internal void SetInterestSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, uint, void> sink)
@@ -365,10 +377,12 @@ sealed unsafe class PluginManager : IDisposable
                     catch(Exception cleanup) { Console.Error.WriteLine($"Plugin {manifest.Id} cleanup OnDisabled: {cleanup}"); }
                 }
                 // After OnDisabled, mirroring UnloadCore: anything it subscribed or spawned dies too.
-                SlForgeNative.RemoveHandlersTagged(generationTag);
             }
-            // Even when construction itself threw, ctor-time spawns under the tag die here.
+            // Even when construction itself threw, ctor-time subscriptions/spawns
+            // under the tag die here (the tag was already stamped by then).
+            SlForgeNative.RemoveHandlersTagged(generationTag);
             PluginObjectTracker.DestroyTagged(generationTag);
+            RebuildIds();
             if(scope is not null) Remove(scope);
             prepared.Context.Unload();
             throw;
@@ -464,6 +478,7 @@ sealed unsafe class PluginManager : IDisposable
     internal bool HasPendingWork()
     {
         CheckThread();
+        FlushInterestDirty();
         return dispatchDepth == 0 && plugins.Values.Any(p => p.Instance.OwnerWork.HasPending);
     }
 
@@ -473,6 +488,7 @@ sealed unsafe class PluginManager : IDisposable
     internal void DrainOwnerWork()
     {
         CheckLifecycle();
+        FlushInterestDirty();
         var ids=Ids;
         if(ids.Length==0) return;
         dispatchDepth++;
@@ -703,13 +719,14 @@ sealed unsafe class PluginManager : IDisposable
                             }
                         }
                     });
+                    // Cancel is sticky and commits even when role/flags are invalid.
+                    if (args.IsCancelled) cancelled = true;
                     int newRole = (int)args.NewRole;
                     byte flags = RoleSpawnFlagsWire.ToWireByte(args.SpawnFlags);
                     if (newRole is < -128 or > 127)
                         throw new ArgumentOutOfRangeException(nameof(args.NewRole), "Role does not fit the wire format");
                     stagedRole = newRole;
                     stagedFlags = flags;
-                    cancelled = args.IsCancelled;
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} before role change: {error}"); }
                 finally { Measure(id, "before_role_change", started); }
@@ -818,9 +835,12 @@ sealed unsafe class PluginManager : IDisposable
             {
                 // Plugins with neither override nor typed handlers cannot mutate staged damage.
                 if (!plugins[id].DamageOverride && !plugins[id].Instance.HasDamageSubscribers) continue;
-                var args = new BeforeDamageEvent(staged.Victim, staged.HasAttacker != 0 ? staged.Attacker : null, staged.Damage, staged.Cancelled != 0,
-                    (DamageKind)staged.KindTag, (DamageTranslation)staged.Translation,
-                    staged.AttackerNetId, staged.AttackerPlayerId, staged.AttackerIncarnation);
+                var incoming = staged.Damage;
+                var args = BeforeDamageEvent.FromHost(staged.Victim, staged.VictimNetId, staged.VictimPlayerId, staged.VictimIncarnation,
+                    staged.HasAttacker != 0 ? staged.Attacker : null,
+                    staged.AttackerNetId, staged.AttackerPlayerId, staged.AttackerIncarnation,
+                    staged.Damage, staged.Cancelled != 0,
+                    (DamageKind)staged.KindTag, (DamageTranslation)staged.Translation);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -838,10 +858,12 @@ sealed unsafe class PluginManager : IDisposable
                             }
                         }
                     });
-                    if (!double.IsFinite(args.Damage) || args.Damage < 0 || args.Damage > BeforeDamageEvent.MaxDamage)
+                    // Cancel is sticky and commits even when the amount is invalid.
+                    if (args.IsCancelled) staged.Cancelled = 1;
+                    bool unchanged = args.Damage.Equals(incoming);
+                    if (!unchanged && (!double.IsFinite(args.Damage) || args.Damage < 0 || args.Damage > BeforeDamageEvent.MaxDamage))
                         throw new ArgumentOutOfRangeException(nameof(args.Damage), "Invalid damage value");
                     staged.Damage = args.Damage;
-                    staged.Cancelled = args.IsCancelled ? 1 : 0;
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} damage event: {error}"); }
                 finally { Measure(id, "before_damage", started); }

@@ -16,14 +16,14 @@ public sealed record RoleChangedEvent(int ConnectionId, uint NetId, int PlayerId
         : throw new ArgumentOutOfRangeException(nameof(ConnectionId), "Connection ID must be non-negative");
 
     /// <summary>The subject incarnation as a resolvable identity value.</summary>
-    public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
 
     /// <summary>
     /// Resolves the player this event describes, requiring owner-command context.
     /// Returns false when the player left, reconnected as a new incarnation, or the
     /// recorded incarnation no longer matches. Context errors still throw.
     /// </summary>
-    public bool TryGetPlayer(out Player player) => Identity.TryResolve(out player);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
 
     /// <summary>Resolves the player this event describes; throws when it is no longer the same incarnation.</summary>
     public Player GetPlayer() => TryGetPlayer(out var player) ? player

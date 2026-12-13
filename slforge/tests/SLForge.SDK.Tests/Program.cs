@@ -178,6 +178,28 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(-1, null, 10));
         Expect<ArgumentOutOfRangeException>(() => stagedArgs.SetDamage(double.PositiveInfinity));
 
+        // Host sentinel (-1 instant kill) survives construction and stays cancellable.
+        var sentinel = BeforeDamageEvent.FromHost(1, NetId, PlayerId, 7, null, 0, 0, 0, -1, false,
+            DamageKind.Universal, DamageTranslation.Unknown);
+        Check(sentinel.Damage == -1 && sentinel.VictimIdentity.Incarnation == 7
+            && sentinel.VictimConnectionId == 1, "host sentinel damage preserved with victim identity");
+        var sentinelPlugin = new CountingPlugin();
+        sentinelPlugin.Events.BeforeDamage(e => e.Cancel());
+        sentinelPlugin.DispatchDamageTyped(sentinel);
+        Check(sentinel.IsCancelled && sentinel.Damage == -1, "sentinel damage cancellable");
+        sentinelPlugin.ClearEventSubscriptions();
+
+        // Invalid intermediate staged role mutation rolls back at that handler.
+        var rollbackPlugin = new CountingPlugin();
+        var seenRole = RoleTypeId.Spectator;
+        rollbackPlugin.Events.BeforeRoleChange(e => e.NewRole = (RoleTypeId)500);
+        rollbackPlugin.Events.BeforeRoleChange(e => seenRole = e.NewRole, priority: -1);
+        var rollbackArgs = new BeforeRoleChangeEvent(0, NetId, PlayerId, 7, RoleTypeId.Spectator, RoleTypeId.Scientist, RoleSpawnFlags.None, "test");
+        rollbackPlugin.DispatchBeforeRoleChangeTyped(rollbackArgs);
+        Check(seenRole == RoleTypeId.Scientist && rollbackArgs.NewRole == RoleTypeId.Scientist,
+            "invalid role mutation rolled back before next handler");
+        rollbackPlugin.ClearEventSubscriptions();
+
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();
@@ -258,6 +280,10 @@ internal static unsafe partial class Program
         Check(SlForgeNative.HandlerCount == 1, "tagged service handler registered");
         SlForgeNative.RemoveHandlersTagged(tag);
         Check(SlForgeNative.HandlerCount == 0, "tagged service handlers removed with generation");
+        SlForgeNative.SubscriptionTag = tag;
+        _ = SlForgeNative.Subscribe("svc", 1, "evt", _ => { });
+        SlForgeNative.SubscriptionTag = null;
+        Check(SlForgeNative.HandlerCount == 0, "retired tag cannot resurrect native handlers");
 
         // Lifetime token + periodic scheduling bound to the plugin generation.
         var schedulerPlugin = new CountingPlugin();
@@ -358,7 +384,7 @@ internal static unsafe partial class Program
         Expect<GameEntityUnavailableException>(() => staleEvent.GetPlayer());
         Check(PlayerIncarnationIdentity.TryCapture(player, out var captured)
             && captured.Incarnation == 7 && captured.TryResolve(out var resolved) && resolved == player
-            && roleEvent.Identity == captured, "incarnation identity captures and resolves");
+            && roleEvent.IncarnationIdentity == captured, "incarnation identity captures and resolves");
         Check(!new PlayerIncarnationIdentity(ConnectionId, NetId, PlayerId, 999).TryResolve(out _),
             "incarnation identity rejects mismatched generation");
         var diedEvent = new PlayerDiedEvent(ConnectionId, NetId, PlayerId, 7, ConnectionId,
