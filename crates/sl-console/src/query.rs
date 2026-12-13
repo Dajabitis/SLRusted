@@ -465,7 +465,10 @@ enum Control {
         log_to_console: bool,
         override_display: String,
     },
-    DisconnectAll,
+    DisconnectAll {
+        /// Snapshot generation bumped by `disconnect_all` (see `Reload`).
+        generation: u64,
+    },
     DisconnectOne(QueryClientId),
     /// The game loop drained this many events (the bounded queue's accounting).
     Drained(usize),
@@ -695,17 +698,18 @@ impl QueryServer {
 
     /// Revalidates a command accepted by the worker against the client's *current*
     /// rights right before the game loop executes it. Returns `None` when the client
-    /// is gone (disconnected or never authenticated); otherwise a copy carrying the
-    /// current granted mask and kick power, so a command queued before a config reload
-    /// that revoked rights (or before a disconnect) cannot run with stale privileges.
+    /// is gone (disconnected or never authenticated). The executed mask is the
+    /// *intersection* of acceptance-time and current rights: a reload that revoked
+    /// rights narrows the queued command, while a reload that widened rights never
+    /// retroactively elevates a command accepted under the narrower mask.
     /// The snapshot is refreshed by the worker every pass and immediately on reload;
     /// this check itself only takes one short lock and runs once per command.
     pub fn validate_command(&self, command: &QueryCommand) -> Option<QueryCommand> {
         let rights = self.rights.lock().unwrap_or_else(|e| e.into_inner());
         let &(permissions, kick_power) = rights.rights.get(&command.client)?;
         let mut validated = command.clone();
-        validated.permissions = permissions;
-        validated.kick_power = kick_power;
+        validated.permissions = permissions & command.permissions;
+        validated.kick_power = kick_power.min(command.kick_power);
         Some(validated)
     }
 
@@ -834,18 +838,22 @@ impl QueryServer {
     /// commands from any of them stop validating immediately instead of at the
     /// worker's next publish.
     pub fn disconnect_all(&self) {
-        {
+        let generation = {
             let mut snapshot = self.rights.lock().unwrap_or_else(|e| e.into_inner());
             // Bump the generation too (like reload_config): a Reload still in flight
             // to the worker carries the older generation and its publish stays gated
             // off, so clients whose rights were just cleared by that reload cannot be
-            // republished by it after kickall.
+            // republished by it after kickall. The generation rides the control
+            // message: the worker adopts it in `DisconnectAll` handling (FIFO order
+            // preserves the bump-before-reload ordering), so publishing resumes for
+            // reconnected clients instead of staying gated forever.
             snapshot.generation = snapshot.generation.wrapping_add(1);
             let published: Vec<QueryClientId> = snapshot.rights.keys().copied().collect();
             snapshot.revoked.extend(published);
             snapshot.rights.clear();
-        }
-        let _ = self.control.send(Control::DisconnectAll);
+            snapshot.generation
+        };
+        let _ = self.control.send(Control::DisconnectAll { generation });
     }
 
     /// `QueryCommandSender.Disconnect`: one client (`disconnect` command). Synchronous
@@ -1161,10 +1169,15 @@ impl Worker {
                     );
                 }
             }
-            Control::DisconnectAll => {
+            Control::DisconnectAll { generation } => {
+                self.generation = generation;
                 for user in &mut self.users {
                     user.disconnect = true;
                 }
+                // Republish under the adopted generation (empty for disconnected
+                // users): without this the gate in `publish_rights` suppresses every
+                // later publish forever and tombstones are never pruned.
+                self.publish_rights();
             }
             Control::DisconnectOne(client) => {
                 if let Some(i) = self.user_index(client) {
@@ -2775,6 +2788,51 @@ mod tests {
                 "command validated after disconnect_all in the reload window"
             );
             std::thread::sleep(Duration::from_millis(5));
+        }
+        server.stop();
+    }
+
+    /// Independent verification V4-F1: after `disconnect_all`, reconnected clients must
+    /// be able to execute commands again without an intervening config reload (the
+    /// worker adopts the disconnect_all generation instead of staying gated forever).
+    #[test]
+    fn reconnect_after_kickall_can_execute_again() {
+        let server = start();
+        let addr = server.local_addrs()[0];
+        let mut first = QueryClient::connect(
+            addr,
+            PASSWORD,
+            ClientFlags::NONE,
+            Some((u64::MAX, u8::MAX)),
+            Some("first"),
+        )
+        .unwrap();
+        first.read_message().unwrap();
+        server.disconnect_all();
+
+        let mut second = QueryClient::connect(
+            addr,
+            PASSWORD,
+            ClientFlags::NONE,
+            Some((u64::MAX, u8::MAX)),
+            Some("second"),
+        )
+        .unwrap();
+        second.read_message().unwrap();
+        second.send_command("after-kickall").unwrap();
+        let command = wait_command(&server);
+        assert_eq!(command.command, "after-kickall");
+        // Publishing may lag one worker pass; poll briefly instead of assuming.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if server.validate_command(&command).is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "reconnected client never validated after kickall"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
         server.stop();
     }
