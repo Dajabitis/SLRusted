@@ -1275,7 +1275,7 @@ impl ServerView for View<'_> {
 struct Frame<'a> {
     preauth: &'a mut Preauth,
     view: View<'a>,
-    preauthenticated: &'a mut HashMap<SocketAddr, Preauthenticated>,
+    preauthenticated: &'a mut HashMap<SocketAddr, (Preauthenticated, Instant)>,
     world: &'a mut World,
     idle: &'a mut IdleMode,
 }
@@ -1302,12 +1302,19 @@ impl NetHandler for Frame<'_> {
                 };
                 log(format!("preauthenticated {who} from {addr}"));
                 // Entries whose connection never completed would otherwise accumulate
-                // forever (one per source address); sweep expired ones when large.
-                if self.preauthenticated.len() >= 4096 {
+                // forever (one per source address). Token expiration alone is not a
+                // bound (online tokens are unexpired by construction), so sweep by
+                // insertion age too, and cap the map: beyond the cap new accepts are
+                // simply not recorded (fail-closed for that connection's auth).
+                if self.preauthenticated.len() >= 1024 {
                     let now = Utc::now().timestamp();
-                    self.preauthenticated.retain(|_, p| p.expiration > now);
+                    let aged_out = Instant::now() - Duration::from_secs(120);
+                    self.preauthenticated
+                        .retain(|_, (p, inserted_at)| p.expiration > now && *inserted_at >= aged_out);
                 }
-                self.preauthenticated.insert(addr, p);
+                if self.preauthenticated.len() < 8192 {
+                    self.preauthenticated.insert(addr, (p, Instant::now()));
+                }
                 RequestAnswer::Accept
             }
             Decision::Reject { data, force } => {
@@ -2694,7 +2701,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let tag_preferences_hash = function_hash(admin::roles::CMD_SET_LOCAL_TAG_PREFERENCES);
     let password_hash = function_hash(sl_game::auth::CMD_HANDLE_PASSWORD_AUTHENTICATION);
     let set_nick_hash = function_hash(sl_game::nickname::CMD_SET_NICK);
-    let mut preauthenticated: HashMap<SocketAddr, Preauthenticated> = HashMap::new();
+    let mut preauthenticated: HashMap<SocketAddr, (Preauthenticated, Instant)> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
     let mut connection_info = HashMap::<ConnectionId, ConnectionInfo>::new();
     let mut restart_at = None;
@@ -3179,7 +3186,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         "connection {conn} from {}",
                         addr.map_or("?".into(), |a| a.to_string())
                     ));
-                    let pre = addr.and_then(|a| preauthenticated.remove(&a));
+                    let pre = addr.and_then(|a| preauthenticated.remove(&a).map(|(p, _)| p));
                     connection_info.insert(
                         conn,
                         ConnectionInfo {
