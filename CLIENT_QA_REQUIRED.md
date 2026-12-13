@@ -1,5 +1,11 @@
 # Original-client acceptance
 
+## December 12 beta helicopter
+
+- Test a primary NTF wave from a passenger and observer at 120 TPS. Record arrival, per-rope dummy order, wait pose, inventory lock, release of controls, landing positions and departure after the final dummy. Compare times against a matching native run.
+- Disconnect a waiting passenger and a descending passenger. Rejoin and verify no stale placement or effect. Trigger an NTF miniwave followed by another primary wave and check cleanup.
+- Check Gate B stair traversal on the original map. Two empty mesh references have no triangles in the dedicated assets.
+
 Owner-operated tests, not automated server test claims. **15.0 acceptance is pending.** Use the exact matching original 15.0 client, candidate SHA and generated data. The owner reported client availability planned for December 13, 2026; no run is claimed here. Use isolated loopback unless explicitly authorized otherwise. Record build SHA, OS, game version, seed, tickrate, exact scenario, owner/observer perspective, PASS/FAIL/NOT TESTED and logs/video when useful.
 
 ## Alpha 5 — required client gates

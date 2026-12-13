@@ -1,6 +1,6 @@
 # SLRusted
 
-The updated 15.0 Public Beta uses a 14.1 s primary NTF arrival, a separate 17.95 s miniwave and a 100 m Surface visibility limit with a vertical cutoff. Regenerate the schema and run the identities and colliders extractors with SL_SCHEMA pointing to that schema. The server synchronizes helicopter arrival and starts departure at timed wave spawn. Animation-only admin triggers use the extracted automatic return delay. Rappelling dummies and sequenced deployment remain pending.
+The December 12 public beta uses a 14.1 s primary NTF arrival and a 17.95 s miniwave. Primary reinforcements wait for successive rope deployments. The server sends dummy RPCs, updates Rappelling and starts departure after the last dummy returns to idle. The original client renders the animation. Exact native landing times still need a paired capture. Regenerate the schema and run the identities and colliders extractors with SL_SCHEMA pointing to that schema. The identities target now includes rope motion, attachment points and dummy timing.
 
 An experimental independent dedicated server for SCP: Secret Laboratory, written in Rust. The goal is compatibility with the original client and vanilla behaviour, while keeping an independent, maintainable owner-thread runtime. This is not a Northwood Studios product and is not ready for unrestricted production deployment.
 

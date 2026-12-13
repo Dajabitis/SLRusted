@@ -275,6 +275,7 @@ pub mod admin;
 pub mod cola;
 mod deadman;
 mod decontamination;
+mod deployment;
 mod disarming;
 mod dummies;
 mod facility;
@@ -792,6 +793,7 @@ pub struct Session {
     /// Surface room identity with HelicopterSequenceAnimator.
     ntf_animator: Option<(u32, ObjectTemplate)>,
     ntf_return_at: Option<f64>,
+    deployment: Option<deployment::Deployment>,
     /// The OH-58D animator driving the chopper's dynamic collision body.
     chopper: Option<crate::chopper::Chopper>,
     /// Door collision states last applied to the physics world.
@@ -1046,6 +1048,7 @@ impl Session {
             physics: None,
             ntf_animator: None,
             ntf_return_at: None,
+            deployment: None,
             chopper: None,
             phones: Vec::new(),
             phone_users: HashMap::new(),
@@ -2071,7 +2074,7 @@ impl Session {
 
     /// An `AutosyncMessage` from a client (its items' subcomponents).
     pub fn on_autosync(&mut self, conn: ConnectionId, payload: &[u8], now: f64) -> bool {
-        if self.scp953_grappled(conn) {
+        if self.interactions_blocked(conn) {
             return crate::firearms::read_autosync(payload).is_ok();
         }
         if self.has_severed_hands(conn) {
@@ -2132,9 +2135,14 @@ impl Session {
         self.elevators.handles(net_id)
     }
 
+    fn interactions_blocked(&self, conn: ConnectionId) -> bool {
+        self.scp953_grappled(conn) || self.rappelling(conn)
+    }
+
     /// `StandardDistanceVerification`: a live first-person role and no general blocker.
     pub fn can_interact(&self, conn: ConnectionId) -> bool {
-        self.roles.get(&conn).is_some_and(|r| r.is_alive())
+        !self.rappelling(conn)
+            && self.roles.get(&conn).is_some_and(|r| r.is_alive())
             && self.fpc.contains_key(&conn)
             && (self.config.allow_disarmed_interaction || !self.is_disarmed(conn))
             && !self.has_severed_hands(conn)
@@ -2606,6 +2614,27 @@ impl Session {
             ..Default::default()
         };
         let _ = crate::objects::refresh_config_synchronizer(&template, net_id, &config, world);
+    }
+
+    fn give_spawn_protection(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        now: f64,
+    ) {
+        // `PlayerRoleManager.CurrentRole`: `SpawnProtected.TryGiveProtection`.
+        if self.config.spawn_protect.protects(self.team_of(conn)) {
+            let duration = self.config.spawn_protect.duration;
+            self.effects.enable(
+                conn,
+                crate::effects::Effect::SpawnProtected,
+                duration,
+                now,
+                players,
+                world,
+            );
+        }
     }
 
     /// `SpawnProtected.CheckPlayer`: the effect is on and protection is enabled.
@@ -3138,6 +3167,9 @@ impl Session {
         if r.remaining() != 0 {
             return false;
         }
+        if self.rappelling(conn) {
+            return true;
+        }
         let Some(role) = self.roles.get(&conn).copied() else {
             return true;
         };
@@ -3282,7 +3314,7 @@ impl Session {
 
     fn blocks_item_search(&self, conn: ConnectionId) -> bool {
         self.is_disarmed(conn)
-            || self.scp953_grappled(conn)
+            || self.interactions_blocked(conn)
             || self.scp953_inventory_blocked(conn)
             || self.has_severed_hands(conn)
             || self.scp3114_blocks_grab(conn)
@@ -3853,6 +3885,9 @@ impl Session {
         if r.remaining() != 0 {
             return false;
         }
+        if self.rappelling(conn) {
+            return true;
+        }
         let Some(role) = self.roles.get(&conn) else {
             return true;
         };
@@ -3918,7 +3953,8 @@ impl Session {
         }
         // `Inventory.UserCode_CmdSelectItem`: `CmdSelectItem` is ignored while
         // `BlockedInteraction.OpenInventory` is active.
-        if self.scp3114_blocks_grab(conn)
+        if self.rappelling(conn)
+            || self.scp3114_blocks_grab(conn)
             || self.marshmallow_blocks(conn, crate::marshmallow::interaction::OPEN_INVENTORY)
             || self
                 .effects
@@ -4197,7 +4233,9 @@ impl Session {
         let role = self.roles.get(&conn).map_or(role::NONE, |r| r.role);
         // A disguised SCP-3114 carries items but cannot use them (ItemPrimaryAction);
         // the strangled victim cannot either (ItemUsage).
-        let blocked = self.scp3114_blocks_primary(conn) || self.scp3114_strangle_victim(conn);
+        let blocked = self.rappelling(conn)
+            || self.scp3114_blocks_primary(conn)
+            || self.scp3114_strangle_victim(conn);
         let usable = crate::roles::is_human(role)
             || (role == crate::scp3114::ROLE && self.scp3114_disguised(conn));
         if !usable {
@@ -4308,7 +4346,7 @@ impl Session {
             .roles
             .iter()
             .filter(|(_, r)| crate::roles::is_human(r.role))
-            .filter(|(c, _)| !self.scp953_grappled(**c))
+            .filter(|(c, _)| !self.interactions_blocked(**c))
             .filter_map(|(&c, _)| Some((c, self.inventories.as_ref()?.current(c)?)))
             .collect();
         // AhpStat.Update: processes decay (or wait out their sustain) every frame.
@@ -4728,9 +4766,24 @@ impl Session {
         let Some(state) = self.fpc.get_mut(&conn) else {
             return true;
         };
-        let Ok(mut data) = SyncData::read(&mut NetworkReader::new(payload)) else {
+        let mut reader = NetworkReader::new(payload);
+        let Ok(mut data) = SyncData::read(&mut reader) else {
             return false;
         };
+        if self
+            .effects
+            .active(conn, Status::Rappelling, self.simulation_now)
+        {
+            if reader.remaining() != 0 {
+                return false;
+            }
+            // Preserve look updates while the server owns placement.
+            if let Some((h, v)) = data.rotation {
+                state.rot_h = h;
+                state.rot_v = v;
+            }
+            return true;
+        }
         if let Some(motor) = self.motors.get_mut(&conn) {
             if let Some(raw) = data.position {
                 let previous = motor.received().unwrap_or(state.position).waypoint;
@@ -4890,6 +4943,9 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        if let Some(d) = &mut self.deployment {
+            d.forget(conn);
+        }
         self.scp953_snapshot_receivers.remove(&conn);
         self.lifecycle
             .record(crate::resources::LifecycleEvent::PlayerDisconnected);
@@ -5466,6 +5522,11 @@ impl Session {
 
     /// `HelicopterSequenceAnimator.ServerSetArriving` encodes direction in the time sign.
     fn sync_ntf_flight(&mut self, world: &mut World, wave: Wave, time: f64) {
+        if wave == Wave::NtfMini
+            && let Some(d) = &mut self.deployment
+        {
+            d.invalidate();
+        }
         if wave == Wave::Ntf
             && let Some((id, template)) = &self.ntf_animator
             && let Some(object) = world.get_mut(*id)
@@ -5481,6 +5542,9 @@ impl Session {
             ) {
                 eprintln!("NTF flight sync failed: {error}");
                 return;
+            }
+            if let Some(d) = &mut self.deployment {
+                d.flight(time);
             }
             // HelicopterSequenceAnimator.Update returns an unclaimed flight automatically.
             let settings = &template.behaviours[index].settings;
@@ -5610,6 +5674,9 @@ impl Session {
                 }
             }
         }
+        if count > 0 && wave == Wave::Ntf {
+            self.prepare_ntf(players, world, server, now);
+        }
         self.active_wave = Some(wave);
         let flags = wave.spawn_flags(self.ntf_return_at.is_some());
         let mut committed = 0;
@@ -5721,7 +5788,6 @@ impl Session {
             }
             Some(respawn::Event::Spawn(wave)) => {
                 let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now);
-                self.sync_ntf_flight(world, wave, -now);
                 Some(format!(
                     "{wave:?} reinforcement wave spawned {count} players"
                 ))
@@ -6257,6 +6323,7 @@ impl Session {
             }
         }
         self.sync_locker_physics();
+        self.tick_deployment(players, world, server, now, simulation_dt.max(0.0) as f32);
         if self.ntf_return_at.is_some_and(|deadline| now > deadline) {
             self.sync_ntf_flight(world, Wave::Ntf, -now);
         }
@@ -6757,6 +6824,9 @@ impl Session {
         // `BecomingFlamingo.OnRoleChanged` calls the base only for an `Scp1507Role`, so the
         // effect survives becoming a flamingo but is cleared on every other role change.
         let keep = crate::roles::is_flamingo(r).then_some(Status::BecomingFlamingo);
+        if let Some(d) = &mut self.deployment {
+            d.forget(conn);
+        }
         self.effects.reset(conn, players, world, keep);
         self.pit_contacts.remove(&conn);
         self.pocket_dimension.forget(conn);
@@ -6852,7 +6922,16 @@ impl Session {
                     .map(|d| d.target_role as i8)
             })
             .unwrap_or(r);
-        if use_spawnpoint
+        let waiting =
+            if use_spawnpoint && self.active_wave == Some(Wave::Ntf) && crate::roles::is_ntf(r) {
+                self.ntf_waiting()
+            } else {
+                None
+            };
+        if let Some(position) = waiting {
+            state.position = position;
+            state.yaw = 0.0;
+        } else if use_spawnpoint
             && let Some((position, yaw)) = self.spawnpoints.get(spawn_role as i32, rng)
         {
             state.position = position;
@@ -6879,18 +6958,10 @@ impl Session {
         }
         self.voice.on_role_changed(conn);
         self.role_started_at.insert(conn, now);
-        // `PlayerRoleManager.CurrentRole`: `SpawnProtected.TryGiveProtection`.
-        if self.config.spawn_protect.protects(self.team_of(conn)) {
-            let duration = self.config.spawn_protect.duration;
-            self.effects.enable(
-                conn,
-                crate::effects::Effect::SpawnProtected,
-                duration,
-                now,
-                players,
-                world,
-            );
+        if waiting.is_some() {
+            self.enqueue_ntf(conn, players, world, now);
         }
+        self.give_spawn_protection(conn, players, world, now);
         // Subroutines are reset with the old role and spawned with the new one.
         self.scp173.remove(&conn);
         if r == scp173::ROLE && self.scp173_params.is_some() {
@@ -7365,8 +7436,8 @@ impl Session {
         if msg.index == 0 || state.role != msg.role {
             return Ok(Vec::new());
         }
-        // `Grappled` blocks all interactions for the victim.
-        if self.scp953_grappled(conn) {
+        // Both effects implement BlockedInteraction.All.
+        if self.interactions_blocked(conn) {
             return Ok(Vec::new());
         }
         if state.role == crate::scp3114::ROLE {
