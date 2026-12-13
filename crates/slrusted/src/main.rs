@@ -2890,7 +2890,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             deferred_commands.extend(polled.into_iter().take(room));
         }
-        if restart_at.is_none() {
+        // Deferred until the physics build settles as well: privileged console and
+        // SLForge commands must not mutate a world that is not installed yet.
+        if restart_at.is_none() && physics_settled {
             for line in std::mem::take(&mut deferred_commands) {
                 let trimmed = line.trim();
                 let handled = if trimmed.starts_with("slforge") {
@@ -2989,7 +2991,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             for event in query.poll() {
                 match event {
                     sl_console::QueryEvent::Command(command) => {
-                        if restart_at.is_some() {
+                        if restart_at.is_some() || !physics_settled {
                             // The worker's pending-event accounting already released
                             // these, so this deferred vec needs its own cap: a flooding
                             // authenticated client must not grow it without bound while
@@ -3025,7 +3027,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
         }
-        if restart_at.is_none() {
+        if restart_at.is_none() && physics_settled {
             for command in std::mem::take(&mut deferred_query_commands) {
                 // Deferred commands waited out a facility reload: revalidate rights and
                 // liveness now, never execute with the acceptance-time snapshot.

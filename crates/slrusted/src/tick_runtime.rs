@@ -1367,7 +1367,16 @@ impl TickRuntime {
         self.timeline
             .record_execution(preparation.clock, started.elapsed());
         self.last_decision = Some(decision);
-        scoped_ok && !redo_failed
+        // A fully redone mandatory batch is complete even though the scope failed:
+        // reporting invalid would force callers into a second full serial pass
+        // (LOS re-run, PACK uncached re-encode, motor discard) for results that are
+        // already authoritative. Speculative batches keep the strict contract: any
+        // missing sample discards the whole speculation.
+        if preparation.speculative {
+            scoped_ok && samples[..count].iter().all(Option::is_some)
+        } else {
+            !redo_failed
+        }
     }
 }
 
