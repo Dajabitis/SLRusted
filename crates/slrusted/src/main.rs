@@ -183,12 +183,27 @@ fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64)
 
 /// The collision world with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it
 /// and the extracted collider file (the admin toys' bodies read their meshes and layers from it).
+/// The trailing generation identifies the round the world was built for: a superseded
+/// build (a faster restart started a newer one) must never be applied.
 type CollisionWorld = (
-    sl_physics::PhysicsWorld,
+    // `None` when the file parsed but the physics build failed: pocket teleports and
+    // admin-toy colliders still resolve from the file, movement keeps no-world
+    // behaviour, and the round is explicitly degraded instead of silently physics-less.
+    Option<sl_physics::PhysicsWorld>,
     Vec<(u32, u8)>,
     Arc<ColliderFile>,
     Option<sl_game::chopper::ChopperFile>,
+    u64,
 );
+
+/// Monotonic collision-build generation. Every `load_collisions` claims the next value;
+/// a background build whose generation is no longer current stops before the expensive
+/// work and before sending, so rapid restarts never run competing stale builds.
+static COLLISION_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn current_collision_generation() -> u64 {
+    COLLISION_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Builds the collision world in the background (it takes a moment); it arrives on the channel
 /// together with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it.
@@ -210,10 +225,16 @@ fn load_collisions(
         return None;
     }
     let chopper_path = path.parent().map(|p| p.join("chopper.json"));
+    let generation = COLLISION_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let (tx, rx) = mpsc::channel();
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("Collision world".into())
         .spawn(move || {
+        // Superseded by a newer round's build: stop before the expensive work so two
+        // builds never compete for CPU on a fast restart.
+        if current_collision_generation() != generation {
+            return;
+        }
         let started = Instant::now();
         let chopper = chopper_path.as_ref().and_then(|p| {
             match sl_game::chopper::ChopperFile::load(p) {
@@ -233,21 +254,55 @@ fn load_collisions(
             locker_panels: Some(&locker_panels),
             chopper: chopper.as_ref(),
         };
-        let built = ColliderFile::load(&path).and_then(|data| {
+        match ColliderFile::load(&path) {
+            Err(e) => log(format!("collision world not loaded: {e}")),
+            Ok(data) => {
             if !data.has_pit_killer_metadata() {
                 log("WARNING: world/colliders.json lacks PitKiller metadata; lethal pit zones are unavailable. Regenerate it with tools/asset-extract/extract.py ... colliders");
             }
-            let (mut physics, missing) = build_collisions_with_executor(
-                &data, &facility, &owners, extras, physics_executor.as_ref(),
-            )?;
-            let walls =
-                sl_game::collision::detect_connector_walls(&data, &facility, &owners, &mut physics);
-            Ok::<_, sl_physics::data::DataError>((physics, missing, walls, data))
-        });
-        match built {
-            Ok((physics, missing, walls, data)) => {
+            // Superseded while parsing: stop before the expensive build so rapid
+            // restarts do not run competing full builds.
+            if current_collision_generation() != generation {
+                return;
+            }
+            // A build panic must degrade exactly like a build Err (parsed file still
+            // delivered for pocket/admin-toy resolution), not kill the thread into a
+            // silent Disconnected with the file lost.
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                build_collisions_with_executor(
+                    &data, &facility, &owners, extras, physics_executor.as_ref(),
+                )
+                .map(|(mut physics, missing)| {
+                    let walls = sl_game::collision::detect_connector_walls(
+                        &data,
+                        &facility,
+                        &owners,
+                        &mut physics,
+                    );
+                    (physics, missing, walls)
+                })
+            }));
+            match built {
+            Ok(Ok((physics, missing, walls))) => {
+                if current_collision_generation() != generation {
+                    return;
+                }
                 for m in &missing {
                     log(format!("WARNING: no colliders for {m}"));
+                }
+                // Rooms/connectors/elevators are mandatory geometry: a build that
+                // silently lacks them is not a usable world (renamed/mismatched
+                // extract). Deliver the parsed file with no world (fatal on receipt)
+                // instead of settling gameplay on partial geometry.
+                if missing
+                    .iter()
+                    .any(|m| m.starts_with("room:") || m.starts_with("connector:") || m.starts_with("elevator:"))
+                {
+                    log("collision physics build is missing mandatory room/connector/elevator colliders");
+                    if current_collision_generation() == generation {
+                        let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
+                    }
+                    return;
                 }
                 log(format!(
                     "collision world: {} colliders, {} triangles ({} ms)",
@@ -266,11 +321,42 @@ fn load_collisions(
                 } else {
                     log("no rigid-body data: regenerate world/colliders.json to enable Rapier");
                 }
-                let _ = tx.send((physics, walls, Arc::new(data), chopper));
+                if current_collision_generation() == generation {
+                    let _ = tx.send((Some(physics), walls, Arc::new(data), chopper, generation));
+                }
             }
-            Err(e) => log(format!("collision world not loaded: {e}")),
-        }
-        });
+            Ok(Err(e)) => {
+                // The file parsed: still deliver it (with no physics world) so pocket
+                // teleports and admin-toy colliders resolve. Movement keeps its
+                // no-world behaviour and the round is degraded, but pocket dimension
+                // is not silently dead for the whole round.
+                log(format!(
+                    "collision physics build failed: {e}; pocket teleports resolve from the file, movement has no collision world this round"
+                ));
+                if current_collision_generation() == generation {
+                    let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
+                }
+            }
+            Err(_) => {
+                // Build panicked: degrade identically to a build Err (parsed file
+                // still delivered) instead of losing the file with the thread.
+                log(
+                    "collision physics build panicked; pocket teleports resolve from the file, movement has no collision world this round",
+                );
+                if current_collision_generation() == generation {
+                    let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
+                }
+            }
+            }
+            }
+            }
+        })
+    {
+        log(format!(
+            "could not start the collision world thread: {e}; walls and physics are unavailable this round"
+        ));
+        return None;
+    }
     Some(rx)
 }
 
@@ -1214,7 +1300,7 @@ impl ServerView for View<'_> {
 struct Frame<'a> {
     preauth: &'a mut Preauth,
     view: View<'a>,
-    preauthenticated: &'a mut HashMap<SocketAddr, Preauthenticated>,
+    preauthenticated: &'a mut HashMap<SocketAddr, (Preauthenticated, Instant)>,
     world: &'a mut World,
     idle: &'a mut IdleMode,
 }
@@ -1240,7 +1326,20 @@ impl NetHandler for Frame<'_> {
                     p.user_id.clone()
                 };
                 log(format!("preauthenticated {who} from {addr}"));
-                self.preauthenticated.insert(addr, p);
+                // Entries whose connection never completed would otherwise accumulate
+                // forever (one per source address). Token expiration alone is not a
+                // bound (online tokens are unexpired by construction), so sweep by
+                // insertion age too, and cap the map: beyond the cap new accepts are
+                // simply not recorded (fail-closed for that connection's auth).
+                if self.preauthenticated.len() >= 1024 {
+                    let now = Utc::now().timestamp();
+                    let aged_out = Instant::now() - Duration::from_secs(120);
+                    self.preauthenticated
+                        .retain(|_, (p, inserted_at)| p.expiration > now && *inserted_at >= aged_out);
+                }
+                if self.preauthenticated.len() < 8192 {
+                    self.preauthenticated.insert(addr, (p, Instant::now()));
+                }
                 RequestAnswer::Accept
             }
             Decision::Reject { data, force } => {
@@ -1311,7 +1410,7 @@ fn spawn_key_refresh(
 ) -> mpsc::Receiver<TokenKey> {
     use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("Central Server key refresh".into())
         .spawn(move || {
             // Consecutive failures back off 30 s, 60 s, 120 s... up to REFRESH_INTERVAL.
@@ -1368,7 +1467,12 @@ fn spawn_key_refresh(
                     }
                 }
             }
-        });
+        })
+    {
+        log(format!(
+            "could not start the Central Server key refresh thread: {e}; the cached token key will be used"
+        ));
+    }
     rx
 }
 
@@ -1451,12 +1555,25 @@ impl RoundAssets {
     }
 }
 
+/// A pocket teleport whose trigger radius comes from the collider file. Collected
+/// during `build_round` without parsing the file on the owner thread; registered when
+/// the background collision world (which parsed the file exactly once) arrives.
+struct PendingPocketTeleport {
+    net_id: u32,
+    template: sl_proto::ObjectTemplate,
+    position: [f32; 3],
+    rotation: [f32; 4],
+    room_prefab: String,
+    identity_path: String,
+}
+
 struct RoundScene {
     players: Players,
     session: Session,
     doors: Doors,
     distribution: Distribution,
     collisions: Option<mpsc::Receiver<CollisionWorld>>,
+    pending_pocket_teleports: Vec<PendingPocketTeleport>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1752,18 +1869,28 @@ fn build_round(
         }
     }
     session.set_pocket_exit_count(config.gameplay.pd_exit_count);
-    let pocket_triggers = pocket_teleport_triggers(&config.world.data, &facility);
+    let mut pending_pocket_teleports = Vec::new();
     for (id, template, position, rotation, room) in &facility_objects {
         session.register_facility_object(*id, template, *position, *rotation, *room, world);
         // PocketDimensionTeleport.OnTriggerEnter: the pocket room's trigger colliders, keyed by
-        // the identity path the collider file records.
+        // the identity path the collider file records. The radius is resolved from the
+        // collider file when the background build arrives (it parses the file exactly
+        // once) instead of parsing it again synchronously on the owner thread here.
         if template
             .behaviour_index("PocketDimensionTeleport")
             .is_some()
             && let Some(path) = facility_object_paths.get(id)
-            && let Some(&radius) = room.and_then(|r| pocket_triggers.get(&(r, path.clone())))
+            && let Some(room_index) = room
+            && let Some(room) = facility.rooms.get(*room_index)
         {
-            session.add_pocket_teleport(*id, template, *position, *rotation, radius);
+            pending_pocket_teleports.push(PendingPocketTeleport {
+                net_id: *id,
+                template: template.clone(),
+                position: *position,
+                rotation: *rotation,
+                room_prefab: room.room.clone(),
+                identity_path: path.clone(),
+            });
         }
     }
     for (id, template, position, rotation, _) in &facility_objects {
@@ -2060,39 +2187,47 @@ fn build_round(
         doors,
         distribution,
         collisions,
+        pending_pocket_teleports,
     })
 }
 
-/// The pocket room's `PocketDimensionTeleport` trigger radii, keyed by (room index, identity
-/// path), from the collider file. The teleports are spheres; without the file they are absent.
-fn pocket_teleport_triggers(
-    data_dir: &Path,
-    facility: &sl_mapgen::Facility,
-) -> HashMap<(usize, String), f32> {
-    let mut out = HashMap::new();
-    let Ok(file) = ColliderFile::load(&data_dir.join("world/colliders.json")) else {
-        return out;
-    };
-    for (index, room) in facility.rooms.iter().enumerate() {
-        let Some(colliders) = file.prefabs.get(&format!("room:{}", room.room)) else {
-            continue;
-        };
-        for collider in colliders {
-            if !collider.trigger {
-                continue;
-            }
-            let Some(identity) = &collider.identity else {
-                continue;
-            };
-            if !identity.contains("Teleport") {
-                continue;
-            }
-            if let sl_physics::data::ShapeData::Sphere { radius, .. } = collider.shape {
-                out.insert((index, identity.clone()), radius);
-            }
-        }
+/// A successfully built world can still be unusable: a valid-but-empty file, or one
+/// whose dynamics section is absent, must not settle gameplay as "ready". Returns the
+/// fatal reason, if any.
+fn collider_world_fatal_reason(physics: &sl_physics::PhysicsWorld) -> Option<&'static str> {
+    if physics.instances().is_empty() || physics.triangle_count() == 0 {
+        return Some("built world has no collision geometry");
     }
-    out
+    if physics.dynamics().is_none() {
+        return Some("built world has no rigid-body dynamics");
+    }
+    None
+}
+
+/// The pocket room's `PocketDimensionTeleport` trigger radius for one room prefab and
+/// identity path, from the already-parsed collider file. The teleports are spheres;
+/// without a matching trigger collider the teleport is absent.
+fn pocket_teleport_radius(
+    file: &ColliderFile,
+    room_prefab: &str,
+    identity_path: &str,
+) -> Option<f32> {
+    let colliders = file.prefabs.get(&format!("room:{room_prefab}"))?;
+    // Reverse iteration: with duplicate identities the last collider wins, matching the
+    // previous HashMap-building collection of these radii.
+    colliders.iter().rev().find_map(|collider| {
+        if !collider.trigger {
+            return None;
+        }
+        let identity = collider.identity.as_ref()?;
+        if !identity.contains("Teleport") || identity != identity_path {
+            return None;
+        }
+        match collider.shape {
+            sl_physics::data::ShapeData::Sphere { radius, .. } => Some(radius),
+            _ => None,
+        }
+    })
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -2315,18 +2450,22 @@ fn run() -> Result<(), Box<dyn Error>> {
     metrics.set_enabled(config.metrics.enabled);
     driver.set_transport_metrics(metrics.clone())?;
     driver.mirror.set_metrics(metrics.clone());
-    let mut metrics_endpoint = None;
+    // Stoppable endpoint: dropping it when `run` returns (any exit path) signals the
+    // accept loop and joins the thread instead of abandoning a detached listener.
+    let mut _metrics_endpoint = None;
     if !config.metrics.prometheus_bind.is_empty() {
         let addr: SocketAddr = config.metrics.prometheus_bind.parse()?;
-        match sl_metrics::http::spawn(addr, metrics.clone()) {
-            Ok((bound, _handle)) => {
-                log(format!("metrics endpoint on http://{bound}/metrics"));
-                metrics_endpoint = Some(bound);
+        match sl_metrics::http::spawn_endpoint(addr, metrics.clone()) {
+            Ok(endpoint) => {
+                log(format!(
+                    "metrics endpoint on http://{}/metrics",
+                    endpoint.addr()
+                ));
+                _metrics_endpoint = Some(endpoint);
             }
             Err(e) => log(format!("metrics endpoint not started: {e}")),
         }
     }
-    let _ = metrics_endpoint;
     let mut last_metrics_report = Instant::now();
     let mut replication_tick = sl_net::server::SendTickStats::default().tick;
 
@@ -2403,6 +2542,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         mut doors,
         mut distribution,
         mut collisions,
+        mut pending_pocket_teleports,
     } = build_round(
         &config,
         &schema,
@@ -2415,6 +2555,21 @@ fn run() -> Result<(), Box<dyn Error>> {
         now,
         physics_executor.as_ref(),
     )?;
+    // Gameplay (movement/hitreg/explosions) must not run against a not-yet-arrived
+    // collision world: without physics the motor accepts client positions as-is and
+    // shots pass through walls. The round waits (network/preauth still run) until the
+    // build lands. A build that definitively fails (no file, spawn failure, load or
+    // build error, stale result, or timeout) is fatal: there is no safe degraded
+    // gameplay without collision geometry, and retrying a deterministic file error
+    // inside the process would only loop.
+    if collisions.is_none() {
+        return Err(
+            "collision world unavailable: no surviving build channel (check world/colliders.json; regenerate with tools/asset-extract)"
+                .into(),
+        );
+    }
+    let mut physics_settled = false;
+    let mut collision_build_started = Instant::now();
     let monotonic_now = Instant::now();
     let mut idle = IdleMode::new(
         IdleSettings {
@@ -2537,6 +2692,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut auth = Authentication::new(auth_settings, token_key.clone());
     let mut listing = central_listing::Registration::start(&config)?;
     let mut listing_failed = false;
+    // One-shot log when the key-refresh channel disconnects (thread died or failed to
+    // start): distinct from a merely empty channel, and logged once, not per frame.
+    let mut key_refresh_gone = false;
     auth.report_to_central = listing.is_some();
     auth.metrics = Some(metrics.clone());
     let mut preauth = Preauth::new(
@@ -2579,7 +2737,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let tag_preferences_hash = function_hash(admin::roles::CMD_SET_LOCAL_TAG_PREFERENCES);
     let password_hash = function_hash(sl_game::auth::CMD_HANDLE_PASSWORD_AUTHENTICATION);
     let set_nick_hash = function_hash(sl_game::nickname::CMD_SET_NICK);
-    let mut preauthenticated: HashMap<SocketAddr, Preauthenticated> = HashMap::new();
+    let mut preauthenticated: HashMap<SocketAddr, (Preauthenticated, Instant)> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
     let mut connection_info = HashMap::<ConnectionId, ConnectionInfo>::new();
     let mut restart_at = None;
@@ -2633,15 +2791,33 @@ fn run() -> Result<(), Box<dyn Error>> {
             sl_profiling::scopes::FRAME.with_deadline(milliseconds.saturating_mul(1_000_000))
         });
 
+    // Start of the previous *executed gameplay block*: the FrameInterval probe is a
+    // gameplay start-to-start jitter measure, recorded where gameplay blocks actually
+    // run (the 1 ms poll cadence between them is not tick jitter).
+    let mut previous_gameplay_start: Option<Instant> = None;
     loop {
         let frame_start = Instant::now();
         server_info.tps = measured_tps.rate(frame_start);
         #[cfg(feature = "profiling")]
         let _profile_frame = sl_profiling::begin(frame_scope);
         if let Some(rx) = &key_updates {
-            while let Ok(key) = rx.try_recv() {
-                preauth.central_key = Some(key.key.clone());
-                auth.token_key = Some(key.key);
+            loop {
+                match rx.try_recv() {
+                    Ok(key) => {
+                        preauth.central_key = Some(key.key.clone());
+                        auth.token_key = Some(key.key);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if !key_refresh_gone {
+                            key_refresh_gone = true;
+                            log(
+                                "Central Server key refresh thread ended; the token key will not be refreshed",
+                            );
+                        }
+                        break;
+                    }
+                }
             }
         }
         if let Some(listing) = listing.as_mut() {
@@ -2743,8 +2919,23 @@ fn run() -> Result<(), Box<dyn Error>> {
         server_info.idle = idle.active();
         server_info.seed = seed;
         // ServerConsole: commands typed while the Facility reloads wait for the new lobby.
-        deferred_commands.extend(console.poll_commands());
-        if restart_at.is_none() {
+        // Capped like the query deferred queue: the owner drains the bounded command
+        // channel every iteration even during the reload window, so without a cap a
+        // flooding LocalAdmin/stdin grows this vec for the whole window.
+        {
+            let polled = console.poll_commands();
+            let room = 1024usize.saturating_sub(deferred_commands.len());
+            if polled.len() > room {
+                log(format!(
+                    "Dropped {} console command(s) beyond the deferred cap",
+                    polled.len() - room
+                ));
+            }
+            deferred_commands.extend(polled.into_iter().take(room));
+        }
+        // Deferred until the physics build settles as well: privileged console and
+        // SLForge commands must not mutate a world that is not installed yet.
+        if restart_at.is_none() && physics_settled {
             if let Some(sf) = slforge.as_mut()
                 && sf.has_pending_work()
             {
@@ -2871,11 +3062,30 @@ fn run() -> Result<(), Box<dyn Error>> {
             for event in query.poll() {
                 match event {
                     sl_console::QueryEvent::Command(command) => {
-                        if restart_at.is_some() {
-                            deferred_query_commands.push(command);
+                        if restart_at.is_some() || !physics_settled {
+                            // The worker's pending-event accounting already released
+                            // these, so this deferred vec needs its own cap: a flooding
+                            // authenticated client must not grow it without bound while
+                            // the facility reloads.
+                            if deferred_query_commands.len() < 1024 {
+                                deferred_query_commands.push(command);
+                            } else {
+                                log(format!(
+                                    "Dropped query command beyond the deferred cap: {}",
+                                    command.command
+                                ));
+                            }
                             continue;
                         }
-                        run_query_command(&mut admin_ctx!(query_now), command);
+                        // Revalidate against current rights: the client may have
+                        // disconnected or had its mask revoked since acceptance.
+                        match query.validate_command(&command) {
+                            Some(current) => run_query_command(&mut admin_ctx!(query_now), current),
+                            None => log(format!(
+                                "Dropped query command from disconnected client: {}",
+                                command.command
+                            )),
+                        }
                     }
                     sl_console::QueryEvent::ServerLog(text) => {
                         admin_data.logs.add(
@@ -2888,9 +3098,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
         }
-        if restart_at.is_none() {
+        if restart_at.is_none() && physics_settled {
             for command in std::mem::take(&mut deferred_query_commands) {
-                run_query_command(&mut admin_ctx!(query_now), command);
+                // Deferred commands waited out a facility reload: revalidate rights and
+                // liveness now, never execute with the acceptance-time snapshot.
+                let current = query_server
+                    .as_ref()
+                    .and_then(|query| query.validate_command(&command));
+                match current {
+                    Some(current) => run_query_command(&mut admin_ctx!(query_now), current),
+                    None => log(format!(
+                        "Dropped deferred query command from disconnected client: {}",
+                        command.command
+                    )),
+                }
             }
         }
 
@@ -3029,7 +3250,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         "connection {conn} from {}",
                         addr.map_or("?".into(), |a| a.to_string())
                     ));
-                    let pre = addr.and_then(|a| preauthenticated.remove(&a));
+                    let pre = addr.and_then(|a| preauthenticated.remove(&a).map(|(p, _)| p));
                     connection_info.insert(
                         conn,
                         ConnectionInfo {
@@ -3962,7 +4183,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                     doors,
                     distribution,
                     collisions,
+                    pending_pocket_teleports,
                 } = next;
+                if collisions.is_none() {
+                    return Err(
+                        "collision world unavailable after round restart (check world/colliders.json; regenerate with tools/asset-extract)"
+                            .into(),
+                    );
+                }
+                physics_settled = false;
+                collision_build_started = Instant::now();
+                previous_gameplay_start = None;
                 players.override_password_enabled = admin_data.permissions.override_enabled();
                 let now = driver.now();
                 driver.mirror.finish_scene_reload(now);
@@ -4018,7 +4249,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let game_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_game_tick = sl_profiling::begin(sl_profiling::scopes::GAME_TICK);
-        if gameplay_due {
+        if gameplay_due && physics_settled {
             if adaptive_physics {
                 let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
                 session.set_pickup_physics_deadline(frame_start + period);
@@ -4045,40 +4276,112 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log(l);
             }
         }
-        if let Some((physics, walls, colliders, chopper)) =
-            collisions.as_ref().and_then(|c| c.try_recv().ok())
-        {
-            session.set_admin_toy_colliders(Some(colliders));
-            session.set_physics(physics, &world);
-            if let Some(file) = chopper {
-                session.set_chopper(file);
+        // A build that never answers must not freeze the round forever.
+        if !physics_settled && collision_build_started.elapsed() > Duration::from_secs(30) {
+            return Err(
+                "collision world unavailable: build did not finish within 30 s (check world/colliders.json)"
+                    .into(),
+            );
+        }
+        // Distinguish "not ready yet" (Empty) from "the build thread died" (Disconnected):
+        // the latter is logged once and clears the receiver instead of polling a dead
+        // channel every frame (which the old `.ok()` hid entirely).
+        let arrived_collisions = match collisions.as_ref() {
+            Some(rx) => match rx.try_recv() {
+                Ok(world) => {
+                    collisions = None;
+                    Some(world)
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // No world will ever arrive on this channel (load error or dead
+                    // build thread): gameplay without collision geometry trusts
+                    // client positions and lets shots through walls, so this is fatal
+                    // rather than a degraded round.
+                    return Err(
+                        "collision world unavailable: build thread ended without delivering a world (check world/colliders.json)"
+                            .into(),
+                    );
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            },
+            None => None,
+        };
+        if let Some((physics, walls, colliders, chopper, generation)) = arrived_collisions {
+            // A build superseded by a newer round must never be applied. Consuming the
+            // receiver without settling would freeze gameplay forever (the only sender
+            // is gone), so a stale result is a fatal unavailable outcome, not a wait.
+            if generation != current_collision_generation() {
+                return Err("collision world unavailable: stale build result discarded".into());
             }
-            session.sync_doors(doors.open_states(&world));
-            // The doors' own states (including the blast doors that spawn open) are more precise
-            // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.
-            session.sync_door_physics(&world, &doors);
-            session.sync_locker_physics();
-            for (net_id, bitmask) in walls {
-                doors.set_wall_bitmask(&mut world, net_id, bitmask);
+            if physics.is_none() {
+                // Parsed file, failed build: no safe gameplay exists without geometry.
+                return Err(
+                    "collision world unavailable: physics build failed (see log above); regenerate world/colliders.json if it persists"
+                        .into(),
+                );
             }
-            session.register_fog_doors(&doors);
-            // Report how many door groups got animated panels registered (a door with none keeps
-            // static colliders and would block when open).
-            if let Some(physics) = session.physics() {
-                let mut ids: Vec<u32> = doors.object_ids().collect();
-                ids.sort_unstable();
-                ids.dedup();
-                let with_panels = ids
-                    .iter()
-                    .filter(|&&id| physics.has_group_panels(id))
-                    .count();
-                log(format!(
-                    "door panels: {with_panels}/{} door groups animated",
-                    ids.len()
-                ));
+            if let Some(reason) =
+                physics.as_ref().and_then(|p| collider_world_fatal_reason(p))
+            {
+                return Err(format!(
+                    "collision world unavailable: {reason}; regenerate world/colliders.json"
+                )
+                .into());
+            }
+            {
+                // Pocket teleports resolve their radii from this same parsed file.
+                for pending in pending_pocket_teleports.drain(..) {
+                    if let Some(radius) = pocket_teleport_radius(
+                        &colliders,
+                        &pending.room_prefab,
+                        &pending.identity_path,
+                    ) {
+                        session.add_pocket_teleport(
+                            pending.net_id,
+                            &pending.template,
+                            pending.position,
+                            pending.rotation,
+                            radius,
+                        );
+                    }
+                }
+                session.set_admin_toy_colliders(Some(colliders));
+                // A failed physics build arrives as `None`: pocket/admin-toy data above
+                // still applies, but there is no world to install or synchronize into.
+                if let Some(physics) = physics {
+                    session.set_physics(physics, &world);
+                    if let Some(file) = chopper {
+                        session.set_chopper(file);
+                    }
+                    session.sync_doors(doors.open_states(&world));
+                    // The doors' own states (including the blast doors that spawn open) are more precise
+                    // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.
+                    session.sync_door_physics(&world, &doors);
+                    session.sync_locker_physics();
+                    for (net_id, bitmask) in walls {
+                        doors.set_wall_bitmask(&mut world, net_id, bitmask);
+                    }
+                    session.register_fog_doors(&doors);
+                }
+                // Report how many door groups got animated panels registered (a door with none keeps
+                // static colliders and would block when open).
+                if let Some(physics) = session.physics() {
+                    let mut ids: Vec<u32> = doors.object_ids().collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    let with_panels = ids
+                        .iter()
+                        .filter(|&&id| physics.has_group_panels(id))
+                        .count();
+                    log(format!(
+                        "door panels: {with_panels}/{} door groups animated",
+                        ids.len()
+                    ));
+                }
+                physics_settled = true;
             }
         }
-        if gameplay_due {
+        if gameplay_due && physics_settled {
             for pass in 0..2 {
                 let changed = doors.take_changed(&world);
                 for &(door, open) in &changed {
@@ -4177,11 +4480,29 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
         }
-        if gameplay_due {
+        if gameplay_due && physics_settled {
+            if let Some(previous) = previous_gameplay_start {
+                metrics.record(
+                    sl_metrics::Probe::FrameInterval,
+                    game_start.saturating_duration_since(previous),
+                );
+            }
+            previous_gameplay_start = Some(game_start);
             measured_tps.record(Instant::now());
-            metrics.record(Probe::GameTick, game_start.elapsed());
+            let game_tick = game_start.elapsed();
+            metrics.record(Probe::GameTick, game_tick);
+            // A gameplay block longer than the tick period missed its deadline (the
+            // same definition the telemetry snapshot uses, idle excluded: idle ticks
+            // run on the idle cadence, not the normal tickrate); counted here so the
+            // Prometheus surface does not depend on the monitor being enabled.
+            if !server_info.idle
+                && game_tick
+                    > Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate.max(1)))
+            {
+                metrics.missed_deadlines.inc();
+            }
             if let Some(telemetry) = monitor_telemetry.as_mut() {
-                telemetry.note_game_tick(game_start.elapsed(), server_info.idle);
+                telemetry.note_game_tick(game_tick, server_info.idle);
             }
         }
         #[cfg(feature = "profiling")]
@@ -4548,6 +4869,9 @@ fn refresh_gauges(
     metrics
         .resident_bytes
         .set(process_resident_bytes().unwrap_or(0));
+    if let Some(logger) = LOGGER.get() {
+        metrics.tcp_console_dropped.set(logger.tcp_dropped());
+    }
 }
 
 /// The process's resident set size, for the memory gauge and reports.
@@ -4674,5 +4998,19 @@ mod elevator_command_tests {
         assert_eq!(elevator_collider(&[1, 0, 0, 0, 7]), Some(7));
         assert_eq!(elevator_collider(&[1, 0, 0, 0]), None);
         assert_eq!(elevator_collider(&[1, 0, 0, 0, 7, 0]), None);
+    }
+
+    #[test]
+    fn empty_built_world_is_fatal_not_settled() {
+        use sl_physics::{Layers, PhysicsWorld};
+        let layers = Layers {
+            names: vec!["Default".to_string()],
+            collision_matrix: vec![u32::MAX],
+        };
+        let empty = PhysicsWorld::new(layers, Vec::new(), Vec::new());
+        assert_eq!(
+            super::collider_world_fatal_reason(&empty),
+            Some("built world has no collision geometry")
+        );
     }
 }

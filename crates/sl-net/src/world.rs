@@ -400,6 +400,12 @@ fn add_observer_to_object(
     {
         return false;
     }
+    // Server-only objects have no client presence at all: never track observers for
+    // them, so RPC/ChangeOwner/destroy paths that iterate observers cannot leak
+    // messages for a net id clients never spawned.
+    if object.server_only {
+        return false;
+    }
     if !object.observers.insert(conn) {
         return false;
     }
@@ -1031,6 +1037,11 @@ impl World {
         let Some(object) = self.objects.get(&call.net_id) else {
             return;
         };
+        // Defence in depth alongside the observer gate: a server-only object must
+        // never receive client messages even via an explicit target.
+        if object.server_only {
+            return;
+        }
         let Some(conn) = conn.or(object.owner) else {
             return;
         };
@@ -1080,7 +1091,11 @@ impl World {
         let mut components: Vec<&mut dyn Component> = Vec::new();
         let mut slot = 0usize;
         for (net_id, object) in objects.iter_mut() {
-            if object.observers.is_empty()
+            // `server_only` objects never spawn on clients (no Spawn is ever sent), so an
+            // EntityState delta for them would reference an unknown net id. Skip them
+            // exactly like the spawn path does; their dirty bits stay pending.
+            if object.server_only
+                || object.observers.is_empty()
                 || !object.components.iter().any(|c| c.state().is_dirty(now))
             {
                 continue;

@@ -57,6 +57,7 @@ Each one logs decisions and state changes, never every quiet frame.
 | `net_send` | the Mirror send tick (entity states, batching, flush) |
 | `preauth` | preauthentication processing |
 | `round_build` | one round rebuild |
+| `frame_interval` | start-to-start interval between consecutive owner-loop frames (scheduling jitter; `frame` measures work duration only) |
 
 Each histogram keeps every sample in 64 log-spaced buckets (1 µs … ~18 s), so memory is
 bounded regardless of run length. Mean and max are exact; percentiles are the upper bound
@@ -68,7 +69,9 @@ of the bucket containing the rank.
 `messages_received/sent_total`, `malformed_disconnects_total`, `fragments_dropped_total`,
 `fragment_timeouts_total`, `send_queue_drops_total`, `preauth_rejected_total`,
 `preauth_challenges_total`, `auth_failed_total`, `auth_ok_total`, `connections_total`,
-`disconnections_total`, `round_restarts_total`, `rate_limited_total`.
+`disconnections_total`, `round_restarts_total`, `missed_deadlines_total` (gameplay blocks
+longer than the tick period, idle excluded), `tcp_console_dropped` (gauge; entries shed
+because LocalAdmin stopped draining), `rate_limited_total`.
 `message_events_delivered_total` counts message-derived events removed from the Mirror event
 queue by its consumer; it excludes connect/disconnect events and protocol pings/pongs.
 

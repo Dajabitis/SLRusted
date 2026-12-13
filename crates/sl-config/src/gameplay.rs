@@ -263,6 +263,7 @@ pub const KNOWN_KEYS: &[&str] = &[
     "query_rx_buffer_size",
     "query_administrator_password",
     "query_permissions",
+    "query_permissions_extended",
     "query_kick_power",
     "query_clients_limit",
     "query_timeout_time",
@@ -974,6 +975,9 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
         timeout_ms: yaml.get_ushort("query_timeout_time", 10000),
         maximum_time_difference: yaml.get_int("query_maximum_time_difference", 120),
         clients_limit: yaml.get_int("query_clients_limit", 10),
+        // SLRusted extension (no vanilla key): Strict Vanilla (handshake-fixed rights)
+        // is the default; true recomputes live masks on reload. See CONCURRENCY.md.
+        extended_permissions: yaml.get_bool("query_permissions_extended", false),
     };
     // The template ships "none"; it is shorter than 8 characters, so the server refuses to
     // start with it, exactly as with the game's default file.

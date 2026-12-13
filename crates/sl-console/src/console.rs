@@ -60,6 +60,15 @@ impl Logger {
         Self::new(None, false)
     }
 
+    /// Entries shed because LocalAdmin stopped draining the TCP console queues (0
+    /// without a TCP console). Surfaced as a gauge so a stalled LocalAdmin is visible.
+    pub fn tcp_dropped(&self) -> u64 {
+        self.inner
+            .tcp
+            .as_ref()
+            .map_or(0, |tcp| tcp.dropped() as u64)
+    }
+
     /// `ServerConsole.AddLog(q, color)`: colour tags are split into pieces
     /// (`PrintFormattedString`), each piece goes to LocalAdmin or stdout, and the raw line goes
     /// to the extra outputs (`PrintOnOutputs`).
@@ -270,7 +279,7 @@ impl Console {
 /// Lines typed on stdin, without their line ending.
 fn spawn_stdin_reader() -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("Server console input".into())
         .spawn(move || {
             let stdin = io::stdin();
@@ -282,7 +291,13 @@ fn spawn_stdin_reader() -> mpsc::Receiver<String> {
                 }
                 line.clear();
             }
-        });
+        })
+    {
+        // The console has no logger of its own here; stderr is the visible channel and
+        // a dead stdin reader must not fail silently (the owner would just never see
+        // typed commands again, with no diagnostic).
+        eprintln!("could not start the stdin console reader: {e}");
+    }
     rx
 }
 

@@ -326,8 +326,11 @@ impl Round {
         if args.scenario != "stress" || std::env::var_os("SLRUSTED_P1B_MOVING").is_none() {
             session.force_start(&mut world, 0.0);
         }
-        session.update(&players, &mut world, &mut server, &ready, 1.0);
-        // Everyone alive as a human so movement, stats and inventory run (forceclass path).
+        // Everyone alive as a human so movement, stats and inventory run (forceclass
+        // path). Assigned *before* the update that triggers round start: with living
+        // roles already present, `start_round`'s eligible set is empty and its
+        // `thread_rng` role assignment never consumes spawnpoint state, keeping the
+        // whole bench reproducible across processes (see CONCURRENCY.md D9-F1).
         for i in 0..args.players {
             let conn = (i + 1) as ConnectionId;
             let r = if i % 3 == 0 {
@@ -339,6 +342,7 @@ impl Round {
             };
             session.set_role(conn, r, &players, &mut world, &mut server, 1.0, &mut rng);
         }
+        session.update(&players, &mut world, &mut server, &ready, 1.0);
         session.update(&players, &mut world, &mut server, &ready, 1.02);
         let mut round = Self {
             world,
@@ -539,6 +543,9 @@ pub(crate) fn run(
         args.scenario, args.players, args.ticks, args.pickups, args.physics, args.tickrate
     );
     println!("SIMULATED sessions (no Unity clients, no UDP transport, no authentication)");
+    println!(
+        "pacing: unpaced synthetic dt (no scheduler pressure simulation; tickrate is synthetic time, not wall pacing)"
+    );
     let build_start = Instant::now();
     let mut round = Round::build(&f, &args, physics_executor)?;
     println!(
@@ -688,6 +695,10 @@ pub(crate) fn run(
         round.world.objects().count(),
         round.session.pickup_views(&round.world).len()
     );
+    // Differential control: order-sensitive hash of every movement packet emitted.
+    // Identical across runs proves identical authoritative movement state even when
+    // batch packing (batched bytes) varies with HashMap iteration order.
+    println!("movement replay hash: {:#018x}", round.movement_wire);
     if let Some(physics) = round.session.physics() {
         println!(
             "physics: {} colliders, {} rigid bodies ({} active)",

@@ -1,7 +1,8 @@
 //! Experimental bounded owner/transport-thread boundary.
 //!
-//! This adapter is not yet wired into `NetDriver`. Queue overflow is fatal to the
-//! transport, rather than silently dropping an event or a reliable command.
+//! This adapter is not yet wired into `NetDriver` by default. Queue overflow isolates
+//! the offending peer (disconnect + shed, accounted in `Stats::overflows`), mirroring
+//! the sequential Host's per-peer budgets instead of failing the whole transport.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -61,7 +62,25 @@ pub enum TransportCommand {
     SetMetrics(Arc<sl_metrics::Metrics>),
 }
 
+/// The peer a command targets, if any (Decision/SetMetrics have none yet).
+fn command_peer(command: &TransportCommand) -> Option<PeerKey> {
+    match command {
+        TransportCommand::Send { key, .. } | TransportCommand::Disconnect { key, .. } => Some(*key),
+        TransportCommand::Decision { .. } | TransportCommand::SetMetrics(_) => None,
+    }
+}
+
 impl TransportEvent {
+    /// The peer an event belongs to, if any (connection requests have none yet).
+    fn peer_key(&self) -> Option<PeerKey> {
+        match self {
+            TransportEvent::Connected { key, .. }
+            | TransportEvent::Disconnected { key }
+            | TransportEvent::Receive { key, .. } => Some(*key),
+            TransportEvent::Request { .. } => None,
+        }
+    }
+
     fn bytes(&self) -> usize {
         match self {
             Self::Request { data, .. } | Self::Receive { data, .. } => data.len(),
@@ -74,6 +93,7 @@ impl TransportCommand {
     fn bytes(&self) -> usize {
         match self {
             Self::Send { data, .. }
+            | Self::Disconnect { data, .. }
             | Self::Decision {
                 answer: RequestAnswer::Reject { data, .. },
                 ..
@@ -253,13 +273,32 @@ impl ThreadTransport {
     pub fn submit(&self, command: TransportCommand) -> io::Result<()> {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         check(&state)?;
+        let peer = command_peer(&command);
         let bytes = command.bytes();
         if push(&mut state.commands, command, bytes, self.shared.limits).is_err() {
+            // Per-peer isolation, mirroring the sequential Host: an overflow sheds
+            // this command and disconnects only the offending peer (its client
+            // reconnects); the transport stays alive for everyone else. A peer-less
+            // command (Decision/SetMetrics) is simply shed — a lost Decision makes
+            // that one client retry its connect, never a server-wide failure.
             state.stats.overflows += 1;
-            state.error = Some("transport command queue overflow".into());
-            state.stopped = true;
+            if let Some(key) = peer {
+                let already_disconnecting = state.commands.entries.iter().any(|entry| {
+                    matches!(&entry.value, TransportCommand::Disconnect { key: k, .. } if *k == key)
+                });
+                if !already_disconnecting {
+                    state.commands.entries.push_back(Envelope {
+                        value: TransportCommand::Disconnect {
+                            key,
+                            data: Vec::new(),
+                        },
+                        bytes: 0,
+                        created: Instant::now(),
+                    });
+                }
+            }
             self.shared.wake.notify_one();
-            return Err(io::Error::other("transport command queue overflow"));
+            return Ok(());
         }
         self.shared.wake.notify_one();
         Ok(())
@@ -461,10 +500,12 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                         if shutdown {
                             rejected_reliable += 1;
                         }
-                        udp.host.disconnect(key.peer, &data);
+                        // Match the sequential driver: a failed reliable send terminates
+                        // the peer with no disconnect payload, never the message bytes.
+                        udp.host.disconnect(key.peer, &[]);
                     }
                 }
-                TransportCommand::Disconnect { key } => {
+                TransportCommand::Disconnect { key, data } => {
                     if peers.get(&key.peer) == Some(&key.generation) {
                         udp.host.disconnect(key.peer, &data);
                     } else {
@@ -568,11 +609,23 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                 continue;
             }
             let bytes = event.bytes();
-            if push(&mut state.events, event, bytes, shared.limits).is_err() {
+            if let Err(event) = push(&mut state.events, event, bytes, shared.limits) {
                 state.stats.overflows += 1;
-                state.error = Some("transport event queue overflow".into());
-                state.stopped = true;
-                break;
+                if event.peer_key().is_none() || !matches!(event, TransportEvent::Receive { .. }) {
+                    // Lifecycle/control events (Request/Connected/Disconnected) must
+                    // never be shed: losing a Disconnected strands the owner's Mirror
+                    // connection forever. Force-deliver past the limit (accounted).
+                    state.events.entries.push_back(Envelope {
+                        value: event,
+                        bytes,
+                        created: Instant::now(),
+                    });
+                    state.events.bytes += bytes;
+                } else if let Some(key) = event.peer_key() {
+                    // Data event from a flooding peer: shed it and disconnect only
+                    // that peer in Host; the transport keeps serving everyone else.
+                    udp.host.disconnect(key.peer, &[]);
+                }
             }
         }
         if (sample_due || state.stopped || shutdown)
@@ -614,7 +667,22 @@ fn run(mut udp: UdpHost, shared: &Shared) {
             let expired = state
                 .shutdown_deadline
                 .is_none_or(|deadline| Instant::now() >= deadline);
-            if outstanding == 0 || expired {
+            // Admitted commands still sitting in the handoff queue have not reached
+            // Host yet: exiting on `outstanding == 0` alone would silently drop them
+            // while reporting a clean drain. Wait for the queue to empty first; on
+            // expiry, account the queued reliable sends as rejected instead.
+            let queued_reliable = state
+                .commands
+                .entries
+                .iter()
+                .filter(|entry| {
+                    matches!(&entry.value, TransportCommand::Send { delivery, .. } if is_reliable_delivery(*delivery))
+                })
+                .count() as u64;
+            if (outstanding == 0 && state.commands.entries.is_empty()) || expired {
+                if expired {
+                    rejected_reliable += queued_reliable;
+                }
                 state.shutdown_report = Some(ShutdownReport {
                     outstanding_reliable_bytes: outstanding,
                     discarded_reliable_bytes: udp
@@ -1170,8 +1238,10 @@ mod tests {
         assert_eq!(queue.bytes, 1);
     }
 
+    /// Round-2 review: command-queue overflow sheds the command and disconnects only
+    /// that peer; the transport itself stays alive (no fatal error state).
     #[test]
-    fn overflow_is_explicit_and_stops_transport() {
+    fn overflow_is_accounted_per_peer_and_transport_survives() {
         let transport = ThreadTransport::bind(
             "127.0.0.1:0".parse().unwrap(),
             Config::default(),
@@ -1190,13 +1260,20 @@ mod tests {
             delivery: DeliveryMethod::ReliableOrdered,
             data: vec![1, 2],
         });
-        assert!(result.is_err());
-        assert!(transport.poll_event().is_err());
+        assert!(
+            result.is_ok(),
+            "overflow is shed per-peer, not a fatal error"
+        );
+        assert!(transport.poll_event().is_ok());
         assert_eq!(transport.stats().overflows, 1);
+        assert!(!transport.stats().failed);
+        assert!(!transport.stats().stopped);
     }
 
+    /// Round-2 review: event-queue overflow must isolate the offending peer, not kill
+    /// the whole transport (sequential Host disconnects per-peer on overflow too).
     #[test]
-    fn full_event_queue_fails_instead_of_dropping_events() {
+    fn full_event_queue_sheds_per_peer_instead_of_failing_transport() {
         let any = "127.0.0.1:0".parse().unwrap();
         let transport = ThreadTransport::bind(
             any,
@@ -1217,8 +1294,16 @@ mod tests {
         while transport.stats().overflows == 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(transport.stats().overflows, 1);
-        assert!(transport.poll_event().is_err());
+        assert!(
+            transport.stats().overflows >= 1,
+            "overflow must be accounted"
+        );
+        assert!(
+            !transport.stats().failed,
+            "transport must survive a peer overflow"
+        );
+        assert!(!transport.stats().stopped);
+        assert!(transport.poll_event().is_ok());
     }
     #[test]
     fn replaced_request_cannot_use_an_old_decision() {

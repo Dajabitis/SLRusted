@@ -60,6 +60,68 @@ const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
 
 pub(crate) const PREPARATION_COUNT: usize = 9;
 
+/// Bounded log2 histogram over nanoseconds, up to ~4 s. Percentiles report the bucket
+/// upper bound (the same convention as the `sl-metrics` probes); exact percentiles are
+/// available from `sl-profiling` spans. Fixed-size so recording costs two adds and a
+/// compare, never an allocation or a lock — safe to observe on every batch.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NsHistogram {
+    buckets: [u64; 33],
+    count: u64,
+    max_ns: u64,
+}
+
+impl Default for NsHistogram {
+    fn default() -> Self {
+        Self {
+            buckets: [0; 33],
+            count: 0,
+            max_ns: 0,
+        }
+    }
+}
+
+impl NsHistogram {
+    fn observe(&mut self, ns: u64) {
+        let bucket = if ns == 0 {
+            0
+        } else {
+            (63 - ns.leading_zeros() as usize).min(32)
+        };
+        self.buckets[bucket] = self.buckets[bucket].saturating_add(1);
+        self.count = self.count.saturating_add(1);
+        self.max_ns = self.max_ns.max(ns);
+    }
+
+    /// Upper bound of the bucket holding the `percent`-th percentile (1..=100): bucket
+    /// `k` covers `[2^k, 2^(k+1))`, so its upper bound is `2^(k+1) - 1`, clamped to the
+    /// observed maximum (the same convention as the `sl-metrics` histograms).
+    fn percentile(&self, percent: u64) -> u64 {
+        if self.count == 0 {
+            return 0;
+        }
+        let mut rank = self.count.saturating_mul(percent).div_ceil(100);
+        if rank == 0 {
+            rank = 1;
+        }
+        let mut seen = 0u64;
+        for (index, &bucket) in self.buckets.iter().enumerate() {
+            seen = seen.saturating_add(bucket);
+            if seen >= rank {
+                if index >= 32 {
+                    return self.max_ns;
+                }
+                return ((1u64 << (index + 1)) - 1).min(self.max_ns.max(1));
+            }
+        }
+        self.max_ns
+    }
+
+    pub(crate) fn max_ns(&self) -> u64 {
+        self.max_ns
+    }
+}
+
 /// Cumulative owner-side batch diagnostics; all durations are wall time, not CPU time.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TickRuntimeMetrics {
@@ -96,6 +158,14 @@ pub(crate) struct TickRuntimeMetrics {
     pub fallback_cost: u64,
     /// Events delivered by the Timeline, indexed by preparation kind (1 through 9).
     pub timeline_delivered: [u64; PREPARATION_COUNT],
+    /// `run_batch` invocations per preparation (attempted batches).
+    pub batches_prepared: [u64; PREPARATION_COUNT],
+    /// End-to-end wall time per `run_batch` (admission + submit + execute + barrier +
+    /// owner redo), indexed by preparation kind. This is the number threshold tuning
+    /// needs: it includes every fixed cost a small batch pays.
+    pub batch_wall: [NsHistogram; PREPARATION_COUNT],
+    /// Owner barrier wait across all preparations (submission finished -> scope joined).
+    pub barrier_wait: NsHistogram,
     /// Motor-update eligibility by gate, before scheduler admission.
     pub motor_gates: [u64; 6],
     pub motor_candidates: u64,
@@ -805,8 +875,48 @@ impl TickRuntime {
                     last.deferrals.len(),
                 )
             });
+        const PREPARATION_NAMES: [&str; PREPARATION_COUNT] = [
+            "pack",
+            "los",
+            "position_pack",
+            "hitboxes",
+            "explosion",
+            "clearance",
+            "motor_sweeps",
+            "vision_zone",
+            "vision_line",
+        ];
+        let mut preparation_stats = String::new();
+        for (index, name) in PREPARATION_NAMES.iter().enumerate() {
+            let wall = &metrics.batch_wall[index];
+            preparation_stats.push_str(&format!(
+                " {name}[prep {} deliv {} p50 {}us p95 {}us p99 {}us max {}us];",
+                metrics.batches_prepared[index],
+                metrics.timeline_delivered[index],
+                wall.percentile(50) / 1_000,
+                wall.percentile(95) / 1_000,
+                wall.percentile(99) / 1_000,
+                wall.max_ns() / 1_000,
+            ));
+        }
+        let mut cost_stats = String::new();
+        for (index, name) in PREPARATION_NAMES.iter().enumerate() {
+            let cost = &self.cost[index];
+            if cost.parallel_ns > 0 || cost.serial_ns > 0 {
+                cost_stats.push_str(&format!(
+                    " {name}[items {} workers {} serial {}us parallel {}us];",
+                    cost.items,
+                    cost.workers,
+                    cost.serial_ns / 1_000,
+                    cost.parallel_ns / 1_000,
+                ));
+            }
+        }
+        if cost_stats.is_empty() {
+            cost_stats.push_str(" none-observed (cost model is experiment-gated)");
+        }
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps, {} visibility scopes), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, worker occupied {} us, worker occupied ns {:?}, elapsed {} us, owner barrier {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes, {} visibility zone queries ({} accepted) / {} line queries ({} accepted), {} rejected{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps, {} visibility scopes), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, worker occupied {} us, worker occupied ns {:?}, elapsed {} us, owner barrier {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes, {} visibility zone queries ({} accepted) / {} line queries ({} accepted), {} rejected, barrier p50/p95/p99 {}/{}/{} us, preparations:{}, costs:{}{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -856,6 +966,11 @@ impl TickRuntime {
             metrics.vision_line_queries,
             metrics.vision_line_accepted,
             metrics.vision_queries_rejected,
+            metrics.barrier_wait.percentile(50) / 1_000,
+            metrics.barrier_wait.percentile(95) / 1_000,
+            metrics.barrier_wait.percentile(99) / 1_000,
+            preparation_stats,
+            cost_stats,
         )
     }
 
@@ -868,9 +983,36 @@ impl TickRuntime {
         metrics
     }
 
+    /// Measures every batch (including early fallbacks) for the per-preparation wall
+    /// histograms, then delegates to [`Self::run_batch_inner`]. One `Instant::now` pair
+    /// per batch — negligible against scheduler/scope work already on this path.
+    fn run_batch<T: Send>(
+        &mut self,
+        preparation: Preparation,
+        items: &mut [T],
+        bytes: impl Fn(&[T]) -> usize,
+        work: impl Fn(&mut [T], usize) + Sync,
+    ) -> bool {
+        // `checked_sub` like the inner path: an unknown kind 0 must not be attributed
+        // to PACK (index 0).
+        let index = usize::from(preparation.kind.get())
+            .checked_sub(1)
+            .unwrap_or(usize::MAX);
+        let started = Instant::now();
+        if index < PREPARATION_COUNT {
+            self.metrics.batches_prepared[index] =
+                self.metrics.batches_prepared[index].saturating_add(1);
+        }
+        let ok = self.run_batch_inner(preparation, items, bytes, work);
+        if index < PREPARATION_COUNT {
+            self.metrics.batch_wall[index].observe(duration_ns(started.elapsed()));
+        }
+        ok
+    }
+
     /// Splits only batch-owned inputs/outputs. The graph describes the borrowed source and the
     /// owner-side consumer. Results stay in their original slices regardless of completion order.
-    fn run_batch<T: Send>(
+    fn run_batch_inner<T: Send>(
         &mut self,
         preparation: Preparation,
         items: &mut [T],
@@ -970,12 +1112,17 @@ impl TickRuntime {
         let queue = &mut self.requests;
         queue.clear();
         queue.extend((0..count).map(|index| {
+            // Every preparation except the speculative motor sweeps is mandatory:
+            // the owner redoes unadmitted work identically in this same tick, so
+            // deferring it only adds latency. `mandatory=false` let engine
+            // `Health::Emergency` postpone all chunks in Fixed mode as well (sticky,
+            // because pressure is measured from the frames the deferral inflates).
             let mut task = TaskRequest::new(
                 TaskId(first + index as u64),
                 preparation.subsystem,
                 preparation.kind,
                 Priority::High,
-                false,
+                !preparation.speculative,
                 None,
                 now,
             );
@@ -1107,16 +1254,21 @@ impl TickRuntime {
                             owner_failed = true;
                         }
                     }
-                    barrier_started = Some(Instant::now());
+                    // Only count a barrier when work actually ran in the scope: a fully
+                    // rejected submission waited for nobody. Owner assist also requires
+                    // `submitted`, so this covers it.
+                    if submitted {
+                        barrier_started = Some(Instant::now());
+                    }
                 })
                 .is_ok();
         drop(lease);
         if let Some(started) = barrier_started {
             self.metrics.owner_barriers += 1;
-            self.metrics.owner_barrier_wait_ns = self
-                .metrics
-                .owner_barrier_wait_ns
-                .saturating_add(duration_ns(started.elapsed()));
+            let wait_ns = duration_ns(started.elapsed());
+            self.metrics.barrier_wait.observe(wait_ns);
+            self.metrics.owner_barrier_wait_ns =
+                self.metrics.owner_barrier_wait_ns.saturating_add(wait_ns);
         }
         let scoped_ok = scoped_ok && !owner_failed;
         #[cfg(feature = "profiling")]
@@ -1170,6 +1322,7 @@ impl TickRuntime {
                 _ => {}
             }
         }
+        let mut redo_failed = false;
         for (index, (chunk, sample)) in items.chunks_mut(size).zip(samples).enumerate() {
             let (duration, wait) = if let Some((duration, wait, worker)) = sample {
                 let ns = duration.as_nanos().min(u128::from(u64::MAX)) as u64;
@@ -1181,8 +1334,19 @@ impl TickRuntime {
                 if preparation.speculative {
                     continue;
                 }
+                // The mandatory redo must not panic the owner a second time for a
+                // chunk that already panicked on a worker/assist: catch it, mark the
+                // batch failed, and let callers take their invalid-result fallbacks
+                // (PACK re-encodes uncached, queries re-run sequentially, motors
+                // discard speculation) instead of unwinding the tick.
                 let start = Instant::now();
-                work(chunk, index * size);
+                let redone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work(chunk, index * size);
+                }));
+                if redone.is_err() {
+                    redo_failed = true;
+                    continue;
+                }
                 (start.elapsed(), Duration::ZERO)
             };
             let id = queue[index].id;
@@ -1203,7 +1367,16 @@ impl TickRuntime {
         self.timeline
             .record_execution(preparation.clock, started.elapsed());
         self.last_decision = Some(decision);
-        scoped_ok
+        // A fully redone mandatory batch is complete even though the scope failed:
+        // reporting invalid would force callers into a second full serial pass
+        // (LOS re-run, PACK uncached re-encode, motor discard) for results that are
+        // already authoritative. Speculative batches keep the strict contract: any
+        // missing sample discards the whole speculation.
+        if preparation.speculative {
+            scoped_ok && samples[..count].iter().all(Option::is_some)
+        } else {
+            !redo_failed
+        }
     }
 }
 
@@ -1682,6 +1855,51 @@ mod tests {
         );
     }
 
+    /// Regression (round-2 review F1): every TickRuntime preparation except the
+    /// speculative motor sweeps is mandatory work — the serial redo on the owner
+    /// produces identical results, so scheduler deferral only adds latency. With
+    /// `mandatory=false`, engine `Health::Emergency` postponed *all* chunks and the
+    /// Fixed mode stopped admitting entirely while pressure stayed high (sticky,
+    /// because pressure is measured from the very frames the deferral inflates).
+    #[test]
+    fn fixed_mode_keeps_admitting_mandatory_work_under_emergency_pressure() {
+        let mut runtime = fixed_runtime();
+        let mut items = [0u32; 64];
+        for _ in 0..6 {
+            runtime.observe_frame(Duration::from_millis(50), 60);
+            assert!(runtime.run_batch(
+                LOS,
+                &mut items,
+                |_| 1,
+                |chunk, _| {
+                    for value in chunk.iter_mut() {
+                        *value += 1;
+                    }
+                }
+            ));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Cumulative submissions include the pre-Emergency windows; the regression is
+        // that the *last* windows must still admit mandatory work.
+        let before = runtime.metrics().pool.tasks_submitted;
+        runtime.observe_frame(Duration::from_millis(50), 60);
+        assert!(runtime.run_batch(
+            LOS,
+            &mut items,
+            |_| 1,
+            |chunk, _| {
+                for value in chunk.iter_mut() {
+                    *value += 1;
+                }
+            }
+        ));
+        let after = runtime.metrics().pool.tasks_submitted;
+        assert!(
+            after > before,
+            "mandatory preparations must still reach the pool under Emergency pressure"
+        );
+    }
+
     #[cfg(feature = "phase-aware-cpu-experiment")]
     #[test]
     fn shared_budget_fits_four_rapier_workers_with_owner_and_network() {
@@ -2107,6 +2325,25 @@ mod tests {
         assert_eq!(runtime.metrics().pool.tasks_in_flight, 0);
         assert_eq!(runtime.metrics().fallback_scope, 1);
         assert_eq!(runtime.metrics().owner_assist_chunks, 1);
+    }
+
+    #[test]
+    fn ns_histogram_percentiles_report_bucket_upper_bounds() {
+        let mut histogram = NsHistogram::default();
+        assert_eq!(histogram.percentile(95), 0, "empty histogram reports zero");
+        for _ in 0..100 {
+            histogram.observe(2047);
+        }
+        // Bucket 10 covers [1024, 2048); the reported bound must be 2047, not 1024.
+        assert_eq!(histogram.percentile(50), 2047);
+        assert_eq!(histogram.percentile(99), 2047);
+        let mut overflow = NsHistogram::default();
+        overflow.observe(10_000_000_000);
+        assert_eq!(
+            overflow.percentile(99),
+            10_000_000_000,
+            "overflow clamps to max"
+        );
     }
 
     #[test]

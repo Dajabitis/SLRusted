@@ -101,7 +101,7 @@ fn accept_loop(
 ) {
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((stream, _peer)) => serve(stream, &state),
+            Ok((stream, _peer)) => serve(stream, &state, &shutdown),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(ACCEPT_POLL);
             }
@@ -111,7 +111,7 @@ fn accept_loop(
     }
 }
 
-fn serve(mut stream: TcpStream, state: &RwLock<Arc<Snapshot>>) {
+fn serve(mut stream: TcpStream, state: &RwLock<Arc<Snapshot>>, shutdown: &AtomicBool) {
     // Accepted sockets can inherit the listener's nonblocking mode on Windows. The
     // dedicated telemetry thread uses bounded blocking I/O, never the game thread.
     if stream.set_nonblocking(false).is_err() {
@@ -121,7 +121,13 @@ fn serve(mut stream: TcpStream, state: &RwLock<Arc<Snapshot>>) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut buffer = [0u8; MAX_REQUEST];
     let mut used = 0;
+    // Total read deadline (not per-read): a trickling peer must not hold `serve` —
+    // and therefore the endpoint Drop's join — far beyond IO_TIMEOUT.
+    let read_deadline = std::time::Instant::now() + IO_TIMEOUT;
     loop {
+        if shutdown.load(Ordering::Acquire) || std::time::Instant::now() >= read_deadline {
+            return;
+        }
         match stream.read(&mut buffer[used..]) {
             Ok(0) => break,
             Ok(read) => {
@@ -159,13 +165,39 @@ fn serve(mut stream: TcpStream, state: &RwLock<Arc<Snapshot>>) {
         ("GET", _) => ("404 Not Found", b"not found".to_vec()),
         _ => ("405 Method Not Allowed", b"read-only endpoint".to_vec()),
     };
-    let header = format!(
+    let mut response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
 Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
-    );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(&body);
+    )
+    .into_bytes();
+    response.extend_from_slice(&body);
+    // Chunked write against a total deadline + shutdown flag (same pattern as the
+    // metrics endpoint): a trickling reader cannot roll per-syscall timeouts forever
+    // and hold the endpoint's Drop join.
+    let write_deadline = std::time::Instant::now() + IO_TIMEOUT;
+    let mut offset = 0usize;
+    while offset < response.len() {
+        if shutdown.load(Ordering::Acquire) || std::time::Instant::now() >= write_deadline {
+            return;
+        }
+        let end = (offset + 4096).min(response.len());
+        match stream.write(&response[offset..end]) {
+            Ok(0) => return,
+            Ok(n) => offset += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return,
+        }
+    }
     let _ = stream.flush();
 }
 
