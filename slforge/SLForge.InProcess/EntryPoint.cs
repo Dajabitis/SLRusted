@@ -260,7 +260,7 @@ public static unsafe class EntryPoint
         {
             if (value == null || value->Handled == null || value->ResponseLen == null ||
                 value->NameLen < 0 || value->NameLen > 128 || value->ArgsLen < 0 || value->ArgsLen > 65536 ||
-                value->SenderKind is < 0 or > 3 || value->Mode is < 0 or > 1 || (value->NameLen > 0 && value->NamePtr == null) ||
+                value->SenderKind is < 0 or > 3 || value->Mode is < 0 or > 2 || (value->NameLen > 0 && value->NamePtr == null) ||
                 (value->ArgsLen > 0 && value->ArgsPtr == null) || value->ResponseCap < 0 ||
                 (value->ResponseCap > 0 && value->ResponsePtr == null))
                 return 1;

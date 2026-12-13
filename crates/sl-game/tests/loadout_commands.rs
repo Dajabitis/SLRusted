@@ -1620,8 +1620,28 @@ fn plugin_command_attempt_dispatches_on_miss_only() {
             ));
             if attempt.name.eq_ignore_ascii_case("hellotest") {
                 attempt.handled = true;
-                attempt.response = Some(format!("hello {}", attempt.args.join(" ")));
+                // Query phase claims the name with no permission requirement;
+                // only the execute phase produces the actual response.
+                if !attempt.permission_query {
+                    attempt.response = Some(format!("hello {}", attempt.args.join(" ")));
+                }
             }
+        })
+        .unwrap();
+
+    // Permission-gated command: query phase names the builtin permission.
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PluginCommandAttempt>(move |attempt| {
+            if !attempt.name.eq_ignore_ascii_case("admintest") {
+                return;
+            }
+            attempt.handled = true;
+            attempt.response = Some(if attempt.permission_query {
+                "Broadcasting".into()
+            } else {
+                "admin ok".into()
+            });
         })
         .unwrap();
 
@@ -1647,6 +1667,19 @@ fn plugin_command_attempt_dispatches_on_miss_only() {
     // Player Remote Admin sender: kind + connection propagate.
     let response = f.run(&Sender::Player(1), "hellotest ra", 3.35);
     assert_eq!(response.as_deref(), Some("hello ra"));
+    // Permission gate: console (all bits) passes, a plain player is denied
+    // before the execute phase ever runs.
+    assert_eq!(
+        f.run(&Sender::Console, "admintest", 3.37).as_deref(),
+        Some("admin ok")
+    );
+    let denied = f.run(&Sender::Player(1), "admintest", 3.38);
+    assert!(
+        denied
+            .as_deref()
+            .is_some_and(|r| r.contains("do not have permission")),
+        "{denied:?}"
+    );
     // Client console (.command) reaches plugins with the client kind.
     f.with_ctx(
         3.36,

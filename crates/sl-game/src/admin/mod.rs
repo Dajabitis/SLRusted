@@ -606,20 +606,53 @@ fn plugin_command(
         Sender::Console | Sender::Query(_) => (None, 0),
     };
     let permissions = ctx.permissions(sender);
-    let mut attempt = sl_plugin_api::PluginCommandAttempt {
+    let make_attempt = |permission_query: bool| sl_plugin_api::PluginCommandAttempt {
         name: name.to_owned(),
         args: args.to_vec(),
         sender_kind: kind,
         connection_id,
         player_incarnation,
         permissions,
+        permission_query,
         handled: false,
         response: None,
     };
+    // Phase 1 (query): who claims this name, and which permission do they require?
+    // Builtin names resolve statically; custom names allocate a handler bit on
+    // first sight (persisting across permission reloads, by design).
+    let mut query = make_attempt(true);
+    ctx.server.plugin_events().dispatch(&mut query);
+    if !query.handled {
+        return None;
+    }
+    let required = query.response.unwrap_or_default();
+    if !required.is_empty() {
+        let bit = sl_admin::permissions::permission_value_ci(&required)
+            .unwrap_or_else(|| ctx.data.permissions.register_permission(&required, false, false));
+        if bit == 0 || !sl_admin::PermissionsHandler::is_permitted(permissions, bit) {
+            return Some("You do not have permission to execute this command.".to_owned());
+        }
+    }
+    // Phase 2 (execute): the claiming handler runs exactly once, here.
+    let mut attempt = make_attempt(false);
     ctx.server.plugin_events().dispatch(&mut attempt);
     attempt
         .handled
         .then(|| attempt.response.unwrap_or_default())
+}
+
+/// Plugin command names for help listings (empty when no subscriber claims any).
+pub fn plugin_command_names(ctx: &mut Ctx) -> Vec<String> {
+    if !ctx
+        .server
+        .plugin_events()
+        .has_handlers::<sl_plugin_api::PluginCommandListRequest>()
+    {
+        return Vec::new();
+    }
+    let mut request = sl_plugin_api::PluginCommandListRequest::default();
+    ctx.server.plugin_events().dispatch(&mut request);
+    request.names
 }
 
 /// The command half of `CommandProcessor.ProcessQuery`; the console calls it directly.

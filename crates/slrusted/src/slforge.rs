@@ -1964,6 +1964,7 @@ mod tests {
             connection_id: None,
             player_incarnation: 0,
             permissions: u64::MAX,
+            permission_query: false,
             handled: false,
             response: None,
         };
@@ -1982,6 +1983,7 @@ mod tests {
             connection_id: None,
             player_incarnation: 0,
             permissions: u64::MAX,
+            permission_query: false,
             handled: false,
             response: None,
         };

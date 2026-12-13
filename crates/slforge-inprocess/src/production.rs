@@ -7,7 +7,8 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     BeforeDamage, Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus,
-    PlayerAdded, PlayerJoined, PlayerLeaving, PluginCommandAttempt, RegistrationExhausted,
+    PlayerAdded, PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
+    RegistrationExhausted,
     RoleChangeCompleted,
 };
 
@@ -596,28 +597,38 @@ impl Host {
         }
         let args_joined = event.args.join("\0");
         let _guard = self.enter_callback()?;
-        // Phase 1: ask which permission (if any) the claiming command requires.
-        // The handler itself runs only in phase 2, after the host-side check.
-        let (claimed, required) = self.call_plugin_command(callback, event, &args_joined, 1)?;
-        if !claimed {
-            return Ok(());
-        }
-        if !required.is_empty() {
-            let permitted =
-                sl_admin::permissions::permission_value_ci(&required).is_some_and(|bit| {
-                    sl_admin::PermissionsHandler::is_permitted(event.permissions, bit)
-                });
-            if !permitted {
-                event.handled = true;
-                event.response =
-                    Some("You do not have permission to execute this command.".to_owned());
-                return Ok(());
-            }
-        }
-        let (handled, response) = self.call_plugin_command(callback, event, &args_joined, 0)?;
+        // The caller (sl-game dispatch) runs a query attempt first and checks the
+        // required permission itself; this adapter only reports (query) or runs (execute).
+        let mode = if event.permission_query { 1 } else { 0 };
+        let (handled, response) = self.call_plugin_command(callback, event, &args_joined, mode)?;
         if handled {
             event.handled = true;
             event.response = Some(response);
+        }
+        Ok(())
+    }
+
+    fn plugin_command_list(&self, event: &mut PluginCommandListRequest) -> Result<(), String> {
+        let Some(callback) = &self.plugin_command else {
+            return Ok(());
+        };
+        let empty = sl_plugin_api::PluginCommandAttempt {
+            name: String::new(),
+            args: Vec::new(),
+            sender_kind: 0,
+            connection_id: None,
+            player_incarnation: 0,
+            permissions: 0,
+            permission_query: false,
+            handled: false,
+            response: None,
+        };
+        let _guard = self.enter_callback()?;
+        let (claimed, response) = self.call_plugin_command(callback, &empty, "", 2)?;
+        if claimed {
+            event
+                .names
+                .extend(response.lines().filter(|line| !line.is_empty()).map(str::to_owned));
         }
         Ok(())
     }
@@ -939,6 +950,10 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(
             PluginCommandAttempt,
             |h: &Host, e: &mut PluginCommandAttempt| h.plugin_command(e)
+        );
+        subscribe!(
+            PluginCommandListRequest,
+            |h: &Host, e: &mut PluginCommandListRequest| h.plugin_command_list(e)
         );
     }
     Ok(())

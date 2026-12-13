@@ -166,6 +166,12 @@ internal sealed class PluginCommandRegistry : IPluginCommands
         return false;
     }
 
+    /// <summary>Primary names (lowercased) of all live registrations.</summary>
+    internal string[] PrimaryNames()
+    {
+        lock (gate) return entries.Select(e => e.Names[0]).ToArray();
+    }
+
     internal void Clear()
     {
         lock (gate)

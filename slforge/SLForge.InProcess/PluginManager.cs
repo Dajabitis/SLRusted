@@ -607,7 +607,18 @@ sealed unsafe class PluginManager : IDisposable
         CheckThread();
         response = null;
         if (senderKind is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(senderKind));
-        if (mode is < 0 or > 1) throw new ArgumentOutOfRangeException(nameof(mode));
+        if (mode is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(mode));
+        if (mode == 2)
+        {
+            // List query: primary names of every live registration, sorted unique.
+            var names = plugins.Values
+                .SelectMany(p => p.Instance.CommandNames)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToArray();
+            response = string.Join("\n", names);
+            return names.Length != 0;
+        }
         var context = new PluginCommandContext(name, args, (CommandSenderKind)senderKind,
             connectionId >= 0 ? connectionId : null, incarnation, permissions);
         dispatchDepth++;

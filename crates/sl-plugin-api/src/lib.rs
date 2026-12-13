@@ -334,8 +334,18 @@ pub struct PluginCommandAttempt {
     /// Effective permission mask of the sender (console = all bits, player = group
     /// permissions masked by any ExecuteAs mask, query = handshake mask).
     pub permissions: u64,
+    /// True for the preliminary permission-query dispatch: subscribers report the
+    /// required permission name in `response` (handled = name claimed) and must not
+    /// run the command. The execute dispatch that follows carries the final verdict.
+    pub permission_query: bool,
     pub handled: bool,
     pub response: Option<String>,
+}
+
+/// Lists plugin command names for help rendering. Subscribers fill `names`.
+#[derive(Clone, Debug, Default)]
+pub struct PluginCommandListRequest {
+    pub names: Vec<String>,
 }
 
 /// Maximum replacement accepted from a plugin. This is an API safety bound, not a game constant.
