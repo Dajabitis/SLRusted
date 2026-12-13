@@ -14,6 +14,12 @@ use std::time::{Duration, Instant};
 // `server_ops` binary, whose live servers otherwise starve this one's sockets.
 static SERVER_TEST: Mutex<()> = Mutex::new(());
 
+fn smoke_data() -> std::path::PathBuf {
+    std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+}
+
 fn server_test_guard() -> (LiveServerLock, std::sync::MutexGuard<'static, ()>) {
     let mutex = SERVER_TEST
         .lock()
@@ -207,7 +213,7 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
     };
 
     let _guard = server_test_guard();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         return;
     }
@@ -310,7 +316,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
     use sl_game::{roles::role, round_end};
 
     let _guard = server_test_guard();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         return;
     }
@@ -372,7 +378,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
                 }
                 match Message::decode(msg).unwrap() {
                     Some(Message::Scene { scene_name, .. }) => {
-                        assert_eq!(scene_name.as_deref(), Some("Facility"));
+                        assert_eq!(scene_name.as_deref(), Some("Assets/_Scenes/Facility.unity"));
                         if scenes > 0 {
                             assert!(not_ready);
                             reloads += 1;
@@ -434,7 +440,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
 #[test]
 fn client_joins_the_server_binary() {
     let _guard = server_test_guard();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         eprintln!("skipped: extracted data missing");
         return;
@@ -500,7 +506,7 @@ fn client_joins_the_server_binary() {
                 }
                 match Message::decode(m).unwrap() {
                     Some(Message::Scene { scene_name, .. }) => {
-                        scene = scene_name.as_deref() == Some("Facility")
+                        scene = scene_name.as_deref() == Some("Assets/_Scenes/Facility.unity")
                     }
                     Some(Message::Spawn(s)) => {
                         if let Some(o) = client_map
@@ -823,7 +829,7 @@ fn client_messages_are_handled_without_log_lines() {
     use std::io::Write;
 
     let _guard = server_test_guard();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         eprintln!("skipped: extracted data missing");
         return;
@@ -850,7 +856,7 @@ fn client_messages_are_handled_without_log_lines() {
                 }
                 match Message::decode(m).unwrap() {
                     Some(Message::Scene { scene_name, .. }) => {
-                        scene = scene_name.as_deref() == Some("Facility")
+                        scene = scene_name.as_deref() == Some("Assets/_Scenes/Facility.unity")
                     }
                     Some(Message::Spawn(s)) if s.is_local_player => own_net_id = s.net_id,
                     _ => {}

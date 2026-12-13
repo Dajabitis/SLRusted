@@ -67,7 +67,8 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             send_rate: 60,
-            scene_name: "Facility".into(),
+            // NetworkSceneManager.OnSceneMessage compares CustomNetworkManager.onlineScene verbatim.
+            scene_name: "Assets/_Scenes/Facility.unity".into(),
             mtu: litenet::packet::MTU,
             max_connections: usize::MAX,
             inactive_timeout: None,
@@ -995,7 +996,7 @@ mod tests {
         let out = sent(&mut s);
         assert_eq!(out.len(), 1);
         assert!(
-            matches!(&out[0], (0, Message::Scene { scene_name: Some(n), .. }) if n == "Facility")
+            matches!(&out[0], (0, Message::Scene { scene_name: Some(n), .. }) if n == "Assets/_Scenes/Facility.unity")
         );
 
         s.on_data(

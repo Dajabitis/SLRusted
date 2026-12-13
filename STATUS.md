@@ -1,5 +1,9 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 · вход в игру · 14 декабря 2026
+
+После успешного подключения клиент 15.0 сравнивает имя сцены буквально в `NetworkSceneManager.OnSceneMessage`. В ресурсах DS `CustomNetworkManager.onlineScene` содержит `Assets/_Scenes/Facility.unity`. Исправлено сообщение для входа и перезагрузки. Требуется проверка штатным клиентом на 7777 до появления игрока.
+
 ## Alpha 5 · DS 15.0 Public Beta · 13 декабря 2026
 
 Кандидат Windows 11 Pro x64 `2edab6424ba4ee8ce071727aed2f9ba98b3af536` продолжает `ce8602a` в `codex/alpha5-ds-sync`. Отдельная локальная сборка `data/alpha5rope/slrusted.exe`, SHA-256 `943FB134789DE4F03259C62E82C3528FD514D9DA4B9BB49A2501216FC22C7A16`. Статус — требуется клиентская проверка. Ветка интеграции и прежняя приёмка остаются отдельными.

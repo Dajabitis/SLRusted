@@ -59,7 +59,10 @@ fn client_reaches_ready_and_gets_time_snapshots() {
                 for m in messages(&data) {
                     match m {
                         Message::Scene { scene_name, .. } => {
-                            assert_eq!(scene_name.as_deref(), Some("Facility"));
+                            assert_eq!(
+                                scene_name.as_deref(),
+                                Some("Assets/_Scenes/Facility.unity")
+                            );
                             got_scene = true;
                         }
                         Message::TimeSnapshot => snapshots += 1,
