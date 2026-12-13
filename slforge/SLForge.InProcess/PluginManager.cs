@@ -57,7 +57,8 @@ sealed unsafe class PluginManager : IDisposable
             return;
         }
         interestDirty = false;
-        // Bit 1: damage handlers. Bit 2: before-role-change handlers.
+        // Bits: 1 damage, 2 before-role, 4 died, 8 healed, 16 effect,
+        // 32 picked-up, 64 dropped, 128 selected, 256 removed, 512 item-use.
         uint mask = 0;
         if (plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
             || extra?.HasDamageSubscribers == true)
@@ -65,6 +66,32 @@ sealed unsafe class PluginManager : IDisposable
         if (plugins.Values.Any(p => p.BeforeRoleOverride || p.Instance.HasBeforeRoleSubscribers)
             || extra?.HasBeforeRoleSubscribers == true)
             mask |= 2u;
+        if (plugins.Values.Any(p => p.DiedOverride || p.Instance.HasDiedSubscribers)
+            || extra?.HasDiedSubscribers == true)
+            mask |= 4u;
+        if (plugins.Values.Any(p => p.HealedOverride || p.Instance.HasHealedSubscribers)
+            || extra?.HasHealedSubscribers == true)
+            mask |= 8u;
+        if (plugins.Values.Any(p => p.EffectOverride || p.Instance.HasEffectSubscribers)
+            || extra?.HasEffectSubscribers == true)
+            mask |= 16u;
+        if (plugins.Values.Any(p => p.ItemPickedUpOverride || p.Instance.HasItemPickedUpSubscribers)
+            || extra?.HasItemPickedUpSubscribers == true)
+            mask |= 32u;
+        if (plugins.Values.Any(p => p.ItemDroppedOverride || p.Instance.HasItemDroppedSubscribers)
+            || extra?.HasItemDroppedSubscribers == true)
+            mask |= 64u;
+        if (plugins.Values.Any(p => p.ItemSelectedOverride || p.Instance.HasItemSelectedSubscribers)
+            || extra?.HasItemSelectedSubscribers == true)
+            mask |= 128u;
+        if (plugins.Values.Any(p => p.ItemRemovedOverride || p.Instance.HasItemRemovedSubscribers)
+            || extra?.HasItemRemovedSubscribers == true)
+            mask |= 256u;
+        if (plugins.Values.Any(p => p.ItemUseStartedOverride || p.ItemUseActivatedOverride
+                || p.ItemUseCompletedOverride || p.ItemUseCancelledOverride
+                || p.Instance.HasItemUseSubscribers)
+            || extra?.HasItemUseSubscribers == true)
+            mask |= 512u;
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -360,7 +387,9 @@ sealed unsafe class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving)),
                 ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage)),Overrides(nameof(Plugin.OnBeforeRoleChange)),
                 Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged)),
-                Overrides(nameof(Plugin.OnConnectionOpening)),Overrides(nameof(Plugin.OnConnectionOpened)),Overrides(nameof(Plugin.OnConnectionClosed))));
+                Overrides(nameof(Plugin.OnConnectionOpening)),Overrides(nameof(Plugin.OnConnectionOpened)),Overrides(nameof(Plugin.OnConnectionClosed)),
+                Overrides(nameof(Plugin.OnItemPickedUp)),Overrides(nameof(Plugin.OnItemDropped)),Overrides(nameof(Plugin.OnItemSelected)),Overrides(nameof(Plugin.OnItemRemoved)),
+                Overrides(nameof(Plugin.OnItemUseStarted)),Overrides(nameof(Plugin.OnItemUseActivated)),Overrides(nameof(Plugin.OnItemUseCompleted)),Overrides(nameof(Plugin.OnItemUseCancelled))));
             RebuildIds();
         }
         catch
@@ -854,6 +883,230 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void ItemPickedUp(NativeItemEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ItemPickedUpEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType, value.PickupNetId, value.FromLocker != 0, (ItemPickupSource)value.Source);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ItemPickedUpOverride && !item.Instance.HasItemPickedUpSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchItemPickedUpTyped(args);
+                        if (item.ItemPickedUpOverride) item.Instance.OnItemPickedUp(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item picked up: {error}"); }
+                finally { Measure(id, "item_picked_up", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ItemDropped(NativeItemEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ItemDroppedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType, value.PickupNetId, (ItemDropReason)value.Reason);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ItemDroppedOverride && !item.Instance.HasItemDroppedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchItemDroppedTyped(args);
+                        if (item.ItemDroppedOverride) item.Instance.OnItemDropped(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item dropped: {error}"); }
+                finally { Measure(id, "item_dropped", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ItemSelected(NativeItemEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ItemSelectedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.PreviousSerial, (ItemTypeId)value.PreviousType, value.Serial, (ItemTypeId)value.ItemType);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ItemSelectedOverride && !item.Instance.HasItemSelectedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchItemSelectedTyped(args);
+                        if (item.ItemSelectedOverride) item.Instance.OnItemSelected(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item selected: {error}"); }
+                finally { Measure(id, "item_selected", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ItemRemoved(NativeItemEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ItemRemovedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType, (ItemRemovalCause)value.Cause);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ItemRemovedOverride && !item.Instance.HasItemRemovedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchItemRemovedTyped(args);
+                        if (item.ItemRemovedOverride) item.Instance.OnItemRemoved(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item removed: {error}"); }
+                finally { Measure(id, "item_removed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ItemUseStarted(NativeItemUse value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ItemUseStartedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ItemUseStartedOverride && !item.Instance.HasItemUseSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchItemUseStartedTyped(args);
+                        if (item.ItemUseStartedOverride) item.Instance.OnItemUseStarted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use started: {error}"); }
+                finally { Measure(id, "item_use_started", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ItemUseActivated(NativeItemUse value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ItemUseActivatedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ItemUseActivatedOverride && !item.Instance.HasItemUseSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchItemUseActivatedTyped(args);
+                        if (item.ItemUseActivatedOverride) item.Instance.OnItemUseActivated(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use activated: {error}"); }
+                finally { Measure(id, "item_use_activated", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ItemUseCompleted(NativeItemUse value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ItemUseCompletedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ItemUseCompletedOverride && !item.Instance.HasItemUseSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchItemUseCompletedTyped(args);
+                        if (item.ItemUseCompletedOverride) item.Instance.OnItemUseCompleted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use completed: {error}"); }
+                finally { Measure(id, "item_use_completed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ItemUseCancelled(NativeItemUse value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new ItemUseCancelledEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.ItemUseCancelledOverride && !item.Instance.HasItemUseSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchItemUseCancelledTyped(args);
+                        if (item.ItemUseCancelledOverride) item.Instance.OnItemUseCancelled(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item use cancelled: {error}"); }
+                finally { Measure(id, "item_use_cancelled", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -1016,7 +1269,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

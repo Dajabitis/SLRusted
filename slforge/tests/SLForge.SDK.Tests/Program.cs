@@ -250,6 +250,32 @@ internal static unsafe partial class Program
         Check(!connPlugin.HasConnectionOpeningSubscribers, "connection subscriptions cleared with generation");
         Expect<ObjectDisposedException>(() => connPlugin.Events.ConnectionOpened(_ => { }));
 
+        // Item events: typed dispatch reaches subscribers in priority order.
+        var itemPlugin = new CountingPlugin();
+        var itemLog = new List<string>();
+        itemPlugin.Events.ItemPickedUp(e => itemLog.Add($"pickup:{e.Serial}:{e.Source}"));
+        itemPlugin.Events.ItemDropped(e => itemLog.Add($"dropped:{e.Reason}"), priority: 5);
+        itemPlugin.Events.ItemSelected(e => itemLog.Add($"selected:{e.PreviousSerial}->{e.Serial}"));
+        itemPlugin.Events.ItemRemoved(e => itemLog.Add($"removed:{e.Cause}"));
+        itemPlugin.Events.ItemUseStarted(e => itemLog.Add("use-started"));
+        itemPlugin.Events.ItemUseCompleted(e => itemLog.Add("use-completed"));
+        itemPlugin.DispatchItemPickedUpTyped(new ItemPickedUpEvent(1, NetId, PlayerId, 7, 42,
+            ItemTypeId.Medkit, 99, false, ItemPickupSource.Search));
+        itemPlugin.DispatchItemDroppedTyped(new ItemDroppedEvent(1, NetId, PlayerId, 7, 42,
+            ItemTypeId.Medkit, 100, ItemDropReason.Thrown));
+        itemPlugin.DispatchItemSelectedTyped(new ItemSelectedEvent(1, NetId, PlayerId, 7, 0,
+            (ItemTypeId)(-1), 42, ItemTypeId.Medkit));
+        itemPlugin.DispatchItemRemovedTyped(new ItemRemovedEvent(1, NetId, PlayerId, 7, 42,
+            ItemTypeId.Medkit, ItemRemovalCause.Consumed));
+        itemPlugin.DispatchItemUseStartedTyped(new ItemUseStartedEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.Medkit));
+        itemPlugin.DispatchItemUseCompletedTyped(new ItemUseCompletedEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.Medkit));
+        Check(string.Join(",", itemLog) == "pickup:42:Search,dropped:Thrown,selected:0->42,removed:Consumed,use-started,use-completed",
+            "item events typed dispatch");
+        Check(itemPlugin.HasItemPickedUpSubscribers && itemPlugin.HasItemUseSubscribers,
+            "item interest visible");
+        itemPlugin.ClearEventSubscriptions();
+        Check(!itemPlugin.HasItemPickedUpSubscribers, "item subscriptions cleared with generation");
+
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();

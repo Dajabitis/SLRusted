@@ -335,7 +335,15 @@ impl Session {
                         return;
                     };
                     if inv
-                        .release_item(conn, serial, players, world, server, now)
+                        .release_item(
+                            conn,
+                            serial,
+                            players,
+                            world,
+                            server,
+                            now,
+                            crate::inventory::item_event::DROP_SCP914,
+                        )
                         .is_some()
                     {
                         inv.destroy_item_state(serial);
@@ -357,7 +365,15 @@ impl Session {
                 return;
             };
             if inv
-                .release_item(conn, serial, players, world, server, now)
+                .release_item(
+                    conn,
+                    serial,
+                    players,
+                    world,
+                    server,
+                    now,
+                    crate::inventory::item_event::DROP_SCP914,
+                )
                 .is_none()
             {
                 continue;

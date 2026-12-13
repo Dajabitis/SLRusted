@@ -40,6 +40,14 @@ public abstract class Plugin
     readonly Action<Exception> connectionOpeningError;
     readonly Action<Exception> connectionOpenedError;
     readonly Action<Exception> connectionClosedError;
+    readonly Action<Exception> itemPickedUpError;
+    readonly Action<Exception> itemDroppedError;
+    readonly Action<Exception> itemSelectedError;
+    readonly Action<Exception> itemRemovedError;
+    readonly Action<Exception> itemUseStartedError;
+    readonly Action<Exception> itemUseActivatedError;
+    readonly Action<Exception> itemUseCompletedError;
+    readonly Action<Exception> itemUseCancelledError;
 
     protected Plugin()
     {
@@ -54,6 +62,14 @@ public abstract class Plugin
         connectionOpeningError = error => Log.Error($"ConnectionOpening handler failed: {error}");
         connectionOpenedError = error => Log.Error($"ConnectionOpened handler failed: {error}");
         connectionClosedError = error => Log.Error($"ConnectionClosed handler failed: {error}");
+        itemPickedUpError = error => Log.Error($"ItemPickedUp handler failed: {error}");
+        itemDroppedError = error => Log.Error($"ItemDropped handler failed: {error}");
+        itemSelectedError = error => Log.Error($"ItemSelected handler failed: {error}");
+        itemRemovedError = error => Log.Error($"ItemRemoved handler failed: {error}");
+        itemUseStartedError = error => Log.Error($"ItemUseStarted handler failed: {error}");
+        itemUseActivatedError = error => Log.Error($"ItemUseActivated handler failed: {error}");
+        itemUseCompletedError = error => Log.Error($"ItemUseCompleted handler failed: {error}");
+        itemUseCancelledError = error => Log.Error($"ItemUseCancelled handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -69,6 +85,11 @@ public abstract class Plugin
     internal bool HasConnectionOpeningSubscribers => subscriptions.HasConnectionOpeningSubscribers;
     internal bool HasConnectionOpenedSubscribers => subscriptions.HasConnectionOpenedSubscribers;
     internal bool HasConnectionClosedSubscribers => subscriptions.HasConnectionClosedSubscribers;
+    internal bool HasItemPickedUpSubscribers => subscriptions.HasItemPickedUpSubscribers;
+    internal bool HasItemDroppedSubscribers => subscriptions.HasItemDroppedSubscribers;
+    internal bool HasItemSelectedSubscribers => subscriptions.HasItemSelectedSubscribers;
+    internal bool HasItemRemovedSubscribers => subscriptions.HasItemRemovedSubscribers;
+    internal bool HasItemUseSubscribers => subscriptions.HasItemUseSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -93,6 +114,30 @@ public abstract class Plugin
 
     internal void DispatchConnectionClosedTyped(ConnectionEvent value) =>
         subscriptions.DispatchConnectionClosed(value, connectionClosedError);
+
+    internal void DispatchItemPickedUpTyped(ItemPickedUpEvent value) =>
+        subscriptions.DispatchItemPickedUp(value, itemPickedUpError);
+
+    internal void DispatchItemDroppedTyped(ItemDroppedEvent value) =>
+        subscriptions.DispatchItemDropped(value, itemDroppedError);
+
+    internal void DispatchItemSelectedTyped(ItemSelectedEvent value) =>
+        subscriptions.DispatchItemSelected(value, itemSelectedError);
+
+    internal void DispatchItemRemovedTyped(ItemRemovedEvent value) =>
+        subscriptions.DispatchItemRemoved(value, itemRemovedError);
+
+    internal void DispatchItemUseStartedTyped(ItemUseStartedEvent value) =>
+        subscriptions.DispatchItemUseStarted(value, itemUseStartedError);
+
+    internal void DispatchItemUseActivatedTyped(ItemUseActivatedEvent value) =>
+        subscriptions.DispatchItemUseActivated(value, itemUseActivatedError);
+
+    internal void DispatchItemUseCompletedTyped(ItemUseCompletedEvent value) =>
+        subscriptions.DispatchItemUseCompleted(value, itemUseCompletedError);
+
+    internal void DispatchItemUseCancelledTyped(ItemUseCancelledEvent value) =>
+        subscriptions.DispatchItemUseCancelled(value, itemUseCancelledError);
 
     IModuleContext? context;
 
@@ -372,6 +417,22 @@ public abstract class Plugin
     /// <summary>An effect intensity changed in the effects store (after-only).
     /// Runs after this plugin's typed <see cref="IPluginEvents.EffectStateChanged"/> handlers.</summary>
     public virtual void OnEffectStateChanged(EffectStateChangedEvent changed) { }
+    /// <summary>A pickup transfer completed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnItemPickedUp(ItemPickedUpEvent pickedUp) { }
+    /// <summary>An item left the inventory as a ground pickup (after-only). Runs after typed handlers.</summary>
+    public virtual void OnItemDropped(ItemDroppedEvent dropped) { }
+    /// <summary>The held item changed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnItemSelected(ItemSelectedEvent selected) { }
+    /// <summary>An item was destroyed without a pickup (after-only). Runs after typed handlers.</summary>
+    public virtual void OnItemRemoved(ItemRemovedEvent removed) { }
+    /// <summary>A usable item's use started (after-only). Runs after typed handlers.</summary>
+    public virtual void OnItemUseStarted(ItemUseStartedEvent started) { }
+    /// <summary>A usable item activated (after-only). Runs after typed handlers.</summary>
+    public virtual void OnItemUseActivated(ItemUseActivatedEvent activated) { }
+    /// <summary>A usable item's use completed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnItemUseCompleted(ItemUseCompletedEvent completed) { }
+    /// <summary>A usable item's use was cancelled (after-only). Runs after typed handlers.</summary>
+    public virtual void OnItemUseCancelled(ItemUseCancelledEvent cancelled) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

@@ -410,6 +410,91 @@ pub struct EffectStateChanged {
     pub enabled: bool,
 }
 
+/// A pickup transfer completed (after-only). `source`: 0 search, 1 locker,
+/// 2 SCP-914 result, 3 escape reclaim. `pickup_net_id` is 0 when unknown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemPickedUp {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub pickup_net_id: u32,
+    pub from_locker: bool,
+    pub source: i32,
+}
+
+/// An item left the inventory as a ground pickup (after-only).
+/// `reason`: 0 voluntary, 1 thrown, 2 death, 3 disarmed, 4 admin disarm,
+/// 5 role change, 6 armor swap, 7 capacity overflow, 8 SCP-914, 9 other.
+/// `pickup_net_id` is 0 for release-without-spawn (SCP-914 upgrade).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemDropped {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub pickup_net_id: u32,
+    pub reason: i32,
+}
+
+/// The held item changed (after-only). Previous serial/type are 0/-1 for empty hands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemSelected {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub previous_serial: u32,
+    pub previous_type: i32,
+    pub serial: u32,
+    pub item_type: i32,
+}
+
+/// An item was destroyed without a pickup (after-only).
+/// `cause`: 0 consumed (use completed), 1 admin remove, 2 strip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemRemoved {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub cause: i32,
+}
+
+macro_rules! item_use_event {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct $name {
+            pub connection_id: i32,
+            pub net_id: u32,
+            pub player_id: i32,
+            pub player_incarnation: u64,
+            pub serial: u32,
+            pub item_type: i32,
+        }
+    };
+}
+item_use_event!(ItemUseStarted, "A usable item's use started (after-only).");
+item_use_event!(
+    ItemUseActivated,
+    "A usable item activated (its effect applied; consumption may still follow)."
+);
+item_use_event!(
+    ItemUseCompleted,
+    "A usable item's use completed (consumed or finished normally)."
+);
+item_use_event!(
+    ItemUseCancelled,
+    "A usable item's use was cancelled/interrupted before completion."
+);
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {

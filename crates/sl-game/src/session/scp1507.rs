@@ -531,6 +531,7 @@ impl Session {
                         world,
                         server,
                         now,
+                        crate::inventory::item_event::DROP_OTHER,
                     );
                 }
             },

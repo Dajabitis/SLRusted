@@ -121,6 +121,7 @@ impl Session {
                 world,
                 server,
                 now,
+                crate::inventory::item_event::DROP_DISARMED,
             );
             if let Some(inv) = &mut self.inventories {
                 for (item, amount) in inv.ammo_entries(target) {

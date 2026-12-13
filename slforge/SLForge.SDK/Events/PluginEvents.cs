@@ -47,6 +47,30 @@ public interface IPluginEvents
 
     /// <summary>Subscribes after a registered connection is removed. Informational only.</summary>
     IDisposable ConnectionClosed(Action<ConnectionEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a pickup transfer completes. Informational only.</summary>
+    IDisposable ItemPickedUp(Action<ItemPickedUpEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after an item leaves the inventory as a ground pickup. Informational only.</summary>
+    IDisposable ItemDropped(Action<ItemDroppedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after the held item changes. Informational only.</summary>
+    IDisposable ItemSelected(Action<ItemSelectedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after an item is destroyed without a pickup. Informational only.</summary>
+    IDisposable ItemRemoved(Action<ItemRemovedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a usable item's use starts. Informational only.</summary>
+    IDisposable ItemUseStarted(Action<ItemUseStartedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a usable item activates. Informational only.</summary>
+    IDisposable ItemUseActivated(Action<ItemUseActivatedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a usable item's use completes. Informational only.</summary>
+    IDisposable ItemUseCompleted(Action<ItemUseCompletedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a usable item's use is cancelled. Informational only.</summary>
+    IDisposable ItemUseCancelled(Action<ItemUseCancelledEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -253,20 +277,39 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<PlayerEvent> playerLeaving = new();
     readonly EventChannel<BeforeDamageEvent> damageHandlers;
     readonly EventChannel<BeforeRoleChangeEvent> roleChangeHandlers;
-    readonly EventChannel<PlayerDiedEvent> diedHandlers = new();
-    readonly EventChannel<PlayerHealedEvent> healedHandlers = new();
-    readonly EventChannel<EffectStateChangedEvent> effectHandlers = new();
+    readonly EventChannel<PlayerDiedEvent> diedHandlers;
+    readonly EventChannel<PlayerHealedEvent> healedHandlers;
+    readonly EventChannel<EffectStateChangedEvent> effectHandlers;
     readonly EventChannel<ConnectionOpeningEvent> connectionOpeningHandlers = new();
     readonly EventChannel<ConnectionEvent> connectionOpenedHandlers = new();
     readonly EventChannel<ConnectionEvent> connectionClosedHandlers = new();
+    readonly EventChannel<ItemPickedUpEvent> itemPickedUpHandlers;
+    readonly EventChannel<ItemDroppedEvent> itemDroppedHandlers;
+    readonly EventChannel<ItemSelectedEvent> itemSelectedHandlers;
+    readonly EventChannel<ItemRemovedEvent> itemRemovedHandlers;
+    readonly EventChannel<ItemUseStartedEvent> itemUseStartedHandlers;
+    readonly EventChannel<ItemUseActivatedEvent> itemUseActivatedHandlers;
+    readonly EventChannel<ItemUseCompletedEvent> itemUseCompletedHandlers;
+    readonly EventChannel<ItemUseCancelledEvent> itemUseCancelledHandlers;
 
-    /// <summary>Notified (outside any channel gate) whenever damage/role-change subscription state changes.</summary>
+    /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
 
     internal PluginEventSubscriptions()
     {
         damageHandlers = new EventChannel<BeforeDamageEvent>(() => DamageInterestChanged?.Invoke());
         roleChangeHandlers = new EventChannel<BeforeRoleChangeEvent>(() => DamageInterestChanged?.Invoke());
+        diedHandlers = new EventChannel<PlayerDiedEvent>(() => DamageInterestChanged?.Invoke());
+        healedHandlers = new EventChannel<PlayerHealedEvent>(() => DamageInterestChanged?.Invoke());
+        effectHandlers = new EventChannel<EffectStateChangedEvent>(() => DamageInterestChanged?.Invoke());
+        itemPickedUpHandlers = new EventChannel<ItemPickedUpEvent>(() => DamageInterestChanged?.Invoke());
+        itemDroppedHandlers = new EventChannel<ItemDroppedEvent>(() => DamageInterestChanged?.Invoke());
+        itemSelectedHandlers = new EventChannel<ItemSelectedEvent>(() => DamageInterestChanged?.Invoke());
+        itemRemovedHandlers = new EventChannel<ItemRemovedEvent>(() => DamageInterestChanged?.Invoke());
+        itemUseStartedHandlers = new EventChannel<ItemUseStartedEvent>(() => DamageInterestChanged?.Invoke());
+        itemUseActivatedHandlers = new EventChannel<ItemUseActivatedEvent>(() => DamageInterestChanged?.Invoke());
+        itemUseCompletedHandlers = new EventChannel<ItemUseCompletedEvent>(() => DamageInterestChanged?.Invoke());
+        itemUseCancelledHandlers = new EventChannel<ItemUseCancelledEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -305,6 +348,30 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable ConnectionClosed(Action<ConnectionEvent> handler, int priority = 0) =>
         connectionClosedHandlers.Subscribe(handler, priority);
 
+    public IDisposable ItemPickedUp(Action<ItemPickedUpEvent> handler, int priority = 0) =>
+        itemPickedUpHandlers.Subscribe(handler, priority);
+
+    public IDisposable ItemDropped(Action<ItemDroppedEvent> handler, int priority = 0) =>
+        itemDroppedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ItemSelected(Action<ItemSelectedEvent> handler, int priority = 0) =>
+        itemSelectedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ItemRemoved(Action<ItemRemovedEvent> handler, int priority = 0) =>
+        itemRemovedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ItemUseStarted(Action<ItemUseStartedEvent> handler, int priority = 0) =>
+        itemUseStartedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ItemUseActivated(Action<ItemUseActivatedEvent> handler, int priority = 0) =>
+        itemUseActivatedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ItemUseCompleted(Action<ItemUseCompletedEvent> handler, int priority = 0) =>
+        itemUseCompletedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ItemUseCancelled(Action<ItemUseCancelledEvent> handler, int priority = 0) =>
+        itemUseCancelledHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -314,6 +381,13 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasConnectionOpeningSubscribers => connectionOpeningHandlers.HasSubscribers;
     internal bool HasConnectionOpenedSubscribers => connectionOpenedHandlers.HasSubscribers;
     internal bool HasConnectionClosedSubscribers => connectionClosedHandlers.HasSubscribers;
+    internal bool HasItemPickedUpSubscribers => itemPickedUpHandlers.HasSubscribers;
+    internal bool HasItemDroppedSubscribers => itemDroppedHandlers.HasSubscribers;
+    internal bool HasItemSelectedSubscribers => itemSelectedHandlers.HasSubscribers;
+    internal bool HasItemRemovedSubscribers => itemRemovedHandlers.HasSubscribers;
+    internal bool HasItemUseSubscribers =>
+        itemUseStartedHandlers.HasSubscribers || itemUseActivatedHandlers.HasSubscribers
+        || itemUseCompletedHandlers.HasSubscribers || itemUseCancelledHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -373,6 +447,30 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchConnectionClosed(ConnectionEvent value, Action<Exception> onError) =>
         connectionClosedHandlers.Dispatch(value, onError);
 
+    internal void DispatchItemPickedUp(ItemPickedUpEvent value, Action<Exception> onError) =>
+        itemPickedUpHandlers.Dispatch(value, onError);
+
+    internal void DispatchItemDropped(ItemDroppedEvent value, Action<Exception> onError) =>
+        itemDroppedHandlers.Dispatch(value, onError);
+
+    internal void DispatchItemSelected(ItemSelectedEvent value, Action<Exception> onError) =>
+        itemSelectedHandlers.Dispatch(value, onError);
+
+    internal void DispatchItemRemoved(ItemRemovedEvent value, Action<Exception> onError) =>
+        itemRemovedHandlers.Dispatch(value, onError);
+
+    internal void DispatchItemUseStarted(ItemUseStartedEvent value, Action<Exception> onError) =>
+        itemUseStartedHandlers.Dispatch(value, onError);
+
+    internal void DispatchItemUseActivated(ItemUseActivatedEvent value, Action<Exception> onError) =>
+        itemUseActivatedHandlers.Dispatch(value, onError);
+
+    internal void DispatchItemUseCompleted(ItemUseCompletedEvent value, Action<Exception> onError) =>
+        itemUseCompletedHandlers.Dispatch(value, onError);
+
+    internal void DispatchItemUseCancelled(ItemUseCancelledEvent value, Action<Exception> onError) =>
+        itemUseCancelledHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -387,5 +485,13 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         connectionOpeningHandlers.Clear();
         connectionOpenedHandlers.Clear();
         connectionClosedHandlers.Clear();
+        itemPickedUpHandlers.Clear();
+        itemDroppedHandlers.Clear();
+        itemSelectedHandlers.Clear();
+        itemRemovedHandlers.Clear();
+        itemUseStartedHandlers.Clear();
+        itemUseActivatedHandlers.Clear();
+        itemUseCompletedHandlers.Clear();
+        itemUseCancelledHandlers.Clear();
     }
 }

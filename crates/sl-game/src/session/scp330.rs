@@ -283,6 +283,7 @@ impl Session {
                     finish: now + use_time / f64::from(speed),
                 },
             );
+            self.dispatch_item_use_started(conn, message.serial, item::SCP330);
             self.send_to_authenticated(server, &scp330::selected(message.serial, candy), now);
         }
         true
@@ -690,6 +691,7 @@ impl Session {
         now: f64,
         doors: Option<&crate::doors::Doors>,
     ) {
+        self.dispatch_item_use_completed(conn, serial, item::SCP330);
         let simulation_now = self.simulation_now;
         let halloween = self.config.active_holiday == crate::seasonal::holiday::HALLOWEEN;
         if halloween

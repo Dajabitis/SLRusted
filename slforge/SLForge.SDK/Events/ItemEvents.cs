@@ -1,0 +1,220 @@
+using SLForge.SDK.Features.Items;
+
+namespace SLForge.SDK.Events;
+
+/// <summary>Where a picked-up item came from.</summary>
+public enum ItemPickupSource
+{
+    Search = 0,
+    Locker = 1,
+    Scp914 = 2,
+    EscapeReclaim = 3,
+}
+
+/// <summary>Why an item left the inventory as a ground pickup.</summary>
+public enum ItemDropReason
+{
+    Voluntary = 0,
+    Thrown = 1,
+    Death = 2,
+    Disarmed = 3,
+    AdminDisarm = 4,
+    RoleChange = 5,
+    ArmorSwap = 6,
+    CapacityOverflow = 7,
+    Scp914 = 8,
+    Other = 9,
+}
+
+/// <summary>Why an item was destroyed without spawning a pickup.</summary>
+public enum ItemRemovalCause
+{
+    Consumed = 0,
+    AdminRemove = 1,
+    Strip = 2,
+}
+
+/// <summary>
+/// A pickup transfer completed (after-only). <see cref="PickupNetId"/> is 0
+/// when the source pickup is unknown (SCP-914 results, candy bags).
+/// </summary>
+public sealed class ItemPickedUpEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+    public ItemTypeId ItemType { get; }
+    public uint PickupNetId { get; }
+    public bool FromLocker { get; }
+    public ItemPickupSource Source { get; }
+
+    internal ItemPickedUpEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType, uint pickupNetId, bool fromLocker, ItemPickupSource source)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+        ItemType = itemType;
+        PickupNetId = pickupNetId;
+        FromLocker = fromLocker;
+        Source = source;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>
+/// An item left the inventory as a ground pickup (after-only).
+/// <see cref="PickupNetId"/> is 0 when no pickup spawned (SCP-914 upgrade).
+/// </summary>
+public sealed class ItemDroppedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+    public ItemTypeId ItemType { get; }
+    public uint PickupNetId { get; }
+    public ItemDropReason Reason { get; }
+
+    internal ItemDroppedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType, uint pickupNetId, ItemDropReason reason)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+        ItemType = itemType;
+        PickupNetId = pickupNetId;
+        Reason = reason;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>The held item changed (after-only). Previous serial/type are 0/-1 for empty hands.</summary>
+public sealed class ItemSelectedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint PreviousSerial { get; }
+    public ItemTypeId PreviousType { get; }
+    public uint Serial { get; }
+    public ItemTypeId ItemType { get; }
+
+    internal ItemSelectedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint previousSerial, ItemTypeId previousType, uint serial, ItemTypeId itemType)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        PreviousSerial = previousSerial;
+        PreviousType = previousType;
+        Serial = serial;
+        ItemType = itemType;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>An item was destroyed without spawning a pickup (after-only).</summary>
+public sealed class ItemRemovedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+    public ItemTypeId ItemType { get; }
+    public ItemRemovalCause Cause { get; }
+
+    internal ItemRemovedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType, ItemRemovalCause cause)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+        ItemType = itemType;
+        Cause = cause;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>Base identity/item payload shared by the item-use lifecycle events.</summary>
+public abstract class ItemUseEvent
+{
+    internal ItemUseEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+        ItemType = itemType;
+    }
+
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+    public ItemTypeId ItemType { get; }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>A usable item's use started (after-only).</summary>
+public sealed class ItemUseStartedEvent : ItemUseEvent
+{
+    internal ItemUseStartedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType) : base(connectionId, netId, playerId, incarnation, serial, itemType) { }
+}
+
+/// <summary>A usable item activated (its effect applied; consumption may still follow).</summary>
+public sealed class ItemUseActivatedEvent : ItemUseEvent
+{
+    internal ItemUseActivatedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType) : base(connectionId, netId, playerId, incarnation, serial, itemType) { }
+}
+
+/// <summary>A usable item's use completed (consumed or finished normally).</summary>
+public sealed class ItemUseCompletedEvent : ItemUseEvent
+{
+    internal ItemUseCompletedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType) : base(connectionId, netId, playerId, incarnation, serial, itemType) { }
+}
+
+/// <summary>A usable item's use was cancelled/interrupted before completion.</summary>
+public sealed class ItemUseCancelledEvent : ItemUseEvent
+{
+    internal ItemUseCancelledEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType) : base(connectionId, netId, playerId, incarnation, serial, itemType) { }
+}

@@ -350,7 +350,15 @@ impl Session {
             }
             Action::DropEverything => {
                 let position = self.position_of(owner);
-                self.drop_items_at(owner, position, players, world, server, now);
+                self.drop_items_at(
+                    owner,
+                    position,
+                    players,
+                    world,
+                    server,
+                    now,
+                    crate::inventory::item_event::DROP_OTHER,
+                );
                 Vec::new()
             }
             Action::Strangled { victim, enabled } => {

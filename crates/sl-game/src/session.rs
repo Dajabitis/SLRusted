@@ -3189,6 +3189,11 @@ impl Session {
                 server,
                 now,
                 &self.waypoints,
+                if try_throw {
+                    crate::inventory::item_event::DROP_THROWN
+                } else {
+                    crate::inventory::item_event::DROP_VOLUNTARY
+                },
             )
         };
         if let (Some(id), Some(motion)) = (id, motion) {
@@ -4213,6 +4218,7 @@ impl Session {
             return match self.scp1576.request(conn, payload, held, now) {
                 Ok(None) => true,
                 Ok(Some(crate::scp1576::Request::Start(serial))) => {
+                    self.dispatch_item_use_started(conn, serial, crate::inventory::item::SCP1576);
                     self.broadcast_use(serial, true, server, now);
                     true
                 }
@@ -4232,10 +4238,12 @@ impl Session {
             return match self.scp268.request(conn, payload, held, now) {
                 Ok(None) => true,
                 Ok(Some(crate::scp268::Request::Start(serial))) => {
+                    self.dispatch_item_use_started(conn, serial, crate::inventory::item::SCP268);
                     self.broadcast_use(serial, true, server, now);
                     true
                 }
                 Ok(Some(crate::scp268::Request::Cancel(serial))) => {
+                    self.dispatch_item_use_cancelled(conn, serial, crate::inventory::item::SCP268);
                     self.broadcast_use(serial, false, server, now);
                     true
                 }
@@ -4273,6 +4281,17 @@ impl Session {
         if let Some((serial, start)) = transition {
             if let Some(inv) = &mut self.inventories {
                 inv.use_lock(serial, start.then_some(false));
+            }
+            if let Some(item_type) = self
+                .inventories
+                .as_ref()
+                .and_then(|inv| inv.item_by_serial(conn, serial))
+            {
+                if start {
+                    self.dispatch_item_use_started(conn, serial, item_type);
+                } else {
+                    self.dispatch_item_use_cancelled(conn, serial, item_type);
+                }
             }
             self.broadcast_use(serial, start, server, now);
         }
@@ -4362,6 +4381,7 @@ impl Session {
                     } else if item == crate::inventory::item::SCP021J {
                         self.on_scp021_j(c, players, world, server, now);
                     }
+                    self.dispatch_item_use_activated(c, s, item);
                     let (instant, ahp) = self
                         .medicines
                         .configs
@@ -4377,12 +4397,11 @@ impl Session {
                 }
                 Event::Heal(c, hp) => Some((c, hp)),
                 Event::Consume(c, s) => {
-                    if self
+                    let consumed_type = self
                         .inventories
                         .as_ref()
-                        .and_then(|inv| inv.item_by_serial(c, s))
-                        .is_some_and(crate::scp244::is_jar)
-                    {
+                        .and_then(|inv| inv.item_by_serial(c, s));
+                    if consumed_type.is_some_and(crate::scp244::is_jar) {
                         if let Some(inv) = self.inventories.as_mut() {
                             inv.use_lock(s, None);
                         }
@@ -4390,11 +4409,21 @@ impl Session {
                     } else if let Some(inv) = &mut self.inventories {
                         inv.consume(c, s, players, world, server, now);
                     }
+                    if let Some(item_type) = consumed_type {
+                        self.dispatch_item_use_completed(c, s, item_type);
+                    }
                     None
                 }
-                Event::Cancel(_, s) => {
+                Event::Cancel(c, s) => {
+                    let cancelled_type = self
+                        .inventories
+                        .as_ref()
+                        .and_then(|inv| inv.item_by_serial(c, s));
                     if let Some(inv) = &mut self.inventories {
                         inv.use_lock(s, None);
+                    }
+                    if let Some(item_type) = cancelled_type {
+                        self.dispatch_item_use_cancelled(c, s, item_type);
                     }
                     self.broadcast_use(s, false, server, now);
                     None
@@ -4429,6 +4458,11 @@ impl Session {
         match event {
             crate::scp1576::Event::Transmitting(conn) => {
                 // `ServerOnUsingCompleted`: `Effect.ServerSetState(1, 32f)`.
+                if let Some((serial, item_type)) =
+                    self.inventories.as_ref().and_then(|inv| inv.current(conn))
+                {
+                    self.dispatch_item_use_completed(conn, serial, item_type);
+                }
                 self.effects.set_state(
                     conn,
                     Status::Scp1576,
@@ -7066,7 +7100,15 @@ impl Session {
         }
         // InventoryItemProvider.RoleChanged: the new role's loadout.
         let dropped = if keep_escaped_items {
-            self.drop_items_at(conn, state.position, players, world, server, now)
+            self.drop_items_at(
+                conn,
+                state.position,
+                players,
+                world,
+                server,
+                now,
+                crate::inventory::item_event::DROP_ROLE_CHANGE,
+            )
         } else {
             Vec::new()
         };
@@ -7209,6 +7251,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        drop_reason: i32,
     ) -> Vec<u32> {
         self.release_primed_grenade(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
@@ -7255,6 +7298,7 @@ impl Session {
                     server,
                     now,
                     &self.waypoints,
+                    drop_reason,
                 )
             })
             .collect()
@@ -8158,7 +8202,15 @@ impl Session {
             }
         }
         if leave_drops {
-            self.drop_items_at(victim, state.position, players, world, server, now);
+            self.drop_items_at(
+                victim,
+                state.position,
+                players,
+                world,
+                server,
+                now,
+                crate::inventory::item_event::DROP_DEATH,
+            );
         }
         let mut screen = NetworkWriter::new();
         kill.write_death_screen(&mut screen, dead.velocity);

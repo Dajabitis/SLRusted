@@ -239,6 +239,7 @@ impl Session {
             server,
             now,
             &self.waypoints,
+            crate::inventory::item_event::DROP_OTHER,
         );
     }
 

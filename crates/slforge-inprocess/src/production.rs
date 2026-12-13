@@ -7,9 +7,10 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed, ConnectionOpened,
-    ConnectionOpening, EffectStateChanged, EventBus, PlayerAdded, PlayerDied, PlayerHealed,
-    PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
-    RegistrationExhausted, RoleChangeCompleted,
+    ConnectionOpening, EffectStateChanged, EventBus, ItemDropped, ItemPickedUp, ItemRemoved,
+    ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted, ItemUseStarted,
+    PlayerAdded, PlayerDied, PlayerHealed, PlayerJoined, PlayerLeaving, PluginCommandAttempt,
+    PluginCommandListRequest, RegistrationExhausted, RoleChangeCompleted,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -76,6 +77,37 @@ struct NativeEffectStateChanged {
 // Abi::System fn pointers; on the supported x86-64 targets System is exactly
 // the Cdecl/Win64 convention those exports use.
 type ManagedAbiFingerprint = unsafe extern "system" fn(*mut u8, i32, *mut i32) -> i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeItemEvent {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    serial: u32,
+    item_type: i32,
+    pickup_net_id: u32,
+    previous_serial: u32,
+    previous_type: i32,
+    source: i32,
+    from_locker: i32,
+    reason: i32,
+    cause: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeItemUse {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    serial: u32,
+    item_type: i32,
+}
+
+type ManagedItemEvent = unsafe extern "system" fn(*const NativeItemEvent) -> i32;
+type ManagedItemUse = unsafe extern "system" fn(*const NativeItemUse) -> i32;
 type ManagedPlayerDied = unsafe extern "system" fn(*const NativePlayerDied) -> i32;
 type ManagedPlayerHealed = unsafe extern "system" fn(*const NativePlayerHealed) -> i32;
 type ManagedEffectStateChanged = unsafe extern "system" fn(*const NativeEffectStateChanged) -> i32;
@@ -178,6 +210,14 @@ type ManagedSetCostSink = unsafe extern "system" fn(usize, CostSinkFn) -> i32;
 pub const INTEREST_DAMAGE: u32 = 1;
 /// Managed interest bit: any loaded plugin handles before-role-change.
 pub const INTEREST_BEFORE_ROLE: u32 = 2;
+pub const INTEREST_PLAYER_DIED: u32 = 4;
+pub const INTEREST_PLAYER_HEALED: u32 = 8;
+pub const INTEREST_EFFECT_CHANGED: u32 = 16;
+pub const INTEREST_ITEM_PICKED_UP: u32 = 32;
+pub const INTEREST_ITEM_DROPPED: u32 = 64;
+pub const INTEREST_ITEM_SELECTED: u32 = 128;
+pub const INTEREST_ITEM_REMOVED: u32 = 256;
+pub const INTEREST_ITEM_USE: u32 = 512;
 static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
@@ -384,6 +424,14 @@ pub struct Host {
     player_died: Option<ManagedFunction<ManagedPlayerDied>>,
     player_healed: Option<ManagedFunction<ManagedPlayerHealed>>,
     effect_changed: Option<ManagedFunction<ManagedEffectStateChanged>>,
+    item_picked_up: Option<ManagedFunction<ManagedItemEvent>>,
+    item_dropped: Option<ManagedFunction<ManagedItemEvent>>,
+    item_selected: Option<ManagedFunction<ManagedItemEvent>>,
+    item_removed: Option<ManagedFunction<ManagedItemEvent>>,
+    item_use_started: Option<ManagedFunction<ManagedItemUse>>,
+    item_use_activated: Option<ManagedFunction<ManagedItemUse>>,
+    item_use_completed: Option<ManagedFunction<ManagedItemUse>>,
+    item_use_cancelled: Option<ManagedFunction<ManagedItemUse>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -484,6 +532,54 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<ManagedEffectStateChanged>(
                 name,
                 pdcstr!("HostEffectStateChanged"),
+            )
+            .ok();
+        let item_picked_up = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemEvent>(
+                name,
+                pdcstr!("HostItemPickedUp"),
+            )
+            .ok();
+        let item_dropped = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemEvent>(
+                name,
+                pdcstr!("HostItemDropped"),
+            )
+            .ok();
+        let item_selected = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemEvent>(
+                name,
+                pdcstr!("HostItemSelected"),
+            )
+            .ok();
+        let item_removed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemEvent>(
+                name,
+                pdcstr!("HostItemRemoved"),
+            )
+            .ok();
+        let item_use_started = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
+                name,
+                pdcstr!("HostItemUseStarted"),
+            )
+            .ok();
+        let item_use_activated = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
+                name,
+                pdcstr!("HostItemUseActivated"),
+            )
+            .ok();
+        let item_use_completed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
+                name,
+                pdcstr!("HostItemUseCompleted"),
+            )
+            .ok();
+        let item_use_cancelled = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
+                name,
+                pdcstr!("HostItemUseCancelled"),
             )
             .ok();
         let connection = loader
@@ -664,6 +760,14 @@ impl Host {
             player_died,
             player_healed,
             effect_changed,
+            item_picked_up,
+            item_dropped,
+            item_selected,
+            item_removed,
+            item_use_started,
+            item_use_activated,
+            item_use_completed,
+            item_use_cancelled,
             connection,
             connection_opening,
             damage,
@@ -927,6 +1031,10 @@ impl Host {
     }
 
     fn player_died(&self, event: &PlayerDied) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_PLAYER_DIED == 0
+        {
+            return Ok(());
+        }
         let Some(callback) = &self.player_died else {
             return Ok(());
         };
@@ -954,6 +1062,11 @@ impl Host {
     }
 
     fn player_healed(&self, event: &PlayerHealed) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_PLAYER_HEALED == 0
+        {
+            return Ok(());
+        }
         let Some(callback) = &self.player_healed else {
             return Ok(());
         };
@@ -975,6 +1088,11 @@ impl Host {
     }
 
     fn effect_changed(&self, event: &EffectStateChanged) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_EFFECT_CHANGED == 0
+        {
+            return Ok(());
+        }
         let Some(callback) = &self.effect_changed else {
             return Ok(());
         };
@@ -995,6 +1113,233 @@ impl Host {
             return Err(format!("managed effect-changed event failed: {status}"));
         }
         Ok(())
+    }
+
+    fn item_picked_up(&self, event: &ItemPickedUp) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ITEM_PICKED_UP == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.item_picked_up else {
+            return Ok(());
+        };
+        let value = NativeItemEvent {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            item_type: event.item_type,
+            pickup_net_id: event.pickup_net_id,
+            previous_serial: 0,
+            previous_type: 0,
+            source: event.source,
+            from_locker: i32::from(event.from_locker),
+            reason: 0,
+            cause: 0,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed item-picked-up event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn item_dropped(&self, event: &ItemDropped) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ITEM_DROPPED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.item_dropped else {
+            return Ok(());
+        };
+        let value = NativeItemEvent {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            item_type: event.item_type,
+            pickup_net_id: event.pickup_net_id,
+            previous_serial: 0,
+            previous_type: 0,
+            source: 0,
+            from_locker: 0,
+            reason: event.reason,
+            cause: 0,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed item-dropped event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn item_selected(&self, event: &ItemSelected) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ITEM_SELECTED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.item_selected else {
+            return Ok(());
+        };
+        let value = NativeItemEvent {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            item_type: event.item_type,
+            pickup_net_id: 0,
+            previous_serial: event.previous_serial,
+            previous_type: event.previous_type,
+            source: 0,
+            from_locker: 0,
+            reason: 0,
+            cause: 0,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed item-selected event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn item_removed(&self, event: &ItemRemoved) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ITEM_REMOVED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.item_removed else {
+            return Ok(());
+        };
+        let value = NativeItemEvent {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            item_type: event.item_type,
+            pickup_net_id: 0,
+            previous_serial: 0,
+            previous_type: 0,
+            source: 0,
+            from_locker: 0,
+            reason: 0,
+            cause: event.cause,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed item-removed event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn item_use<E>(
+        &self,
+        callback: &Option<ManagedFunction<ManagedItemUse>>,
+        event: &E,
+        fields: (i32, u32, i32, u64, u32, i32),
+        label: &str,
+    ) -> Result<(), String> {
+        let _ = event;
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ITEM_USE == 0 {
+            return Ok(());
+        }
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let value = NativeItemUse {
+            connection_id: fields.0,
+            net_id: fields.1,
+            player_id: fields.2,
+            incarnation: fields.3,
+            serial: fields.4,
+            item_type: fields.5,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed {label} event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn item_use_started(&self, event: &ItemUseStarted) -> Result<(), String> {
+        self.item_use(
+            &self.item_use_started,
+            event,
+            (
+                event.connection_id,
+                event.net_id,
+                event.player_id,
+                event.player_incarnation,
+                event.serial,
+                event.item_type,
+            ),
+            "item-use-started",
+        )
+    }
+
+    fn item_use_activated(&self, event: &ItemUseActivated) -> Result<(), String> {
+        self.item_use(
+            &self.item_use_activated,
+            event,
+            (
+                event.connection_id,
+                event.net_id,
+                event.player_id,
+                event.player_incarnation,
+                event.serial,
+                event.item_type,
+            ),
+            "item-use-activated",
+        )
+    }
+
+    fn item_use_completed(&self, event: &ItemUseCompleted) -> Result<(), String> {
+        self.item_use(
+            &self.item_use_completed,
+            event,
+            (
+                event.connection_id,
+                event.net_id,
+                event.player_id,
+                event.player_incarnation,
+                event.serial,
+                event.item_type,
+            ),
+            "item-use-completed",
+        )
+    }
+
+    fn item_use_cancelled(&self, event: &ItemUseCancelled) -> Result<(), String> {
+        self.item_use(
+            &self.item_use_cancelled,
+            event,
+            (
+                event.connection_id,
+                event.net_id,
+                event.player_id,
+                event.player_incarnation,
+                event.serial,
+                event.item_type,
+            ),
+            "item-use-cancelled",
+        )
     }
 
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
@@ -1298,6 +1643,38 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
             |h: &Host, e: &mut EffectStateChanged| h.effect_changed(e)
         );
     }
+    if host.item_picked_up.is_some() {
+        subscribe!(ItemPickedUp, |h: &Host, e: &mut ItemPickedUp| h
+            .item_picked_up(e));
+    }
+    if host.item_dropped.is_some() {
+        subscribe!(ItemDropped, |h: &Host, e: &mut ItemDropped| h
+            .item_dropped(e));
+    }
+    if host.item_selected.is_some() {
+        subscribe!(ItemSelected, |h: &Host, e: &mut ItemSelected| h
+            .item_selected(e));
+    }
+    if host.item_removed.is_some() {
+        subscribe!(ItemRemoved, |h: &Host, e: &mut ItemRemoved| h
+            .item_removed(e));
+    }
+    if host.item_use_started.is_some() {
+        subscribe!(ItemUseStarted, |h: &Host, e: &mut ItemUseStarted| h
+            .item_use_started(e));
+    }
+    if host.item_use_activated.is_some() {
+        subscribe!(ItemUseActivated, |h: &Host, e: &mut ItemUseActivated| h
+            .item_use_activated(e));
+    }
+    if host.item_use_completed.is_some() {
+        subscribe!(ItemUseCompleted, |h: &Host, e: &mut ItemUseCompleted| h
+            .item_use_completed(e));
+    }
+    if host.item_use_cancelled.is_some() {
+        subscribe!(ItemUseCancelled, |h: &Host, e: &mut ItemUseCancelled| h
+            .item_use_cancelled(e));
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -1382,6 +1759,11 @@ mod tests {
             std::mem::offset_of!(NativePlayerDied, attacker_incarnation),
             56
         );
+        assert_eq!(std::mem::size_of::<NativeItemEvent>(), 64);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, serial), 24);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, cause), 56);
+        assert_eq!(std::mem::size_of::<NativeItemUse>(), 32);
+        assert_eq!(std::mem::offset_of!(NativeItemUse, serial), 24);
     }
 
     /// Sizes/offsets mirrored by SLForge.SDK VerifyLayout (x64 C layout).

@@ -151,6 +151,35 @@ public unsafe struct NativeEffectStateChanged
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeItemEvent
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public uint Serial;
+    public int ItemType;
+    public uint PickupNetId;
+    public uint PreviousSerial;
+    public int PreviousType;
+    public int Source;
+    public int FromLocker;
+    public int Reason;
+    public int Cause;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeItemUse
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public uint Serial;
+    public int ItemType;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -189,6 +218,8 @@ public static unsafe class EntryPoint
         Pin<NativeDamage>(64, ("Damage", 16), ("AttackerIncarnation", 40), ("VictimIncarnation", 56));
         Pin<NativePlayerDied>(64, ("Incarnation", 16), ("Damage", 40), ("AttackerIncarnation", 56));
         Pin<NativePlayerHealed>(32, ("Incarnation", 16));
+        Pin<NativeItemEvent>(64, ("Incarnation", 16), ("Serial", 24), ("Cause", 56));
+        Pin<NativeItemUse>(32, ("Incarnation", 16), ("Serial", 24));
         Pin<NativeEffectStateChanged>(48, ("Incarnation", 16));
         Pin<NativeBeforeRoleChange>(48, ("Incarnation", 24));
     }
@@ -486,6 +517,109 @@ public static unsafe class EntryPoint
         catch (Exception) { return 2; }
     }
 
+    static bool ValidItemEvent(NativeItemEvent* value) =>
+        value != null && value->ConnectionId >= 0 && value->Serial <= ushort.MaxValue
+        && value->PreviousSerial <= ushort.MaxValue && value->FromLocker is 0 or 1;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostItemPickedUp(NativeItemEvent* value)
+    {
+        try
+        {
+            if (!ValidItemEvent(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ItemPickedUp(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostItemDropped(NativeItemEvent* value)
+    {
+        try
+        {
+            if (!ValidItemEvent(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ItemDropped(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostItemSelected(NativeItemEvent* value)
+    {
+        try
+        {
+            if (!ValidItemEvent(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ItemSelected(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostItemRemoved(NativeItemEvent* value)
+    {
+        try
+        {
+            if (!ValidItemEvent(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ItemRemoved(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    static bool ValidItemUse(NativeItemUse* value) =>
+        value != null && value->ConnectionId >= 0 && value->Serial <= ushort.MaxValue;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostItemUseStarted(NativeItemUse* value)
+    {
+        try
+        {
+            if (!ValidItemUse(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ItemUseStarted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostItemUseActivated(NativeItemUse* value)
+    {
+        try
+        {
+            if (!ValidItemUse(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ItemUseActivated(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostItemUseCompleted(NativeItemUse* value)
+    {
+        try
+        {
+            if (!ValidItemUse(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ItemUseCompleted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostItemUseCancelled(NativeItemUse* value)
+    {
+        try
+        {
+            if (!ValidItemUse(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ItemUseCancelled(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
@@ -603,7 +737,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 4;
+    public static int AbiVersion() => 5;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

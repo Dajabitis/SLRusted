@@ -833,6 +833,8 @@ impl Session {
     /// mutate effects outside it (admin/plugin set/clear, role assignment,
     /// damage, inventory removal). No-op without subscribers.
     pub(crate) fn drain_effect_changes(&mut self, server: &mut MirrorServer, players: &Players) {
+        // Item changes share these drain points (update end + entry points).
+        self.drain_item_events(server, players);
         let pending = std::mem::take(&mut self.effects.pending_changes);
         if pending.is_empty()
             || !server
@@ -860,6 +862,271 @@ impl Session {
                     enabled: intensity > 0,
                 });
         }
+    }
+
+    /// Dispatches queued inventory changes (recorded by `Inventories`) in
+    /// change order. Called at frame-update end and after entry points that
+    /// mutate inventories outside it. No-op without subscribers.
+    pub(crate) fn drain_item_events(&mut self, server: &mut MirrorServer, players: &Players) {
+        use crate::inventory::PendingItemEvent;
+        let (pending, pending_uses) = {
+            let Some(inventories) = &mut self.inventories else {
+                return;
+            };
+            (
+                std::mem::take(&mut inventories.pending_item_events),
+                std::mem::take(&mut inventories.pending_item_uses),
+            )
+        };
+        if pending.is_empty() && pending_uses.is_empty() {
+            return;
+        }
+        for event in pending {
+            let conn = match &event {
+                PendingItemEvent::PickedUp { conn, .. }
+                | PendingItemEvent::Dropped { conn, .. }
+                | PendingItemEvent::Selected { conn, .. }
+                | PendingItemEvent::Removed { conn, .. } => *conn,
+            };
+            let Some(handle) = players.get(conn) else {
+                continue;
+            };
+            let (net_id, player_id) = (handle.net_id, handle.player_id);
+            let incarnation = self.plugin_player_incarnation(conn);
+            match event {
+                PendingItemEvent::PickedUp {
+                    serial,
+                    item_type,
+                    pickup_net_id,
+                    from_locker,
+                    source,
+                    ..
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::ItemPickedUp>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::ItemPickedUp {
+                                connection_id: conn,
+                                net_id,
+                                player_id,
+                                player_incarnation: incarnation,
+                                serial: u32::from(serial),
+                                item_type,
+                                pickup_net_id,
+                                from_locker,
+                                source,
+                            });
+                    }
+                }
+                PendingItemEvent::Dropped {
+                    serial,
+                    item_type,
+                    pickup_net_id,
+                    reason,
+                    ..
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::ItemDropped>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::ItemDropped {
+                                connection_id: conn,
+                                net_id,
+                                player_id,
+                                player_incarnation: incarnation,
+                                serial: u32::from(serial),
+                                item_type,
+                                pickup_net_id,
+                                reason,
+                            });
+                    }
+                }
+                PendingItemEvent::Selected {
+                    previous_serial,
+                    previous_type,
+                    serial,
+                    item_type,
+                    ..
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::ItemSelected>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::ItemSelected {
+                                connection_id: conn,
+                                net_id,
+                                player_id,
+                                player_incarnation: incarnation,
+                                previous_serial: u32::from(previous_serial),
+                                previous_type,
+                                serial: u32::from(serial),
+                                item_type,
+                            });
+                    }
+                }
+                PendingItemEvent::Removed {
+                    serial,
+                    item_type,
+                    cause,
+                    ..
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::ItemRemoved>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::ItemRemoved {
+                                connection_id: conn,
+                                net_id,
+                                player_id,
+                                player_incarnation: incarnation,
+                                serial: u32::from(serial),
+                                item_type,
+                                cause,
+                            });
+                    }
+                }
+            }
+        }
+        self.drain_item_uses(pending_uses, server, players);
+    }
+
+    fn drain_item_uses(
+        &self,
+        pending_uses: Vec<crate::inventory::PendingItemUse>,
+        server: &mut MirrorServer,
+        players: &Players,
+    ) {
+        for pending in pending_uses {
+            let conn = pending.conn;
+            let Some(handle) = players.get(conn) else {
+                continue;
+            };
+            let (net_id, player_id) = (handle.net_id, handle.player_id);
+            let incarnation = self.plugin_player_incarnation(conn);
+            let serial = u32::from(pending.serial);
+            let item_type = pending.item_type;
+            match pending.phase {
+                0 if server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::ItemUseStarted>() =>
+                {
+                    server
+                        .plugin_events()
+                        .dispatch(&mut sl_plugin_api::ItemUseStarted {
+                            connection_id: conn,
+                            net_id,
+                            player_id,
+                            player_incarnation: incarnation,
+                            serial,
+                            item_type,
+                        });
+                }
+                1 if server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::ItemUseActivated>() =>
+                {
+                    server
+                        .plugin_events()
+                        .dispatch(&mut sl_plugin_api::ItemUseActivated {
+                            connection_id: conn,
+                            net_id,
+                            player_id,
+                            player_incarnation: incarnation,
+                            serial,
+                            item_type,
+                        });
+                }
+                2 if server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::ItemUseCompleted>() =>
+                {
+                    server
+                        .plugin_events()
+                        .dispatch(&mut sl_plugin_api::ItemUseCompleted {
+                            connection_id: conn,
+                            net_id,
+                            player_id,
+                            player_incarnation: incarnation,
+                            serial,
+                            item_type,
+                        });
+                }
+                3 if server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::ItemUseCancelled>() =>
+                {
+                    server
+                        .plugin_events()
+                        .dispatch(&mut sl_plugin_api::ItemUseCancelled {
+                            connection_id: conn,
+                            net_id,
+                            player_id,
+                            player_incarnation: incarnation,
+                            serial,
+                            item_type,
+                        });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn record_item_use(&mut self, phase: i32, conn: ConnectionId, serial: u16, item_type: i32) {
+        if let Some(inventories) = &mut self.inventories {
+            inventories
+                .pending_item_uses
+                .push(crate::inventory::PendingItemUse {
+                    phase,
+                    conn,
+                    serial,
+                    item_type,
+                });
+        }
+    }
+
+    pub(crate) fn dispatch_item_use_started(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+    ) {
+        self.record_item_use(0, conn, serial, item_type);
+    }
+
+    pub(crate) fn dispatch_item_use_activated(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+    ) {
+        self.record_item_use(1, conn, serial, item_type);
+    }
+
+    pub(crate) fn dispatch_item_use_completed(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+    ) {
+        self.record_item_use(2, conn, serial, item_type);
+    }
+
+    pub(crate) fn dispatch_item_use_cancelled(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+    ) {
+        self.record_item_use(3, conn, serial, item_type);
     }
 
     /// `ClearEffectsCommand`: every effect's intensity set to 0.
@@ -949,7 +1216,15 @@ impl Session {
             return;
         }
         self.disarming.release(conn);
-        self.drop_items_at(conn, self.position_of(conn), players, world, server, now);
+        self.drop_items_at(
+            conn,
+            self.position_of(conn),
+            players,
+            world,
+            server,
+            now,
+            crate::inventory::item_event::DROP_ADMIN_DISARM,
+        );
         if let Some(inv) = &mut self.inventories {
             for (item, amount) in inv.ammo_entries(conn) {
                 self.searches.drop_ammo_all(
