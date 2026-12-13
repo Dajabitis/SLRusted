@@ -149,7 +149,15 @@ fn keycard_inspection_tracks_selection_transfer_and_late_join() {
     }
 
     assert_eq!(
-        inventories.release_item(1, card, &players, &mut world, &mut server, 17.0),
+        inventories.release_item(
+            1,
+            card,
+            &players,
+            &mut world,
+            &mut server,
+            17.0,
+            sl_game::inventory::item_event::DROP_OTHER,
+        ),
         Some(item::KEYCARD_SCIENTIST)
     );
     assert!(inventories.collect(

@@ -87,7 +87,15 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
         assert!(r.read_bool().unwrap());
         assert_eq!(r.read_bytes(4).unwrap(), [1, 2, 3, 255]);
         assert_eq!(
-            inv.release_item(1, serial, &players, &mut world, &mut server, 1.0),
+            inv.release_item(
+                1,
+                serial,
+                &players,
+                &mut world,
+                &mut server,
+                1.0,
+                sl_game::inventory::item_event::DROP_OTHER
+            ),
             Some(item_type)
         );
         assert!(inv.collect(2, serial, item_type, &players, &world, &mut server, 1.0));
@@ -97,7 +105,15 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
             inv.item_snapshots().contains(&before),
             "late join and transfer preserve details"
         );
-        inv.release_item(2, serial, &players, &mut world, &mut server, 1.0);
+        inv.release_item(
+            2,
+            serial,
+            &players,
+            &mut world,
+            &mut server,
+            1.0,
+            sl_game::inventory::item_event::DROP_OTHER,
+        );
     }
     let bad = CardOptions {
         rank: 255,
@@ -127,7 +143,15 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
     let battery = r.read_u8().unwrap();
     assert!((93..=95).contains(&battery));
     assert_eq!(r.read_u32().unwrap(), players.get(1).unwrap().net_id);
-    inv.release_item(1, radio, &players, &mut world, &mut server, 600.0);
+    inv.release_item(
+        1,
+        radio,
+        &players,
+        &mut world,
+        &mut server,
+        600.0,
+        sl_game::inventory::item_event::DROP_OTHER,
+    );
     assert!(inv.collect(2, radio, 12, &players, &world, &mut server, 600.0));
     let after = inv.radio_snapshots(&players);
     let mut r = NetworkReader::new(unpack(&after[0]).unwrap().1);

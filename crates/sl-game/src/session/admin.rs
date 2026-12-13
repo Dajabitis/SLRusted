@@ -73,6 +73,10 @@ pub(crate) enum PendingWorldEvent {
         collider_id: i32,
         opened: bool,
     },
+    WarheadStarted {
+        automatic: bool,
+    },
+    WarheadDetonated,
 }
 
 impl Session {
@@ -1126,21 +1130,37 @@ impl Session {
     pub(crate) fn drain_world_events(&mut self, server: &mut MirrorServer, players: &Players) {
         let pending = std::mem::take(&mut self.pending_world_events);
         for event in pending {
-            let conn = match &event {
-                PendingWorldEvent::ElevatorUsed { conn, .. }
-                | PendingWorldEvent::LockerToggled { conn, .. } => *conn,
-            };
-            let Some(handle) = players.get(conn) else {
-                continue;
-            };
-            let (net_id, player_id) = (handle.net_id, handle.player_id);
-            let incarnation = self.plugin_player_incarnation(conn);
             match event {
+                PendingWorldEvent::WarheadStarted { automatic } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::WarheadStarted>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::WarheadStarted { automatic });
+                    }
+                    continue;
+                }
+                PendingWorldEvent::WarheadDetonated => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::WarheadDetonated>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::WarheadDetonated);
+                    }
+                    continue;
+                }
                 PendingWorldEvent::ElevatorUsed {
+                    conn,
                     net_id: elevator_net_id,
                     collider_id,
-                    ..
                 } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
                     if server
                         .plugin_events()
                         .has_handlers::<sl_plugin_api::ElevatorUsed>()
@@ -1149,21 +1169,24 @@ impl Session {
                             .plugin_events()
                             .dispatch(&mut sl_plugin_api::ElevatorUsed {
                                 connection_id: conn,
-                                net_id,
-                                player_id,
-                                player_incarnation: incarnation,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
                                 elevator_net_id,
                                 collider_id,
                             });
                     }
                 }
                 PendingWorldEvent::LockerToggled {
+                    conn,
                     locker_net_id,
                     chamber,
                     collider_id,
                     opened,
-                    ..
                 } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
                     if server
                         .plugin_events()
                         .has_handlers::<sl_plugin_api::LockerToggled>()
@@ -1172,9 +1195,9 @@ impl Session {
                             .plugin_events()
                             .dispatch(&mut sl_plugin_api::LockerToggled {
                                 connection_id: conn,
-                                net_id,
-                                player_id,
-                                player_incarnation: incarnation,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
                                 locker_net_id,
                                 chamber,
                                 collider_id,

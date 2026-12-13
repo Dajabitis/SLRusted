@@ -111,6 +111,22 @@ sealed unsafe class PluginManager : IDisposable
         if (plugins.Values.Any(p => p.LockerToggledOverride || p.Instance.HasLockerToggledSubscribers)
             || extra?.HasLockerToggledSubscribers == true)
             mask |= 32768u;
+        if (plugins.Values.Any(p => p.RoundStartedOverride || p.Instance.HasRoundStartedSubscribers)
+            || extra?.HasRoundStartedSubscribers == true)
+            mask |= 65536u;
+        if (plugins.Values.Any(p => p.RoundEndedOverride || p.Instance.HasRoundEndedSubscribers)
+            || extra?.HasRoundEndedSubscribers == true)
+            mask |= 131072u;
+        if (plugins.Values.Any(p => p.WaveSpawnedOverride || p.Instance.HasWaveSpawnedSubscribers)
+            || extra?.HasWaveSpawnedSubscribers == true)
+            mask |= 262144u;
+        if (plugins.Values.Any(p => p.WarheadStartedOverride || p.WarheadDetonatedOverride
+                || p.Instance.HasWarheadSubscribers)
+            || extra?.HasWarheadSubscribers == true)
+            mask |= 524288u;
+        if (plugins.Values.Any(p => p.AbilityUsedOverride || p.Instance.HasAbilityUsedSubscribers)
+            || extra?.HasAbilityUsedSubscribers == true)
+            mask |= 1048576u;
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -411,7 +427,9 @@ sealed unsafe class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnItemUseStarted)),Overrides(nameof(Plugin.OnItemUseActivated)),Overrides(nameof(Plugin.OnItemUseCompleted)),Overrides(nameof(Plugin.OnItemUseCancelled)),
                 Overrides(nameof(Plugin.OnShotFired)),Overrides(nameof(Plugin.OnAttachmentChanged)),
                 Overrides(nameof(Plugin.OnReloadStarted)),Overrides(nameof(Plugin.OnReloadCompleted)),Overrides(nameof(Plugin.OnReloadCancelled)),
-                Overrides(nameof(Plugin.OnDoorInteracted)),Overrides(nameof(Plugin.OnElevatorUsed)),Overrides(nameof(Plugin.OnLockerToggled))));
+                Overrides(nameof(Plugin.OnDoorInteracted)),Overrides(nameof(Plugin.OnElevatorUsed)),Overrides(nameof(Plugin.OnLockerToggled)),
+                Overrides(nameof(Plugin.OnRoundStarted)),Overrides(nameof(Plugin.OnRoundEnded)),Overrides(nameof(Plugin.OnWaveSpawned)),Overrides(nameof(Plugin.OnWarheadStarted)),Overrides(nameof(Plugin.OnWarheadDetonated)),
+                Overrides(nameof(Plugin.OnAbilityUsed))));
             RebuildIds();
         }
         catch
@@ -1353,6 +1371,169 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void RoundStarted(NativeRoundEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new RoundStartedEvent(value.PlayersSpawned);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.RoundStartedOverride && !item.Instance.HasRoundStartedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchRoundStartedTyped(args);
+                        if (item.RoundStartedOverride) item.Instance.OnRoundStarted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round started: {error}"); }
+                finally { Measure(id, "round_started", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void RoundEnded(NativeRoundEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new RoundEndedEvent((RoundWinner)value.Winner);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.RoundEndedOverride && !item.Instance.HasRoundEndedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchRoundEndedTyped(args);
+                        if (item.RoundEndedOverride) item.Instance.OnRoundEnded(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round ended: {error}"); }
+                finally { Measure(id, "round_ended", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void WaveSpawned(NativeRoundEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new WaveSpawnedEvent(value.Wave, value.Spawned);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.WaveSpawnedOverride && !item.Instance.HasWaveSpawnedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchWaveSpawnedTyped(args);
+                        if (item.WaveSpawnedOverride) item.Instance.OnWaveSpawned(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} wave spawned: {error}"); }
+                finally { Measure(id, "wave_spawned", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void WarheadStarted(NativeRoundEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new WarheadStartedEvent(value.Automatic != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.WarheadStartedOverride && !item.Instance.HasWarheadSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchWarheadStartedTyped(args);
+                        if (item.WarheadStartedOverride) item.Instance.OnWarheadStarted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead started: {error}"); }
+                finally { Measure(id, "warhead_started", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void WarheadDetonated(NativeRoundEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new WarheadDetonatedEvent();
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.WarheadDetonatedOverride && !item.Instance.HasWarheadSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchWarheadDetonatedTyped(args);
+                        if (item.WarheadDetonatedOverride) item.Instance.OnWarheadDetonated(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} warhead detonated: {error}"); }
+                finally { Measure(id, "warhead_detonated", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void AbilityUsed(NativeAbilityUsed value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new AbilityUsedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                (RoleTypeId)value.Role, value.AbilityIndex);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.AbilityUsedOverride && !item.Instance.HasAbilityUsedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchAbilityUsedTyped(args);
+                        if (item.AbilityUsedOverride) item.Instance.OnAbilityUsed(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} ability used: {error}"); }
+                finally { Measure(id, "ability_used", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -1515,7 +1696,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

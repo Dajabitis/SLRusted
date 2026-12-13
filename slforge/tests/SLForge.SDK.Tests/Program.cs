@@ -306,6 +306,23 @@ internal static unsafe partial class Program
         worldPlugin.ClearEventSubscriptions();
         Check(!worldPlugin.HasDoorInteractedSubscribers, "world subscriptions cleared with generation");
 
+        // Round + SCP events: typed dispatch.
+        var roundPlugin = new CountingPlugin();
+        var roundLog = new List<string>();
+        roundPlugin.Events.RoundStarted(e => roundLog.Add($"started:{e.PlayersSpawned}"));
+        roundPlugin.Events.RoundEnded(e => roundLog.Add($"ended:{e.Winner}"));
+        roundPlugin.Events.WaveSpawned(e => roundLog.Add($"wave:{e.Wave}:{e.Spawned}"));
+        roundPlugin.Events.WarheadStarted(e => roundLog.Add($"warhead:{e.Automatic}"));
+        roundPlugin.Events.AbilityUsed(e => roundLog.Add($"ability:{e.Role}:{e.AbilityIndex}"));
+        roundPlugin.DispatchRoundStartedTyped(new RoundStartedEvent(7));
+        roundPlugin.DispatchRoundEndedTyped(new RoundEndedEvent(RoundWinner.ChaosInsurgency));
+        roundPlugin.DispatchWaveSpawnedTyped(new WaveSpawnedEvent(0, 5));
+        roundPlugin.DispatchWarheadStartedTyped(new WarheadStartedEvent(false));
+        roundPlugin.DispatchAbilityUsedTyped(new AbilityUsedEvent(1, NetId, PlayerId, 7, RoleTypeId.Scp106, 3));
+        Check(string.Join(",", roundLog) == "started:7,ended:ChaosInsurgency,wave:0:5,warhead:False,ability:Scp106:3",
+            "round and ability events typed dispatch");
+        roundPlugin.ClearEventSubscriptions();
+
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();

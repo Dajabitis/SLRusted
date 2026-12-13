@@ -95,6 +95,24 @@ public interface IPluginEvents
 
     /// <summary>Subscribes after a locker chamber toggles. Informational only.</summary>
     IDisposable LockerToggled(Action<LockerToggledEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a round starts (after assignment). Informational only.</summary>
+    IDisposable RoundStarted(Action<RoundStartedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a round finishes. Informational only.</summary>
+    IDisposable RoundEnded(Action<RoundEndedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a respawn wave executes. Informational only.</summary>
+    IDisposable WaveSpawned(Action<WaveSpawnedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when the warhead countdown starts. Informational only.</summary>
+    IDisposable WarheadStarted(Action<WarheadStartedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when the warhead detonates. Informational only.</summary>
+    IDisposable WarheadDetonated(Action<WarheadDetonatedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when an SCP role ability is invoked. Informational only.</summary>
+    IDisposable AbilityUsed(Action<AbilityUsedEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -323,6 +341,12 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<DoorInteractedEvent> doorInteractedHandlers = new();
     readonly EventChannel<ElevatorUsedEvent> elevatorUsedHandlers = new();
     readonly EventChannel<LockerToggledEvent> lockerToggledHandlers = new();
+    readonly EventChannel<RoundStartedEvent> roundStartedHandlers = new();
+    readonly EventChannel<RoundEndedEvent> roundEndedHandlers = new();
+    readonly EventChannel<WaveSpawnedEvent> waveSpawnedHandlers = new();
+    readonly EventChannel<WarheadStartedEvent> warheadStartedHandlers = new();
+    readonly EventChannel<WarheadDetonatedEvent> warheadDetonatedHandlers = new();
+    readonly EventChannel<AbilityUsedEvent> abilityUsedHandlers = new();
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -428,6 +452,24 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable LockerToggled(Action<LockerToggledEvent> handler, int priority = 0) =>
         lockerToggledHandlers.Subscribe(handler, priority);
 
+    public IDisposable RoundStarted(Action<RoundStartedEvent> handler, int priority = 0) =>
+        roundStartedHandlers.Subscribe(handler, priority);
+
+    public IDisposable RoundEnded(Action<RoundEndedEvent> handler, int priority = 0) =>
+        roundEndedHandlers.Subscribe(handler, priority);
+
+    public IDisposable WaveSpawned(Action<WaveSpawnedEvent> handler, int priority = 0) =>
+        waveSpawnedHandlers.Subscribe(handler, priority);
+
+    public IDisposable WarheadStarted(Action<WarheadStartedEvent> handler, int priority = 0) =>
+        warheadStartedHandlers.Subscribe(handler, priority);
+
+    public IDisposable WarheadDetonated(Action<WarheadDetonatedEvent> handler, int priority = 0) =>
+        warheadDetonatedHandlers.Subscribe(handler, priority);
+
+    public IDisposable AbilityUsed(Action<AbilityUsedEvent> handler, int priority = 0) =>
+        abilityUsedHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -452,6 +494,12 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasDoorInteractedSubscribers => doorInteractedHandlers.HasSubscribers;
     internal bool HasElevatorUsedSubscribers => elevatorUsedHandlers.HasSubscribers;
     internal bool HasLockerToggledSubscribers => lockerToggledHandlers.HasSubscribers;
+    internal bool HasRoundStartedSubscribers => roundStartedHandlers.HasSubscribers;
+    internal bool HasRoundEndedSubscribers => roundEndedHandlers.HasSubscribers;
+    internal bool HasWaveSpawnedSubscribers => waveSpawnedHandlers.HasSubscribers;
+    internal bool HasWarheadSubscribers =>
+        warheadStartedHandlers.HasSubscribers || warheadDetonatedHandlers.HasSubscribers;
+    internal bool HasAbilityUsedSubscribers => abilityUsedHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -559,6 +607,24 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchLockerToggled(LockerToggledEvent value, Action<Exception> onError) =>
         lockerToggledHandlers.Dispatch(value, onError);
 
+    internal void DispatchRoundStarted(RoundStartedEvent value, Action<Exception> onError) =>
+        roundStartedHandlers.Dispatch(value, onError);
+
+    internal void DispatchRoundEnded(RoundEndedEvent value, Action<Exception> onError) =>
+        roundEndedHandlers.Dispatch(value, onError);
+
+    internal void DispatchWaveSpawned(WaveSpawnedEvent value, Action<Exception> onError) =>
+        waveSpawnedHandlers.Dispatch(value, onError);
+
+    internal void DispatchWarheadStarted(WarheadStartedEvent value, Action<Exception> onError) =>
+        warheadStartedHandlers.Dispatch(value, onError);
+
+    internal void DispatchWarheadDetonated(WarheadDetonatedEvent value, Action<Exception> onError) =>
+        warheadDetonatedHandlers.Dispatch(value, onError);
+
+    internal void DispatchAbilityUsed(AbilityUsedEvent value, Action<Exception> onError) =>
+        abilityUsedHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -589,5 +655,11 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         doorInteractedHandlers.Clear();
         elevatorUsedHandlers.Clear();
         lockerToggledHandlers.Clear();
+        roundStartedHandlers.Clear();
+        roundEndedHandlers.Clear();
+        waveSpawnedHandlers.Clear();
+        warheadStartedHandlers.Clear();
+        warheadDetonatedHandlers.Clear();
+        abilityUsedHandlers.Clear();
     }
 }

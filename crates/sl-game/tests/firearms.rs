@@ -1039,7 +1039,11 @@ fn guard_shoots_class_d() {
     );
     {
         let fired = shot_events.lock().unwrap();
-        assert_eq!(fired.len() as i32, shots, "one ShotFired per committed shot");
+        assert_eq!(
+            fired.len() as i32,
+            shots,
+            "one ShotFired per committed shot"
+        );
         assert!(
             fired
                 .iter()

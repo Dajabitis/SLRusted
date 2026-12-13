@@ -111,7 +111,15 @@ fn medicine_timers_cancellation_consumption_and_regeneration() {
         session
             .inventories_mut()
             .unwrap()
-            .release_item(1, med, &players, &mut world, &mut server, 5.1)
+            .release_item(
+                1,
+                med,
+                &players,
+                &mut world,
+                &mut server,
+                5.1,
+                sl_game::inventory::item_event::DROP_OTHER,
+            )
             .is_none()
     );
     assert!(session.on_usable(1, &request(med, false), &mut server, 6.0));

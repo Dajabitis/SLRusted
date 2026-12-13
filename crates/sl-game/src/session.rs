@@ -5671,6 +5671,17 @@ impl Session {
                 crate::cassie::Announcement::new(payload, 0.0, 1.0).with_wave_faction(faction),
             );
         }
+        if server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::WaveSpawned>()
+        {
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::WaveSpawned {
+                    wave: wave.primary() as u8 as i32,
+                    spawned: count as i32,
+                });
+        }
         let remaining = ready_clients
             .iter()
             .filter(|(c, _)| self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR))
@@ -5794,6 +5805,16 @@ impl Session {
             {
                 self.lifecycle
                     .record(crate::resources::LifecycleEvent::RoundEnded);
+                if server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::RoundEnded>()
+                {
+                    server
+                        .plugin_events()
+                        .dispatch(&mut sl_plugin_api::RoundEnded {
+                            winner: winner as u8 as i32,
+                        });
+                }
                 log = Some(format!("round finished: {winner:?}"));
             }
         }
@@ -6566,6 +6587,18 @@ impl Session {
             .dummies()
             .iter()
             .any(|conn| self.roles.get(conn).is_some_and(PlayerRole::is_alive));
+        if server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::RoundStarted>()
+        {
+            let players_spawned = ready_clients
+                .iter()
+                .filter(|(conn, _)| self.roles.get(conn).is_some_and(|state| state.is_alive()))
+                .count() as i32;
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::RoundStarted { players_spawned });
+        }
         logs
     }
 
@@ -7388,6 +7421,22 @@ impl Session {
         // `Grappled` blocks all interactions for the victim.
         if self.scp953_grappled(conn) {
             return Ok(Vec::new());
+        }
+        if server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::AbilityUsed>()
+        {
+            let handle = players.get(conn);
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::AbilityUsed {
+                    connection_id: conn,
+                    net_id: handle.map_or(0, |h| h.net_id),
+                    player_id: handle.map_or(0, |h| h.player_id),
+                    player_incarnation: self.plugin_player_incarnation(conn),
+                    role: i32::from(state.role),
+                    ability_index: i32::from(msg.index),
+                });
         }
         if state.role == crate::scp3114::ROLE {
             return self.on_scp3114_subroutine(

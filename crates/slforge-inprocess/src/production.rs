@@ -6,13 +6,13 @@ use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
-    AttachmentChanged, BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed,
+    AbilityUsed, AttachmentChanged, BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed,
     ConnectionOpened, ConnectionOpening, DoorInteracted, EffectStateChanged, ElevatorUsed,
     EventBus, ItemDropped, ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated,
     ItemUseCancelled, ItemUseCompleted, ItemUseStarted, LockerToggled, PlayerAdded, PlayerDied,
     PlayerHealed, PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
     RegistrationExhausted, ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted,
-    ShotFired,
+    RoundEnded, RoundStarted, ShotFired, WarheadDetonated, WarheadStarted, WaveSpawned,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -160,6 +160,29 @@ struct NativeWorldEvent {
     opened: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeRoundEvent {
+    players_spawned: i32,
+    winner: i32,
+    wave: i32,
+    spawned: i32,
+    automatic: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeAbilityUsed {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    role: i32,
+    ability_index: i32,
+}
+
+type ManagedAbilityUsed = unsafe extern "system" fn(*const NativeAbilityUsed) -> i32;
+type ManagedRoundEvent = unsafe extern "system" fn(*const NativeRoundEvent) -> i32;
 type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
 type ManagedShotFired = unsafe extern "system" fn(*const NativeShotFired) -> i32;
 type ManagedAttachmentChanged = unsafe extern "system" fn(*const NativeAttachmentChanged) -> i32;
@@ -281,6 +304,11 @@ pub const INTEREST_RELOAD: u32 = 4096;
 pub const INTEREST_DOOR: u32 = 8192;
 pub const INTEREST_ELEVATOR: u32 = 16384;
 pub const INTEREST_LOCKER: u32 = 32768;
+pub const INTEREST_ROUND_STARTED: u32 = 65536;
+pub const INTEREST_ROUND_ENDED: u32 = 131072;
+pub const INTEREST_WAVE_SPAWNED: u32 = 262144;
+pub const INTEREST_WARHEAD: u32 = 524288;
+pub const INTEREST_ABILITY_USED: u32 = 1048576;
 static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
@@ -503,6 +531,12 @@ pub struct Host {
     door_interacted: Option<ManagedFunction<ManagedWorldEvent>>,
     elevator_used: Option<ManagedFunction<ManagedWorldEvent>>,
     locker_toggled: Option<ManagedFunction<ManagedWorldEvent>>,
+    round_started: Option<ManagedFunction<ManagedRoundEvent>>,
+    round_ended: Option<ManagedFunction<ManagedRoundEvent>>,
+    wave_spawned: Option<ManagedFunction<ManagedRoundEvent>>,
+    warhead_started: Option<ManagedFunction<ManagedRoundEvent>>,
+    warhead_detonated: Option<ManagedFunction<ManagedRoundEvent>>,
+    ability_used: Option<ManagedFunction<ManagedAbilityUsed>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -701,6 +735,42 @@ impl Host {
                 pdcstr!("HostLockerToggled"),
             )
             .ok();
+        let round_started = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
+                name,
+                pdcstr!("HostRoundStarted"),
+            )
+            .ok();
+        let round_ended = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
+                name,
+                pdcstr!("HostRoundEnded"),
+            )
+            .ok();
+        let wave_spawned = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
+                name,
+                pdcstr!("HostWaveSpawned"),
+            )
+            .ok();
+        let warhead_started = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
+                name,
+                pdcstr!("HostWarheadStarted"),
+            )
+            .ok();
+        let warhead_detonated = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
+                name,
+                pdcstr!("HostWarheadDetonated"),
+            )
+            .ok();
+        let ability_used = loader
+            .get_function_with_unmanaged_callers_only::<ManagedAbilityUsed>(
+                name,
+                pdcstr!("HostAbilityUsed"),
+            )
+            .ok();
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -895,6 +965,12 @@ impl Host {
             door_interacted,
             elevator_used,
             locker_toggled,
+            round_started,
+            round_ended,
+            wave_spawned,
+            warhead_started,
+            warhead_detonated,
+            ability_used,
             connection,
             connection_opening,
             damage,
@@ -1681,6 +1757,129 @@ impl Host {
         Ok(())
     }
 
+    fn round_event(
+        &self,
+        callback: &Option<ManagedFunction<ManagedRoundEvent>>,
+        bit: u32,
+        value: NativeRoundEvent,
+        label: &str,
+    ) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & bit == 0 {
+            return Ok(());
+        }
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed {label} event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn round_started(&self, event: &RoundStarted) -> Result<(), String> {
+        self.round_event(
+            &self.round_started,
+            INTEREST_ROUND_STARTED,
+            NativeRoundEvent {
+                players_spawned: event.players_spawned,
+                winner: 0,
+                wave: 0,
+                spawned: 0,
+                automatic: 0,
+            },
+            "round-started",
+        )
+    }
+
+    fn round_ended(&self, event: &RoundEnded) -> Result<(), String> {
+        self.round_event(
+            &self.round_ended,
+            INTEREST_ROUND_ENDED,
+            NativeRoundEvent {
+                players_spawned: 0,
+                winner: event.winner,
+                wave: 0,
+                spawned: 0,
+                automatic: 0,
+            },
+            "round-ended",
+        )
+    }
+
+    fn wave_spawned(&self, event: &WaveSpawned) -> Result<(), String> {
+        self.round_event(
+            &self.wave_spawned,
+            INTEREST_WAVE_SPAWNED,
+            NativeRoundEvent {
+                players_spawned: 0,
+                winner: 0,
+                wave: event.wave,
+                spawned: event.spawned,
+                automatic: 0,
+            },
+            "wave-spawned",
+        )
+    }
+
+    fn warhead_started(&self, event: &WarheadStarted) -> Result<(), String> {
+        self.round_event(
+            &self.warhead_started,
+            INTEREST_WARHEAD,
+            NativeRoundEvent {
+                players_spawned: 0,
+                winner: 0,
+                wave: 0,
+                spawned: 0,
+                automatic: i32::from(event.automatic),
+            },
+            "warhead-started",
+        )
+    }
+
+    fn warhead_detonated(&self, _event: &WarheadDetonated) -> Result<(), String> {
+        self.round_event(
+            &self.warhead_detonated,
+            INTEREST_WARHEAD,
+            NativeRoundEvent {
+                players_spawned: 0,
+                winner: 0,
+                wave: 0,
+                spawned: 0,
+                automatic: 0,
+            },
+            "warhead-detonated",
+        )
+    }
+
+    fn ability_used(&self, event: &AbilityUsed) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ABILITY_USED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.ability_used else {
+            return Ok(());
+        };
+        let value = NativeAbilityUsed {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            role: event.role,
+            ability_index: event.ability_index,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed ability-used event failed: {status}"));
+        }
+        Ok(())
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -2045,6 +2244,29 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(LockerToggled, |h: &Host, e: &mut LockerToggled| h
             .locker_toggled(e));
     }
+    if host.round_started.is_some() {
+        subscribe!(RoundStarted, |h: &Host, e: &mut RoundStarted| h
+            .round_started(e));
+    }
+    if host.round_ended.is_some() {
+        subscribe!(RoundEnded, |h: &Host, e: &mut RoundEnded| h.round_ended(e));
+    }
+    if host.wave_spawned.is_some() {
+        subscribe!(WaveSpawned, |h: &Host, e: &mut WaveSpawned| h
+            .wave_spawned(e));
+    }
+    if host.warhead_started.is_some() {
+        subscribe!(WarheadStarted, |h: &Host, e: &mut WarheadStarted| h
+            .warhead_started(e));
+    }
+    if host.warhead_detonated.is_some() {
+        subscribe!(WarheadDetonated, |h: &Host, e: &mut WarheadDetonated| h
+            .warhead_detonated(e));
+    }
+    if host.ability_used.is_some() {
+        subscribe!(AbilityUsed, |h: &Host, e: &mut AbilityUsed| h
+            .ability_used(e));
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -2140,6 +2362,9 @@ mod tests {
         assert_eq!(std::mem::offset_of!(NativeReloadEvent, unloading), 32);
         assert_eq!(std::mem::size_of::<NativeWorldEvent>(), 48);
         assert_eq!(std::mem::offset_of!(NativeWorldEvent, opened), 44);
+        assert_eq!(std::mem::size_of::<NativeRoundEvent>(), 20);
+        assert_eq!(std::mem::size_of::<NativeAbilityUsed>(), 32);
+        assert_eq!(std::mem::offset_of!(NativeAbilityUsed, ability_index), 28);
         assert_eq!(std::mem::offset_of!(NativeAttachmentChanged, new_code), 36);
         assert_eq!(std::mem::offset_of!(NativeItemUse, serial), 24);
     }

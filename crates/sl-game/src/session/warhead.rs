@@ -75,7 +75,13 @@ impl Session {
         if let Some(warhead) = &mut self.warhead {
             match action {
                 PanelAction::Start => {
-                    warhead.start(&self.schema, world, now, false);
+                    if warhead.start(&self.schema, world, now, false) {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::WarheadStarted {
+                                automatic: false,
+                            },
+                        );
+                    }
                 }
                 PanelAction::Cancel => {
                     warhead.cancel(&self.schema, world, now);
@@ -86,9 +92,16 @@ impl Session {
     }
 
     pub fn start_warhead(&mut self, world: &mut World, now: f64) -> bool {
-        self.warhead
+        let started = self
+            .warhead
             .as_mut()
-            .is_some_and(|w| w.start(&self.schema, world, now, false))
+            .is_some_and(|w| w.start(&self.schema, world, now, false));
+        if started {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: false },
+            );
+        }
+        started
     }
 
     pub fn cancel_warhead(&mut self, world: &mut World, now: f64) -> bool {
@@ -116,7 +129,13 @@ impl Session {
             return false;
         };
         w.instant_prepare(&self.schema, world);
-        w.start(&self.schema, world, now, false)
+        let started = w.start(&self.schema, world, now, false);
+        if started {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: false },
+            );
+        }
+        started
     }
 
     /// `AlphaWarheadController.IsLocked`.
@@ -212,6 +231,8 @@ impl Session {
                     }
                 }
                 Event::Detonate => {
+                    self.pending_world_events
+                        .push(crate::session::admin::PendingWorldEvent::WarheadDetonated);
                     self.destroy_scp244_for_warhead(world, server, now);
                     let victims: Vec<_> = self
                         .roles

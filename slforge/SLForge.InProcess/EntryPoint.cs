@@ -231,6 +231,27 @@ public struct NativeWorldEvent
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeRoundEvent
+{
+    public int PlayersSpawned;
+    public int Winner;
+    public int Wave;
+    public int Spawned;
+    public int Automatic;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeAbilityUsed
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public int Role;
+    public int AbilityIndex;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -275,6 +296,8 @@ public static unsafe class EntryPoint
         Pin<NativeAttachmentChanged>(40, ("Incarnation", 16), ("NewCode", 36));
         Pin<NativeReloadEvent>(40, ("Incarnation", 16), ("Unloading", 32));
         Pin<NativeWorldEvent>(48, ("Incarnation", 16), ("Opened", 44));
+        Pin<NativeRoundEvent>(20, ("Winner", 4), ("Automatic", 16));
+        Pin<NativeAbilityUsed>(32, ("Incarnation", 16), ("AbilityIndex", 28));
         Pin<NativeEffectStateChanged>(48, ("Incarnation", 16));
         Pin<NativeBeforeRoleChange>(48, ("Incarnation", 24));
     }
@@ -779,6 +802,78 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostRoundStarted(NativeRoundEvent* value)
+    {
+        try
+        {
+            if (value == null) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).RoundStarted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostRoundEnded(NativeRoundEvent* value)
+    {
+        try
+        {
+            if (value == null) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).RoundEnded(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostWaveSpawned(NativeRoundEvent* value)
+    {
+        try
+        {
+            if (value == null) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).WaveSpawned(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostWarheadStarted(NativeRoundEvent* value)
+    {
+        try
+        {
+            if (value == null || value->Automatic is < 0 or > 1) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).WarheadStarted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostWarheadDetonated(NativeRoundEvent* value)
+    {
+        try
+        {
+            if (value == null) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).WarheadDetonated(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostAbilityUsed(NativeAbilityUsed* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).AbilityUsed(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
         try { (manager ?? throw new InvalidOperationException("Host is not started")).Connection(kind, connectionId); return 0; }
@@ -895,7 +990,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 8;
+    public static int AbiVersion() => 10;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

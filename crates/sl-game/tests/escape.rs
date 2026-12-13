@@ -449,7 +449,15 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
     session
         .inventories_mut()
         .unwrap()
-        .release_item(2, gun, &players, &mut world, &mut server, 67.2)
+        .release_item(
+            2,
+            gun,
+            &players,
+            &mut world,
+            &mut server,
+            67.2,
+            sl_game::inventory::item_event::DROP_DISARMED,
+        )
         .unwrap();
     session.update(&players, &mut world, &mut server, &ready, 67.3);
     assert!(

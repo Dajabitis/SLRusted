@@ -56,6 +56,12 @@ public abstract class Plugin
     readonly Action<Exception> doorInteractedError;
     readonly Action<Exception> elevatorUsedError;
     readonly Action<Exception> lockerToggledError;
+    readonly Action<Exception> roundStartedError;
+    readonly Action<Exception> roundEndedError;
+    readonly Action<Exception> waveSpawnedError;
+    readonly Action<Exception> warheadStartedError;
+    readonly Action<Exception> warheadDetonatedError;
+    readonly Action<Exception> abilityUsedError;
 
     protected Plugin()
     {
@@ -86,6 +92,12 @@ public abstract class Plugin
         doorInteractedError = error => Log.Error($"DoorInteracted handler failed: {error}");
         elevatorUsedError = error => Log.Error($"ElevatorUsed handler failed: {error}");
         lockerToggledError = error => Log.Error($"LockerToggled handler failed: {error}");
+        roundStartedError = error => Log.Error($"RoundStarted handler failed: {error}");
+        roundEndedError = error => Log.Error($"RoundEnded handler failed: {error}");
+        waveSpawnedError = error => Log.Error($"WaveSpawned handler failed: {error}");
+        warheadStartedError = error => Log.Error($"WarheadStarted handler failed: {error}");
+        warheadDetonatedError = error => Log.Error($"WarheadDetonated handler failed: {error}");
+        abilityUsedError = error => Log.Error($"AbilityUsed handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -112,6 +124,11 @@ public abstract class Plugin
     internal bool HasDoorInteractedSubscribers => subscriptions.HasDoorInteractedSubscribers;
     internal bool HasElevatorUsedSubscribers => subscriptions.HasElevatorUsedSubscribers;
     internal bool HasLockerToggledSubscribers => subscriptions.HasLockerToggledSubscribers;
+    internal bool HasRoundStartedSubscribers => subscriptions.HasRoundStartedSubscribers;
+    internal bool HasRoundEndedSubscribers => subscriptions.HasRoundEndedSubscribers;
+    internal bool HasWaveSpawnedSubscribers => subscriptions.HasWaveSpawnedSubscribers;
+    internal bool HasWarheadSubscribers => subscriptions.HasWarheadSubscribers;
+    internal bool HasAbilityUsedSubscribers => subscriptions.HasAbilityUsedSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -184,6 +201,24 @@ public abstract class Plugin
 
     internal void DispatchLockerToggledTyped(LockerToggledEvent value) =>
         subscriptions.DispatchLockerToggled(value, lockerToggledError);
+
+    internal void DispatchRoundStartedTyped(RoundStartedEvent value) =>
+        subscriptions.DispatchRoundStarted(value, roundStartedError);
+
+    internal void DispatchRoundEndedTyped(RoundEndedEvent value) =>
+        subscriptions.DispatchRoundEnded(value, roundEndedError);
+
+    internal void DispatchWaveSpawnedTyped(WaveSpawnedEvent value) =>
+        subscriptions.DispatchWaveSpawned(value, waveSpawnedError);
+
+    internal void DispatchWarheadStartedTyped(WarheadStartedEvent value) =>
+        subscriptions.DispatchWarheadStarted(value, warheadStartedError);
+
+    internal void DispatchWarheadDetonatedTyped(WarheadDetonatedEvent value) =>
+        subscriptions.DispatchWarheadDetonated(value, warheadDetonatedError);
+
+    internal void DispatchAbilityUsedTyped(AbilityUsedEvent value) =>
+        subscriptions.DispatchAbilityUsed(value, abilityUsedError);
 
     IModuleContext? context;
 
@@ -495,6 +530,18 @@ public abstract class Plugin
     public virtual void OnElevatorUsed(ElevatorUsedEvent elevatorUsed) { }
     /// <summary>A locker chamber toggled (after-only). Runs after typed handlers.</summary>
     public virtual void OnLockerToggled(LockerToggledEvent lockerToggled) { }
+    /// <summary>A round started and roles were assigned (after-only). Runs after typed handlers.</summary>
+    public virtual void OnRoundStarted(RoundStartedEvent roundStarted) { }
+    /// <summary>A round finished (after-only). Runs after typed handlers.</summary>
+    public virtual void OnRoundEnded(RoundEndedEvent roundEnded) { }
+    /// <summary>A respawn wave executed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnWaveSpawned(WaveSpawnedEvent waveSpawned) { }
+    /// <summary>The warhead countdown started (after-only). Runs after typed handlers.</summary>
+    public virtual void OnWarheadStarted(WarheadStartedEvent warheadStarted) { }
+    /// <summary>The warhead detonated (after-only). Runs after typed handlers.</summary>
+    public virtual void OnWarheadDetonated(WarheadDetonatedEvent warheadDetonated) { }
+    /// <summary>An SCP role ability was invoked (after-only). Runs after typed handlers.</summary>
+    public virtual void OnAbilityUsed(AbilityUsedEvent abilityUsed) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

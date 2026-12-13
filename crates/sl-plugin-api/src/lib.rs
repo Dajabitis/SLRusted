@@ -585,6 +585,48 @@ pub struct LockerToggled {
     pub opened: bool,
 }
 
+/// A round started and its initial roles were assigned (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundStarted {
+    pub players_spawned: i32,
+}
+
+/// A round finished with a winner (after-only). `winner` is the
+/// `RoundSummary.LeadingTeam` wire value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundEnded {
+    pub winner: i32,
+}
+
+/// A respawn wave executed (after-only). `wave` is the primary wave value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaveSpawned {
+    pub wave: i32,
+    pub spawned: i32,
+}
+
+/// The warhead detonation countdown started (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadStarted {
+    pub automatic: bool,
+}
+
+/// The warhead detonated (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadDetonated;
+
+/// An SCP role ability was invoked (after-only; payload parsed, before the
+/// role's handler runs). `ability_index` is the subroutine index for the role.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AbilityUsed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub role: i32,
+    pub ability_index: i32,
+}
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {
