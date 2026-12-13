@@ -276,6 +276,7 @@ pub mod cola;
 mod deadman;
 mod decontamination;
 mod deployment;
+pub mod dialogs;
 mod disarming;
 mod dummies;
 mod facility;
@@ -581,6 +582,7 @@ pub struct Session {
     reserve_last_sent: HashMap<ConnectionId, (i32, u16)>,
     /// `ScpSpawnPreferences.Preferences`, by connection.
     preferences: HashMap<ConnectionId, Preferences>,
+    dialogs: HashMap<ConnectionId, dialogs::Reports>,
     /// `RoleAssigner.ScpsOverflowing` for this round.
     scps_overflowing: bool,
     scp_shield_overflow_bonus: f32,
@@ -923,6 +925,7 @@ impl Session {
             started_at: None,
             reserve_last_sent: HashMap::new(),
             preferences: HashMap::new(),
+            dialogs: HashMap::new(),
             scps_overflowing: false,
             scp_shield_overflow_bonus: 0.0,
             pending_stats: Vec::new(),
@@ -5097,6 +5100,7 @@ impl Session {
         self.previous_wave.remove(&conn);
         self.scp_damage_steps.remove(&conn);
         self.preferences.remove(&conn);
+        self.dialogs.remove(&conn);
         self.pending_stats.retain(|c| *c != conn);
         self.order.retain(|c| *c != conn);
         self.pending_pack.retain(|c| *c != conn);

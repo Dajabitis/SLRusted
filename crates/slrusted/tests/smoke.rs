@@ -82,6 +82,7 @@ fn connect_logging(
     // A config of its own, listening on loopback only.
     let config = std::env::temp_dir().join(format!("slrusted-smoke-{port}.toml"));
     std::fs::write(&config, settings).unwrap();
+    let output = log.map(|path| std::fs::File::create(path).unwrap());
     let child = Command::new(env!("CARGO_BIN_EXE_slrusted"))
         .arg("--config")
         .arg(&config)
@@ -99,8 +100,12 @@ fn connect_logging(
         // Remote Admin files and server logs go to a temporary app folder.
         .arg("-appdatapath")
         .arg(std::env::temp_dir().join(format!("slrusted-smoke-{port}")))
-        .stdout(match log {
-            Some(path) => Stdio::from(std::fs::File::create(path).unwrap()),
+        .stderr(match &output {
+            Some(file) => Stdio::from(file.try_clone().unwrap()),
+            None => Stdio::inherit(),
+        })
+        .stdout(match output {
+            Some(file) => Stdio::from(file),
             None => Stdio::inherit(),
         })
         .stdin(Stdio::piped())
@@ -897,6 +902,13 @@ fn client_messages_are_handled_without_log_lines() {
     let mut b = Batcher::new(usize::MAX);
     b.add_message(
         &pack(
+            message_id("Dialogs.DialogStateMessage"),
+            &[0xf0, 0, 4, 0, 3, 0, 4, 0, 3],
+        ),
+        0.0,
+    );
+    b.add_message(
+        &pack(
             message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage"),
             &[1 | 2 | 4],
         ),
@@ -928,7 +940,7 @@ fn client_messages_are_handled_without_log_lines() {
             &b.take_batch().unwrap(),
         )
         .unwrap();
-    // All three payloads deserialize: none of them disconnects the caller.
+    // All payloads deserialize without disconnecting the caller.
     let until = Instant::now() + Duration::from_secs(1);
     while Instant::now() < until {
         client.poll().unwrap();
@@ -948,7 +960,12 @@ fn client_messages_are_handled_without_log_lines() {
     assert!(server.0.wait().unwrap().success());
 
     let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        !text.contains("has no usable settings"),
+        "invalid phone registration"
+    );
     for name in [
+        "Dialogs.DialogStateMessage",
         "VoiceChatPrivacySettings+VcPrivacyMessage",
         "Scp1344StatusMessage",
         "NicknameSync::CmdSetNick(System.String)",

@@ -117,6 +117,13 @@ pub struct PhoneRuntime {
     curve: AnimationCurveData,
 }
 
+fn owned_component(template: &ObjectTemplate) -> Option<usize> {
+    template
+        .behaviours
+        .iter()
+        .position(|b| b.script == SCRIPT && b.enabled && b.path == template.object)
+}
+
 impl PhoneRuntime {
     /// Registration requires the behaviour on the template's own GameObject
     /// (a parent room identity lists the phone among its nested components;
@@ -124,15 +131,12 @@ impl PhoneRuntime {
     /// settings set.
     fn new(
         net_id: u32,
+        component: usize,
         template: &ObjectTemplate,
         position: Vec3,
         rotation: [f32; 4],
     ) -> Option<Self> {
-        let component = template.behaviour_index(SCRIPT)?;
-        let behaviour = &template.behaviours[component];
-        if !behaviour.enabled || behaviour.path != template.object {
-            return None;
-        }
+        let behaviour = template.behaviours.get(component)?;
         let setting = |name: &str| {
             behaviour
                 .settings
@@ -187,10 +191,10 @@ impl Session {
         position: Vec3,
         rotation: [f32; 4],
     ) {
-        if template.behaviour_index(SCRIPT).is_none() {
+        let Some(component) = owned_component(template) else {
             return;
-        }
-        match PhoneRuntime::new(net_id, template, position, rotation) {
+        };
+        match PhoneRuntime::new(net_id, component, template, position, rotation) {
             Some(phone) => {
                 // Re-registration of the same net id replaces the entry
                 // (the vanilla lists are keyed by object identity).
