@@ -65,9 +65,7 @@ pub enum TransportCommand {
 /// The peer a command targets, if any (Decision/SetMetrics have none yet).
 fn command_peer(command: &TransportCommand) -> Option<PeerKey> {
     match command {
-        TransportCommand::Send { key, .. } | TransportCommand::Disconnect { key, .. } => {
-            Some(*key)
-        }
+        TransportCommand::Send { key, .. } | TransportCommand::Disconnect { key, .. } => Some(*key),
         TransportCommand::Decision { .. } | TransportCommand::SetMetrics(_) => None,
     }
 }
@@ -1253,7 +1251,10 @@ mod tests {
             delivery: DeliveryMethod::ReliableOrdered,
             data: vec![1, 2],
         });
-        assert!(result.is_ok(), "overflow is shed per-peer, not a fatal error");
+        assert!(
+            result.is_ok(),
+            "overflow is shed per-peer, not a fatal error"
+        );
         assert!(transport.poll_event().is_ok());
         assert_eq!(transport.stats().overflows, 1);
         assert!(!transport.stats().failed);
@@ -1284,8 +1285,14 @@ mod tests {
         while transport.stats().overflows == 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
-        assert!(transport.stats().overflows >= 1, "overflow must be accounted");
-        assert!(!transport.stats().failed, "transport must survive a peer overflow");
+        assert!(
+            transport.stats().overflows >= 1,
+            "overflow must be accounted"
+        );
+        assert!(
+            !transport.stats().failed,
+            "transport must survive a peer overflow"
+        );
         assert!(!transport.stats().stopped);
         assert!(transport.poll_event().is_ok());
     }

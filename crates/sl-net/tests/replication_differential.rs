@@ -312,8 +312,10 @@ fn server_only_object_never_sends_entity_state() {
         1.0,
     );
     pair.transfer_owner(secret, Some(1), 1.0);
-    pair.optimized.destroy(&mut pair.optimized_server, secret, 1.0);
-    pair.reference.destroy(&mut pair.reference_server, secret, 1.0);
+    pair.optimized
+        .destroy(&mut pair.optimized_server, secret, 1.0);
+    pair.reference
+        .destroy(&mut pair.reference_server, secret, 1.0);
     for server in [&mut pair.optimized_server, &mut pair.reference_server] {
         while let Some(transmit) = server.poll_transmit() {
             assert!(

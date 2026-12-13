@@ -210,22 +210,14 @@ impl TcpConsoleSender {
             return;
         }
         let len = entry.len();
-        let charged = self
-            .shared
-            .queued_bytes
-            .fetch_add(len, Ordering::Relaxed)
-            + len;
+        let charged = self.shared.queued_bytes.fetch_add(len, Ordering::Relaxed) + len;
         if charged > MAX_QUEUED_BYTES {
-            self.shared
-                .queued_bytes
-                .fetch_sub(len, Ordering::Relaxed);
+            self.shared.queued_bytes.fetch_sub(len, Ordering::Relaxed);
             self.shared.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
         if self.tx.try_send(entry).is_err() {
-            self.shared
-                .queued_bytes
-                .fetch_sub(len, Ordering::Relaxed);
+            self.shared.queued_bytes.fetch_sub(len, Ordering::Relaxed);
             self.shared.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -532,7 +524,9 @@ fn write_entry(stream: &mut TcpStream, entry: &[u8], shared: &Shared) -> bool {
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
                 ) =>
             {
                 continue;
@@ -659,7 +653,10 @@ mod tests {
     fn command_frames() {
         assert_eq!(encode_command("ls"), vec![2, 0, 0, 0, b'l', b's']);
         let mut wire: &[u8] = &[3, 0, 0, 0, b'h', b'e', b'y', 1, 0, 0, 0, 0xFF];
-        assert_eq!(read_command(&mut wire, 1024).unwrap().as_deref(), Some("hey"));
+        assert_eq!(
+            read_command(&mut wire, 1024).unwrap().as_deref(),
+            Some("hey")
+        );
         assert_eq!(
             read_command(&mut wire, 1024).unwrap().as_deref(),
             Some("\u{FFFD}")
