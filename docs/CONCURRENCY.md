@@ -172,11 +172,11 @@ Worker копирует `permissions/kick_power/flags` в команду при 
 | SCP-953 terminal | ❌ не трогался | Отдельная задача Phase 2 (указание владельца) |
 | Worker-pool Mutex<State> | ❌ не трогался | Измерения не показали упора именно в пул на целевых сценариях; перестройка — после A/B-прототипа |
 
-Остаточные (подтверждены ревью, приняты как известные): pending pocket-телепортов чистится во всех терминальных ветках; если физика-билд упал при валидном файле, телепорты разрешаются из файла, а движение идёт без мира (gameplay при этом разрешён только после подтверждения недоступности — `physics_settled`).
+Остаточные (подтверждены ревью, приняты как известные): pending pocket-телепортов чистится во всех терминальных ветках; окончательный отказ физики — фатальная ошибка запуска/рестарта (`180a0f1`), gameplay без мира не открывается никогда.
 
-### Намеренное отличие Query permissions от ванили — требуется решение владельца
+### Query permissions: Strict Vanilla (дефолт) и Extended (opt-in)
 
-Сверено с `Northwood.SCPSL.dll` 15.0: `QueryUser` фиксирует права на handshake (`QueryServer.QueryPermissions & requested`), а `QueryServer.ReloadConfig` обновляет только статики — живые клиенты прав не теряют и не приобретают. Эта ветка **намеренно** отступает: reload пересчитывает права живых клиентов (`global & requested`, kick — `min`), сужение и расширение симметрично. Сужение — security-фича (отзыв работает без реконнекта); расширение даёт живому клиенту биты, которых не было на handshake, без повторной аутентификации (в пределах запрошенного клиентом и нового глобала — абсолютной эскалации нет). **Интеграция в Alpha 5 требует явного решения владельца**: оставить симметричный пересчёт, запретить расширение (монотонное сужение), или форсить дисконнект при reload. До решения — не считать строгим vanilla parity.
+Сверено с `Northwood.SCPSL.dll` 15.0: `QueryUser` фиксирует права на handshake (`QueryServer.QueryPermissions & requested`), `ReloadConfig` обновляет только статики. Реализован сплит (`a9a1137`): **Strict Vanilla** (дефолт, `query_permissions_extended=false`) воспроизводит это точно — reload не меняет маски живых клиентов и их подписки. **Extended** (`query_permissions_extended=true`, ключа в ванильном конфиге нет): reload пересчитывает маски живых клиентов симметрично (сужение и расширение в пределах `requested`) и прунит feed-подписки. Отключение клиента отсекается синхронно в обоих режимах (tombstone + ревалидация + generation-gate публикации OldReload). Открытый вопрос интеграции — только нужен ли Extended в Alpha 5 вообще; дефолт — строгий паритет.
 
 ## 9. Измерения (фактические прогоны этой ветки)
 
@@ -255,3 +255,15 @@ Production defaults **не изменены** (Sequential). Кандидат д�
 3. Config candidate load вне owner (паттерн collision/key) — после замеров длительности reload на owner.
 4. Worker-pool: A/B прототип выноса steal из-под `Mutex<State>` отдельной веткой с бенчами пула.
 5. Classication ветки: experimental network thread — только после дифференциального loopback-теста seq/threaded (сейчас гейт в CI есть; production default не менять).
+
+## 13. Финальная углублённая диагностика (runtime)
+
+Метод: 10 независимых диагностических субагентов по живому коду + практические fault-injection и дифференциальные прогоны координатора. Инструменты Miri/Loom/ASan/TSan **NOT RUN** (не установлены в окружении; unsafe-поверхность континуума мала, сеть — safe Rust поверх сокетов).
+
+**Подтверждено и исправлено в этом раунде:** отказ физики — фатальная ошибка вместо gameplay без мира, включая отсутствие файла, spawn/load/build отказы, stale и 30с таймаут ожидания (`180a0f1`, fault-injection: без `colliders.json` exit=1 с подсказкой регенерировать); TCP учёт heartbeat (wrap в debug-панику/release-потерю control — P1, `ba0e5ce`); общий flush-дедлайн на весь shutdown-drain; partial-frame retry вместо смерти линка; query `disconnect_all` bump generation (окно resurrection после reload) и кап deferred-консоли (`4107849`); collision build panic = build Err с доставкой файла; mandatory redo catch_unwind; telemetry/query абсолютные дедлайны записи (`d887be0`); preauthenticated sweep по expiration; deferred query cap уже был.
+
+**Differential replay (строгий):** после фикса харнесса (роли до стартующего update, `thread_rng` фаза пуста) два seq и два workers=4 прогона **бит-идентичны целиком**: batched bytes 75091313 и movement replay hash `0xad9ad1ddba428441` во всех четырёх. Прежние 0.3% — недетерминизм стартовой фазы харнесса, не параллелизм. Session-level эквивалентность на этом сценарии (100 игроков, физика, движение) доказана; стрельба/SCP-способности differential-прогоном не покрыты (unit wire-order/motor equivalence остаются оракулами там).
+
+**Не исправлено / принято:** worker-pool `Mutex<State>` steal-под-локом (нужен A/B прототип отдельной веткой — переписывание по заданию запрещено), aging scheduler при wait=0 (только speculative motor sweeps деградируют под давлением — задокументировано), key-refresh/listing detached без join (флаг на `?`-путях не ставится — tailaton процессного exit), stdin reader detached по дизайну процесса, thread-transport глобальные очереди handoff (per-peer изоляция частичная: shed по глобальному лимиту может задеть невиновного при stale owner — фича выключена), preauth pending в thread-режиме (эвристика overload, не auth-bypass), fragment-assembly тихий дроп в litenet core (pre-existing вне scope ветки).
+
+**Вердикт: CONDITIONAL GO** для интеграции в Alpha 5. Условия: strict workspace на интеграционном SHA с полным окружением §11 (предыдущий прогон 2191/9/4 был на `53b5515`, 9 падений — предсуществующие/средовые, smoke×4 воспроизведены на базе); интеграция с gameplay-веткой (smoke preauth фикс `4a457f7` — не дублировался здесь). Production defaults: Sequential, Strict Vanilla query, Rapier sequential, network-thread выключен — подтверждено диффом.

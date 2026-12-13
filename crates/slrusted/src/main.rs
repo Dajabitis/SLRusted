@@ -1288,6 +1288,12 @@ impl NetHandler for Frame<'_> {
                     p.user_id.clone()
                 };
                 log(format!("preauthenticated {who} from {addr}"));
+                // Entries whose connection never completed would otherwise accumulate
+                // forever (one per source address); sweep expired ones when large.
+                if self.preauthenticated.len() >= 4096 {
+                    let now = Utc::now().timestamp();
+                    self.preauthenticated.retain(|_, p| p.expiration > now);
+                }
                 self.preauthenticated.insert(addr, p);
                 RequestAnswer::Accept
             }
@@ -4172,9 +4178,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             // receiver without settling would freeze gameplay forever (the only sender
             // is gone), so a stale result is a fatal unavailable outcome, not a wait.
             if generation != current_collision_generation() {
-                return Err(
-                    "collision world unavailable: stale build result discarded".into(),
-                );
+                return Err("collision world unavailable: stale build result discarded".into());
             }
             if physics.is_none() {
                 // Parsed file, failed build: no safe gameplay exists without geometry.

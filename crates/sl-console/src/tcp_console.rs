@@ -244,7 +244,11 @@ impl TcpConsoleSender {
             // Tariffed like every other entry (1 byte): the writer releases the charge
             // on write, so accounting stays balanced. A full slot means a beat is
             // already pending — coalesced, not charged twice.
-            if self.heartbeat_tx.try_send(encode_code(code).to_vec()).is_ok() {
+            if self
+                .heartbeat_tx
+                .try_send(encode_code(code).to_vec())
+                .is_ok()
+            {
                 self.shared.queued_bytes.fetch_add(1, Ordering::Relaxed);
             }
             return;
@@ -487,7 +491,9 @@ fn read_command(
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
                 ) =>
             {
                 if shared.closing.load(Ordering::Acquire) || Instant::now() >= deadline {
@@ -523,7 +529,9 @@ fn read_command(
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
                 ) =>
             {
                 continue;
@@ -707,7 +715,12 @@ mod tests {
 
     #[test]
     fn command_frames() {
-        let shared = Shared { connected: AtomicBool::new(true), closing: AtomicBool::new(false), queued_bytes: std::sync::atomic::AtomicUsize::new(0), dropped: std::sync::atomic::AtomicUsize::new(0) };
+        let shared = Shared {
+            connected: AtomicBool::new(true),
+            closing: AtomicBool::new(false),
+            queued_bytes: std::sync::atomic::AtomicUsize::new(0),
+            dropped: std::sync::atomic::AtomicUsize::new(0),
+        };
         assert_eq!(encode_command("ls"), vec![2, 0, 0, 0, b'l', b's']);
         let mut wire: &[u8] = &[3, 0, 0, 0, b'h', b'e', b'y', 1, 0, 0, 0, 0xFF];
         assert_eq!(
@@ -861,7 +874,10 @@ mod tests {
             }
         }
         assert_eq!(received.as_deref(), Some("split-frame-command"));
-        assert!(console.is_connected(), "paused frame must not kill the link");
+        assert!(
+            console.is_connected(),
+            "paused frame must not kill the link"
+        );
         drop(console);
     }
 
