@@ -371,6 +371,10 @@ pub struct PlayerDied {
     pub player_id: i32,
     pub player_incarnation: u64,
     pub attacker: Option<i32>,
+    /// Attacker identity captured at death (0 fields when no attacker).
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
     pub kind_tag: u8,
     pub translation: u8,
     /// Final damage amount after BeforeDamage adjustments.
@@ -390,9 +394,8 @@ pub struct PlayerHealed {
     pub health_after: f32,
 }
 
-/// An effect's intensity changed through Session effect entry points
-/// (admin/plugin enable/set/clear). Internal SCP/item applications that call
-/// the effects store directly are not yet hooked.
+/// An effect's intensity changed through the central effects store
+/// (admin/plugin entry points, SCP/item applications, expiry, role resets).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectStateChanged {
     pub connection_id: i32,
@@ -423,6 +426,9 @@ pub struct BeforeDamage {
     cancelled: bool,
     kind_tag: u8,
     translation: u8,
+    attacker_net_id: u32,
+    attacker_player_id: i32,
+    attacker_incarnation: u64,
 }
 
 impl BeforeDamage {
@@ -434,7 +440,30 @@ impl BeforeDamage {
             cancelled: false,
             kind_tag: 0,
             translation: 0,
+            attacker_net_id: 0,
+            attacker_player_id: 0,
+            attacker_incarnation: 0,
         }
+    }
+
+    /// Sets the attacker identity captured at dispatch (0 fields = not captured).
+    pub fn with_attacker_identity(mut self, net_id: u32, player_id: i32, incarnation: u64) -> Self {
+        self.attacker_net_id = net_id;
+        self.attacker_player_id = player_id;
+        self.attacker_incarnation = incarnation;
+        self
+    }
+
+    pub fn attacker_net_id(&self) -> u32 {
+        self.attacker_net_id
+    }
+
+    pub fn attacker_player_id(&self) -> i32 {
+        self.attacker_player_id
+    }
+
+    pub fn attacker_incarnation(&self) -> u64 {
+        self.attacker_incarnation
     }
 
     /// Sets the plugin-facing damage kind tag and translation (see DamageHandler::plugin_tag).

@@ -692,7 +692,16 @@ sealed unsafe class PluginManager : IDisposable
                     WithTag(item.GenerationTag, () =>
                     {
                         item.Instance.DispatchBeforeRoleChangeTyped(args);
-                        if (item.BeforeRoleOverride) item.Instance.OnBeforeRoleChange(args);
+                        if (item.BeforeRoleOverride)
+                        {
+                            var snapshot = (args.NewRole, args.SpawnFlags, args.IsCancelled);
+                            try { item.Instance.OnBeforeRoleChange(args); }
+                            catch (Exception error)
+                            {
+                                args.RestoreState(snapshot.NewRole, snapshot.SpawnFlags, snapshot.IsCancelled);
+                                Console.Error.WriteLine($"Plugin {id} before-role-change virtual: {error}");
+                            }
+                        }
                     });
                     int newRole = (int)args.NewRole;
                     byte flags = RoleSpawnFlagsWire.ToWireByte(args.SpawnFlags);
@@ -720,7 +729,8 @@ sealed unsafe class PluginManager : IDisposable
         {
             var args = new PlayerDiedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
                 value.HasAttacker != 0 ? value.Attacker : null, (DamageKind)value.KindTag,
-                (DamageTranslation)value.Translation, value.Damage);
+                (DamageTranslation)value.Translation, value.Damage,
+                value.AttackerNetId, value.AttackerPlayerId, value.AttackerIncarnation);
             foreach (var id in Ids)
             {
                 var item = plugins[id];
@@ -809,13 +819,24 @@ sealed unsafe class PluginManager : IDisposable
                 // Plugins with neither override nor typed handlers cannot mutate staged damage.
                 if (!plugins[id].DamageOverride && !plugins[id].Instance.HasDamageSubscribers) continue;
                 var args = new BeforeDamageEvent(staged.Victim, staged.HasAttacker != 0 ? staged.Attacker : null, staged.Damage, staged.Cancelled != 0,
-                    (DamageKind)staged.KindTag, (DamageTranslation)staged.Translation);
+                    (DamageKind)staged.KindTag, (DamageTranslation)staged.Translation,
+                    staged.AttackerNetId, staged.AttackerPlayerId, staged.AttackerIncarnation);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    WithTag(plugins[id].GenerationTag,()=>{
-                        plugins[id].Instance.DispatchDamageTyped(args);
-                        if(plugins[id].DamageOverride) plugins[id].Instance.OnBeforeDamage(args);
+                    var item = plugins[id];
+                    WithTag(item.GenerationTag,()=>{
+                        item.Instance.DispatchDamageTyped(args);
+                        if(item.DamageOverride)
+                        {
+                            var snapshot = (args.Damage, args.IsCancelled);
+                            try { item.Instance.OnBeforeDamage(args); }
+                            catch (Exception error)
+                            {
+                                args.RestoreState(snapshot.Damage, snapshot.IsCancelled);
+                                Console.Error.WriteLine($"Plugin {id} damage virtual: {error}");
+                            }
+                        }
                     });
                     if (!double.IsFinite(args.Damage) || args.Damage < 0 || args.Damage > BeforeDamageEvent.MaxDamage)
                         throw new ArgumentOutOfRangeException(nameof(args.Damage), "Invalid damage value");

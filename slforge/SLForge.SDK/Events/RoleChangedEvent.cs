@@ -10,22 +10,15 @@ namespace SLForge.SDK.Events;
 public sealed record RoleChangedEvent(int ConnectionId, uint NetId, int PlayerId,
     RoleTypeId PreviousRole, RoleTypeId NewRole, RoleSpawnFlags SpawnFlags, ulong PlayerIncarnation)
 {
+    /// <summary>The subject incarnation as a resolvable identity value.</summary>
+    public PlayerIncarnationIdentity Identity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+
     /// <summary>
     /// Resolves the player this event describes, requiring owner-command context.
     /// Returns false when the player left, reconnected as a new incarnation, or the
     /// recorded incarnation no longer matches. Context errors still throw.
     /// </summary>
-    public bool TryGetPlayer(out Player player)
-    {
-        if (!Players.TryGetByConnectionId(ConnectionId, out player))
-            return false;
-        if (!player.TryReadIncarnation(out var incarnation) || incarnation != PlayerIncarnation)
-        {
-            player = default;
-            return false;
-        }
-        return true;
-    }
+    public bool TryGetPlayer(out Player player) => Identity.TryResolve(out player);
 
     /// <summary>Resolves the player this event describes; throws when it is no longer the same incarnation.</summary>
     public Player GetPlayer() => TryGetPlayer(out var player) ? player

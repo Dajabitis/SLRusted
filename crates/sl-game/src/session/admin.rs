@@ -91,6 +91,7 @@ impl Session {
             "slforge",
             "plugin",
         );
+        self.drain_effect_changes(server, players);
         self.role(conn).is_some_and(|state| state.role == role)
     }
 
@@ -208,6 +209,7 @@ impl Session {
             });
         }
         let (outcome, _) = self.deal_damage(victim, handler, attacker, players, world, server, now);
+        self.drain_effect_changes(server, players);
         Some(outcome == Outcome::Death)
     }
 
@@ -757,33 +759,33 @@ impl Session {
             self.holster_scp1576(conn, serial, players, world, server, now);
         }
         let Some(inv) = self.inventories.as_mut() else {
+            self.drain_effect_changes(server, players);
             return false;
         };
         let removed = inv.remove_item(conn, item_type, players, world);
         if removed {
             inv.send(conn, players, world, server, now);
         }
+        self.drain_effect_changes(server, players);
         removed
     }
 
-    fn dispatch_effect_changed(
+    /// Hypothermia forced exposure lives outside the effects store, so it
+    /// dispatches directly; every store effect drains via the pending queue.
+    fn dispatch_hypothermia_changed(
         &self,
         server: &mut MirrorServer,
         players: &Players,
         conn: ConnectionId,
-        effect: crate::effects::Effect,
     ) {
+        let effect = crate::effects::Effect::Hypothermia;
         if !server
             .plugin_events()
             .has_handlers::<sl_plugin_api::EffectStateChanged>()
         {
             return;
         }
-        let intensity = if effect == crate::effects::Effect::Hypothermia {
-            self.hypothermia_intensity(conn)
-        } else {
-            self.effects.intensity(conn, effect)
-        };
+        let intensity = self.hypothermia_intensity(conn);
         let handle = players.get(conn);
         server
             .plugin_events()
@@ -819,7 +821,40 @@ impl Session {
             self.effects
                 .set_state(conn, effect, intensity, duration, now, players, world);
         }
-        self.dispatch_effect_changed(server, players, conn, effect);
+        if effect == crate::effects::Effect::Hypothermia {
+            self.dispatch_hypothermia_changed(server, players, conn);
+        } else {
+            self.drain_effect_changes(server, players);
+        }
+    }
+
+    /// Dispatches queued effects-store changes to plugins in change order.
+    /// Called at the end of the frame update and after entry points that
+    /// mutate effects outside it (admin/plugin set/clear, role assignment,
+    /// damage, inventory removal). No-op without subscribers.
+    pub(crate) fn drain_effect_changes(&mut self, server: &mut MirrorServer, players: &Players) {
+        let pending = std::mem::take(&mut self.effects.pending_changes);
+        if pending.is_empty()
+            || !server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::EffectStateChanged>()
+        {
+            return;
+        }
+        for (conn, effect, intensity) in pending {
+            let handle = players.get(conn);
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::EffectStateChanged {
+                    connection_id: conn,
+                    net_id: handle.map_or(0, |h| h.net_id),
+                    player_id: handle.map_or(0, |h| h.player_id),
+                    player_incarnation: self.plugin_player_incarnation(conn),
+                    effect_name: effect.name().to_owned(),
+                    intensity,
+                    enabled: intensity > 0,
+                });
+        }
     }
 
     /// `ClearEffectsCommand`: every effect's intensity set to 0.
@@ -830,22 +865,14 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
     ) {
-        let active: Vec<crate::effects::Effect> = crate::effects::ALL
-            .into_iter()
-            .filter(|effect| {
-                if *effect == crate::effects::Effect::Hypothermia {
-                    self.hypothermia_intensity(conn) > 0
-                } else {
-                    self.effects.intensity(conn, *effect) > 0
-                }
-            })
-            .collect();
+        let hypothermia_active = self.hypothermia_intensity(conn) > 0;
         self.clear_forced_cold(conn);
         self.pocket_dimension.forget(conn);
         self.effects.reset(conn, players, world, None);
-        for effect in active {
-            self.dispatch_effect_changed(server, players, conn, effect);
+        if hypothermia_active {
+            self.dispatch_hypothermia_changed(server, players, conn);
         }
+        self.drain_effect_changes(server, players);
     }
 
     /// `StatBase.AddAmount(amount, percentageCap)` on the health stat.

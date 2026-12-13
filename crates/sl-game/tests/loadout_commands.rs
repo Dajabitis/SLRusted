@@ -1912,6 +1912,68 @@ fn plugin_hitboxes_and_player_raycast() {
     );
 }
 
+/// Effect changes from the internal store paths (enable hook, expiry) and from
+/// plugin entry points each dispatch exactly once.
+#[test]
+fn effect_changes_dispatch_from_all_paths() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::EffectStateChanged>(move |e| {
+            observed
+                .lock()
+                .unwrap()
+                .push((e.effect_name.clone(), e.intensity, e.enabled));
+        })
+        .unwrap();
+
+    // Internal store path: queued by enable_effect, drained by the next update.
+    assert!(
+        f.session
+            .enable_effect(1, "Poisoned", 1.0, &f.players, &mut f.world)
+    );
+    let ready = f.ready();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 0.5);
+    {
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0], ("Poisoned".to_owned(), 1, true));
+    }
+    // Expiry in a later update produces exactly one disable event.
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 2.0);
+    {
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[1], ("Poisoned".to_owned(), 0, false));
+    }
+    // Plugin entry point: one event, queued intensity wins, no double dispatch.
+    seen.lock().unwrap().clear();
+    assert!(f.session.plugin_set_effect(
+        1,
+        "Poisoned",
+        20,
+        5.0,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.5,
+    ));
+    let events = seen.lock().unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0], ("Poisoned".to_owned(), 20, true));
+}
+
 /// BeforeRoleChange: cancellation keeps the old role; mutated flags commit.
 #[test]
 fn before_role_change_cancels_and_mutates() {

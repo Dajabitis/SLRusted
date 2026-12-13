@@ -24,6 +24,9 @@ struct NativeDamage {
     damage: f64,
     kind_tag: i32,
     translation: i32,
+    attacker_net_id: u32,
+    attacker_player_id: i32,
+    attacker_incarnation: u64,
 }
 
 #[repr(C)]
@@ -38,6 +41,9 @@ struct NativePlayerDied {
     kind_tag: i32,
     translation: i32,
     damage: f64,
+    attacker_net_id: u32,
+    attacker_player_id: i32,
+    attacker_incarnation: u64,
 }
 
 #[repr(C)]
@@ -830,6 +836,9 @@ impl Host {
             kind_tag: i32::from(event.kind_tag),
             translation: i32::from(event.translation),
             damage: f64::from(event.damage),
+            attacker_net_id: event.attacker_net_id,
+            attacker_player_id: event.attacker_player_id,
+            attacker_incarnation: event.attacker_incarnation,
         };
         let _guard = self.enter_callback()?;
         // SAFETY: copied scalars only; signature matches the managed entry.
@@ -925,6 +934,9 @@ impl Host {
             damage: f64::from(original),
             kind_tag: i32::from(event.kind_tag()),
             translation: i32::from(event.translation()),
+            attacker_net_id: event.attacker_net_id(),
+            attacker_player_id: event.attacker_player_id(),
+            attacker_incarnation: event.attacker_incarnation(),
         };
         // SAFETY: the value is a C-layout stack object borrowed for the synchronous call.
         let status = unsafe { (self.damage)(&mut value) };

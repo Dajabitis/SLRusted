@@ -116,6 +116,79 @@ internal static unsafe partial class Program
         rolePlugin.ClearEventSubscriptions();
         Check(!rolePlugin.HasBeforeRoleSubscribers, "BeforeRoleChange cleared with generation");
 
+        // Staged semantics: a throwing handler's partial mutations (and Cancel)
+        // roll back; earlier valid mutations from the same plugin stand.
+        var stagedPlugin = new CountingPlugin();
+        var stagedSeen = new List<double>();
+        stagedPlugin.Events.BeforeDamage(e => e.SetDamage(50));
+        stagedPlugin.Events.BeforeDamage(e => { e.SetDamage(999); e.Cancel(); throw new InvalidOperationException("boom"); });
+        stagedPlugin.Events.BeforeDamage(e => stagedSeen.Add(e.Damage));
+        var stagedArgs = new BeforeDamageEvent(1, 2, 10);
+        stagedPlugin.DispatchDamageTyped(stagedArgs);
+        Check(stagedSeen.Count == 1 && stagedSeen[0] == 50 && stagedArgs.Damage == 50 && !stagedArgs.IsCancelled,
+            "throwing handler mutations and cancel roll back, earlier mutations stand");
+        stagedPlugin.ClearEventSubscriptions();
+
+        // BeforeDamage validation is identical in the constructor and SetDamage.
+        Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(1, null, double.NaN));
+        Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(1, null, -1));
+        Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(1, null, 2_000_000));
+        Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(-1, null, 10));
+        Expect<ArgumentOutOfRangeException>(() => stagedArgs.SetDamage(double.PositiveInfinity));
+
+        // Dispose during dispatch: the disposed handler never starts.
+        var disposePlugin = new CountingPlugin();
+        var disposeLog = new List<string>();
+        IDisposable? secondToken = null;
+        disposePlugin.Events.RoleChanged(_ => { disposeLog.Add("first"); secondToken!.Dispose(); });
+        secondToken = disposePlugin.Events.RoleChanged(_ => disposeLog.Add("second"));
+        var disposeEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.None, 7);
+        disposePlugin.DispatchRoleChangedTyped(disposeEvent);
+        Check(string.Join(",", disposeLog) == "first", "dispose during dispatch suppresses later handler");
+
+        // Clear during dispatch (generation unload): remaining handlers never run.
+        var clearPlugin = new CountingPlugin();
+        var clearLog = new List<string>();
+        clearPlugin.Events.RoleChanged(_ => { clearLog.Add("first"); clearPlugin.ClearEventSubscriptions(); });
+        clearPlugin.Events.RoleChanged(_ => clearLog.Add("second"), priority: -1);
+        clearPlugin.DispatchRoleChangedTyped(disposeEvent);
+        Check(string.Join(",", clearLog) == "first", "clear during dispatch suppresses later handlers");
+        Expect<ObjectDisposedException>(() => clearPlugin.Events.RoleChanged(_ => { }));
+
+        // Subscribe during dispatch takes effect from the next dispatch only.
+        var latePlugin = new CountingPlugin();
+        var lateLog = new List<string>();
+        latePlugin.Events.RoleChanged(_ =>
+        {
+            lateLog.Add("first");
+            latePlugin.Events.RoleChanged(_2 => lateLog.Add("late"), priority: 100);
+        });
+        latePlugin.DispatchRoleChangedTyped(disposeEvent);
+        Check(string.Join(",", lateLog) == "first", "late subscription not called in current dispatch");
+        latePlugin.DispatchRoleChangedTyped(disposeEvent);
+        Check(lateLog.Contains("late"), "late subscription called in next dispatch");
+        latePlugin.ClearEventSubscriptions();
+
+        // Concurrent subscribe/dispose while dispatching on another thread.
+        var concurrentPlugin = new CountingPlugin();
+        concurrentPlugin.Events.PlayerAdded(_ => { });
+        using var stop = new CancellationTokenSource();
+        var workers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var token = concurrentPlugin.Events.PlayerAdded(_ => { });
+                token.Dispose();
+            }
+        })).ToArray();
+        var playerEvent = new PlayerEvent(ConnectionId, NetId, PlayerId, 7);
+        for (int i = 0; i < 2000; i++) concurrentPlugin.DispatchPlayerTyped(1, playerEvent);
+        stop.Cancel();
+        Task.WaitAll(workers);
+        Check(true, "concurrent subscribe/dispose during dispatch does not fault");
+        concurrentPlugin.ClearEventSubscriptions();
+
+
         var permPlugin = new CountingPlugin();
         permPlugin.Commands.Register("kickme", _ => "kicked", "KickingAndShortTermBanning");
         Check(permPlugin.TryGetCommandPermission("kickme", out var required) && required == "KickingAndShortTermBanning",
@@ -237,6 +310,16 @@ internal static unsafe partial class Program
         var staleEvent = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD, RoleTypeId.Scientist, RoleSpawnFlags.All, 8);
         Check(!staleEvent.TryGetPlayer(out _), "role event rejects reused connection incarnation");
         Expect<GameEntityUnavailableException>(() => staleEvent.GetPlayer());
+        Check(PlayerIncarnationIdentity.TryCapture(player, out var captured)
+            && captured.Incarnation == 7 && captured.TryResolve(out var resolved) && resolved == player
+            && roleEvent.Identity == captured, "incarnation identity captures and resolves");
+        Check(!new PlayerIncarnationIdentity(ConnectionId, NetId, PlayerId, 999).TryResolve(out _),
+            "incarnation identity rejects mismatched generation");
+        var diedEvent = new PlayerDiedEvent(ConnectionId, NetId, PlayerId, 7, ConnectionId,
+            DamageKind.Universal, DamageTranslation.Unknown, 25, NetId, PlayerId, 7);
+        Check(diedEvent.AttackerIdentity is { } attackerIdentity && attackerIdentity.TryResolve(out var attackerPlayer)
+            && attackerPlayer == player && diedEvent.TryGetAttacker(out var attackerAgain) && attackerAgain == player,
+            "death event attacker identity resolves");
         Check(player.Inventory.TryGetItem(17, out var item) && item.Type == (ItemTypeId)6 && item.Serial == 17 && item.Owner == player, "serial lookup");
         Check(item.Exists && item.IsCurrent && item.ReadSnapshot().ItemTypeId == 6, "item facade reads");
         Check(player.Inventory.GetItem(18).Type == (ItemTypeId)7, "item by serial");

@@ -36,317 +36,244 @@ public interface IPluginEvents
     /// <summary>Subscribes after health increases through the central add-health path. Informational only.</summary>
     IDisposable PlayerHealed(Action<PlayerHealedEvent> handler, int priority = 0);
 
-    /// <summary>Subscribes when an effect intensity changes through Session effect entry points. Informational only.</summary>
+    /// <summary>Subscribes when an effect intensity changes. Informational only.</summary>
     IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0);
 }
 
-internal sealed class PluginEventSubscriptions : IPluginEvents
+/// <summary>
+/// One event's subscription list with copy-on-write dispatch.
+/// The sorted handler array is rebuilt only when subscriptions change and is
+/// published with a volatile write; dispatch reads it lock-free, so the hot
+/// path performs no allocation, sorting or locking. Disposing a token or
+/// clearing the channel marks entries inactive before the new snapshot is
+/// published, so a handler captured by an in-flight dispatch never runs after
+/// its generation unloaded. Subscribing during dispatch is safe and takes
+/// effect from the next dispatch.
+/// </summary>
+internal sealed class EventChannel<T>(Action? onChanged = null)
 {
+    sealed class Entry(Action<T> handler, int priority, long sequence)
+    {
+        public Action<T> Handler { get; } = handler;
+        public int Priority { get; } = priority;
+        public long Sequence { get; } = sequence;
+        public volatile bool Active = true;
+    }
+
     readonly object gate = new();
-    readonly List<Entry> roleChanged = new();
-    readonly List<PlayerEntry> playerAdded = new();
-    readonly List<PlayerEntry> playerJoined = new();
-    readonly List<PlayerEntry> playerLeaving = new();
-    readonly List<DamageEntry> damageHandlers = new();
+    readonly List<Entry> entries = new();
+    volatile Entry[] snapshot = Array.Empty<Entry>();
     long sequence;
     bool stopped;
 
-    sealed record DamageEntry(Action<BeforeDamageEvent> Handler, int Priority, long Sequence);
-
-    readonly List<RoleChangeEntry> roleChangeHandlers = new();
-
-    sealed record RoleChangeEntry(Action<BeforeRoleChangeEvent> Handler, int Priority, long Sequence);
-
-    readonly List<HandlerEntry<PlayerDiedEvent>> diedHandlers = new();
-    readonly List<HandlerEntry<PlayerHealedEvent>> healedHandlers = new();
-    readonly List<HandlerEntry<EffectStateChangedEvent>> effectHandlers = new();
-
-    sealed record HandlerEntry<T>(Action<T> Handler, int Priority, long Sequence);
-
-    public IDisposable PlayerDied(Action<PlayerDiedEvent> handler, int priority = 0) =>
-        SubscribeTo(diedHandlers, handler, priority);
-
-    public IDisposable PlayerHealed(Action<PlayerHealedEvent> handler, int priority = 0) =>
-        SubscribeTo(healedHandlers, handler, priority);
-
-    public IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0) =>
-        SubscribeTo(effectHandlers, handler, priority);
-
-    IDisposable SubscribeTo<T>(List<HandlerEntry<T>> list, Action<T> handler, int priority)
-    {
-        ArgumentNullException.ThrowIfNull(handler);
-        HandlerEntry<T> entry;
-        lock (gate)
-        {
-            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
-            entry = new HandlerEntry<T>(handler, priority, sequence++);
-            list.Add(entry);
-        }
-        return new GenericSubscription<T>(this, list, entry);
-    }
-
-    internal bool HasDiedSubscribers => HasAny(diedHandlers);
-    internal bool HasHealedSubscribers => HasAny(healedHandlers);
-    internal bool HasEffectSubscribers => HasAny(effectHandlers);
-
-    bool HasAny<T>(List<HandlerEntry<T>> list)
-    {
-        lock (gate) return list.Count != 0;
-    }
-
-    internal void DispatchDied(PlayerDiedEvent value, Action<Exception> onError) =>
-        DispatchTo(diedHandlers, value, onError);
-
-    internal void DispatchHealed(PlayerHealedEvent value, Action<Exception> onError) =>
-        DispatchTo(healedHandlers, value, onError);
-
-    internal void DispatchEffect(EffectStateChangedEvent value, Action<Exception> onError) =>
-        DispatchTo(effectHandlers, value, onError);
-
-    void DispatchTo<T>(List<HandlerEntry<T>> list, T value, Action<Exception> onError)
-    {
-        HandlerEntry<T>[] snapshot;
-        lock (gate)
-        {
-            if (list.Count == 0) return;
-            snapshot = list.OrderByDescending(e => e.Priority).ThenBy(e => e.Sequence).ToArray();
-        }
-        foreach (var entry in snapshot)
-        {
-            try { entry.Handler(value); }
-            catch (Exception error) { onError(error); }
-        }
-    }
-
-    sealed class GenericSubscription<T>(PluginEventSubscriptions owner, List<HandlerEntry<T>> list, HandlerEntry<T> entry) : IDisposable
-    {
-        public void Dispose()
-        {
-            lock (owner.gate) list.Remove(entry);
-        }
-    }
-
-    /// <summary>Notified (outside the gate) whenever damage subscription state changes.</summary>
-    internal Action? DamageInterestChanged;
-
-    sealed record PlayerEntry(Action<PlayerEvent> Handler, int Priority, long Sequence);
-
-    sealed record Entry(Action<RoleChangedEvent> Handler, int Priority, long Sequence);
-
-    public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0)
+    public IDisposable Subscribe(Action<T> handler, int priority)
     {
         ArgumentNullException.ThrowIfNull(handler);
         Entry entry;
         lock (gate)
         {
-            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
+            if (stopped)
+                throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
             entry = new Entry(handler, priority, sequence++);
-            roleChanged.Add(entry);
+            entries.Add(entry);
+            PublishLocked();
         }
+        onChanged?.Invoke();
         return new Subscription(this, entry);
     }
 
-    public IDisposable PlayerAdded(Action<PlayerEvent> handler, int priority = 0) =>
-        SubscribePlayer(playerAdded, handler, priority);
-
-    public IDisposable PlayerJoined(Action<PlayerEvent> handler, int priority = 0) =>
-        SubscribePlayer(playerJoined, handler, priority);
-
-    public IDisposable PlayerLeaving(Action<PlayerEvent> handler, int priority = 0) =>
-        SubscribePlayer(playerLeaving, handler, priority);
-
-    IDisposable SubscribePlayer(List<PlayerEntry> list, Action<PlayerEvent> handler, int priority)
+    void PublishLocked()
     {
-        ArgumentNullException.ThrowIfNull(handler);
-        PlayerEntry entry;
-        lock (gate)
+        if (entries.Count == 0)
         {
-            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
-            entry = new PlayerEntry(handler, priority, sequence++);
-            list.Add(entry);
+            snapshot = Array.Empty<Entry>();
+            return;
         }
-        return new PlayerSubscription(this, list, entry);
+        var copy = entries.ToArray();
+        Array.Sort(copy, static (a, b) =>
+            b.Priority != a.Priority
+                ? b.Priority.CompareTo(a.Priority)
+                : a.Sequence.CompareTo(b.Sequence));
+        snapshot = copy;
     }
 
-    internal bool HasPlayerSubscribers(int kind) =>
-        kind switch
-        {
-            1 => HasAny(playerAdded),
-            2 => HasAny(playerJoined),
-            3 => HasAny(playerLeaving),
-            _ => false,
-        };
+    public bool HasSubscribers => snapshot.Length != 0;
 
-    bool HasAny(List<PlayerEntry> list)
+    public void Dispatch(T value, Action<Exception> onError)
     {
-        lock (gate) return list.Count != 0;
-    }
-
-    internal void DispatchPlayer(int kind, PlayerEvent value, Action<Exception> onError)
-    {
-        var list = kind switch
-        {
-            1 => playerAdded,
-            2 => playerJoined,
-            3 => playerLeaving,
-            _ => null,
-        };
-        if (list is null) return;
-        PlayerEntry[] snapshot;
-        lock (gate)
-        {
-            if (list.Count == 0) return;
-            snapshot = list.OrderByDescending(e => e.Priority).ThenBy(e => e.Sequence).ToArray();
-        }
         foreach (var entry in snapshot)
         {
+            if (!entry.Active) continue;
             try { entry.Handler(value); }
             catch (Exception error) { onError(error); }
         }
     }
 
-    public IDisposable BeforeDamage(Action<BeforeDamageEvent> handler, int priority = 0)
+    /// <summary>
+    /// Staged dispatch: each handler runs against a snapshot of the mutable
+    /// args state; a throwing handler's partial mutations (including Cancel)
+    /// are rolled back before the error is reported, while valid mutations
+    /// from earlier handlers stand.
+    /// </summary>
+    public void DispatchStaged<TState>(T value, Func<T, TState> capture,
+        Action<T, TState> restore, Action<Exception> onError)
     {
-        ArgumentNullException.ThrowIfNull(handler);
-        DamageEntry entry;
-        lock (gate)
-        {
-            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
-            entry = new DamageEntry(handler, priority, sequence++);
-            damageHandlers.Add(entry);
-        }
-        DamageInterestChanged?.Invoke();
-        return new DamageSubscription(this, entry);
-    }
-
-    internal bool HasDamageSubscribers
-    {
-        get { lock (gate) return damageHandlers.Count != 0; }
-    }
-
-    internal void DispatchDamage(BeforeDamageEvent value, Action<Exception> onError)
-    {
-        DamageEntry[] snapshot;
-        lock (gate)
-        {
-            if (damageHandlers.Count == 0) return;
-            snapshot = damageHandlers.OrderByDescending(e => e.Priority).ThenBy(e => e.Sequence).ToArray();
-        }
         foreach (var entry in snapshot)
         {
+            if (!entry.Active) continue;
+            var state = capture(value);
             try { entry.Handler(value); }
-            catch (Exception error) { onError(error); }
+            catch (Exception error)
+            {
+                restore(value, state);
+                onError(error);
+            }
         }
     }
 
-    public IDisposable BeforeRoleChange(Action<BeforeRoleChangeEvent> handler, int priority = 0)
-    {
-        ArgumentNullException.ThrowIfNull(handler);
-        RoleChangeEntry entry;
-        lock (gate)
-        {
-            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
-            entry = new RoleChangeEntry(handler, priority, sequence++);
-            roleChangeHandlers.Add(entry);
-        }
-        DamageInterestChanged?.Invoke();
-        return new RoleChangeSubscription(this, entry);
-    }
-
-    internal bool HasBeforeRoleSubscribers
-    {
-        get { lock (gate) return roleChangeHandlers.Count != 0; }
-    }
-
-    internal void DispatchBeforeRoleChange(BeforeRoleChangeEvent value, Action<Exception> onError)
-    {
-        RoleChangeEntry[] snapshot;
-        lock (gate)
-        {
-            if (roleChangeHandlers.Count == 0) return;
-            snapshot = roleChangeHandlers.OrderByDescending(e => e.Priority).ThenBy(e => e.Sequence).ToArray();
-        }
-        foreach (var entry in snapshot)
-        {
-            try { entry.Handler(value); }
-            catch (Exception error) { onError(error); }
-        }
-    }
-
-    sealed class RoleChangeSubscription(PluginEventSubscriptions owner, RoleChangeEntry entry) : IDisposable
-    {
-        public void Dispose()
-        {
-            bool removed;
-            lock (owner.gate) removed = owner.roleChangeHandlers.Remove(entry);
-            if (removed) owner.DamageInterestChanged?.Invoke();
-        }
-    }
-
-    sealed class DamageSubscription(PluginEventSubscriptions owner, DamageEntry entry) : IDisposable
-    {
-        public void Dispose()
-        {
-            bool removed;
-            lock (owner.gate) removed = owner.damageHandlers.Remove(entry);
-            if (removed) owner.DamageInterestChanged?.Invoke();
-        }
-    }
-
-    internal bool HasRoleChangedSubscribers
-    {
-        get { lock (gate) return roleChanged.Count != 0; }
-    }
-
-    internal void DispatchRoleChanged(RoleChangedEvent value, Action<Exception> onError)
-    {
-        Entry[] snapshot;
-        lock (gate)
-        {
-            if (roleChanged.Count == 0) return;
-            snapshot = roleChanged
-                .OrderByDescending(e => e.Priority)
-                .ThenBy(e => e.Sequence)
-                .ToArray();
-        }
-        foreach (var entry in snapshot)
-        {
-            try { entry.Handler(value); }
-            catch (Exception error) { onError(error); }
-        }
-    }
-
-    internal void Clear()
+    public void Clear()
     {
         lock (gate)
         {
             stopped = true;
-            roleChanged.Clear();
-            damageHandlers.Clear();
-            roleChangeHandlers.Clear();
-            playerAdded.Clear();
-            playerJoined.Clear();
-            playerLeaving.Clear();
-            diedHandlers.Clear();
-            healedHandlers.Clear();
-            effectHandlers.Clear();
+            foreach (var entry in entries) entry.Active = false;
+            entries.Clear();
+            snapshot = Array.Empty<Entry>();
         }
-        DamageInterestChanged?.Invoke();
+        onChanged?.Invoke();
     }
 
-    sealed class PlayerSubscription(PluginEventSubscriptions owner, List<PlayerEntry> list, PlayerEntry entry) : IDisposable
+    void Remove(Entry entry)
     {
+        bool removed;
+        lock (gate)
+        {
+            entry.Active = false;
+            removed = entries.Remove(entry);
+            if (removed) PublishLocked();
+        }
+        if (removed) onChanged?.Invoke();
+    }
+
+    sealed class Subscription(EventChannel<T> channel, Entry subscribed) : IDisposable
+    {
+        Entry? entry = subscribed;
+
         public void Dispose()
         {
-            lock (owner.gate) list.Remove(entry);
+            var current = Interlocked.Exchange(ref entry, null);
+            if (current is not null) channel.Remove(current);
+        }
+    }
+}
+
+internal sealed class PluginEventSubscriptions : IPluginEvents
+{
+    readonly EventChannel<RoleChangedEvent> roleChanged = new();
+    readonly EventChannel<PlayerEvent> playerAdded = new();
+    readonly EventChannel<PlayerEvent> playerJoined = new();
+    readonly EventChannel<PlayerEvent> playerLeaving = new();
+    readonly EventChannel<BeforeDamageEvent> damageHandlers;
+    readonly EventChannel<BeforeRoleChangeEvent> roleChangeHandlers;
+    readonly EventChannel<PlayerDiedEvent> diedHandlers = new();
+    readonly EventChannel<PlayerHealedEvent> healedHandlers = new();
+    readonly EventChannel<EffectStateChangedEvent> effectHandlers = new();
+
+    /// <summary>Notified (outside any channel gate) whenever damage/role-change subscription state changes.</summary>
+    internal Action? DamageInterestChanged;
+
+    internal PluginEventSubscriptions()
+    {
+        damageHandlers = new EventChannel<BeforeDamageEvent>(() => DamageInterestChanged?.Invoke());
+        roleChangeHandlers = new EventChannel<BeforeRoleChangeEvent>(() => DamageInterestChanged?.Invoke());
+    }
+
+    public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
+        roleChanged.Subscribe(handler, priority);
+
+    public IDisposable PlayerAdded(Action<PlayerEvent> handler, int priority = 0) =>
+        playerAdded.Subscribe(handler, priority);
+
+    public IDisposable PlayerJoined(Action<PlayerEvent> handler, int priority = 0) =>
+        playerJoined.Subscribe(handler, priority);
+
+    public IDisposable PlayerLeaving(Action<PlayerEvent> handler, int priority = 0) =>
+        playerLeaving.Subscribe(handler, priority);
+
+    public IDisposable BeforeDamage(Action<BeforeDamageEvent> handler, int priority = 0) =>
+        damageHandlers.Subscribe(handler, priority);
+
+    public IDisposable BeforeRoleChange(Action<BeforeRoleChangeEvent> handler, int priority = 0) =>
+        roleChangeHandlers.Subscribe(handler, priority);
+
+    public IDisposable PlayerDied(Action<PlayerDiedEvent> handler, int priority = 0) =>
+        diedHandlers.Subscribe(handler, priority);
+
+    public IDisposable PlayerHealed(Action<PlayerHealedEvent> handler, int priority = 0) =>
+        healedHandlers.Subscribe(handler, priority);
+
+    public IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0) =>
+        effectHandlers.Subscribe(handler, priority);
+
+    internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
+    internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
+    internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
+    internal bool HasDiedSubscribers => diedHandlers.HasSubscribers;
+    internal bool HasHealedSubscribers => healedHandlers.HasSubscribers;
+    internal bool HasEffectSubscribers => effectHandlers.HasSubscribers;
+
+    internal bool HasPlayerSubscribers(int kind) => kind switch
+    {
+        1 => playerAdded.HasSubscribers,
+        2 => playerJoined.HasSubscribers,
+        3 => playerLeaving.HasSubscribers,
+        _ => false,
+    };
+
+    internal void DispatchPlayer(int kind, PlayerEvent value, Action<Exception> onError)
+    {
+        switch (kind)
+        {
+            case 1: playerAdded.Dispatch(value, onError); break;
+            case 2: playerJoined.Dispatch(value, onError); break;
+            case 3: playerLeaving.Dispatch(value, onError); break;
         }
     }
 
-    sealed class Subscription(PluginEventSubscriptions owner, Entry entry) : IDisposable
+    internal void DispatchRoleChanged(RoleChangedEvent value, Action<Exception> onError) =>
+        roleChanged.Dispatch(value, onError);
+
+    internal void DispatchDamage(BeforeDamageEvent value, Action<Exception> onError) =>
+        damageHandlers.DispatchStaged(value,
+            static args => (args.Damage, args.IsCancelled),
+            static (args, state) => args.RestoreState(state.Damage, state.IsCancelled),
+            onError);
+
+    internal void DispatchBeforeRoleChange(BeforeRoleChangeEvent value, Action<Exception> onError) =>
+        roleChangeHandlers.DispatchStaged(value,
+            static args => (args.NewRole, args.SpawnFlags, args.IsCancelled),
+            static (args, state) => args.RestoreState(state.NewRole, state.SpawnFlags, state.IsCancelled),
+            onError);
+
+    internal void DispatchDied(PlayerDiedEvent value, Action<Exception> onError) =>
+        diedHandlers.Dispatch(value, onError);
+
+    internal void DispatchHealed(PlayerHealedEvent value, Action<Exception> onError) =>
+        healedHandlers.Dispatch(value, onError);
+
+    internal void DispatchEffect(EffectStateChangedEvent value, Action<Exception> onError) =>
+        effectHandlers.Dispatch(value, onError);
+
+    internal void Clear()
     {
-        public void Dispose()
-        {
-            lock (owner.gate) owner.roleChanged.Remove(entry);
-        }
+        roleChanged.Clear();
+        playerAdded.Clear();
+        playerJoined.Clear();
+        playerLeaving.Clear();
+        damageHandlers.Clear();
+        roleChangeHandlers.Clear();
+        diedHandlers.Clear();
+        healedHandlers.Clear();
+        effectHandlers.Clear();
     }
 }

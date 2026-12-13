@@ -2389,6 +2389,8 @@ impl Session {
 
     /// `PlayerEffectsController.EnableEffect<T>(duration)` by effect name. A test and admin
     /// hook: normal gameplay applies effects through the SCP and item handlers below.
+    /// Has no server handle, so plugin effect events for it drain on the next
+    /// update or entry-point drain.
     #[allow(clippy::too_many_arguments)]
     pub fn enable_effect(
         &mut self,
@@ -5893,6 +5895,7 @@ impl Session {
         logs.extend(self.update_waves(players, world, server, ready_clients, now));
         logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
         logs.extend(self.update_cassie(players, world, server, ready_clients, now));
+        self.drain_effect_changes(server, players);
         logs
     }
 
@@ -8088,6 +8091,15 @@ impl Session {
         let (kind_tag, translation) = handler.plugin_tag();
         let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
             .with_kind(kind_tag, translation);
+        if let Some(attacker_conn) = attacker
+            && let Some(attacker_handle) = players.get(attacker_conn)
+        {
+            event = event.with_attacker_identity(
+                attacker_handle.net_id,
+                attacker_handle.player_id,
+                self.plugin_player_incarnation(attacker_conn),
+            );
+        }
         server.plugin_events().dispatch(&mut event);
         if sl_plugin_api::Cancellable::is_cancelled(&event) {
             return (Outcome::Nothing, 0.0);
@@ -8218,6 +8230,7 @@ impl Session {
                 {
                     let handle = players.get(victim);
                     let (kind_tag, translation) = handler.plugin_tag();
+                    let attacker_handle = attacker.and_then(|conn| players.get(conn));
                     server
                         .plugin_events()
                         .dispatch(&mut sl_plugin_api::PlayerDied {
@@ -8226,6 +8239,10 @@ impl Session {
                             player_id: handle.map_or(0, |h| h.player_id),
                             player_incarnation: self.plugin_player_incarnation(victim),
                             attacker,
+                            attacker_net_id: attacker_handle.map_or(0, |h| h.net_id),
+                            attacker_player_id: attacker_handle.map_or(0, |h| h.player_id),
+                            attacker_incarnation: attacker
+                                .map_or(0, |conn| self.plugin_player_incarnation(conn)),
                             kind_tag,
                             translation,
                             damage: handler.damage,

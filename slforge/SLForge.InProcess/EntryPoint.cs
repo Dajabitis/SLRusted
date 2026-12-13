@@ -41,6 +41,9 @@ public struct NativeDamage
     public double Damage;
     public int KindTag;
     public int Translation;
+    public uint AttackerNetId;
+    public int AttackerPlayerId;
+    public ulong AttackerIncarnation;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -110,6 +113,9 @@ public struct NativePlayerDied
     public int KindTag;
     public int Translation;
     public double Damage;
+    public uint AttackerNetId;
+    public int AttackerPlayerId;
+    public ulong AttackerIncarnation;
 }
 
 [StructLayout(LayoutKind.Sequential)]
