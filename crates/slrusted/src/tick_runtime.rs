@@ -993,7 +993,9 @@ impl TickRuntime {
         bytes: impl Fn(&[T]) -> usize,
         work: impl Fn(&mut [T], usize) + Sync,
     ) -> bool {
-        let index = usize::from(preparation.kind.get()).saturating_sub(1);
+        // `checked_sub` like the inner path: an unknown kind 0 must not be attributed
+        // to PACK (index 0).
+        let index = usize::from(preparation.kind.get()).checked_sub(1).unwrap_or(usize::MAX);
         let started = Instant::now();
         if index < PREPARATION_COUNT {
             self.metrics.batches_prepared[index] =
@@ -1108,12 +1110,17 @@ impl TickRuntime {
         let queue = &mut self.requests;
         queue.clear();
         queue.extend((0..count).map(|index| {
+            // Every preparation except the speculative motor sweeps is mandatory:
+            // the owner redoes unadmitted work identically in this same tick, so
+            // deferring it only adds latency. `mandatory=false` let engine
+            // `Health::Emergency` postpone all chunks in Fixed mode as well (sticky,
+            // because pressure is measured from the frames the deferral inflates).
             let mut task = TaskRequest::new(
                 TaskId(first + index as u64),
                 preparation.subsystem,
                 preparation.kind,
                 Priority::High,
-                false,
+                !preparation.speculative,
                 None,
                 now,
             );
@@ -1245,7 +1252,12 @@ impl TickRuntime {
                             owner_failed = true;
                         }
                     }
-                    barrier_started = Some(Instant::now());
+                    // Only count a barrier when work actually ran in the scope: a fully
+                    // rejected submission waited for nobody. Owner assist also requires
+                    // `submitted`, so this covers it.
+                    if submitted {
+                        barrier_started = Some(Instant::now());
+                    }
                 })
                 .is_ok();
         drop(lease);
@@ -1817,6 +1829,41 @@ mod tests {
         assert!(
             phase.try_gameplay().is_some(),
             "scope releases its lease after joining"
+        );
+    }
+
+    /// Regression (round-2 review F1): every TickRuntime preparation except the
+    /// speculative motor sweeps is mandatory work — the serial redo on the owner
+    /// produces identical results, so scheduler deferral only adds latency. With
+    /// `mandatory=false`, engine `Health::Emergency` postponed *all* chunks and the
+    /// Fixed mode stopped admitting entirely while pressure stayed high (sticky,
+    /// because pressure is measured from the very frames the deferral inflates).
+    #[test]
+    fn fixed_mode_keeps_admitting_mandatory_work_under_emergency_pressure() {
+        let mut runtime = fixed_runtime();
+        let mut items = [0u32; 64];
+        for _ in 0..6 {
+            runtime.observe_frame(Duration::from_millis(50), 60);
+            assert!(runtime.run_batch(LOS, &mut items, |_| 1, |chunk, _| {
+                for value in chunk.iter_mut() {
+                    *value += 1;
+                }
+            }));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Cumulative submissions include the pre-Emergency windows; the regression is
+        // that the *last* windows must still admit mandatory work.
+        let before = runtime.metrics().pool.tasks_submitted;
+        runtime.observe_frame(Duration::from_millis(50), 60);
+        assert!(runtime.run_batch(LOS, &mut items, |_| 1, |chunk, _| {
+            for value in chunk.iter_mut() {
+                *value += 1;
+            }
+        }));
+        let after = runtime.metrics().pool.tasks_submitted;
+        assert!(
+            after > before,
+            "mandatory preparations must still reach the pool under Emergency pressure"
         );
     }
 
