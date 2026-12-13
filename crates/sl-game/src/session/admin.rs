@@ -177,9 +177,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<bool> {
-        if self.health.get(&victim).is_none() {
-            return None;
-        }
+        self.health.get(&victim)?;
         let handler = DamageHandler::universal(amount, translation);
         let (outcome, _) = self.deal_damage(victim, handler, attacker, players, world, server, now);
         Some(outcome == Outcome::Death)
@@ -195,7 +193,7 @@ impl Session {
         mask: u32,
     ) -> Option<sl_physics::Hit> {
         let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-        if !(len > 0.0) || !max_distance.is_finite() || max_distance < 0.0 {
+        if !len.is_finite() || len == 0.0 || !max_distance.is_finite() || max_distance < 0.0 {
             return None;
         }
         let physics = self.physics.as_ref()?;
