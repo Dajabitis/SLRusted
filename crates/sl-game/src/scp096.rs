@@ -671,6 +671,23 @@ impl Scp096 {
         out.push(self.rage_rpc(p));
     }
 
+    /// `AbilityCooldownReset` for SCP-096: `Scp096ChargeAbility.Cooldown.Clear()`.
+    pub fn clear_charge_cooldown(&mut self, now: f64) {
+        self.charge_cooldown.clear_remaining(now);
+    }
+
+    /// `AbilityCooldownReset.CanBeGranted` for SCP-096: the charge cooldown still running.
+    pub fn charge_on_cooldown(&self, now: f64) -> bool {
+        !self.charge_cooldown.is_ready(now)
+    }
+
+    /// `AbilityCooldownReset` for SCP-096: clear the charge cooldown and send its
+    /// confirmation (`ServerWriteRpc` payload, as in `UpdateCooldown`).
+    pub fn charge_cooldown_reset_actions(&mut self, p: &Scp096Params, now: f64) -> Vec<Action> {
+        self.clear_charge_cooldown(now);
+        vec![self.charge_rpc(p)]
+    }
+
     /// `Scp096RageCycleAbility.ServerTryEnableInput`.
     pub fn server_try_enable_input(
         &mut self,
@@ -2053,5 +2070,17 @@ mod tests {
         // The stale charge cooldown still gates charging after the respawn.
         assert!(!b.charge_cooldown.is_ready(14.0));
         assert!(b.charge_cooldown.is_ready(15.0));
+    }
+
+    #[test]
+    fn cooldown_reset_clears_charge() {
+        let p = params();
+        let mut s = Scp096::spawn();
+        s.charge_cooldown.trigger(5.0, 100.0);
+        assert!(s.charge_on_cooldown(101.0));
+        let actions = s.charge_cooldown_reset_actions(&p, 101.0);
+        assert!(s.charge_cooldown.is_ready(101.0));
+        assert!(!s.charge_on_cooldown(101.0));
+        assert_eq!(actions, vec![s.charge_rpc(&p)]);
     }
 }

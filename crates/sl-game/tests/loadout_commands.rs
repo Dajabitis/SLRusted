@@ -448,6 +448,70 @@ fn spawn_flags_control_the_reset() {
     assert_eq!(f.items(1), vec![item::KEYCARD_SCIENTIST, item::MEDKIT]);
 }
 
+/// Repeated add-on-top grants (`giveloadout … 2`, no AssignInventory): existing
+/// items keep their serials, new items get fresh unique serials, and grants stop
+/// adding once the inventory holds 8 items (vanilla `ServerAddItem` returns null
+/// at capacity, before generating a serial; extra loadout items are skipped).
+#[test]
+fn repeated_add_on_top_loadout_preserves_serials_and_stops_at_capacity() {
+    let Some(mut f) = fixture(true) else { return };
+    f.session.set_role(
+        1,
+        role::FACILITY_GUARD,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.5,
+        &mut rand::thread_rng(),
+    );
+    let before = f.session.inventories().unwrap().items(1);
+    assert!(!before.is_empty(), "guard loadout present");
+    for now in [2.0, 3.0] {
+        assert!(
+            f.run(
+                &Sender::Console,
+                &format!("giveloadout {} scientist 2", f.pid(1)),
+                now,
+            )
+            .unwrap()
+            .starts_with("Done!")
+        );
+    }
+    let after = f.session.inventories().unwrap().items(1);
+    assert_eq!(after.len(), (before.len() + 4).min(8), "{after:?}");
+    for entry in &before {
+        assert!(after.contains(entry), "lost original {entry:?}: {after:?}");
+    }
+    let mut serials: Vec<u16> = after.iter().map(|(s, _)| *s).collect();
+    serials.sort_unstable();
+    serials.dedup();
+    assert_eq!(serials.len(), after.len(), "duplicate serials: {after:?}");
+    let before_serials: Vec<u16> = before.iter().map(|(s, _)| *s).collect();
+    for (serial, item_type) in &after {
+        if !before_serials.contains(serial) {
+            assert!(
+                matches!(*item_type, item::KEYCARD_SCIENTIST | item::MEDKIT),
+                "unexpected added item {item_type}: {after:?}"
+            );
+        }
+    }
+    // Only the granted items pair up: the guard's own starting medkit (already
+    // in `before`) must not count against the scientist keycards just added.
+    let added: Vec<_> = after
+        .iter()
+        .filter(|(serial, _)| !before_serials.contains(serial))
+        .collect();
+    let keycards = added
+        .iter()
+        .filter(|(_, t)| *t == item::KEYCARD_SCIENTIST)
+        .count();
+    let medkits = added.iter().filter(|(_, t)| *t == item::MEDKIT).count();
+    assert!(
+        medkits <= keycards,
+        "medkits added without their keycard: {after:?}"
+    );
+}
+
 #[test]
 fn only_defined_roles_and_a_started_round_work() {
     let Some(mut f) = fixture(false) else { return };
@@ -1282,6 +1346,171 @@ fn ra_forcerole_chaoscar_requires_data_and_relays_frames() {
         }
     }
     assert!(overridden, "the owner must receive the position override");
+}
+
+/// Exercises the owner's real subroutine command and the explicit Ready handoff.
+#[test]
+fn chaoscar_settings_reach_each_ready_peer_but_do_not_replay_after_exit() {
+    use mirror_proto::NetworkWriter;
+    use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
+
+    let Some(mut f) = fixture(true) else { return };
+    let params = sl_game::chaoscar::ChaosCarParams::from_roles(&f.roles_data).unwrap();
+    f.session.set_chaoscar(params);
+    let driver = f.pid(2);
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("forcerole {driver}. DrivableChaosCar"),
+            2.0
+        )
+        .unwrap()
+        .starts_with("Done!")
+    );
+    let send = |f: &mut Fixture, index, payload: Vec<u8>, now| {
+        let mut w = NetworkWriter::new();
+        SubroutineMessage {
+            index,
+            target: driver,
+            role: role::DRIVABLE_CHAOS_CAR,
+            payload,
+        }
+        .write(&mut w);
+        f.session.on_subroutine(
+            2,
+            w.as_bytes(),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            now,
+        )
+    };
+    let read = |f: &mut Fixture, now| {
+        let mut cars = Vec::new();
+        let mut delivered = Vec::new();
+        f.server.flush(now);
+        while let Some(tx) = f.server.poll_transmit() {
+            for packet in unbatch(&tx.data).unwrap().1 {
+                delivered.push(tx.conn);
+                let (id, payload) = unpack(packet).unwrap();
+                if id == mirror_proto::message_id(SUBROUTINE_MESSAGE) {
+                    let msg = SubroutineMessage::read(&mut NetworkReader::new(payload)).unwrap();
+                    if msg.role == role::DRIVABLE_CHAOS_CAR && msg.target == driver {
+                        cars.push((tx.conn, msg.index, msg.payload));
+                    }
+                }
+            }
+        }
+        (cars, delivered)
+    };
+    let join = |f: &mut Fixture, peer, now| {
+        f.server.on_connected(peer, now);
+        f.world.on_ready(&mut f.server, peer, now);
+        f.players
+            .on_add_player(&mut f.world, &mut f.server, peer, now)
+            .unwrap()
+            .unwrap();
+        f.session.on_player_added(peer);
+        f.roles.on_player_added(peer);
+        f.join_order.push(peer);
+        f.session
+            .on_ready_client(peer, &f.players, &mut f.world, &mut f.server, now);
+    };
+    read(&mut f, 2.0);
+    for len in [12, 17] {
+        assert!(send(&mut f, params.settings, vec![0; len], 2.1).is_err());
+    }
+    assert!(read(&mut f, 2.1).0.is_empty());
+    let mut input = NetworkWriter::new();
+    input
+        .write_bool(true)
+        .write_f32(9.0)
+        .write_f32(-1.0)
+        .write_f32(14000.0);
+    assert_eq!(input.as_bytes().len(), 13);
+    send(&mut f, params.settings, input.into_bytes(), 2.2).unwrap();
+    let mut expected = NetworkWriter::new();
+    expected
+        .write_bool(true)
+        .write_f32(2.0)
+        .write_f32(0.0)
+        .write_f32(10000.0);
+    let (mut cars, _) = read(&mut f, 2.2);
+    cars.sort_by_key(|r| r.0);
+    assert_eq!(
+        cars,
+        vec![
+            (1, params.settings, expected.as_bytes().to_vec()),
+            (2, params.settings, expected.into_bytes())
+        ]
+    );
+    // Vanilla settings and frames send an RPC on the next owner command, not on Ready.
+    // Prove the new spectator really joined a live car and gets both subsequent relays.
+    join(&mut f, 3, 2.4);
+    let (replay, init) = read(&mut f, 2.4);
+    assert!(
+        init.contains(&3),
+        "new client never entered the live-car session"
+    );
+    assert!(replay.is_empty(), "unexpected replay on Ready: {replay:?}");
+    let mut settings = NetworkWriter::new();
+    settings
+        .write_bool(false)
+        .write_f32(0.75)
+        .write_f32(500.0)
+        .write_f32(250.0);
+    let mut frame = NetworkWriter::new();
+    frame
+        .write_f32(5.0)
+        .write_f32(2.0)
+        .write_f32(-8.0)
+        .write_f32(0.0)
+        .write_f32(0.0)
+        .write_f32(0.0)
+        .write_f32(1.0)
+        .write_bool(true)
+        .write_f32(-0.25);
+    for (index, bytes, now) in [
+        (params.settings, settings.into_bytes(), 2.5),
+        (params.synchronizer, frame.into_bytes(), 2.6),
+    ] {
+        send(&mut f, index, bytes.clone(), now).unwrap();
+        let (mut current, _) = read(&mut f, now);
+        current.sort_by_key(|r| r.0);
+        assert_eq!(
+            current,
+            vec![
+                (1, index, bytes.clone()),
+                (2, index, bytes.clone()),
+                (3, index, bytes)
+            ]
+        );
+    }
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("forcerole {driver}. ClassD"),
+            3.0
+        )
+        .unwrap()
+        .starts_with("Done!")
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+    read(&mut f, 3.0);
+    let late = 4;
+    join(&mut f, late, 3.1);
+    let ready = f.ready();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 3.2);
+    let (cars, delivered) = read(&mut f, 3.2);
+    assert!(
+        delivered.contains(&late),
+        "new client never received initialization"
+    );
+    assert!(
+        cars.iter().all(|(receiver, _, _)| *receiver != late),
+        "stale car relay: {cars:?}"
+    );
 }
 
 /// Without `UseSpawnpoint` the player's view direction (yaw and pitch) survives

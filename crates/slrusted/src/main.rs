@@ -3474,6 +3474,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Message { conn, id, payload }
+                    if id == session.canvas_constructed_id() =>
+                {
+                    if !session.on_canvas_constructed(conn, &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
                 ServerEvent::Message { conn, id, payload } if id == session.autosync_id() => {
                     let now = driver.now();
                     if !session.on_autosync(conn, &payload, now) {

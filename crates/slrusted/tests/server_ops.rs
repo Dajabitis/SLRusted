@@ -8,6 +8,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[path = "../../../tools/sl-bot/src/local_schema_version.rs"]
+mod local_schema_version;
+use local_schema_version::schema_version;
+
 use litenet::{Config, DataReader, DataWriter, DeliveryMethod, Event, UdpHost};
 use mirror_proto::{Batcher, Message, NetworkReader, message_id, unbatch, unpack};
 use sl_console::query::{QueryMessage, encrypt_packet, password_key};
@@ -40,10 +44,13 @@ fn reserve_game_port() -> (u16, UdpSocket, TcpListener) {
     panic!("could not reserve a loopback port for both UDP and TCP");
 }
 
-fn request(challenge: Option<(i32, &[u8])>) -> Vec<u8> {
+fn request([major, minor, patch]: [u8; 3], challenge: Option<(i32, &[u8])>) -> Vec<u8> {
     let mut w = DataWriter::new();
-    // `PreauthConfig`'s current version (15.0.0); 14.2.9 is version-rejected.
-    w.put_u8(0).put_u8(15).put_u8(0).put_u8(0).put_bool(false);
+    w.put_u8(0)
+        .put_u8(major)
+        .put_u8(minor)
+        .put_u8(patch)
+        .put_bool(false);
     match challenge {
         None => {
             w.put_i32(0);
@@ -104,12 +111,16 @@ fn start_reserved(
     (Server(child), config, app, port)
 }
 
-fn join(server_addr: SocketAddr) -> (UdpHost, litenet::PeerId, u32) {
+fn join(server_addr: SocketAddr, data: &Path) -> (UdpHost, litenet::PeerId, u32) {
+    let schema =
+        sl_proto::Schema::load(&data.join("schema/schema.json")).expect("local test schema");
+    let version =
+        schema_version(schema.game_version.as_deref()).expect("validated local game version");
     let mut client = UdpHost::bind("127.0.0.1:0".parse().unwrap(), Config::default()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut challenge = None;
     while challenge.is_none() && Instant::now() < deadline {
-        client.host.connect(server_addr, &request(None));
+        client.host.connect(server_addr, &request(version, None));
         challenge = client
             .run_until(
                 Duration::from_millis(500),
@@ -128,7 +139,7 @@ fn join(server_addr: SocketAddr) -> (UdpHost, litenet::PeerId, u32) {
     let (id, bytes) = challenge.expect("challenge");
     let peer = client
         .host
-        .connect(server_addr, &request(Some((id, &bytes))))
+        .connect(server_addr, &request(version, Some((id, &bytes))))
         .unwrap();
     let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
     let (mut scene, mut seed, mut sent) = (false, false, false);
@@ -562,7 +573,7 @@ fn config_hot_reload_during_an_active_round() {
         "[lobby]\nplayer_list_title = \"Before Reload\"\n[network]\nslots = 20\n",
         Some("server_name: Ops Test\n"),
     );
-    let (mut client, _peer, own_net_id) = join(([127, 0, 0, 1], port).into());
+    let (mut client, _peer, own_net_id) = join(([127, 0, 0, 1], port).into(), &data);
 
     // The scene's ServerConfigSynchronizer object: find its net id from the spawn payloads.
     let schema = sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap();

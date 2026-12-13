@@ -134,7 +134,9 @@ use crate::scp173::{
     Scp173, Scp173Params, TARGET_BACKTRACKING, Viewer,
 };
 use crate::spawnpoints::RoleSpawnpoints;
-use crate::stats::{StatValues, SyncMode, can_receive, class_changed, write_stat};
+use crate::stats::{
+    StatValues, SyncMode, can_receive, class_changed, stamina_mode_for_role, write_stat,
+};
 use crate::subroutines::SubroutineMessage;
 use crate::subtitles::ty;
 use crate::voice::{self, Voice, VoiceRole};
@@ -522,6 +524,8 @@ pub struct Session {
     pub(crate) world_id: u64,
     /// `DrawableLine.DrawableLines`: the debug line system's server-side statics.
     pub drawable_lines: crate::drawable_lines::DrawableLines,
+    /// `DisplayKitManager.ServerCanvases`: server DisplayKit canvases.
+    pub(crate) display_canvases: crate::displaykit::CanvasRegistry,
     /// The spawned `ServerConfigSynchronizer` (`setconfig` refreshes its SyncVars live).
     config_synchronizer: Option<(sl_proto::ObjectTemplate, u32)>,
     pub waypoints: Waypoints,
@@ -678,9 +682,9 @@ pub struct Session {
     chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
     scp953_serial_clock: u16,
-    /// Attackers who left/died mid-grapple: (victim, serial, footprint) to finish
-    /// on the next update (disconnect has no world/server in scope).
-    scp953_pending_gone: Vec<(ConnectionId, u16, crate::damage::Attacker)>,
+    scp953_snapshot_receivers: HashMap<ConnectionId, u32>,
+    /// Moved, not copied: an attacker death and its role change cannot enqueue twice.
+    scp953_pending_gone: VecDeque<scp953::DepartedGrapple>,
     detached_scp939_clouds: Vec<(u32, crate::scp939::Cloud)>,
     /// The TantrumObj prefab and the spawned tantrums (`TantrumEnvironmentalHazard`).
     tantrum_template: Option<ObjectTemplate>,
@@ -878,6 +882,7 @@ impl Session {
             },
             world_id: crate::resources::next_world_id(),
             drawable_lines: crate::drawable_lines::DrawableLines::default(),
+            display_canvases: Default::default(),
             config_synchronizer: None,
             waypoints,
             schema: schema.clone(),
@@ -972,7 +977,8 @@ impl Session {
             chaoscar_params: None,
             scp953: HashMap::new(),
             scp953_serial_clock: 0,
-            scp953_pending_gone: Vec::new(),
+            scp953_snapshot_receivers: HashMap::new(),
+            scp953_pending_gone: VecDeque::new(),
             tantrum_template: None,
             tantrums: Vec::new(),
             prismatic_cloud_template: None,
@@ -2342,6 +2348,149 @@ impl Session {
     /// The message id of `SubroutineMessage`.
     pub fn subroutine_id(&self) -> u16 {
         self.network.subroutine_id
+    }
+
+    /// The message id of `DisplayKit.Messages.CanvasConstructedMessage`.
+    pub fn canvas_constructed_id(&self) -> u16 {
+        self.network.canvas_constructed_id
+    }
+
+    /// `DisplayKitManager.OnCanvasConstructed`: the client acked a canvas.
+    /// `InternalPlayerCanvasConstructed` transitions only the sender's own
+    /// already-issued canvas (sender must be a registered observer of that
+    /// canvas); unknown or foreign ids change nothing. A malformed payload
+    /// disconnects like other client messages.
+    pub fn on_canvas_constructed(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        let Ok(canvas_id) = crate::displaykit::read_canvas_id(payload) else {
+            return false;
+        };
+        self.display_canvases.ack(conn, canvas_id);
+        true
+    }
+
+    /// `DisplayCanvas.Create()`: allocate and register a server canvas.
+    pub fn display_canvas_create(&mut self) -> i32 {
+        self.display_canvases.create_canvas()
+    }
+
+    fn send_display(
+        &self,
+        server: &mut MirrorServer,
+        now: f64,
+        id: u16,
+        outs: Vec<(ConnectionId, Vec<u8>)>,
+    ) {
+        for (conn, payload) in outs {
+            let packed = pack(id, &payload);
+            server.send_packed(conn, &packed, RELIABLE, now);
+        }
+    }
+
+    /// `DisplayCanvas.Spawn()`: construct to every listed non-observer.
+    pub fn display_canvas_spawn_all(
+        &mut self,
+        server: &mut MirrorServer,
+        now: f64,
+        canvas_id: i32,
+        connections: &[ConnectionId],
+    ) {
+        let outs = self.display_canvases.spawn_all(canvas_id, connections);
+        self.send_display(server, now, self.network.canvas_construct_id, outs);
+    }
+
+    /// `DisplayCanvas.Spawn(connectionId)`: construct to one new observer.
+    pub fn display_canvas_spawn_to(
+        &mut self,
+        server: &mut MirrorServer,
+        now: f64,
+        canvas_id: i32,
+        conn: ConnectionId,
+    ) {
+        let outs = self
+            .display_canvases
+            .spawn_to(canvas_id, conn)
+            .map(|payload| vec![(conn, payload)])
+            .unwrap_or_default();
+        self.send_display(server, now, self.network.canvas_construct_id, outs);
+    }
+
+    /// `DisplayCanvas.SetVisibility` (globally, or for one connection).
+    pub fn display_canvas_set_visibility(
+        &self,
+        server: &mut MirrorServer,
+        now: f64,
+        canvas_id: i32,
+        visible: bool,
+        only: Option<ConnectionId>,
+    ) {
+        let outs = self
+            .display_canvases
+            .set_visibility(canvas_id, visible, only);
+        self.send_display(server, now, self.network.canvas_visibility_id, outs);
+    }
+
+    /// `DisplayCanvas.Update` flush of pending element changes.
+    pub fn display_canvas_flush(&mut self, server: &mut MirrorServer, now: f64, canvas_id: i32) {
+        let outs = self.display_canvases.flush_updates(canvas_id);
+        self.send_display(server, now, self.network.canvas_update_id, outs);
+    }
+
+    /// `Element.AddElement()` under a parent; when the canvas is globally
+    /// spawned the add fan-out is sent to all observers.
+    pub fn display_canvas_add_element(
+        &mut self,
+        server: &mut MirrorServer,
+        now: f64,
+        canvas_id: i32,
+        parent_id: i32,
+    ) -> Option<i32> {
+        let (id, outs) = self.display_canvases.add_element(canvas_id, parent_id)?;
+        self.send_display(server, now, self.network.canvas_add_element_id, outs);
+        Some(id)
+    }
+
+    /// `Element.AddText(text)` under a parent.
+    pub fn display_canvas_add_text(
+        &mut self,
+        server: &mut MirrorServer,
+        now: f64,
+        canvas_id: i32,
+        parent_id: i32,
+        content: &str,
+    ) -> Option<i32> {
+        let (id, outs) = self
+            .display_canvases
+            .add_text(canvas_id, parent_id, content)?;
+        self.send_display(server, now, self.network.canvas_add_element_id, outs);
+        Some(id)
+    }
+
+    /// `Element.Remove()` of one element.
+    pub fn display_canvas_remove_element(
+        &mut self,
+        server: &mut MirrorServer,
+        now: f64,
+        canvas_id: i32,
+        element_id: i32,
+    ) {
+        if let Some(outs) = self.display_canvases.remove_element(canvas_id, element_id) {
+            self.send_display(server, now, self.network.canvas_remove_element_id, outs);
+        }
+    }
+
+    /// `DisplayCanvas.Destroy()`: notify observers, unregister, release the id.
+    pub fn display_canvas_destroy(&mut self, server: &mut MirrorServer, now: f64, canvas_id: i32) {
+        let outs = self.display_canvases.destroy(canvas_id);
+        self.send_display(server, now, self.network.canvas_destroy_id, outs);
+    }
+
+    /// Mutably borrow any element of a canvas tree by id (for field setters).
+    pub fn display_canvas_element_mut(
+        &mut self,
+        canvas_id: i32,
+        element_id: i32,
+    ) -> Option<&mut crate::displaykit::Element> {
+        self.display_canvases.element_mut(canvas_id, element_id)
     }
 
     /// `VoiceChatPrivacySettings.VcPrivacyMessage`: the client's consent flags. Their only
@@ -4562,10 +4711,43 @@ impl Session {
         let Some(state) = self.fpc.get_mut(&conn) else {
             return true;
         };
-        let Ok(data) = SyncData::read(&mut NetworkReader::new(payload)) else {
+        let Ok(mut data) = SyncData::read(&mut NetworkReader::new(payload)) else {
             return false;
         };
         if let Some(motor) = self.motors.get_mut(&conn) {
+            if let Some(raw) = data.position {
+                let previous = motor.received().unwrap_or(state.position).waypoint;
+                let mut next = raw;
+                if self.waypoints.is_movable(raw.waypoint) {
+                    let pos = self.waypoints.world(&raw);
+                    if self.waypoints.cabin_contains(raw.waypoint, pos) == Some(false) {
+                        // This last step is on the floor, not attached to the lift.
+                        // Store its world point in its actual frame before the lift leaves.
+                        next = self.waypoints.relative(pos);
+                        data.position = Some(next);
+                    }
+                }
+                let basis = if data.rotation.is_some() {
+                    raw.waypoint
+                } else {
+                    previous
+                };
+                if basis != next.waypoint
+                    && (self.waypoints.is_movable(basis)
+                        || self.waypoints.is_movable(next.waypoint))
+                {
+                    let (h, v) = data.rotation.unwrap_or((state.rot_h, state.rot_v));
+                    let yaw = self
+                        .waypoints
+                        .world_yaw(basis, f32::from(h) / 65535.0 * 360.0);
+                    data.rotation = Some((
+                        crate::roles::sync_horizontal(
+                            self.waypoints.relative_yaw(next.waypoint, yaw),
+                        ),
+                        v,
+                    ));
+                }
+            }
             if movement::motor_packet_trace(conn) {
                 let ordinal = motor.next_trace_packet();
                 eprintln!(
@@ -4691,6 +4873,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.scp953_snapshot_receivers.remove(&conn);
         self.lifecycle
             .record(crate::resources::LifecycleEvent::PlayerDisconnected);
         self.dummy_followers
@@ -4706,6 +4889,7 @@ impl Session {
         self.disarming.forget(conn);
         self.searches.forget(conn);
         self.admin_toys.forget(conn);
+        self.display_canvases.forget_connection(conn);
         self.sss_forget(conn);
         self.reset_candy(conn);
         self.cold.remove(&conn);
@@ -7206,18 +7390,23 @@ impl Session {
         let Some(p) = self.chaoscar_params else {
             return Ok(Vec::new());
         };
-        if msg.index == p.synchronizer {
+        let payload = if msg.index == p.synchronizer {
             crate::chaoscar::validate_frame(&msg.payload)?;
-            self.send_subroutine(
-                conn,
-                msg.index,
-                msg.payload.clone(),
-                &Recipients::All,
-                players,
-                server,
-                now,
-            );
-        }
+            msg.payload.clone()
+        } else if msg.index == p.settings {
+            crate::chaoscar::settings_rpc(&msg.payload)?
+        } else {
+            return Ok(Vec::new());
+        };
+        self.send_subroutine(
+            conn,
+            msg.index,
+            payload,
+            &Recipients::All,
+            players,
+            server,
+            now,
+        );
         Ok(Vec::new())
     }
 
@@ -7898,7 +8087,7 @@ impl Session {
                 disguise_role,
             ) {
                 self.ragdolls_alive.push((net_id, now));
-                self.scp953_grapple_ragdoll_created(victim, net_id, server, now);
+                self.scp953_grapple_ragdoll_created(victim, handle.net_id, net_id, server, now);
                 // `RagdollManager.AllRagdolls` with the data the corpse abilities read.
                 self.ragdoll_records.insert(
                     net_id,
@@ -9089,6 +9278,23 @@ impl Session {
             hume_shield,
             self.admin_flags(conn),
         );
+        // `Scp939BreathController.SpawnObject` (server): the 939's stamina syncs
+        // publicly, unlike the `ClassChanged` default for every other role.
+        for stat in &mut stats {
+            if stat.sync_id == 2 {
+                stat.mode = stamina_mode_for_role(state.role);
+            }
+        }
+        // `SyncedStatMessages.SendAllStats`: the snapshot carries each stat's
+        // actual `CurValue`, so a late observer does not see a full stamina byte
+        // for a drained player (for SCP-939 that byte is public, see above).
+        if let Some(motor) = self.motors.get(&conn) {
+            for stat in &mut stats {
+                if stat.sync_id == 2 {
+                    stat.current = vec![motor.stamina_synced()];
+                }
+            }
+        }
         if let Some(current) = current_health {
             for stat in &mut stats {
                 if stat.sync_id == crate::stats::VIGOR_SYNC_ID
@@ -9354,6 +9560,40 @@ mod view_yaw_tests {
 
         assert_eq!(session.velocity(conn), [4.0, 0.0, 0.0]);
         assert_eq!(session.history[&conn].len(), 2);
+    }
+
+    #[test]
+    fn late_snapshot_carries_actual_stamina_and_resets_with_the_role() {
+        // `SyncedStatMessages.SendAllStats` sends each stat's actual
+        // `CurValue`: a late observer must see the drained 939's real byte,
+        // publicly; after a role change the mode is the ordinary one again.
+        let mut session = test_session();
+        let conn = 1;
+        session.roles.insert(
+            conn,
+            PlayerRole {
+                role: role::SCP_939,
+                ..Default::default()
+            },
+        );
+        let mut motor = movement::Motor::new(role::SCP_939, &Default::default(), 0.0);
+        motor.set_stamina(0.5);
+        session.motors.insert(conn, motor);
+        let stamina = session
+            .stat_values_for(conn)
+            .into_iter()
+            .find(|stat| stat.sync_id == 2)
+            .expect("stamina stat");
+        assert_eq!(stamina.current, vec![128]);
+        assert_eq!(stamina.mode, SyncMode::Public);
+
+        session.roles.get_mut(&conn).unwrap().role = role::CLASS_D;
+        let stamina = session
+            .stat_values_for(conn)
+            .into_iter()
+            .find(|stat| stat.sync_id == 2)
+            .expect("stamina stat");
+        assert_eq!(stamina.mode, SyncMode::PrivateAndSpectators);
     }
 
     #[test]

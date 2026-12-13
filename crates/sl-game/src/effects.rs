@@ -1800,6 +1800,56 @@ mod tests {
         assert!(!effects.active(1, Effect::SlowMetabolism, 0.0));
     }
 
+    /// SCP-500 in a mixed set (`UseMedicalItem`, 15.0): healable effects are
+    /// disabled (Poisoned), custom-healable ones stay with reduced severity
+    /// (Blindness intensity 50 -> 15, Bleeding damage -> minimum), and
+    /// non-healable ones are untouched (Hexed keeps its remaining time;
+    /// only Adrenaline halves it).
+    #[test]
+    fn scp500_clears_only_healable_effects_in_a_mixed_set() {
+        let Some((players, mut world, _)) =
+            player_harness_with_holiday(crate::seasonal::holiday::HALLOWEEN)
+        else {
+            return;
+        };
+        let mut effects = Effects::default();
+        effects.set_state(1, Effect::Poisoned, 1, 30.0, 0.0, &players, &mut world);
+        effects.set_state(1, Effect::Hexed, 1, 30.0, 0.0, &players, &mut world);
+        effects.set_state(1, Effect::Blindness, 50, 30.0, 0.0, &players, &mut world);
+        effects.set_state(1, Effect::Bleeding, 1, 30.0, 0.0, &players, &mut world);
+        for effect in [
+            Effect::Poisoned,
+            Effect::Hexed,
+            Effect::Blindness,
+            Effect::Bleeding,
+        ] {
+            assert!(effects.active(1, effect, 0.0), "{effect:?} enabled");
+        }
+        let hexed_expires = effects.expires[&(1, Effect::Hexed)];
+
+        effects.use_medicine(1, item::SCP500, 0.0, &players, &mut world);
+
+        assert!(
+            !effects.active(1, Effect::Poisoned, 0.0),
+            "healable: disabled"
+        );
+        assert!(
+            effects.active(1, Effect::Hexed, 0.0),
+            "not healable by SCP-500"
+        );
+        assert_eq!(effects.expires[&(1, Effect::Hexed)], hexed_expires);
+        assert!(
+            effects.active(1, Effect::Blindness, 0.0),
+            "custom heal: stays"
+        );
+        assert_eq!(effects.intensity(1, Effect::Blindness), 15);
+        assert!(
+            effects.active(1, Effect::Bleeding, 0.0),
+            "custom heal: stays"
+        );
+        assert_eq!(effects.bleed_damage(1), BLEED_MIN_DAMAGE);
+    }
+
     #[test]
     fn marshmallow_effect_scales_damage_and_movement_and_blocks_sprinting() {
         let marshmallow = Effect::MarshmallowEffect.mobility(1, 0.8, 1.0);

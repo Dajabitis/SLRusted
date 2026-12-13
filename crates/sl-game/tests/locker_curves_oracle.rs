@@ -94,11 +94,28 @@ fn difference(a: &Affine, b: &Affine) -> (f32, f32) {
 fn experimental_locker_curves_match_unity_intermediate_poses() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let data = root.join("data/world/locker_anim.json");
-    let oracle = env::var_os("SLRUSTED_LOCKER_ORACLE").map_or_else(
-        || root.join("AppData/development/oracle-alpha3/locker2/experimental-locker-v1.json"),
-        Into::into,
-    );
-    if !locker_fixtures::available([data.as_path(), oracle.as_path()]) {
+    let schema_path = root.join("data/schema/schema.json");
+    if !locker_fixtures::available([data.as_path(), schema_path.as_path()]) {
+        return;
+    }
+    let schema =
+        sl_proto::Schema::load(&schema_path).expect("cannot load matching protocol schema");
+    // The extracted protocol schema stores the numeric triplet. Keep the *full* native
+    // build pinned: another 15.0 prerelease (or a trace from 14.2.9) is not evidence.
+    let (native_build, default_oracle) = match schema.game_version.as_deref() {
+        Some("14.2.9") => (
+            "14.2.9",
+            "AppData/development/oracle-alpha3/locker2/experimental-locker-v1.json",
+        ),
+        Some("15.0.0") => (
+            "15.0.0-public-beta-early-750ba439",
+            "AppData/development/migration15/oracle15-out/experimental-locker-v1.json",
+        ),
+        other => panic!("no verified native locker capture build for schema {other:?}"),
+    };
+    let oracle =
+        env::var_os("SLRUSTED_LOCKER_ORACLE").map_or_else(|| root.join(default_oracle), Into::into);
+    if !locker_fixtures::available([oracle.as_path()]) {
         return;
     }
     let extracted: Extracted =
@@ -139,7 +156,10 @@ fn experimental_locker_curves_match_unity_intermediate_poses() {
             sample.phase == "close" && !sample.transition && sample.normalized_time >= 1.0
         })
         .expect("no settled closed sample in the Oracle");
-    assert_eq!(trace.game_version, "14.2.9");
+    assert_eq!(
+        trace.game_version, native_build,
+        "locker trace build does not match the loaded schema"
+    );
     assert_eq!(trace.samples.len(), 600);
     for (phase, opening) in [("open", true), ("close", false)] {
         let mut clock = Playback::settled(!opening);

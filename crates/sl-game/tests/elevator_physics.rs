@@ -1054,10 +1054,75 @@ fn passenger_enters_after_the_door_opens_and_exits_at_surface() {
         local[2] > 1.95,
         "the closed floor door let the passenger through: {local:?}"
     );
-    f.doors.set_open(&mut f.world, door, true);
-    for _ in 0..180 {
+    // The same closed door from inside, with the inner door open: the passenger must
+    // travel from the cabin centre to the floor panel and stop there. A follow/waypoint
+    // rejection would leave him at the start and override him instead; getting through
+    // would leave the cabin waypoint.
+    assert!(
+        !f.inner_door_blocks(),
+        "the inner door must be open so only the floor door can block"
+    );
+    assert!(f.session.teleport(
+        THROWER,
+        f.chamber_point([0.0, 1.0, 0.0]),
+        &mut f.server,
+        f.t
+    ));
+    for _ in 0..30 {
         f.passenger_step(dt, &[]);
     }
+    let start = f.session.role(THROWER).unwrap().position;
+    let start_local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(start, f.chamber()),
+    );
+    assert!(
+        start_local[2].abs() < 0.35
+            && f.session.waypoints.relative(start).waypoint == f.chamber_waypoint,
+        "passenger did not start at the cabin centre: {start_local:?} at {start:?}"
+    );
+    let outside_target = f
+        .session
+        .waypoints
+        .relative(f.chamber_point([0.0, 1.0, 2.7]));
+    let mut overrides = 0;
+    for _ in 0..90 {
+        let messages = f.passenger_step(dt, &[(THROWER, outside_target, false)]);
+        overrides += messages
+            .iter()
+            .filter(|&&(conn, id)| {
+                conn == THROWER
+                    && id == message_id(
+                        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage",
+                    )
+            })
+            .count();
+    }
+    let pressed = f.session.role(THROWER).unwrap().position;
+    let local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(pressed, f.chamber()),
+    );
+    assert!(
+        (1.0..2.2).contains(&local[2])
+            && f.session.waypoints.relative(pressed).waypoint == f.chamber_waypoint
+            && overrides == 0,
+        "not blocked at the closed floor door from inside: start={start_local:?} local={local:?} overrides={overrides}"
+    );
+    // Same input from the same pressed pose, only the door state changes.
+    f.doors.set_open(&mut f.world, door, true);
+    for _ in 0..180 {
+        f.passenger_step(dt, &[(THROWER, outside_target, false)]);
+    }
+    let exited = f.session.role(THROWER).unwrap().position;
+    let local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(exited, f.chamber()),
+    );
+    assert!(
+        local[2] > 2.2 && f.session.waypoints.relative(exited).waypoint != f.chamber_waypoint,
+        "the same input did not exit once the floor door opened: {local:?} at {exited:?}"
+    );
     for _ in 0..90 {
         f.passenger_step(dt, &[(THROWER, inside, false)]);
     }
@@ -1102,6 +1167,74 @@ fn passenger_enters_after_the_door_opens_and_exits_at_surface() {
     assert_ne!(
         f.session.waypoints.relative(passenger).waypoint,
         f.chamber_waypoint
+    );
+
+    // The last update leaving the rotated chamber can still name the old frame.
+    // Send it once, stop sending positions, and call the lift back to the other
+    // floor. Do not teleport the passenger or feed corrective updates afterwards.
+    let cabin_angle = f.session.waypoints.world_yaw(f.chamber_waypoint, 0.0);
+    let backwards = cabin_angle.to_radians().cos();
+    assert!(
+        backwards < 0.99,
+        "test requires a rotated destination: {cabin_angle}"
+    );
+    let out_local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(passenger, f.chamber()),
+    );
+    let old_frame = RelativePosition {
+        waypoint: f.chamber_waypoint,
+        x: (out_local[0] * 256.0).round() as i16,
+        y: (out_local[1] * 256.0).round() as i16,
+        z: (out_local[2] * 256.0).round() as i16,
+        out_of_range: false,
+    };
+    let mut packet = NetworkWriter::new();
+    SyncData {
+        movement_state: state::WALKING,
+        position: Some(old_frame),
+        rotation: Some((8192, 32768)),
+        custom: false,
+    }
+    .write(&mut packet);
+    let expected_yaw = f
+        .session
+        .waypoints
+        .world_yaw(f.chamber_waypoint, 8192.0 / 65535.0 * 360.0);
+    assert!(f.session.on_fpc_from_client(THROWER, packet.as_bytes()));
+    for _ in 0..15 {
+        f.passenger_step(dt, &[]);
+    }
+    let stopped = f.session.role(THROWER).unwrap().position;
+    let target_level = 1 - f.level();
+    let at_surface = f.chamber();
+    f.session
+        .set_elevator_destination(group::GATE_A01, target_level, false, &mut f.world);
+    let mut changed_shaft = false;
+    let mut returned = false;
+    for _ in 0..1200 {
+        f.passenger_step(dt, &[]);
+        let pos = f.session.role(THROWER).unwrap().position;
+        let delta = length(sub(pos, stopped));
+        assert!(
+            delta < 0.06,
+            "stationary passenger moved with the departing cabin: drift={delta} stopped={stopped:?} now={pos:?}"
+        );
+        let yaw = f.session.view_yaw(THROWER, f32::NAN);
+        let turn = (yaw - expected_yaw + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(
+            turn.abs() < 0.02,
+            "stationary passenger's world yaw changed: {expected_yaw} -> {yaw}"
+        );
+        changed_shaft |= length(sub(f.chamber(), at_surface)) > 20.0;
+        if changed_shaft && f.sequence() == Sequence::Ready && f.level() == target_level {
+            returned = true;
+            break;
+        }
+    }
+    assert!(
+        returned,
+        "the cabin must actually leave and finish the return trip"
     );
 }
 

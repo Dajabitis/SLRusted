@@ -1122,3 +1122,52 @@ fn scp914_adds_armor_results_even_when_another_armor_is_carried() {
     assert_eq!(armor, [item::ARMOR_COMBAT, item::ARMOR_HEAVY]);
     assert!(f.session.searches.pickup_views(&f.world).is_empty());
 }
+
+/// Flashlight on Fine becomes a Radio: the extracted
+/// `StandardItemProcessor._fineOutputs` for ItemType 15 is the single
+/// choice [12], so the dropped-pickup cycle must produce exactly one
+/// Radio pickup on the output side. (OneToOne keeping the flashlight is
+/// already covered by the door-cycle test above.)
+#[test]
+fn scp914_fine_turns_a_dropped_flashlight_into_a_radio() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let fixtures_ready = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/roles.json",
+        "world/items.json",
+    ]
+    .iter()
+    .all(|p| root.join(p).exists());
+    if !fixtures_ready {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing SCP-914 fixtures"
+        );
+    }
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    f.register_doors();
+    let intake = f.station().intake_position;
+    let config = Config {
+        mode: mode::DROPPED,
+        ..f.config
+    };
+    let controller = &mut f.session.scp914.as_mut().unwrap().controller;
+    *controller = crate::scp914::Controller::new(config, knob::FINE, true).unwrap();
+    let _pickup = f.pickup(item::FLASHLIGHT, intake, false);
+    f.stand_at(interact::ACTIVATE);
+    assert!(f.interact(interact::ACTIVATE));
+    f.run_cycle(f.config.total_sequence_time + 0.2);
+    assert!(!f.station().controller.upgrading());
+    let views = f.session.searches.pickup_views(&f.world);
+    assert_eq!(views.len(), 1, "one processing result");
+    assert_eq!(
+        views[0].item_type,
+        item::RADIO,
+        "Fine turns the flashlight into a radio"
+    );
+    assert_output_position(views[0].position, f.station().output_position);
+}

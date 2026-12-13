@@ -690,9 +690,13 @@ fn hidden_spectatables_are_broadcast_and_replayed() {
             .is_none()
     );
     f.flush(3.0);
-    assert!(
-        read_visibility_messages(&mut f.server).contains(&(4, target, true)),
-        "the hidden player is replayed to the new client"
+    // Exact, not `contains`: the replay must reach only the new client and
+    // only the hidden player (a broadcast, or marking everyone hidden,
+    // would still satisfy a `contains` check but break the late joiner).
+    assert_eq!(
+        read_visibility_messages(&mut f.server),
+        vec![(4, target, true)],
+        "the hidden player is replayed to the new client only"
     );
 
     f.session

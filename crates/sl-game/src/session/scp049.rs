@@ -257,6 +257,34 @@ impl Session {
         logs
     }
 
+    /// `AbilityCooldownReset` for SCP-049: clear sense/call cooldowns and send each
+    /// subroutine's confirmation (`UpdateCooldown`).
+    pub fn scp049_cooldown_reset_confirmations(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(p) = self.scp049_params.clone() else {
+            return false;
+        };
+        let Some(mut s) = self.scp049.remove(&conn) else {
+            return false;
+        };
+        let sense_target_id = s
+            .sense_target_conn()
+            .and_then(|c| players.get(c))
+            .map_or(0, |t| t.player_id);
+        let actions = s.sense_call_cooldown_reset_actions(&p, now, sense_target_id);
+        self.scp049.insert(conn, s);
+        for a in actions {
+            self.run_scp049_action(conn, a, players, world, server, now);
+        }
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_scp049_action(
         &mut self,

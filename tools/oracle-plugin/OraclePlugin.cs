@@ -126,6 +126,15 @@ public sealed class OraclePlugin : Plugin
 
     private void OnMapGenerated(MapGeneratedEventArgs ev)
     {
+#if SLORACLE_15
+        if (Environment.GetEnvironmentVariable("SLORACLE_SCP953_TERMINAL") == "1")
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                Scp953FrozenProbe.Record(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.Update));
+            return;
+        }
+#endif
         if (_experimentalLockerProbe)
         {
             Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(

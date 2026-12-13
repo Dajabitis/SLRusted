@@ -271,8 +271,15 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
     // slide) for any point where a player capsule (r = 0.36) fits clear of its own group:
     // exactly the passability a player experiences.
     let motions = f.doors.panel_motions();
-    type DoorProbe = (u32, [f32; 3], [f32; 3], usize, f32, f32);
-    let mut probes: Vec<DoorProbe> = Vec::new();
+    struct DoorwayProbe {
+        id: u32,
+        closed_center: [f32; 3],
+        base: [f32; 3],
+        axis: usize,
+        lo: f32,
+        hi: f32,
+    }
+    let mut probes = Vec::new();
     for &id in &animated {
         let Some(center) = f.panel_center(id) else {
             continue; // sphere/capsule leaves keep their coordinates in the shape
@@ -301,14 +308,14 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
             ms.iter().map(|m| m.1[axis].abs()).fold(0.0, f32::max)
         });
         let base = std::array::from_fn(|k| (min[k] + max[k]) * 0.5);
-        probes.push((
+        probes.push(DoorwayProbe {
             id,
-            center,
+            closed_center: center,
             base,
             axis,
-            min[axis] - max_slide,
-            max[axis] + max_slide,
-        ));
+            lo: min[axis] - max_slide,
+            hi: max[axis] + max_slide,
+        });
     }
     let mask = f.physics.layers().mask(&["Door", "Glass", "Default"]);
     let overlaps = |physics: &PhysicsWorld, id: u32, center: [f32; 3]| {
@@ -319,8 +326,8 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
     };
     // Closed: every probe sits inside its own door's leaf.
     let mut inside = 0;
-    for &(id, center, _, _, _, _) in &probes {
-        if overlaps(&f.physics, id, center) {
+    for probe in &probes {
+        if overlaps(&f.physics, probe.id, probe.closed_center) {
             inside += 1;
         }
     }
@@ -334,7 +341,15 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
     f.set_all(true);
     f.step(400, 0.02);
     let mut stuck = Vec::new();
-    for &(id, _, base, axis, lo, hi) in &probes {
+    for &DoorwayProbe {
+        id,
+        base,
+        axis,
+        lo,
+        hi,
+        ..
+    } in &probes
+    {
         let mut clear = false;
         let mut along = lo;
         while along <= hi {

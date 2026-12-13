@@ -763,6 +763,26 @@ impl Session {
         }
     }
 
+    /// `VigorBoost.ServerGrant` for SCP-106: `VigorStat.CurValue = MaxValue`.
+    pub fn scp106_boost_vigor(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(state) = self.scp106.get_mut(&conn) else {
+            return false;
+        };
+        let mut out = Vec::new();
+        state.boost_vigor_to_max(&mut out);
+        for a in out {
+            self.run_scp106_action(conn, a, players, world, server, now);
+        }
+        true
+    }
+
     /// `Scp106HumeShieldController.HsRegeneration`: only while stalking and hidden.
     pub(crate) fn scp106_shield_regenerating(&self, conn: ConnectionId, now: f64) -> bool {
         self.scp106

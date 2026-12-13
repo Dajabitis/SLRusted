@@ -480,6 +480,29 @@ impl Session {
         true
     }
 
+    /// `AbilityCooldownReset` for SCP-096: clear the charge cooldown and send its
+    /// confirmation (`UpdateCooldown`).
+    pub fn scp096_charge_cooldown_reset(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(p) = self.scp096_params.clone() else {
+            return false;
+        };
+        let Some(state) = self.scp096.get_mut(&conn) else {
+            return false;
+        };
+        let actions = state.charge_cooldown_reset_actions(&p, now);
+        for a in actions {
+            self.run_scp096_action(conn, a, players, world, server, now);
+        }
+        true
+    }
+
     /// `StateCommand` (`096state`): `RageState` and `AbilityState` by name.
     pub fn scp096_state(&self, conn: ConnectionId) -> Option<(&'static str, &'static str)> {
         self.scp096

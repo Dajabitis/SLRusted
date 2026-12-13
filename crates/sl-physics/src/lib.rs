@@ -2067,8 +2067,25 @@ impl PhysicsWorld {
         radius: f32,
         filter: impl Into<Filter>,
     ) -> Option<Vec3> {
+        self.sphere_overlap_normal_matching(center, radius, filter, |_| true)
+    }
+
+    /// Like `sphere_overlap_normal`, but only surfaces whose normal `accepts_normal`
+    /// accepts take part in the deepest-surface selection: a rejected deeper surface
+    /// (e.g. a walkable floor) does not mask a shallower accepted one (e.g. a wall
+    /// the sphere is also penetrating).
+    pub fn sphere_overlap_normal_matching(
+        &self,
+        center: Vec3,
+        radius: f32,
+        filter: impl Into<Filter>,
+        accepts_normal: impl Fn(Vec3) -> bool,
+    ) -> Option<Vec3> {
         let mut deepest: Option<(f32, Vec3)> = None;
         self.sphere_contacts(center, radius, filter.into(), |_, _, point, normal| {
+            if !accepts_normal(normal) {
+                return true;
+            }
             let depth = radius - length(sub(center, point));
             if deepest.is_none_or(|(d, _)| depth > d) {
                 deepest = Some((depth, normal));
@@ -3416,6 +3433,57 @@ mod tests {
         );
         // No overlap just outside the sphere's reach.
         assert_eq!(w.sphere_overlap_normal([0.0, 1.0, 2.3], 0.5, solid), None);
+
+        // Only accepted surfaces take part in the selection: a deeper walkable
+        // floor must not mask a shallower wall, and separating motion over that
+        // wall is not opposing. Centre (0.5, 0.2, 0), radius 0.3 overlaps the
+        // floor (top y = 0, depth 0.1, normal +y) and the wall (front x = 0.75,
+        // depth 0.05, normal -x).
+        let floor_and_wall = PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![
+                (
+                    Shape::Box,
+                    box_at([0.0, -0.5, 0.0], [4.0, 1.0, 4.0]),
+                    0,
+                    false,
+                    0,
+                    0,
+                ),
+                (
+                    Shape::Box,
+                    box_at([0.8, 0.55, 0.0], [0.1, 1.1, 4.0]),
+                    0,
+                    false,
+                    0,
+                    0,
+                ),
+            ],
+        );
+        let solid = Filter::solid(floor_and_wall.layers().mask(&["Default"]));
+        let floor = floor_and_wall
+            .sphere_overlap_normal([0.5, 0.2, 0.0], 0.3, solid)
+            .expect("the deeper floor must be selected without filtering");
+        assert!(length(sub(floor, [0.0, 1.0, 0.0])) < 1e-5, "{floor:?}");
+        let opposing_non_walkable = |normal: Vec3, dir: Vec3| {
+            normal[1] < std::f32::consts::FRAC_1_SQRT_2 && dot(dir, normal) < 0.0
+        };
+        let wall = floor_and_wall
+            .sphere_overlap_normal_matching([0.5, 0.2, 0.0], 0.3, solid, |normal| {
+                opposing_non_walkable(normal, [1.0, 0.0, 0.0])
+            })
+            .expect("the filter must select the shallower, opposing wall");
+        assert!(length(sub(wall, [-1.0, 0.0, 0.0])) < 1e-5, "{wall:?}");
+        assert_eq!(
+            floor_and_wall.sphere_overlap_normal_matching([0.5, 0.2, 0.0], 0.3, solid, |normal| {
+                opposing_non_walkable(normal, [-1.0, 0.0, 0.0])
+            }),
+            None
+        );
     }
 
     #[test]

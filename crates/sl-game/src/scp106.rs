@@ -420,6 +420,11 @@ impl Scp106 {
         }
     }
 
+    /// `VigorBoost.ServerGrant`: `VigorStat.CurValue = MaxValue` (normalized 1.0 here).
+    pub fn boost_vigor_to_max(&mut self, out: &mut Vec<Action>) {
+        self.vigor(1.0, out);
+    }
+
     /// `Scp106Attack.SendCooldown`: the RPC reaches the owner and its spectators.
     fn attack_rpc(
         &self,
@@ -1687,5 +1692,16 @@ mod tests {
         assert_eq!(b.sync_damage.get(&7), Some(&42));
         assert_eq!(b.stalk_rpc_type(), stalk_rpc::INACTIVE);
         assert_eq!(b.last_position(), [4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn vigor_boost_fills_to_max() {
+        let p = params();
+        let mut s = Scp106::spawn(&p, [0.0, 0.0, 0.0]);
+        s.vigor = 0.3;
+        let mut out = Vec::new();
+        s.boost_vigor_to_max(&mut out);
+        assert_eq!(s.vigor, 1.0);
+        assert_eq!(out, vec![Action::Vigor(1.0)]);
     }
 }

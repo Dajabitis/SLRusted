@@ -18,7 +18,7 @@ use crate::motor::{
 };
 use crate::players::Players;
 use crate::roles::is_human;
-use crate::stats::{StatValues, SyncMode};
+use crate::stats::{StatValues, stamina_mode_for_role};
 use crate::systems::cooldown::Cooldown;
 use crate::waypoints::RelativePosition;
 use sl_physics::query_batch::{
@@ -31,6 +31,9 @@ pub(super) const FALL_DAMAGE_MESSAGE: &str =
 const STAMINA_SYNC_ID: u8 = 2;
 /// `FpcNoclip.RecentTimeThreshold`.
 const RECENT_NOCLIP_SECONDS: f64 = 2.5;
+/// `dot(dir, normal)` below this counts as moving into an overlapped surface; at or above
+/// it the motion separates or is tangential, so the overlap must not block the sweep.
+const OVERLAP_OPPOSING_DOT: f32 = -1e-6;
 
 /// `SLRUSTED_MOTOR_TRACE=1`: log the movement module's decisions (off by default). Only state
 /// changes, rejections and sweep contacts are logged, never every quiet frame. A divergence line
@@ -327,6 +330,11 @@ impl Motor {
     pub(super) fn stamina(&self) -> f32 {
         self.stamina.value
     }
+
+    /// `StaminaStat.ToByte`: the synced byte a late snapshot must carry.
+    pub(super) fn stamina_synced(&self) -> u8 {
+        self.stamina.synced()
+    }
 }
 
 /// Immutable collision inputs, checked against the authoritative motor immediately before use.
@@ -459,6 +467,20 @@ fn solve_motor(
                 step,
                 slope_limit,
                 |origin, dir, max| {
+                    // `sphere_cast` ignores a sphere that starts overlapped, so an opposing
+                    // non-walkable overlap is a zero-distance hit and wins over any farther
+                    // cast hit on this sphere; a walkable floor deeper than the wall does
+                    // not mask it. Separating or tangential motion is not opposing, so the
+                    // capsule can retreat or slide out of a slight penetration instead of
+                    // sticking, while motion into it still stops (and slides).
+                    if let Some(normal) = physics.sphere_overlap_normal_matching(
+                        origin,
+                        capsule.radius,
+                        solid,
+                        |normal| normal[1] < walkable && dot(dir, normal) < OVERLAP_OPPOSING_DOT,
+                    ) {
+                        return Some((0.0, normal));
+                    }
                     physics
                         .sphere_cast_with_normal(
                             origin,
@@ -472,15 +494,6 @@ fn solve_motor(
                             contact(&hit);
                             (hit.distance, hit.normal)
                         })
-                        .or_else(|| {
-                            // `sphere_cast` ignores a sphere that starts overlapped;
-                            // the sweep must still stop (and slide) there instead of
-                            // walking through, e.g. a capsule pressed into a door.
-                            physics
-                                .sphere_overlap_normal(origin, capsule.radius, solid)
-                                .filter(|normal| normal[1] < walkable)
-                                .map(|normal| (0.0, normal))
-                        })
                 },
             );
             [moved[0], from[1], moved[2]]
@@ -492,6 +505,7 @@ fn solve_motor(
     };
     let mut body = position;
     body[1] -= center;
+    let was_grounded = vertical.grounded;
     let step = vertical.step(
         body,
         &capsule,
@@ -500,9 +514,31 @@ fn solve_motor(
         gravity,
         dt,
         |origin, dir, max| {
-            physics
-                .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
-                .map(|hit| hit.distance)
+            let direction = [0.0, dir, 0.0];
+            let hit = physics.sphere_cast(origin, capsule.radius, direction, max, solid)?;
+            let flat_distance = step + capsule.skin_width;
+            if was_grounded
+                && dir < 0.0
+                && hit.normal[1] < walkable
+                && hit.distance + 1e-4 < flat_distance
+            {
+                // A steep lip alongside the player is a wall, not a rising step.
+                // Keep the real walkable support instead of climbing an elevator leaf
+                // moving down past the floor. When there is only a wall, do not gain height.
+                return Some(
+                    physics
+                        .sphere_cast_with_normal(
+                            origin,
+                            capsule.radius,
+                            direction,
+                            max,
+                            solid,
+                            |normal| normal[1] >= walkable,
+                        )
+                        .map_or(flat_distance, |h| h.distance),
+                );
+            }
+            Some(hit.distance)
         },
     );
     position[1] = step.y + center;
@@ -1725,9 +1761,20 @@ impl Session {
             let next = crate::geometry::move_towards(current, target, ease_speed * dt);
             self.antiwallclip_offsets.insert(conn, next);
         }
-        if moved {
+        // A stopped player outside their old cabin is no longer a passenger.
+        if moved
+            || self
+                .waypoints
+                .cabin_contains(fpc.position.waypoint, position)
+                == Some(false)
+        {
             fpc.position = match motor.received {
-                Some(r) if self.waypoints.world(&r) == position => r,
+                Some(r)
+                    if self.waypoints.world(&r) == position
+                        && self.waypoints.cabin_contains(r.waypoint, position) != Some(false) =>
+                {
+                    r
+                }
                 _ => self.waypoints.relative(position),
             };
         }
@@ -1817,7 +1864,7 @@ impl Session {
         if stamina_changed && let Some(target) = players.get(conn) {
             let stat = StatValues {
                 sync_id: STAMINA_SYNC_ID,
-                mode: SyncMode::PrivateAndSpectators,
+                mode: stamina_mode_for_role(role),
                 current: vec![stamina],
                 max: Vec::new(),
             };
@@ -1960,8 +2007,21 @@ mod tests {
                 [0.75, 0.0, 2.0],
                 [0.75, 1.1, 2.0],
                 [0.75, 1.1, -2.0],
+                // A second wall behind the first: its farther cast hit must not mask
+                // an opposing overlap with the first wall.
+                [0.95, 0.0, -2.0],
+                [0.95, 0.0, 2.0],
+                [0.95, 1.1, 2.0],
+                [0.95, 1.1, -2.0],
             ],
-            vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+            vec![
+                [0, 1, 2],
+                [0, 2, 3],
+                [4, 5, 6],
+                [4, 6, 7],
+                [8, 9, 10],
+                [8, 10, 11],
+            ],
         );
         let physics = PhysicsWorld::new(
             Layers {
@@ -1993,11 +2053,47 @@ mod tests {
             ground_mask: 1,
             excluded_instances: [u32::MAX; 16],
         };
-        let output = solve_motor(&physics, input, |_| {});
-        let Follow::Moved(position) = output.follow else {
-            panic!("the motor rejected a reachable target");
+        let solve = |start: [f32; 3], target: [f32; 3]| {
+            let mut input = input;
+            input.start = start;
+            input.target = Some(target);
+            let output = solve_motor(&physics, input, |_| {});
+            match output.follow {
+                Follow::Moved(position) => position,
+                Follow::Rejected => panic!("the motor rejected a reachable target"),
+            }
         };
+        let position = solve(input.start, [0.75, 1.0, 0.0]);
         assert!((position[0] - 0.42).abs() < 1e-4, "{position:?}");
+
+        // Starting overlapped with the low wall: retreat and sliding along it move
+        // freely, motion into it (also diagonally) does not advance past the start
+        // and is not masked by the farther wall behind it. At this height the low
+        // sphere is clear of the ramp, so the wall is the deepest overlap.
+        let overlapped = [0.5, 1.2, 0.0];
+        let retreated = solve(overlapped, [-0.5, 1.2, 0.0]);
+        assert!(
+            retreated[0] < 0.4,
+            "retreat from an overlap sticks: {retreated:?}"
+        );
+        let slid = solve(overlapped, [0.5, 1.2, 1.0]);
+        assert!(
+            slid[2] > 0.4,
+            "tangential slide from an overlap sticks: {slid:?}"
+        );
+        let diagonal = solve(overlapped, [1.5, 1.2, 1.0]);
+        assert!(
+            diagonal[0] <= overlapped[0] + 1e-4 && diagonal[2] > 0.4,
+            "diagonal into an overlap must slide without entering: {diagonal:?}"
+        );
+
+        // At the original height the low sphere also overlaps the ramp, deeper
+        // than the wall; the walkable ramp must not hide the wall overlap.
+        let floored = solve([0.5, 1.0, 0.0], [1.5, 1.0, 0.0]);
+        assert!(
+            floored[0] <= 0.5 + 1e-4,
+            "deeper ramp hid the wall overlap: {floored:?}"
+        );
     }
 
     #[test]

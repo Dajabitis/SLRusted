@@ -109,6 +109,17 @@ pub fn hume_shield_max(shielded: bool, computed: Option<f32>) -> Option<f32> {
     }
 }
 
+/// `Scp939BreathController.SpawnObject` calls `StaminaStat.ChangeSyncMode(Public)`
+/// on the server, so remote clients can drive the 939 breath loops from its
+/// exhaustion; every other role keeps the default private-and-spectators mode.
+pub fn stamina_mode_for_role(role: i8) -> SyncMode {
+    if role == crate::roles::role::SCP_939 {
+        SyncMode::Public
+    } else {
+        SyncMode::PrivateAndSpectators
+    }
+}
+
 /// `SyncedStatBase.CanReceive` for a remote receiver.
 pub fn can_receive(mode: SyncMode, receiver_is_owner: bool, receiver: &PlayerRole) -> bool {
     match mode {
@@ -163,6 +174,27 @@ mod tests {
         let stats = class_changed(2500.0, hume_shield_max(true, None), 0);
         assert_eq!(stats[4].max, 0.0f32.to_le_bytes().to_vec());
         assert_ne!(stats[4].max, f32::MIN.to_le_bytes().to_vec());
+    }
+
+    #[test]
+    fn scp939_stamina_syncs_publicly() {
+        // `Scp939BreathController.SpawnObject` (server): the 939's stamina is
+        // public, so an alive non-owner receiver may receive it.
+        assert_eq!(stamina_mode_for_role(role::SCP_939), SyncMode::Public);
+        assert_eq!(
+            stamina_mode_for_role(role::CLASS_D),
+            SyncMode::PrivateAndSpectators
+        );
+        assert!(can_receive(
+            stamina_mode_for_role(role::SCP_939),
+            false,
+            &alive()
+        ));
+        assert!(!can_receive(
+            stamina_mode_for_role(role::CLASS_D),
+            false,
+            &alive()
+        ));
     }
 
     #[test]

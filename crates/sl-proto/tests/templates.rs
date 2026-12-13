@@ -31,14 +31,38 @@ fn every_template_builds_and_serializes() {
         .values()
         .find(|p| p.object == "Player")
         .expect("player prefab");
-    // The 15.0 Player prefab drops 14.2.9's `FastRoundRestartController` behaviour
-    // (the class no longer exists in Northwood.SCPSL 15.0): 24 behaviours, not 25.
-    let is_15 = schema
-        .game_version
-        .as_deref()
-        .is_some_and(|v| v.starts_with("15."));
-    assert_eq!(player.behaviours.len(), if is_15 { 24 } else { 25 });
-    assert!(player.behaviours.iter().any(|b| b.script == "ReferenceHub"));
+    // Same native Player asset 3816198336. 15.0.0 removed FastRoundRestartController
+    // between InteractionCoordinator and Inventory; all other component slots stay ordered.
+    let scripts: Vec<_> = player
+        .behaviours
+        .iter()
+        .map(|b| b.script.as_str())
+        .collect();
+    let coordinator = scripts
+        .iter()
+        .position(|&s| s == "Interactables.InteractionCoordinator")
+        .unwrap();
+    let inventory = scripts
+        .iter()
+        .position(|&s| s == "InventorySystem.Inventory")
+        .unwrap();
+    let restart = scripts
+        .iter()
+        .position(|&s| s == "FastRoundRestartController");
+    match schema.game_version.as_deref() {
+        Some("15.0.0") => {
+            assert_eq!(scripts.len(), 24);
+            assert_eq!(restart, None);
+            assert_eq!(inventory, coordinator + 1);
+        }
+        Some("14.2.9") => {
+            assert_eq!(scripts.len(), 25);
+            assert_eq!(restart, Some(coordinator + 1));
+            assert_eq!(inventory, coordinator + 2);
+        }
+        other => panic!("unvalidated native Player prefab layout: {other:?}"),
+    }
+    assert!(scripts.contains(&"ReferenceHub"));
 
     let mut custom = std::collections::BTreeSet::new();
     let mut unset = std::collections::BTreeSet::new();

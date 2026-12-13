@@ -187,6 +187,55 @@ fn scp1344_detects_enemies_in_range_and_clears_after_movement_or_role_change() {
     assert_eq!(f.session.effect_intensity(2, "Scp1344Detected"), 0);
 }
 
+/// The mark is recomputed from the live observer set every tick: when the only
+/// visor wearer disconnects, the target's `Scp1344Detected` must clear on the
+/// next update and stay cleared.
+#[test]
+fn scp1344_detected_clears_when_the_last_observer_disconnects() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    f.session.on_player_added(1);
+    f.add_player(2, 0.0);
+    for (conn, role) in [(1, role::CLASS_D), (2, role::SCIENTIST)] {
+        f.session.set_role(
+            conn,
+            role,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.0,
+            &mut rand::thread_rng(),
+        );
+    }
+    assert!(f.session.teleport(1, [0.0, 0.0, 0.0], &mut f.server, 0.0));
+    assert!(f.session.teleport(2, [10.0, 0.0, 0.0], &mut f.server, 0.0));
+    assert!(
+        f.session
+            .enable_effect(1, "Scp1344", 0.0, &f.players, &mut f.world)
+    );
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 1.0);
+    assert_eq!(f.session.effect_intensity(2, "Scp1344Detected"), 1);
+
+    let observer_net_id = f.players.get(1).unwrap().net_id;
+    f.session.on_disconnected(1, Some(observer_net_id));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 1, 1.5);
+    f.server.on_disconnected(1);
+
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 2.0);
+    assert_eq!(
+        f.session.effect_intensity(2, "Scp1344Detected"),
+        0,
+        "the last observer leaving must remove the mark"
+    );
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 3.0);
+    assert_eq!(f.session.effect_intensity(2, "Scp1344Detected"), 0);
+}
+
 #[test]
 fn the_message_ids_and_the_command_hash_match_the_1429_schema() {
     assert_eq!(

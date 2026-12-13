@@ -4,8 +4,7 @@
 //!
 //! Line of sight, the teleport destination and what a snap hits are checked against the
 //! collision world (`sl-physics`); without one (no colliders.json) walls do not hide SCP-173 and
-//! a teleport lands on the floor height it stands on. Player hitboxes are upright capsules. The
-//! tantrum needs the `Stained` effect, so it is not ported.
+//! a teleport lands on the floor height it stands on. Player hitboxes are upright capsules.
 
 use std::collections::HashSet;
 
@@ -315,10 +314,23 @@ impl Scp173 {
         }
     }
 
-    /// `AbilityCooldownReset` for SCP-173: `Scp173BreakneckSpeedsAbility.Cooldown.Clear()`.
-    /// The tantrum cooldown is not ported yet (its `Stained` effect is missing).
+    /// `AbilityCooldownReset` for SCP-173: `Scp173BreakneckSpeedsAbility.Cooldown.Clear()`
+    /// and `Scp173TantrumAbility.Cooldown.Clear()`.
     pub fn clear_cooldowns(&mut self, now: f64) {
         self.breakneck_cooldown.clear_remaining(now);
+        self.tantrum_cooldown.clear_remaining(now);
+    }
+
+    /// `AbilityCooldownReset.CanBeGranted` for SCP-173: either cooldown still running.
+    pub fn breakneck_or_tantrum_on_cooldown(&self, now: f64) -> bool {
+        !self.breakneck_cooldown.is_ready(now) || !self.tantrum_cooldown.is_ready(now)
+    }
+
+    /// `AbilityCooldownReset` for SCP-173: clear both cooldowns and send each
+    /// subroutine's confirmation (`ServerWriteRpc` payloads, as in `UpdateCooldown`).
+    pub fn cooldown_reset_actions(&mut self, p: &Scp173Params, now: f64) -> Vec<Action> {
+        self.clear_cooldowns(now);
+        vec![self.breakneck_rpc(p), self.tantrum_rpc(p)]
     }
 
     pub fn is_observed(&self) -> bool {
@@ -393,6 +405,16 @@ impl Scp173 {
         }
         Action::Rpc {
             index: p.breakneck,
+            payload: w.into_bytes(),
+            to: Recipients::All,
+        }
+    }
+
+    fn tantrum_rpc(&self, p: &Scp173Params) -> Action {
+        let mut w = NetworkWriter::new();
+        self.tantrum_cooldown.write(&mut w);
+        Action::Rpc {
+            index: p.tantrum,
             payload: w.into_bytes(),
             to: Recipients::All,
         }
@@ -657,13 +679,7 @@ impl Scp173 {
             return;
         };
         self.tantrum_cooldown.trigger(TANTRUM_COOLDOWN, now);
-        let mut w = NetworkWriter::new();
-        self.tantrum_cooldown.write(&mut w);
-        out.push(Action::Rpc {
-            index: p.tantrum,
-            payload: w.into_bytes(),
-            to: Recipients::All,
-        });
+        out.push(self.tantrum_rpc(p));
         out.push(Action::Tantrum(add(ground, [0.0, TANTRUM_HEIGHT, 0.0])));
     }
 
@@ -1178,5 +1194,18 @@ mod tests {
         s.on_command(&p, &ctx(&W, 41.5), p.breakneck, &[], &me, &[])
             .unwrap();
         assert!(!s.breakneck_active());
+    }
+
+    #[test]
+    fn cooldown_reset_clears_breakneck_and_tantrum() {
+        let p = params();
+        let mut s = Scp173::spawn(10.0);
+        s.tantrum_cooldown.trigger(30.0, 10.0);
+        assert!(s.breakneck_or_tantrum_on_cooldown(11.0));
+        let actions = s.cooldown_reset_actions(&p, 11.0);
+        assert!(s.breakneck_cooldown.is_ready(11.0));
+        assert!(s.tantrum_cooldown.is_ready(11.0));
+        assert!(!s.breakneck_or_tantrum_on_cooldown(11.0));
+        assert_eq!(actions, vec![s.breakneck_rpc(&p), s.tantrum_rpc(&p)]);
     }
 }

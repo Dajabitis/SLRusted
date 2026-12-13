@@ -207,10 +207,12 @@ impl Session {
         else {
             return true;
         };
-        if self.candy.eating.contains_key(&conn)
-            || self.is_disarmed(conn)
-            || self.has_severed_hands(conn)
-        {
+        // `Scp330NetworkHandler.ServerSelectCandy` has no eating-in-progress guard: a
+        // repeated selection replaces `CurrentUsable`, restarting the use timer with the
+        // new candy (the previous candy stays in the bag). The `Eating` insert below
+        // overwrites the pending entry; completion revalidates kind/index, so a candy
+        // dropped mid-eat is never applied.
+        if self.is_disarmed(conn) || self.has_severed_hands(conn) {
             return true;
         }
         let Some(inv) = self.inventories.as_ref() else {

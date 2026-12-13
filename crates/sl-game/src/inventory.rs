@@ -2,8 +2,9 @@
 //! `StartingInventories`), the client's item list (`TargetRefreshItems`, `TargetRefreshAmmo`),
 //! selecting an item (`CmdSelectItem` → `CurItem`) and the door permissions of the held keycard.
 //!
-//! Items are tracked by type and serial; firearms with an automatic action work (see
-//! `firearms`), other item behaviour (medical items, grenades...) is not ported yet.
+//! Items are tracked by type and serial; firearms work (see `firearms`), and the
+//! remaining item behaviour is implemented in the item modules (`medicines`
+//! consumables, `grenades` throwables, SCP usable items) and wired in `session`.
 
 use std::collections::{HashMap, HashSet};
 

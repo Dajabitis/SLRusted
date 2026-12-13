@@ -469,6 +469,13 @@ pub struct NetworkIds {
     pub(crate) spectatable_visibility_id: u16,
     pub(crate) gravity_id: u16,
     pub(crate) scale_id: u16,
+    pub(crate) canvas_constructed_id: u16,
+    pub(crate) canvas_construct_id: u16,
+    pub(crate) canvas_update_id: u16,
+    pub(crate) canvas_add_element_id: u16,
+    pub(crate) canvas_remove_element_id: u16,
+    pub(crate) canvas_destroy_id: u16,
+    pub(crate) canvas_visibility_id: u16,
 }
 
 const SPAWN_PREFERENCES: &str = "PlayerRoles.RoleAssign.ScpSpawnPreferences+SpawnPreferences";
@@ -507,6 +514,13 @@ impl NetworkIds {
             ),
             gravity_id: message_id(GRAVITY_MESSAGE),
             scale_id: message_id(SCALE_MESSAGE),
+            canvas_constructed_id: message_id(crate::displaykit::CANVAS_CONSTRUCTED_MESSAGE),
+            canvas_construct_id: message_id(crate::displaykit::CONSTRUCT_CANVAS_MESSAGE),
+            canvas_update_id: message_id(crate::displaykit::UPDATE_CANVAS_MESSAGE),
+            canvas_add_element_id: message_id(crate::displaykit::ADD_ELEMENT_MESSAGE),
+            canvas_remove_element_id: message_id(crate::displaykit::REMOVE_ELEMENT_MESSAGE),
+            canvas_destroy_id: message_id(crate::displaykit::DESTROY_CANVAS_MESSAGE),
+            canvas_visibility_id: message_id(crate::displaykit::CANVAS_VISIBILITY_MESSAGE),
         }
     }
 }
