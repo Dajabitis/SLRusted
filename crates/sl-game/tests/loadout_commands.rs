@@ -2143,6 +2143,7 @@ fn plugin_hitboxes_and_player_raycast() {
     assert!(!boxes.is_empty(), "model reports hitboxes");
     assert!(boxes.iter().all(|b| b.size.iter().all(|v| v.is_finite())));
     assert!(com.iter().all(|v| v.is_finite()));
+    assert_eq!(com, f.session.role(1).unwrap().position);
     let target = boxes[0].center;
     let origin = [target[0], target[1] + 5.0, target[2]];
     let hit = f
@@ -2288,7 +2289,7 @@ fn before_role_change_cancels_and_mutates() {
         })
         .unwrap();
     // Round-start assignment is RNG-driven, so pick targets relative to the
-    // actual previous role (a cancelled same-role attempt would read as success).
+    // actual previous role. A same-role cancellation is checked separately below.
     let (cancel_target, commit_target) = if previous == role::CLASS_D {
         (role::SCIENTIST, role::CLASS_D)
     } else {
@@ -2322,6 +2323,17 @@ fn before_role_change_cancels_and_mutates() {
     assert_eq!(f.session.role(1).unwrap().role, previous);
     assert!(completed.lock().unwrap().is_empty());
 
+    *calls.lock().unwrap() = 0;
+    let pid = f.pid(1);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {pid} {cancel_target} 0"),
+            6.05,
+        )
+        .unwrap();
+    assert!(reply.contains("No role changes committed"), "{reply}");
+    assert_eq!(f.session.role(1).unwrap().role, previous);
     // Second attempt commits with the mutated flags (SCIENTIST) or plain flags.
     assert!(f.session.plugin_set_role(
         1,
@@ -2344,4 +2356,36 @@ fn before_role_change_cancels_and_mutates() {
         }
     );
     assert_eq!(done[0].previous_role, previous);
+    drop(done);
+    let cancel = f
+        .server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::BeforeRoleChange>(|event| event.cancel())
+        .unwrap();
+    assert!(!f.session.plugin_set_role(
+        1,
+        commit_target,
+        SPAWN_NONE,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        6.2
+    ));
+    assert_eq!(completed.lock().unwrap().len(), 1);
+    assert!(f.server.plugin_events().unsubscribe(cancel));
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::BeforeRoleChange>(move |event| {
+            event.set_new_role(commit_target)
+        })
+        .unwrap();
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {pid} {cancel_target} 0"),
+            6.3,
+        )
+        .unwrap();
+    assert!(reply.contains("replaced"), "{reply}");
+    assert_eq!(f.session.role(1).unwrap().role, commit_target);
 }

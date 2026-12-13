@@ -350,11 +350,13 @@ impl Session {
                 Vec::new()
             }
             Action::Revive {
+                net_id,
                 owner: target,
                 position,
                 reward,
                 override_position,
             } => self.scp049_revive(
+                net_id,
                 owner,
                 target,
                 position,
@@ -365,12 +367,6 @@ impl Session {
                 server,
                 now,
             ),
-            Action::DestroyRagdoll(net_id) => {
-                self.ragdolls_alive.retain(|(id, _)| *id != net_id);
-                self.ragdoll_records.remove(&net_id);
-                world.destroy(server, net_id, now);
-                Vec::new()
-            }
         }
     }
 
@@ -379,6 +375,7 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     fn scp049_revive(
         &mut self,
+        net_id: u32,
         doctor: ConnectionId,
         target: ConnectionId,
         position: Vec3,
@@ -392,6 +389,32 @@ impl Session {
         if !self.scp049_spawnable(target) {
             return Vec::new();
         }
+        if !self.change_role_inner(
+            target,
+            role::SCP_049_2,
+            players,
+            world,
+            server,
+            now,
+            &mut rand::thread_rng(),
+            false,
+            crate::roles::spawn_flags::ASSIGN_INVENTORY
+                | crate::roles::spawn_flags::SHOW_INTRO_SCREEN,
+            "scp049",
+            "resurrection",
+            |session, accepted, _, _| {
+                // ZombieRole has no spawnpoint handler. Stage the sync position after approval.
+                if accepted == role::SCP_049_2 {
+                    session.roles.entry(target).or_default().position = position;
+                }
+            },
+        ) || self.role(target).is_none_or(|s| s.role != role::SCP_049_2)
+        {
+            return Vec::new();
+        }
+        self.ragdolls_alive.retain(|(id, _)| *id != net_id);
+        self.ragdoll_records.remove(&net_id);
+        world.destroy(server, net_id, now);
         if reward {
             let max = self
                 .health
@@ -402,25 +425,6 @@ impl Session {
                 self.send_health(doctor, players, server, now);
             }
         }
-        // `ownerHub.transform.position = CastRole.FpcModule.Position` runs before
-        // `ServerSetRole`, and ZombieRole has no spawnpoint handler: the revival happens at
-        // SCP-049's position, which the role sync carries.
-        let mut state = self.roles.get(&target).copied().unwrap_or_default();
-        state.position = position;
-        self.roles.insert(target, state);
-        self.set_role_with_flags_and_context(
-            target,
-            role::SCP_049_2,
-            crate::roles::spawn_flags::ASSIGN_INVENTORY
-                | crate::roles::spawn_flags::SHOW_INTRO_SCREEN,
-            players,
-            world,
-            server,
-            now,
-            &mut rand::thread_rng(),
-            "scp049",
-            "resurrection",
-        );
         if override_position {
             // No ground within MaxRespawnGroundDistance: TryOverridePosition after the spawn.
             self.teleport(target, position, server, now);

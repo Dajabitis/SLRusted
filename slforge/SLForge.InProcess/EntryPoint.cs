@@ -270,6 +270,19 @@ public static unsafe class EntryPoint
         catch (Exception) { return 2; }
     }
 
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int HostAbiContract(byte* buffer, int capacity, int* written)
+    {
+        try
+        {
+            if (written == null || buffer == null || capacity <= 0) return 1;
+            var contract = SLForge.SDK.Native.SlForgeGame.RuntimeContract();
+            *written = System.Text.Encoding.UTF8.GetBytes(contract, new Span<byte>(buffer, capacity));
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     /// <summary>Diagnostic contract fingerprint of the loaded SDK (generated with the
     /// game tables). The host compares it with its own generated value and only
     /// warns on mismatch; hard compatibility gates remain version+size.</summary>

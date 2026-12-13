@@ -354,16 +354,19 @@ impl ModelHitboxes {
     /// World-space pose of every hitbox collider for a player at `center` facing
     /// `yaw` with the given model scale. Sizes are in model axes (pre-yaw), scaled
     /// per axis; centers are world positions. Mesh/terrain shapes report size 0.
-    pub fn hitboxes_world(&self, center: Vec3, yaw: f32, scale: Vec3) -> Vec<HitboxPose> {
+    pub fn hitboxes_world(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        scale: Vec3,
+        capsule_scale: f32,
+        root_offset: Vec3,
+    ) -> Vec<HitboxPose> {
         let body = yaw_rotation(yaw);
-        let offset = [
-            self.local_position[0] * scale[0],
-            self.local_position[1] * scale[1],
-            self.local_position[2] * scale[2],
-        ];
+        let offset = self.scaled_root_offset(root_offset, scale);
         let root_position = add(center, rotate(body, offset));
         // Forward rotation is the conjugate of model_ray's inverse.
-        let forward = conjugate(conjugate(multiply(self.local_rotation, body)));
+        let forward = multiply(self.local_rotation, body);
         // Several colliders can share one HitboxIdentity: merge per index below.
         let mut poses: Vec<HitboxPose> = Vec::new();
         for collider in &self.colliders {
@@ -376,21 +379,14 @@ impl ModelHitboxes {
             let Some(index) = u8::try_from(collider.hitbox).ok() else {
                 continue;
             };
-            let affine = Affine::from_rows(&collider.matrix);
-            let (local_center, size) = shape_center_size(&collider.shape);
+            let affine = Self::scaled_affine(&Affine::from_rows(&collider.matrix), scale);
+            let (local_center, size) =
+                shape_center_size(&scaled_shape(&collider.shape, capsule_scale));
             let model_point = affine.point(local_center);
-            let scaled = [
-                model_point[0] * scale[0],
-                model_point[1] * scale[1],
-                model_point[2] * scale[2],
-            ];
-            let center = add(root_position, rotate(forward, scaled));
-            // Extents: rotate the size vector by the collider matrix linear part
-            // (axis-aligned bound of the rotated box), then by the forward model
-            // rotation, then scale - so Size stays meaningful for rotated limbs.
-            let scaled_size = [size[0] * scale[0], size[1] * scale[1], size[2] * scale[2]];
+            let center = add(root_position, rotate(forward, model_point));
+            // Transform each local axis through the scaled collider before taking its absolute extent.
             let mut extents = [0.0f32; 3];
-            for (axis, &axis_size) in scaled_size.iter().enumerate() {
+            for (axis, &axis_size) in size.iter().enumerate() {
                 let basis = [
                     f32::from(axis == 0),
                     f32::from(axis == 1),
@@ -801,6 +797,9 @@ mod tests {
         })
         .unwrap();
 
+        let snapshot = m.hitboxes_world([0.; 3], 0., [1., 2., 1.], 1.5, [0., -1., 0.]);
+        assert_eq!(snapshot[0].center, [0., -2., 0.]);
+        assert_eq!(snapshot[0].size, [0.6, 3., 0.6]);
         // A 0.1 sphere 0.39 from the axis: clear of the 0.2 surface, inside the 0.3 one.
         assert!(
             m.sphere_hit_centers(

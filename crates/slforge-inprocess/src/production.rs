@@ -266,6 +266,17 @@ pub struct GameApi {
     pub object_handle: GameObjectHandleFn,
 }
 
+// The base table has no append-only tail. Pin its slots independently of size.
+const _: () = {
+    assert!(std::mem::offset_of!(GameApi, ctx) == 0);
+    assert!(std::mem::offset_of!(GameApi, player_info) == std::mem::size_of::<usize>());
+    assert!(std::mem::offset_of!(GameApi, player_get_health) == 2 * std::mem::size_of::<usize>());
+    assert!(std::mem::offset_of!(GameApi, player_set_health) == 3 * std::mem::size_of::<usize>());
+    assert!(std::mem::offset_of!(GameApi, object_exists) == 4 * std::mem::size_of::<usize>());
+    assert!(std::mem::offset_of!(GameApi, player_handle) == 5 * std::mem::size_of::<usize>());
+    assert!(std::mem::offset_of!(GameApi, object_handle) == 6 * std::mem::size_of::<usize>());
+};
+
 /// Additive player API, independently versioned from the base managed ABI (2).
 pub const PLAYER_API_VERSION: u32 = 1;
 pub const PLAYER_API_MAX_ENTRIES: i32 = 4096;
@@ -297,6 +308,43 @@ macro_rules! game_tables {
 }
 
 include!("abi_tables.rs");
+
+// Use the compiled table declarations, even if a stale generated file was shipped.
+// Compare whole slot signatures in order, never just table sizes or a global hash.
+fn matches_sdk_table(sdk: &str, table: &str, native: &[String]) -> bool {
+    let prefix = format!("table {table} size=");
+    let mut rows = sdk.lines().filter_map(|line| line.strip_prefix(&prefix));
+    let layout = format!(" align={} functions=", std::mem::align_of::<usize>());
+    let Some((size, fields)) = rows.next().and_then(|line| line.split_once(&layout)) else {
+        return false;
+    };
+    let Some(bytes) = size.parse::<usize>().ok() else {
+        return false;
+    };
+    let slot = std::mem::size_of::<usize>();
+    rows.next().is_none()
+        && bytes > 0
+        && bytes.is_multiple_of(slot)
+        && native
+            .get(..bytes / slot)
+            .is_some_and(|required| required.join(",") == fields)
+}
+
+fn accepts_sdk_contract(sdk: &str) -> bool {
+    macro_rules! game_tables {
+        ($($name:ident { $(pub $field:ident: $ty:ty,)* })*) => {{
+            $(
+                let native = [$(format!("{}:{}", stringify!($field),
+                    stringify!($ty).replace(char::is_whitespace, ""))),*];
+                if !matches_sdk_table(sdk, stringify!($name), &native) {
+                    return false;
+                }
+            )*
+            true
+        }};
+    }
+    include!("abi_tables.rs")
+}
 
 type SetPlayerApiFn = unsafe extern "C" fn(u32, u32, *const PlayerApiV1) -> i32;
 type ManagedSetPlayerApi = unsafe extern "system" fn(u32, u32, *const PlayerApiV1) -> i32;
@@ -372,6 +420,24 @@ impl Host {
         // SAFETY: guaranteed by the caller's assembly contract.
         if unsafe { version() } != MANAGED_ABI_VERSION {
             return Err("unsupported managed ABI version".into());
+        }
+        let contract = loader
+            .get_function_with_unmanaged_callers_only::<ManagedAbiFingerprint>(
+                name,
+                pdcstr!("HostAbiContract"),
+            )
+            .map_err(|e| format!("missing managed ABI contract: {e}"))?;
+        let mut bytes = vec![0u8; 65536];
+        let mut written = 0;
+        // SAFETY: the SDK only borrows this buffer during negotiation, before StartHost.
+        let status = unsafe { contract(bytes.as_mut_ptr(), bytes.len() as i32, &mut written) };
+        if status != 0
+            || !bytes
+                .get(..written as usize)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .is_some_and(accepts_sdk_contract)
+        {
+            return Err("incompatible managed ABI table prefix".into());
         }
         let start = loader
             .get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartHost"))
@@ -1243,6 +1309,33 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sdk_table_prefix_is_ordered_and_append_only() {
+        let sdk = crate::abi_fingerprint::ABI_MANIFEST;
+        assert!(accepts_sdk_contract(sdk));
+        let begin = sdk.find("functions=list:").unwrap() + "functions=".len();
+        let mid = sdk.find(",state:").unwrap();
+        let end = sdk.find(",nickname:").unwrap();
+        let mut swapped = sdk.to_owned();
+        swapped.replace_range(
+            begin..end,
+            &format!("{},{}", &sdk[mid + 1..end], &sdk[begin..mid]),
+        );
+        assert_eq!(swapped.len(), sdk.len());
+        assert!(!accepts_sdk_contract(&swapped));
+        let mut older = sdk.to_owned();
+        older.replace_range(end..end + sdk[end..].find('\n').unwrap(), "");
+        assert!(
+            !accepts_sdk_contract(&older),
+            "slot count and size must agree"
+        );
+        let older = older.replace(
+            &format!("PlayerApiV1 size={}", std::mem::size_of::<PlayerApiV1>()),
+            &format!("PlayerApiV1 size={}", 2 * std::mem::size_of::<usize>()),
+        );
+        assert!(accepts_sdk_contract(&older));
+    }
+
     #[test]
     #[ignore = "requires the managed fixture built by slforge/tests/run-inprocess.ps1"]
     fn legacy_managed_abi_is_rejected_before_dispatch_setup() {

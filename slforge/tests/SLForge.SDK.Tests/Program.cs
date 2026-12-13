@@ -303,6 +303,14 @@ internal static unsafe partial class Program
             // Generation-tagged service subscriptions die with their tag, token drops included.
         var tag = new object();
         SlForgeNative.SubscriptionTag = tag;
+        var visual = new PrivateVisualNative { WorldId = 2, NetId = 3, RecipientNetId = 4 };
+        PluginObjectTracker.TrackPrivateVisual(new EntityHandle(4, 1), visual);
+        Check(PluginObjectTracker.CountForTests == 1, "private visual tracked");
+        PluginObjectTracker.TrackPrivateVisual(new EntityHandle(5, 1), new PrivateVisualNative { WorldId = 2, NetId = 6, RecipientNetId = 5 });
+        PluginObjectTracker.ForgetRecipient(5);
+        Check(PluginObjectTracker.CountForTests == 1, "leaving removes only its private visuals");
+        PluginObjectTracker.UntrackPrivateVisual(visual);
+        Check(PluginObjectTracker.CountForTests == 0, "destroyed visual removed before generation unload");
         _ = SlForgeNative.Subscribe("svc", 1, "evt", _ => { });
         SlForgeNative.SubscriptionTag = null;
         Check(SlForgeNative.HandlerCount == 1, "tagged service handler registered");
@@ -326,6 +334,7 @@ internal static unsafe partial class Program
         }
         Check(ticks >= 2, "RunEvery fires repeatedly");
         handle.Dispose();
+        schedulerPlugin.LifetimeToken.Register(() => throw new InvalidOperationException("expected cancellation failure"));
         schedulerPlugin.CancelLifetime();
         Check(schedulerPlugin.LifetimeToken.IsCancellationRequested, "lifetime token cancels on unload");
 

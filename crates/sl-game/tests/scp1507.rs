@@ -312,6 +312,44 @@ fn tape_starts_the_spawner_only_on_holiday() {
 }
 
 #[test]
+fn cancelled_alpha_keeps_the_spectator_and_clears_the_spawner() {
+    use sl_plugin_api::Cancellable;
+    let Some(mut f) = fixture() else { return };
+    f.spawn_roles(0.5);
+    f.session.set_role(
+        1,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.6,
+        &mut rand::thread_rng(),
+    );
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::BeforeRoleChange>(|event| {
+            if event.new_role() == role::ALPHA_FLAMINGO {
+                event.cancel();
+            }
+        })
+        .unwrap();
+    assert!(f.session.start_flamingo_spawner(2));
+    let mut started = false;
+    for frame in 1..=200 {
+        f.tick(0.6 + f64::from(frame) * 0.1);
+        started |= f.session.has_effect(2, "BecomingFlamingo");
+        if !f.session.flamingo_spawner_active() {
+            break;
+        }
+    }
+    assert!(started);
+    assert!(!f.session.flamingo_spawner_active());
+    assert!(!f.session.has_effect(2, "BecomingFlamingo"));
+    assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+    assert_eq!(f.session.role(1).unwrap().role, role::SPECTATOR);
+}
+
+#[test]
 fn no_holiday_means_no_flamingo_spawner() {
     let Some(mut f) = fixture() else { return };
     f.session.set_active_holiday(holiday::NONE);

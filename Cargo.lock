@@ -1254,7 +1254,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "litenet"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "proptest",
  "sl-metrics",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "mirror-proto"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde_json",
  "sl-profiling",
@@ -1576,7 +1576,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "oracle-normalize"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "protocol-replay"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "litenet",
  "mirror-proto",
@@ -2395,7 +2395,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "sl-admin"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "chrono",
  "thiserror",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "sl-auth"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64",
  "chrono",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "sl-bot"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "litenet",
  "mirror-proto",
@@ -2438,7 +2438,7 @@ dependencies = [
 
 [[package]]
 name = "sl-config"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde",
  "sl-admin",
@@ -2449,7 +2449,7 @@ dependencies = [
 
 [[package]]
 name = "sl-console"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "chrono",
  "rand 0.8.8",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "sl-crypto"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2478,11 +2478,11 @@ dependencies = [
 
 [[package]]
 name = "sl-dependencies"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 
 [[package]]
 name = "sl-fuzz"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "litenet",
  "mirror-proto",
@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "sl-game"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64",
  "chrono",
@@ -2526,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "sl-mapgen"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2536,11 +2536,11 @@ dependencies = [
 
 [[package]]
 name = "sl-metrics"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 
 [[package]]
 name = "sl-monitor"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "chrono",
  "ratatui",
@@ -2553,11 +2553,11 @@ dependencies = [
 
 [[package]]
 name = "sl-multirate"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 
 [[package]]
 name = "sl-net"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "litenet",
  "mirror-proto",
@@ -2568,7 +2568,7 @@ dependencies = [
 
 [[package]]
 name = "sl-physics"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64",
  "rapier3d",
@@ -2580,21 +2580,21 @@ dependencies = [
 
 [[package]]
 name = "sl-plugin-api"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "sl-profiling",
 ]
 
 [[package]]
 name = "sl-profiling"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "sl-proto"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "mirror-proto",
  "serde",
@@ -2604,11 +2604,11 @@ dependencies = [
 
 [[package]]
 name = "sl-scheduler"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 
 [[package]]
 name = "sl-telemetry"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2616,11 +2616,11 @@ dependencies = [
 
 [[package]]
 name = "sl-voice"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 
 [[package]]
 name = "sl-worker-pool"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "crossbeam-deque",
  "rayon",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "sl-world"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2644,7 +2644,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slforge-inprocess"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "libloading",
  "netcorehost",
@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "slforge-modules"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "slrusted"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "chrono",
  "litenet",

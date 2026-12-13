@@ -4,6 +4,10 @@ Owner-operated tests, not automated server test claims. **15.0 acceptance is pen
 
 ## Alpha 5 — required client gates
 
+- [ ] At 120 TPS on loopback, record the executable SHA and defaults. Repeat with SLForge explicitly enabled. Cancel a role change during escape and revival. Check that the old role, inventory, corpse and pending UI stay consistent.
+- [ ] Disconnect the SCP-953 owner during a live drag. Join before the next tick, then in a separate run join after the body settles. Verify one simulator per new hub, no duplicates on repeated Ready, distinct corpse and simulator serials and waypoint-relative orientation.
+- [ ] With two observers and a late join, verify a private visual is visible only to the intended player. Disconnect, reuse the connection, restart the round and unload the plugin. Check for stale visuals and callbacks.
+
 - [ ] Connect, authenticate in authorized scope, spawn, disconnect/reconnect, late join, round restart. Check owner vs observers and scene object lifecycle.
 - [ ] Role spawn flags: human and ordinary SCP, `UseSpawnpoint` on/off; position, yaw/pitch, inventory; `ShowIntroScreen` set/cleared independently. Verify intro for owner and no unintended observer UI.
 - [ ] SCP-953 camera: pounce/grapple entry, decision, return on ordinary completion; interruption by death, role change, release and disconnect.

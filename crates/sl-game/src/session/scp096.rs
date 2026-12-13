@@ -498,7 +498,7 @@ impl Session {
         };
         let actions = state.charge_cooldown_reset_actions(&p, now);
         for a in actions {
-            self.run_scp096_action(conn, a, players, world, server, now);
+            self.run_scp096_action(conn, a, players, world, server, now, None);
         }
         true
     }

@@ -186,9 +186,7 @@ fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64)
 /// The trailing generation identifies the round the world was built for: a superseded
 /// build (a faster restart started a newer one) must never be applied.
 type CollisionWorld = (
-    // `None` when the file parsed but the physics build failed: pocket teleports and
-    // admin-toy colliders still resolve from the file, movement keeps no-world
-    // behaviour, and the round is explicitly degraded instead of silently physics-less.
+    // A parsed file without a usable world is a fatal build failure.
     Option<sl_physics::PhysicsWorld>,
     Vec<(u32, u8)>,
     Arc<ColliderFile>,
@@ -326,23 +324,13 @@ fn load_collisions(
                 }
             }
             Ok(Err(e)) => {
-                // The file parsed: still deliver it (with no physics world) so pocket
-                // teleports and admin-toy colliders resolve. Movement keeps its
-                // no-world behaviour and the round is degraded, but pocket dimension
-                // is not silently dead for the whole round.
-                log(format!(
-                    "collision physics build failed: {e}; pocket teleports resolve from the file, movement has no collision world this round"
-                ));
+                log(format!("collision physics build failed: {e}"));
                 if current_collision_generation() == generation {
                     let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
                 }
             }
             Err(_) => {
-                // Build panicked: degrade identically to a build Err (parsed file
-                // still delivered) instead of losing the file with the thread.
-                log(
-                    "collision physics build panicked; pocket teleports resolve from the file, movement has no collision world this round",
-                );
+                log("collision physics build panicked");
                 if current_collision_generation() == generation {
                     let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
                 }
@@ -1334,8 +1322,9 @@ impl NetHandler for Frame<'_> {
                 if self.preauthenticated.len() >= 1024 {
                     let now = Utc::now().timestamp();
                     let aged_out = Instant::now() - Duration::from_secs(120);
-                    self.preauthenticated
-                        .retain(|_, (p, inserted_at)| p.expiration > now && *inserted_at >= aged_out);
+                    self.preauthenticated.retain(|_, (p, inserted_at)| {
+                        p.expiration > now && *inserted_at >= aged_out
+                    });
                 }
                 if self.preauthenticated.len() < 8192 {
                     self.preauthenticated.insert(addr, (p, Instant::now()));
@@ -4336,8 +4325,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                         .into(),
                 );
             }
-            if let Some(reason) =
-                physics.as_ref().and_then(|p| collider_world_fatal_reason(p))
+            if let Some(reason) = physics
+                .as_ref()
+                .and_then(|p| collider_world_fatal_reason(p))
             {
                 return Err(format!(
                     "collision world unavailable: {reason}; regenerate world/colliders.json"

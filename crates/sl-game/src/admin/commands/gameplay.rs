@@ -805,7 +805,7 @@ fn set_role_with_flags(
     r: i8,
     spawn_flags: u8,
     reason: &'static str,
-) {
+) -> bool {
     let mut rng = rand::thread_rng();
     ctx.session.set_role_with_flags_and_context(
         conn,
@@ -818,7 +818,7 @@ fn set_role_with_flags(
         &mut rng,
         "remote_admin",
         reason,
-    );
+    )
 }
 
 /// `ForceRoleCommand`. The RA Role Management menu appends a `RoleSpawnFlags` byte, so the
@@ -874,18 +874,25 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         None => "ra_target_empty",
     };
     let mut count = 0;
+    let mut replaced = 0;
     for target in t.players {
         let current = ctx.session.role(target).map_or(role::NONE, |s| s.role);
         if any_not_overwatch && current == role::OVERWATCH {
             continue;
         }
         ctx.session.note_next_role_change(target_note);
-        set_role_with_flags(ctx, target, r, spawn_flags, "forcerole");
+        if !set_role_with_flags(ctx, target, r, spawn_flags, "forcerole") {
+            continue;
+        }
+        let Some(actual) = ctx.session.role(target).map(|s| s.role) else {
+            continue;
+        };
+        replaced += usize::from(actual != r);
         let text = format!(
             "{} changed role of player {} to {}.",
             ctx.log_name(sender),
             ctx.logged_name(target),
-            role_name(r)
+            role_name(actual)
         );
         ctx.server_log(
             Module::ClassChange,
@@ -893,6 +900,15 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             LogType::RemoteAdminActivityGameChanging,
         );
         count += 1;
+    }
+    if replaced > 0 {
+        return (
+            true,
+            format!("Done! Changed {count} roles. Plugins replaced {replaced} assignments."),
+        );
+    }
+    if count == 0 {
+        return (false, "No role changes committed.".into());
     }
     (
         true,

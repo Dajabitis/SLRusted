@@ -32,9 +32,19 @@ public static unsafe partial class SlForgeGame
     // Generated records are pinned by VerifyGeneratedLayout (sizes, alignments
     // and every field offset, emitted by slforge-export from the Rust
     // contracts). Only the hand-written base PlayerInfoNative is pinned here.
+    internal static string RuntimeContract()
+    {
+        VerifyLayout();
+        return AbiManifest;
+    }
+
     internal static void VerifyLayout()
     {
         VerifyGeneratedLayout();
+        string[] slots = [ "Ctx", "PlayerInfo", "PlayerGetHealth", "PlayerSetHealth", "ObjectExists", "PlayerHandle", "ObjectHandle" ];
+        for (int i = 0; i < slots.Length; ++i)
+            if (Marshal.OffsetOf<GameApiNative>(slots[i]) != i * IntPtr.Size)
+                throw new ArgumentException($"ABI slot mismatch for {slots[i]}");
         if (sizeof(PlayerInfoNative) != 16 ||
             System.Runtime.InteropServices.Marshal.OffsetOf<PlayerInfoNative>(nameof(PlayerInfoNative.PlayerId)) != 8)
             throw new ArgumentException("ABI layout mismatch for PlayerInfoNative");

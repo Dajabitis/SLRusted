@@ -4,7 +4,7 @@ An experimental independent dedicated server for SCP: Secret Laboratory, written
 
 ## Current development state
 
-The active migration targets **SCP:SL 15.0.0 Public Beta** (Unity 6000.4.11f1). The supplied source snapshot contains 15.0 schema and world data; its Cargo workspace version is still `0.1.0-alpha.4`. Alpha 5 is an unpublished development milestone, not a released version. **Phase 2 remains open.** The last reported Windows candidate is `7df372c`; later isolated source changes and native measurements are not automatically included in that binary. Original-client 15.0 QA has not been reported as complete.
+The integration branch targets **SCP:SL 15.0.0 Public Beta** (Unity 6000.4.11f1), Cargo version `0.1.0-alpha.5`. It combines SCP-096/106, landlines, Phase 2 server fixes, opt-in SLForge managed ABI 3 and the sequential runtime. Generate private data locally, including `world/grapple-rig-v2.json` with `tools/asset-extract/grapple_rig.py`. **Phase 2 remains open.** The simulated SCP-953 frozen pose diverges from native capture. Original-client QA is pending. See [STATUS](STATUS.md) before testing.
 
 The published private baseline remains [`alpha3-pre`](https://github.com/klo344343/SLRusted/releases/tag/alpha3-pre), targeting 14.2.9. Keep Alpha 4's 14.2.9 candidate separate. Do not mix its data with 15.0.
 

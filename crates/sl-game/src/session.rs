@@ -5000,8 +5000,6 @@ impl Session {
         }
         self.scp3114.remove(&conn);
         self.scp3114_history.forget(conn);
-        self.scp953_queue_gone_disconnect(conn, net_id);
-        self.scp953.remove(&conn);
         self.scp1507.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
         self.pending_scp049_actions.retain(|(c, _)| *c != conn);
@@ -5095,6 +5093,9 @@ impl Session {
     ) -> Option<Log> {
         self.send_locker_late_join(conn, server, now);
         self.send_landline_initial(conn, players, server, now);
+        // A Ready between disconnect and the next simulation tick must see
+        // the departed simulator before its one-shot snapshot is marked sent.
+        self.scp953_finish_pending_gone(players, world, server, now);
         self.send_scp953_late_join(conn, players, server, now);
         // Scp096StateController.OnPlayerJoin only sends the two state bytes.
         if let Some(p) = &self.scp096_params {
@@ -5157,7 +5158,7 @@ impl Session {
         } else {
             "late_join_spectator"
         };
-        self.set_role_with_context(
+        if !self.set_role_with_context(
             conn,
             r,
             players,
@@ -5167,7 +5168,10 @@ impl Session {
             &mut rand::thread_rng(),
             "on_player_added",
             reason,
-        );
+        ) {
+            return None;
+        }
+        let r = self.role(conn)?.role;
         if r != role::SPECTATOR {
             self.record_round_spawn(conn);
         }
@@ -5309,7 +5313,6 @@ impl Session {
             else {
                 continue;
             };
-            server.send_packed(conn, &scenario.message(alive_time), RELIABLE, now);
             let role = scenario.new_role();
             // EscapeObjective: the footprint reports negative time; the wave timer advances positively.
             let (wave, time) = match scenario {
@@ -5318,7 +5321,7 @@ impl Session {
                 Scenario::CuffedClassD => (Wave::Ntf, -10.0),
                 Scenario::CuffedScientist => (Wave::Chaos, -20.0),
             };
-            let committed = self.change_role(
+            let committed = self.change_role_inner(
                 conn,
                 role,
                 players,
@@ -5327,8 +5330,16 @@ impl Session {
                 now,
                 &mut rand::thread_rng(),
                 self.config.keep_items_after_escaping,
+                crate::roles::spawn_flags::ALL,
+                "escape",
+                "scenario",
+                |_, accepted, _, server| {
+                    if accepted == role {
+                        server.send_packed(conn, &scenario.message(alive_time), RELIABLE, now);
+                    }
+                },
             );
-            if !committed {
+            if !committed || self.role(conn).is_none_or(|s| s.role != role) {
                 // Plugin cancelled the escape role change: no counters, wave
                 // reward or objective may be granted for an escape that did
                 // not happen (the scenario re-evaluates next tick).
@@ -5553,8 +5564,9 @@ impl Session {
             }
         }
         self.active_wave = Some(wave);
+        let mut committed = 0;
         for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
-            self.set_role_with_context(
+            if !self.set_role_with_context(
                 conn,
                 role,
                 players,
@@ -5564,9 +5576,15 @@ impl Session {
                 &mut rng,
                 "wave",
                 wave.as_str(),
-            );
+            ) {
+                continue;
+            }
+            if self.role(conn).is_some_and(|s| s.role == role) {
+                committed += 1;
+            }
         }
         self.active_wave = None;
+        let count = committed;
         if count > 0 {
             let scps = self
                 .roles
@@ -6463,7 +6481,7 @@ impl Session {
         self.scp_shield_overflow_bonus = assignment.scp_shield_overflow_bonus;
         for (index, r) in assignment.roles {
             let conn = eligible[index].0;
-            self.set_role_with_context(
+            if !self.set_role_with_context(
                 conn,
                 r,
                 players,
@@ -6473,7 +6491,12 @@ impl Session {
                 &mut rng,
                 "round_start",
                 "role_assigner",
-            );
+            ) {
+                continue;
+            }
+            let Some(r) = self.role(conn).map(|s| s.role) else {
+                continue;
+            };
             self.record_round_spawn(conn);
             logs.push(format!("connection {conn} spawned as role {r}"));
         }
@@ -6527,6 +6550,7 @@ impl Session {
             crate::roles::spawn_flags::ALL,
             source,
             reason,
+            |_, _, _, _| {},
         )
     }
 
@@ -6588,33 +6612,7 @@ impl Session {
             spawn_flags,
             source,
             reason,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn change_role(
-        &mut self,
-        conn: ConnectionId,
-        r: i8,
-        players: &Players,
-        world: &mut World,
-        server: &mut MirrorServer,
-        now: f64,
-        rng: &mut impl Rng,
-        keep_escaped_items: bool,
-    ) -> bool {
-        self.change_role_inner(
-            conn,
-            r,
-            players,
-            world,
-            server,
-            now,
-            rng,
-            keep_escaped_items,
-            crate::roles::spawn_flags::ALL,
-            "escape",
-            "scenario",
+            |_, _, _, _| {},
         )
     }
 
@@ -6632,7 +6630,10 @@ impl Session {
         spawn_flags: u8,
         source: &'static str,
         reason: &'static str,
+        before_commit: impl FnOnce(&mut Self, i8, &mut World, &mut MirrorServer),
     ) -> bool {
+        let requested = r;
+        let trace_note = std::mem::replace(&mut self.trace_note, "none");
         let previous_role = self.role(conn).map_or(role::NONE, |state| state.role);
         // Plugin decision point, before any teardown: handlers may cancel the
         // assignment or replace role/flags. Replacements are re-validated below;
@@ -6674,6 +6675,9 @@ impl Session {
             }
             (r, spawn_flags)
         };
+        // Role-specific side effects may run only after the final plugin decision.
+        let keep_escaped_items = keep_escaped_items && r == requested;
+        before_commit(self, r, world, server);
         // `RoleSpawnpointManager.SetPosition` / `InventoryItemProvider.RoleChanged`:
         // each named bit gates exactly one effect, independently of the others.
         let use_spawnpoint = spawn_flags & crate::roles::spawn_flags::USE_SPAWNPOINT != 0;
@@ -6762,7 +6766,7 @@ impl Session {
             round_started: self.round.started(),
             respawn_queue: crate::role_trace::in_respawn_queue(prev_role, ready),
             spawn_reason: prev.spawn_reason,
-            note: std::mem::replace(&mut self.trace_note, "none"),
+            note: trace_note,
         });
         // `Scp049ResurrectAbility.Init` / `Scp049SenseAbility.OnRoleChanged` on every role change.
         self.on_scp049_role_changed(conn, prev_role, r);

@@ -87,7 +87,8 @@ fn check(root: &Path, data: &Path, managed: &Path, replay: &Path) -> Result<(), 
         return Err(format!("{}: recording has no records", replay.display()));
     }
     for file in [
-        "Assembly-CSharp.dll",
+        "Northwood.SCPSL.dll",
+        "LiteNetLib4Mirror.dll",
         "Mirror.dll",
         "UnityEngine.CoreModule.dll",
         "BouncyCastle.Cryptography.dll",

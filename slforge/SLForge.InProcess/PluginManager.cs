@@ -574,6 +574,7 @@ sealed unsafe class PluginManager : IDisposable
         dispatchDepth++;
         try
         {
+            if (kind == 3) PluginObjectTracker.ForgetRecipient(netId);
             var value = new PlayerEvent(connection, netId, playerId, incarnation);
             foreach (var id in Ids)
             {

@@ -2052,7 +2052,21 @@ mod tests {
         assert_eq!(world.destroy_all_private_visuals(&mut server, 4.0), 1);
         assert!(world.get(id).is_none());
         assert_eq!(world.destroy_all_private_visuals(&mut server, 4.0), 0);
-        world.on_disconnected(&mut server, 1, 4.0);
+        let id = world
+            .spawn_private_visual(
+                &mut server,
+                NetObject::new(0, 7, vec![component(1)]),
+                1,
+                4.1,
+            )
+            .unwrap();
+        world.get_mut(id).unwrap().components[0]
+            .state_mut()
+            .sync_vars
+            .set(0, vec![8]);
+        assert_eq!(packed_states(&mut world, 1, 4.2).len(), 1);
+        assert!(packed_states(&mut world, 2, 4.2).is_empty());
+        world.on_disconnected(&mut server, 1, 4.3);
         assert!(world.get(id).is_none());
     }
 

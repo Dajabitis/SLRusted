@@ -93,7 +93,13 @@ public abstract class Plugin
 
     internal void CancelLifetime()
     {
-        try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
+        try { lifetime.Cancel(); }
+        catch (ObjectDisposedException) { }
+        catch (AggregateException ex)
+        {
+            // A plugin callback must not short-circuit generation cleanup.
+            Console.Error.WriteLine($"SLForge {Id}: {ex.InnerExceptions.Count} lifetime callback(s) failed");
+        }
     }
     /// <summary>The scoped configuration folder when loaded from a server installation.</summary>
     public string? ConfigurationDirectory { get; internal set; }

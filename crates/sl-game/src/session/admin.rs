@@ -79,7 +79,7 @@ impl Session {
         {
             return false;
         }
-        self.set_role_with_flags_and_context(
+        let committed = self.set_role_with_flags_and_context(
             conn,
             role,
             flags,
@@ -92,7 +92,7 @@ impl Session {
             "plugin",
         );
         self.drain_effect_changes(server, players);
-        self.role(conn).is_some_and(|state| state.role == role)
+        committed && self.role(conn).is_some_and(|state| state.role == role)
     }
 
     /// Exact class or GameObject name, unlike the RA prefix lookup.
@@ -230,8 +230,7 @@ impl Session {
         )
     }
 
-    /// World-space hitboxes of one player (static model pose; animated locomotion
-    /// poses are used by shooting hitreg but not reflected here) plus capsule center
+    /// World-space hitboxes of one player in the static model pose plus capsule center
     /// of mass and view yaw. `None` when the player has no role/model.
     pub fn plugin_hitboxes(
         &self,
@@ -241,17 +240,16 @@ impl Session {
         let model = self.spawnpoints.model(state.role as i32)?;
         let scale = self.scale(conn);
         let yaw = self.view_yaw(conn, state.yaw);
-        let stats = self.spawnpoints.stats(state.role as i32);
-        let height = stats.map_or(1.8, |s| s.height) * scale[1];
-        let center_of_mass = [
-            state.position[0],
-            state.position[1] + height / 2.0,
-            state.position[2],
-        ];
         Some((
-            center_of_mass,
+            state.position,
             yaw,
-            model.hitboxes_world(state.position, yaw, scale),
+            model.hitboxes_world(
+                state.position,
+                yaw,
+                scale,
+                self.hitbox_capsule_scale(conn, state.role),
+                self.model_root_offset(conn, state.role),
+            ),
         ))
     }
 
@@ -295,6 +293,8 @@ impl Session {
             let height = height0 * scale[1];
             let yaw = self.view_yaw(conn, state.yaw);
             let center = state.position;
+            let stretch = self.hitbox_capsule_scale(conn, state.role);
+            let offset = self.model_root_offset(conn, state.role);
             let hit = match self.spawnpoints.model(state.role as i32) {
                 Some(model) => crate::geometry::ray_capsule(
                     origin,
@@ -306,9 +306,11 @@ impl Session {
                 )
                 .and_then(
                     |_| match self.current_pose(conn, state.role, self.simulation_now) {
-                        Some(pose) => model
-                            .raycast_in_pose_scaled(center, yaw, pose, scale, origin, dir, wall),
-                        None => model.raycast_scaled(center, yaw, scale, origin, dir, wall),
+                        Some(pose) => model.raycast_in_pose_scaled(
+                            center, yaw, pose, scale, origin, dir, wall, stretch, offset,
+                        ),
+                        None => model
+                            .raycast_scaled(center, yaw, scale, origin, dir, wall, stretch, offset),
                     },
                 )
                 .map(|h| (h.distance, h.kind, h.index)),

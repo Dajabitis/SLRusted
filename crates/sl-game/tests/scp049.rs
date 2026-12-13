@@ -414,6 +414,32 @@ fn doctors_call_runs_and_regenerates_a_nearby_zombie() {
 }
 
 #[test]
+fn cancelled_resurrection_keeps_the_corpse_and_spectator() {
+    use sl_plugin_api::Cancellable;
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 1.0, 0);
+    place(&mut f.session, 2, 0.0, 0);
+    f.update(1.0);
+    f.kill_victim(1.5);
+    let corpse = f.session.ragdoll_ids()[0];
+    let position = f.session.role(2).unwrap().position;
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::BeforeRoleChange>(|event| {
+            assert_eq!(event.new_role(), role::SCP_049_2);
+            event.cancel();
+        })
+        .unwrap();
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(corpse).write_u8(0);
+    f.command(1, f.params.resurrect, payload.as_bytes(), 2.0);
+    f.update(9.5);
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert_eq!(f.session.role(2).unwrap().position, position);
+    assert!(f.world.get(corpse).is_some());
+}
+
+#[test]
 fn resurrection_revives_the_victim_as_scp0492() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 1.0, 0);

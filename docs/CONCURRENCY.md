@@ -235,6 +235,13 @@ Production defaults **не изменены** (Sequential). Кандидат д�
 
 ## 11. Ревью и проверки
 
+### Интеграция Alpha 5
+
+`integration/alpha5-final` сохраняет Sequential, Strict Vanilla Query и последовательный Rapier. Сетевой поток требует feature `network-thread-experiment`, SLForge включается отдельно. Обе проверки `server_only` и `private_visual_recipient` выполняются до добавления наблюдателя. Очередь SLForge и команды консоли ждут готовности физики. При проверке на loopback с 120 TPS принудительный рестарт повторно построил мир, а отсутствие файла или обязательных префабов завершало процесс с кодом 1.
+
+К окружению ниже добавить `SCP953_NATIVE_TRACE`, `SCP953_SCENE`, `SCP953_RIG` и `SCP953_STRICT_POSE=1`. Последний флаг проверяет точную позу при заморозке. Без него тест допускает конечную численную ошибку. Архивные записи research для тестов 14.2.9 не доказывают паритет 15.0. Исторические результаты отдельных веток приведены ниже.
+
+
 - **Круги 1–2** (5 субагентов): percentile-граница, idle в missed_deadlines, TCP closing-drain, query stale-окно, metrics serve trickle, pocket-degradation, query resurrection race — исправлено в `5d82d89`/`d1c1163`.
 - **Финальное независимое ревью** (10 субагентов, HEAD `3dfa4a2`): P0 нет; подтверждено и исправлено в этой ветке — scheduler mandatory (`78a7c25`), query generation-в-сообщении/poison/disconnect-sync/feed-prune (`2d6f0c9`), collision Option-payload+pocket+generation-between-phases+physics-gate (`331b93a`), TCP FIFO/coalesced-heartbeat/chunked-deadlines/join-reader (`f8ae922`), thread-transport shutdown-drain+per-peer-overflow (`45d20be`), server_only observers/RPC (`bdefcec`), gameplay jitter+serve chunked write (`7ac420a`), deferred cap (`cbbd661`). Уникальных подтверждённых: P1×4 (scheduler sticky Emergency, collision окно без физики, transport shutdown-loss, TCP trickle-join), P2×9, остальное P3/задокументировано.
 - **Тесты:** `sl-console` 45 ✓, `sl-metrics` 8 ✓, `sl-net` с `network-thread-experiment` 58 lib + интеграционные ✓, `slrusted --bin` 42 ✓, `fmt --check` ✓, clippy затронутых компонентов `-D warnings` ✓.

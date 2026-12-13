@@ -404,11 +404,6 @@ impl Scp106 {
         self.atlas_active && self.submerge_progress(now) >= 1.0
     }
 
-    /// `VigorBoost.ServerGrant`: fill vigor to max (`VigorStat.CurValue = MaxValue`).
-    pub fn grant_vigor_boost(&mut self, out: &mut Vec<Action>) {
-        self.vigor(1.0, out);
-    }
-
     fn vigor(&mut self, amount: f32, out: &mut Vec<Action>) {
         let value = amount.clamp(0.0, 1.0);
         self.vigor = value;

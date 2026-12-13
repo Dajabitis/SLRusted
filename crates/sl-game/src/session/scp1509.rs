@@ -446,8 +446,8 @@ impl Session {
             "scp1509",
             "resurrection",
         );
-        if !committed {
-            // Plugin cancelled the resurrection assignment: no teleport,
+        if !committed || self.role(revived).is_none_or(|s| s.role != respawn_role) {
+            // Plugin cancelled or replaced the resurrection assignment: no teleport,
             // effects, shield fill or particles for a role never assigned.
             return;
         }

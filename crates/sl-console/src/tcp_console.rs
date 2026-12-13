@@ -252,7 +252,11 @@ impl TcpConsoleSender {
             // (refunded on shed) so the writer's release can never precede its charge.
             // A full slot means a beat is already pending — coalesced, not charged twice.
             self.shared.queued_bytes.fetch_add(1, Ordering::Relaxed);
-            if self.heartbeat_tx.try_send(encode_code(code).to_vec()).is_err() {
+            if self
+                .heartbeat_tx
+                .try_send(encode_code(code).to_vec())
+                .is_err()
+            {
                 self.shared.queued_bytes.fetch_sub(1, Ordering::Relaxed);
             }
             return;

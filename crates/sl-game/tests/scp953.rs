@@ -1342,6 +1342,21 @@ fn active_ready_is_once_per_hub_but_reused_connection_gets_a_snapshot() {
         packets,
         "connection id reuse is a different hub"
     );
+    // Disconnect a live attacker and add a new observer before the next tick.
+    f.session.on_disconnected(3, Some(next));
+    f.players.on_disconnected(&mut f.world, &mut f.server, 3, t);
+    f.session
+        .on_disconnected(1, Some(f.players.get(1).unwrap().net_id));
+    f.players.on_disconnected(&mut f.world, &mut f.server, 1, t);
+    connect(&mut f);
+    let terminal = ready(&mut f);
+    assert_eq!(terminal.len(), 1);
+    let mut rd = NetworkReader::new(&terminal[0].1);
+    assert_eq!(rd.read_u16().unwrap(), 1);
+    assert_eq!(rd.read_u16().unwrap(), sim);
+    assert_eq!(rd.read_u8().unwrap(), sl_game::scp953::fate::ABANDONED);
+    assert_eq!(rd.read_u16().unwrap(), sim);
+    assert!(ready(&mut f).is_empty());
 }
 
 /// Second-attacker variant of `grapple_hexed_victim` (connections 3 -> 4 at

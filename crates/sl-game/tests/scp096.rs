@@ -417,6 +417,59 @@ fn the_charge_damages_a_target_in_its_path() {
 }
 
 #[test]
+fn cancelled_instant_kill_preserves_scp096_and_does_not_add_a_target() {
+    use sl_plugin_api::Cancellable;
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 0);
+    f.update(1.0);
+    let hp = f.session.health(1).unwrap().health;
+    let expected = [1, 2].map(|conn| {
+        (
+            f.players.get(conn).unwrap().net_id,
+            f.session.plugin_player_incarnation(conn),
+        )
+    });
+    assert!(expected.iter().all(|(_, generation)| *generation != 0));
+    let observed = Arc::new(std::sync::Mutex::new(None));
+    let seen = observed.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::BeforeDamage>(move |event| {
+            *seen.lock().unwrap() = Some((
+                event.damage(),
+                [
+                    (event.victim_net_id(), event.victim_incarnation()),
+                    (event.attacker_net_id(), event.attacker_incarnation()),
+                ],
+            ));
+            event.set_damage(1.);
+            event.cancel();
+        })
+        .unwrap();
+    assert_eq!(
+        f.session.plugin_damage(
+            1,
+            sl_game::damage::KILL,
+            Some(2),
+            sl_game::damage::translation::UNKNOWN,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            1.5
+        ),
+        Some(false)
+    );
+    assert_eq!(
+        *observed.lock().unwrap(),
+        Some((sl_game::damage::KILL, expected))
+    );
+    assert_eq!(f.session.health(1).unwrap().health, hp);
+    f.update(1.6);
+    assert!(f.rpcs(1, f.params.targets, 1.6).is_empty());
+}
+
+#[test]
 fn damaging_scp096_makes_the_attacker_a_target() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);

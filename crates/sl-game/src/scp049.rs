@@ -221,6 +221,7 @@ pub enum Action {
     Hitmarker,
     /// `ServerComplete`: the owner becomes SCP-049-2 at SCP-049's position.
     Revive {
+        net_id: u32,
         owner: ConnectionId,
         position: Vec3,
         /// The corpse was a sense `DeadTarget`: +200 hume shield for SCP-049.
@@ -228,8 +229,6 @@ pub enum Action {
         /// No ground within `MaxRespawnGroundDistance`: `TryOverridePosition` after the spawn.
         override_position: bool,
     },
-    /// `NetworkServer.Destroy(CurRagdoll.gameObject)`.
-    DestroyRagdoll(u32),
 }
 
 /// The server-side state of one SCP-049.
@@ -702,12 +701,12 @@ impl Scp049 {
                 .is_some()
         });
         out.push(Action::Revive {
+            net_id,
             owner,
             position: me.position,
             reward,
             override_position: !grounded,
         });
-        out.push(Action::DestroyRagdoll(net_id));
         let _ = RESURRECT_TARGET_REWARD; // applied by the session on Action::Revive { reward }.
     }
 
@@ -1222,11 +1221,14 @@ mod tests {
             &spawnable,
         );
         assert!(!s.resurrect_in_progress());
-        assert!(
-            out.iter()
-                .any(|a| matches!(a, Action::Revive { owner: 5, .. }))
-        );
-        assert!(out.contains(&Action::DestroyRagdoll(90)));
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Revive {
+                owner: 5,
+                net_id: 90,
+                ..
+            }
+        )));
     }
 
     #[test]

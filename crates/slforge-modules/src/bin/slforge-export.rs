@@ -136,7 +136,7 @@ fn abi_manifest() -> String {
     for (name, size, align, functions) in TABLE_LAYOUTS {
         let functions = functions
             .iter()
-            .map(|(field, ty)| format!("{}:{}", field, ty.replace(' ', "")))
+            .map(|(field, ty)| format!("{}:{}", field, ty.replace(char::is_whitespace, "")))
             .collect::<Vec<_>>()
             .join(",");
         manifest.push_str(&format!(
@@ -593,10 +593,22 @@ fn game_bindings() -> String {
             entries.join(", ")
         ));
     }
-    for (rust_name, size, _align, _functions) in TABLE_LAYOUTS {
+    for (rust_name, size, align, functions) in TABLE_LAYOUTS {
         let cs_name = managed_type(rust_name);
+        let entries = functions
+            .iter()
+            .enumerate()
+            .map(|(slot, (field, _))| {
+                let name = field.split('_').map(upper_first).collect::<String>();
+                format!(
+                    "(nameof({cs_name}.{name}), {}, {align})",
+                    slot * std::mem::size_of::<usize>()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         code.push_str(&format!(
-            "    if (sizeof({cs_name}) != {size}) throw new ArgumentException($\"ABI table size mismatch for {cs_name}: {{sizeof({cs_name})}} != {size}\");\n"
+            "    Check<{cs_name}>({size}, {align}, {entries});\n"
         ));
     }
     code.push_str("    }\n}\n}\n");

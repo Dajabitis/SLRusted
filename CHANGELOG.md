@@ -1,5 +1,13 @@
 # Changelog
 
+## Alpha 5 integration — unpublished, 2026-12-13
+
+- Integrate gameplay, SLForge and concurrency with the Phase 2 movement, elevator, observer, ChaosCar and grapple changes.
+- Preserve both replication visibility checks and defer managed work until physics is ready. Refuse missing or incomplete mandatory geometry.
+- Check the loaded SDK table prefixes before starting the host. Preserve append-only extensions and reject reordered slots, even at equal size.
+- Apply gameplay model offsets and SCP-096 capsule scaling to SLForge queries. Honor cancelled role changes during escape, resurrection and flock spawning.
+- Send the departed simulator to a newly ready observer before the next tick. Exact native frozen-pose parity is still blocked.
+
 ## Unreleased — documentation consolidation, 2026-12-12
 
 - Consolidate the active documentation around STATUS, PLAN, original-client QA, architecture, operations and SLForge. Preserve dated reports in a separate private history archive and retain original source-linked reference paths.

@@ -327,7 +327,7 @@ impl Session {
                 .find(|&c| players.get(c).is_some_and(|h| h.player_id == player_id));
             if let Some(target) = target {
                 let mut rng = rand::thread_rng();
-                self.set_role_with_flags_and_context(
+                if !self.set_role_with_flags_and_context(
                     target,
                     role_id,
                     crate::roles::spawn_flags::ASSIGN_INVENTORY
@@ -339,7 +339,10 @@ impl Session {
                     &mut rng,
                     "scp1507",
                     "flamingo_revival",
-                );
+                ) || self.role(target).is_none_or(|s| s.role != role_id)
+                {
+                    return;
+                }
                 if let Some(r) = self.roles.get_mut(&target) {
                     r.spawn_reason = change_reason::REVIVED;
                 }
@@ -469,7 +472,12 @@ impl Session {
             }
             SpawnerState::Spawning => {
                 if elapsed >= SPAWN_ANIM_DELAY {
-                    self.spawn_flamingos(alpha, players, world, server, now);
+                    if !self.spawn_flamingos(alpha, players, world, server, now) {
+                        self.effects
+                            .disable(alpha, Status::BecomingFlamingo, players, world);
+                        self.flamingo_spawner = FlamingoSpawner::default();
+                        return None;
+                    }
                     self.flamingo_spawner.state = SpawnerState::Spawned;
                     return Some("the flamingo flock has spawned".into());
                 }
@@ -488,29 +496,45 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
-    ) {
+    ) -> bool {
         let detonated =
             self.warhead.as_ref().is_some_and(|w| w.detonated()) || self.deadman.sequence_active();
         let mut rng = rand::thread_rng();
         // The alpha drops everything and becomes the AlphaFlamingo.
-        let position = self.position_of(alpha);
-        self.drop_items_at(alpha, position, players, world, server, now);
-        self.set_role_with_flags_and_context(
+        if !self.change_role_inner(
             alpha,
             role::ALPHA_FLAMINGO,
-            if detonated {
-                crate::roles::spawn_flags::ALL & !crate::roles::spawn_flags::USE_SPAWNPOINT
-            } else {
-                crate::roles::spawn_flags::ALL
-            },
             players,
             world,
             server,
             now,
             &mut rng,
+            false,
+            if detonated {
+                crate::roles::spawn_flags::ALL & !crate::roles::spawn_flags::USE_SPAWNPOINT
+            } else {
+                crate::roles::spawn_flags::ALL
+            },
             "scp1507",
             "alpha_flamingo",
-        );
+            |session, accepted, world, server| {
+                if accepted == role::ALPHA_FLAMINGO {
+                    session.drop_items_at(
+                        alpha,
+                        session.position_of(alpha),
+                        players,
+                        world,
+                        server,
+                        now,
+                    );
+                }
+            },
+        ) || self
+            .role(alpha)
+            .is_none_or(|s| s.role != role::ALPHA_FLAMINGO)
+        {
+            return false;
+        }
         if let Some(r) = self.roles.get_mut(&alpha) {
             r.spawn_reason = change_reason::ITEM_USAGE;
         }
@@ -527,7 +551,7 @@ impl Session {
             })
             .collect();
         for conn in spectators {
-            self.set_role_with_flags_and_context(
+            if !self.set_role_with_flags_and_context(
                 conn,
                 role::FLAMINGO,
                 if detonated {
@@ -542,7 +566,10 @@ impl Session {
                 &mut rng,
                 "scp1507",
                 "flamingo_spawn",
-            );
+            ) || self.role(conn).is_none_or(|s| s.role != role::FLAMINGO)
+            {
+                continue;
+            }
             if let Some(r) = self.roles.get_mut(&conn) {
                 r.spawn_reason = change_reason::ITEM_USAGE;
             }
@@ -558,5 +585,6 @@ impl Session {
                 self.teleport(conn, POST_DETONATION_SPAWNPOINT, server, now);
             }
         }
+        true
     }
 }

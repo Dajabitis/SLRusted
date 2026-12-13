@@ -108,6 +108,17 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
     session.update(&players, &mut world, &mut server, &ready, 10.99);
     assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
     assert_eq!(session.role(2).unwrap().role, role::SCIENTIST);
+    // A cancelled escape must not put a phantom notice before the next valid one.
+    let token = server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::BeforeRoleChange>(|event| {
+            sl_plugin_api::Cancellable::cancel(event);
+        })
+        .unwrap();
+    session.update(&players, &mut world, &mut server, &ready, 11.02);
+    assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
+    assert_eq!(session.role(2).unwrap().role, role::SCIENTIST);
+    assert!(server.plugin_events().unsubscribe(token));
     session.update(&players, &mut world, &mut server, &ready, 11.05);
     assert_eq!(session.role(1).unwrap().role, role::CHAOS_CONSCRIPT);
     assert_eq!(session.role(2).unwrap().role, role::NTF_SPECIALIST);

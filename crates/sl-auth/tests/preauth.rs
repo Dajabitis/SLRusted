@@ -209,14 +209,14 @@ fn verifies_signatures_made_by_the_game() {
 #[test]
 fn encodes_requests_like_the_games_writer_and_accepts_them() {
     let Some(f) = fixture() else { return };
-    let mut game_request = hex(f["request_hex"].as_str().unwrap());
-    // Recorded with a 14.2.9 client (backward-compatible flag set with revision 7);
-    // the signature does not cover the version header. Rewrite it as a plain
-    // 15.0.0 request: version bytes, backward=false, and drop the revision byte.
-    game_request[1..4].copy_from_slice(&[15, 0, 0]);
-    assert_ne!(game_request[4], 0);
-    game_request[4] = 0;
-    game_request.remove(5);
+    // The local harness writes the 15.0.0 header. Compare every byte, including
+    // the backward-compatibility flag, without editing the reference vector.
+    let game_request = hex(f["request_hex"].as_str().unwrap());
+    assert_eq!(
+        game_request.get(..5),
+        Some([0, 15, 0, 0, 0].as_slice()),
+        "regenerate game_auth_vectors.json with the 15.0 harness"
+    );
     let signature = hex(f["request_signature_hex"].as_str().unwrap());
     let mut w = DataWriter::new();
     w.put_u8(0)

@@ -1013,7 +1013,7 @@ impl Session {
 
     /// Drains queued attacker-gone grapples (`ServerHandleScp953Death`): the victim
     /// dies to the pounce handler and the fate becomes Abandoned.
-    fn scp953_finish_pending_gone(
+    pub(super) fn scp953_finish_pending_gone(
         &mut self,
         players: &Players,
         world: &mut World,

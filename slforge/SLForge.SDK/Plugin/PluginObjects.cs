@@ -58,10 +58,16 @@ internal static class PluginObjectTracker
     internal static void UntrackPrimitiveToy(EntityHandle handle) => Untrack(OwnedKind.PrimitiveToy, handle, default);
     internal static void UntrackPrivateVisual(PrivateVisualNative visual) => Untrack(OwnedKind.PrivateVisual, default, visual);
 
+    internal static void ForgetRecipient(uint netId)
+    {
+        lock (Gate)
+            Entries.RemoveAll(e => e.Kind == OwnedKind.PrivateVisual && e.Visual.RecipientNetId == netId);
+    }
+
     static void Untrack(OwnedKind kind, EntityHandle handle, PrivateVisualNative visual)
     {
         lock (Gate)
-            Entries.RemoveAll(e => e.Kind == kind && e.Handle == handle && e.Visual.Equals(visual));
+            Entries.RemoveAll(e => e.Kind == kind && (kind == OwnedKind.PrivateVisual ? e.Visual.Equals(visual) : e.Handle == handle));
     }
 
     internal static void TrackPickup(EntityHandle handle) => Track(OwnedKind.Pickup, handle);
