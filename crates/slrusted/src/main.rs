@@ -2915,7 +2915,18 @@ fn run() -> Result<(), Box<dyn Error>> {
                 match event {
                     sl_console::QueryEvent::Command(command) => {
                         if restart_at.is_some() {
-                            deferred_query_commands.push(command);
+                            // The worker's pending-event accounting already released
+                            // these, so this deferred vec needs its own cap: a flooding
+                            // authenticated client must not grow it without bound while
+                            // the facility reloads.
+                            if deferred_query_commands.len() < 1024 {
+                                deferred_query_commands.push(command);
+                            } else {
+                                log(format!(
+                                    "Dropped query command beyond the deferred cap: {}",
+                                    command.command
+                                ));
+                            }
                             continue;
                         }
                         // Revalidate against current rights: the client may have
