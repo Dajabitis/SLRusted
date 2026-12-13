@@ -2821,7 +2821,20 @@ fn run() -> Result<(), Box<dyn Error>> {
         server_info.idle = idle.active();
         server_info.seed = seed;
         // ServerConsole: commands typed while the Facility reloads wait for the new lobby.
-        deferred_commands.extend(console.poll_commands());
+        // Capped like the query deferred queue: the owner drains the bounded command
+        // channel every iteration even during the reload window, so without a cap a
+        // flooding LocalAdmin/stdin grows this vec for the whole window.
+        {
+            let polled = console.poll_commands();
+            let room = 1024usize.saturating_sub(deferred_commands.len());
+            if polled.len() > room {
+                log(format!(
+                    "Dropped {} console command(s) beyond the deferred cap",
+                    polled.len() - room
+                ));
+            }
+            deferred_commands.extend(polled.into_iter().take(room));
+        }
         if restart_at.is_none() {
             for line in std::mem::take(&mut deferred_commands) {
                 let trimmed = line.trim();

@@ -836,6 +836,11 @@ impl QueryServer {
     pub fn disconnect_all(&self) {
         {
             let mut snapshot = self.rights.lock().unwrap_or_else(|e| e.into_inner());
+            // Bump the generation too (like reload_config): a Reload still in flight
+            // to the worker carries the older generation and its publish stays gated
+            // off, so clients whose rights were just cleared by that reload cannot be
+            // republished by it after kickall.
+            snapshot.generation = snapshot.generation.wrapping_add(1);
             let published: Vec<QueryClientId> = snapshot.rights.keys().copied().collect();
             snapshot.revoked.extend(published);
             snapshot.rights.clear();
@@ -2736,6 +2741,39 @@ mod tests {
         // Disconnect rejection applies in Strict Vanilla too.
         server.disconnect(second.client);
         assert!(server.validate_command(&second).is_none());
+        server.stop();
+    }
+
+    /// Round-2 diagnostic D6-F1: `disconnect_all` issued right after a reload (which
+    /// cleared the snapshot) must not let the in-flight Reload republish the client:
+    /// disconnect_all bumps the snapshot generation, gating the older Reload off.
+    #[test]
+    fn disconnect_all_after_reload_never_revalidates() {
+        let server = start();
+        let addr = server.local_addrs()[0];
+        let mut client = QueryClient::connect(
+            addr,
+            PASSWORD,
+            ClientFlags::NONE,
+            Some((u64::MAX, u8::MAX)),
+            Some("bot"),
+        )
+        .unwrap();
+        client.read_message().unwrap();
+        client.send_command("queued").unwrap();
+        let queued = wait_command(&server);
+        assert!(server.validate_command(&queued).is_some());
+
+        server.reload_config(&settings(0));
+        server.disconnect_all();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline {
+            assert!(
+                server.validate_command(&queued).is_none(),
+                "command validated after disconnect_all in the reload window"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         server.stop();
     }
 
