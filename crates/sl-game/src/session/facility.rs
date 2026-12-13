@@ -253,11 +253,11 @@ impl Session {
                 crate::doors::DoorOp::SetOpen { door, open } => {
                     doors.set_open(world, door, open);
                 }
-                crate::doors::DoorOp::PryGate { door } => {
+                crate::doors::DoorOp::PryGate { door, role } => {
                     let Some(server) = server.as_deref_mut() else {
                         continue;
                     };
-                    doors.try_pry_gate(world, server, door, now);
+                    doors.try_pry_gate(world, server, door, now, role);
                 }
                 crate::doors::DoorOp::Scp079Interact { owner, door } => {
                     let Some(server) = server.as_deref_mut() else {

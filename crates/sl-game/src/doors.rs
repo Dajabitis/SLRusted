@@ -205,6 +205,12 @@ struct Door {
     pry_block_mask: u16,
     /// `PryableDoor._pryAnimDuration`: the pry cooldown and animation length.
     pry_anim_duration: f32,
+    /// `PryableDoor._openOnPrying`: a successful pry also opens the door.
+    open_on_prying: bool,
+    /// `PryableDoor._preventedRoles`: role ids `TryPryGate` refuses outright.
+    prevented_roles: Vec<i8>,
+    /// `PryableDoor.PryPositions` count (the transforms themselves are client-side).
+    pry_positions: usize,
     /// `PryableDoor._remainingPryCooldown`.
     pry_cooldown: f32,
     /// `PryableDoor._isBeingPried`.
@@ -483,6 +489,8 @@ pub struct PryableGate {
     /// `PryableDoor.TryPryGate` would accept this door right now: its block mask allows the
     /// interaction and neither its pry nor animation cooldown is running.
     pub can_pry: bool,
+    /// `PryableDoor.PryPositions` count (0 keeps SCP-096 out of PryingGate state).
+    pub pry_positions: usize,
 }
 
 /// A door as the Remote Admin door commands see it (`DoorVariant.AllDoors`).
@@ -716,8 +724,10 @@ pub enum DoorOp {
         door: u32,
     },
     /// `PryableDoor.TryPryGate`: start the pry animation and the door's pry cooldown.
+    /// `role` is the prying player's role id (`_preventedRoles` refusal).
     PryGate {
         door: (u32, usize),
+        role: i8,
     },
 }
 
@@ -1087,6 +1097,9 @@ impl Doors {
                     denied_cooldown: 0.0,
                     pry_block_mask: d.pry_block_mask,
                     pry_anim_duration: d.pry_anim_duration,
+                    open_on_prying: d.open_on_prying,
+                    prevented_roles: d.prevented_roles.clone(),
+                    pry_positions: d.pry_positions,
                     pry_cooldown: 0.0,
                     is_being_pried: false,
                     open_for: initial_open.then_some(f32::INFINITY),
@@ -1760,6 +1773,7 @@ impl Doors {
             target_state: self.target_state(world, key),
             exact_state: door.exact_state(self.destroyed(world, key)),
             can_pry: self.can_pry_gate(world, key),
+            pry_positions: door.pry_positions,
         })
     }
 
@@ -1788,28 +1802,37 @@ impl Doors {
         door.pry_cooldown <= 0.0 && door.anim_cooldown <= 0.0
     }
 
-    /// `PryableDoor.TryPryGate`: check the serialized block mask and `AllowInteracting(null, 0)`,
-    /// then send `RpcPryGate` and start the door's pry cooldown.
+    /// `PryableDoor.TryPryGate`: refuse prevented roles, check the serialized
+    /// block mask and `AllowInteracting(null, 0)`, then send `RpcPryGate`,
+    /// start the pry cooldown, and open the door when `_openOnPrying` is set.
     pub fn try_pry_gate(
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
         key: (u32, usize),
         now: f64,
+        player_role: i8,
     ) -> bool {
-        if !self.can_pry_gate(world, key) {
-            return false;
-        }
         let Some(door) = self.doors.get(&key) else {
             return false;
         };
+        if door.prevented_roles.contains(&player_role) {
+            return false;
+        }
+        if !self.can_pry_gate(world, key) {
+            return false;
+        }
         let duration = door.pry_anim_duration;
+        let open = door.open_on_prying;
+        self.rpc(world, server, key, PRY_GATE, Vec::new(), now);
         let Some(door) = self.doors.get_mut(&key) else {
             return false;
         };
         door.pry_cooldown = duration;
         door.is_being_pried = duration > 0.0;
-        self.rpc(world, server, key, PRY_GATE, Vec::new(), now);
+        if open {
+            self.set_target_state(world, key, true);
+        }
         true
     }
 
@@ -3510,6 +3533,9 @@ mod tests {
                 scp106_restrict_locked: false,
                 pry_block_mask: 0,
                 pry_anim_duration: 0.0,
+                open_on_prying: false,
+                prevented_roles: Vec::new(),
+                pry_positions: 1,
             }),
             blast: None,
             elevator: None,
@@ -3742,21 +3768,89 @@ mod tests {
         let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
         doors.doors.get_mut(&key).unwrap().pry_anim_duration = 2.0;
 
-        assert!(doors.try_pry_gate(&mut world, &mut server, key, 1.0));
+        assert!(doors.try_pry_gate(
+            &mut world,
+            &mut server,
+            key,
+            1.0,
+            crate::roles::role::SCP_096
+        ));
         assert!(doors.doors[&key].is_being_pried);
         assert_eq!(doors.doors[&key].pry_cooldown, 2.0);
-        assert!(!doors.try_pry_gate(&mut world, &mut server, key, 1.1));
+        assert!(!doors.try_pry_gate(
+            &mut world,
+            &mut server,
+            key,
+            1.1,
+            crate::roles::role::SCP_096
+        ));
 
         doors.update(&mut world, 2.0);
         assert_eq!(doors.doors[&key].pry_cooldown, 0.0);
         assert!(!doors.doors[&key].is_being_pried);
-        assert!(doors.try_pry_gate(&mut world, &mut server, key, 3.1));
+        assert!(doors.try_pry_gate(
+            &mut world,
+            &mut server,
+            key,
+            3.1,
+            crate::roles::role::SCP_096
+        ));
 
         let (mut doors, mut world, _id, key) = fixture();
         let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
         doors.doors.get_mut(&key).unwrap().pry_block_mask = lock::WARHEAD;
         doors.change_lock_of(&mut world, key, lock::WARHEAD, true);
-        assert!(!doors.try_pry_gate(&mut world, &mut server, key, 1.0));
+        assert!(!doors.try_pry_gate(
+            &mut world,
+            &mut server,
+            key,
+            1.0,
+            crate::roles::role::SCP_096
+        ));
+    }
+
+    /// `PryableDoor._preventedRoles` refuses outright; `_openOnPrying` opens on success.
+    #[test]
+    fn pry_gate_respects_prevented_roles_and_open_on_prying() {
+        let (mut doors, mut world, _id, key) = fixture();
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        doors.doors.get_mut(&key).unwrap().prevented_roles = vec![crate::roles::role::SCP_096];
+        assert!(
+            !doors.try_pry_gate(
+                &mut world,
+                &mut server,
+                key,
+                1.0,
+                crate::roles::role::SCP_096
+            ),
+            "SCP-096 is on this door's prevented list"
+        );
+        assert!(
+            doors.try_pry_gate(
+                &mut world,
+                &mut server,
+                key,
+                1.0,
+                crate::roles::role::CLASS_D
+            ),
+            "other roles are not refused"
+        );
+
+        let (mut doors, mut world, _id, key) = fixture();
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        doors.doors.get_mut(&key).unwrap().open_on_prying = true;
+        assert!(!doors.target_state(&world, key));
+        assert!(doors.try_pry_gate(
+            &mut world,
+            &mut server,
+            key,
+            1.0,
+            crate::roles::role::SCP_096
+        ));
+        assert!(
+            doors.target_state(&world, key),
+            "_openOnPrying opens the door on a successful pry"
+        );
     }
 
     /// A `WriteNetworkBehaviour` payload must name a live pryable door exactly.
@@ -3796,7 +3890,13 @@ mod tests {
         assert!(gate.can_pry);
         assert!(doors.pryable_gates(&world).eq([gate]));
 
-        assert!(doors.try_pry_gate(&mut world, &mut server, (id, 0), 1.0));
+        assert!(doors.try_pry_gate(
+            &mut world,
+            &mut server,
+            (id, 0),
+            1.0,
+            crate::roles::role::SCP_096
+        ));
         assert!(!doors.pryable_gate_at(&world, (id, 0)).unwrap().can_pry);
         doors.update(&mut world, 3.0);
         assert!(doors.pryable_gate_at(&world, (id, 0)).unwrap().can_pry);

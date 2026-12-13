@@ -278,6 +278,8 @@ pub struct Gate {
     pub target_state: bool,
     /// `BasicDoor.GetExactState()` at command time.
     pub exact_state: f32,
+    /// `PryableDoor.PryPositions` count (0: pried, but no PryingGate state).
+    pub pry_positions: usize,
 }
 
 /// What the session does for SCP-096.
@@ -443,13 +445,19 @@ impl Scp096 {
         if self.ability == ability_state::PRYING_GATE {
             return;
         }
-        self.pry_gate = Some(gate);
         self.pry_hit.clear();
-        self.pry_duration.trigger(PRY_GATE_DURATION, now);
         // Vanilla wire order: the pry-gate RPC, then the ability-state RPC from
         // `SetTargetGate` (the door's own RpcPryGate already went out inside
         // `TryPryGate`, before both).
         out.push(self.pry_rpc(p, gate));
+        if gate.pry_positions == 0 {
+            // `SetTargetGate` returns before `SetAbilityState` when the door has
+            // no pry positions: the door is pried and clients got the pry RPC,
+            // but no PryingGate state (and no kill sphere) follows.
+            return;
+        }
+        self.pry_gate = Some(gate);
+        self.pry_duration.trigger(PRY_GATE_DURATION, now);
         self.set_ability(p, ability_state::PRYING_GATE, out);
     }
 
@@ -1774,6 +1782,7 @@ mod tests {
             position,
             target_state: false,
             exact_state: 0.0,
+            pry_positions: 1,
         }
     }
 
@@ -1781,6 +1790,36 @@ mod tests {
         let mut w = NetworkWriter::new();
         w.write_u32(gate.net_id).write_u8(gate.component);
         w.into_bytes()
+    }
+
+    #[test]
+    fn pry_gate_without_positions_sends_the_rpc_but_never_enters_the_state() {
+        // `SetTargetGate` returns early on an empty PryPositions list: the door
+        // was pried and clients got the pry RPC, but no PryingGate state follows.
+        let p = params();
+        let mut g = gate(42, 1, [0.0, 0.0, 0.0]);
+        g.pry_positions = 0;
+        let mut s = Scp096::spawn();
+        s.rage = rage_state::ENRAGED;
+        let mut out = Vec::new();
+        s.confirm_pry_gate(&p, g, 1.0, &mut out);
+        assert_eq!(
+            s.ability,
+            ability_state::NONE,
+            "no state without pry positions"
+        );
+        assert!(
+            out.iter().any(|a| matches!(
+                a,
+                Action::Rpc { index: 7, payload, .. } if payload == &[42, 0, 0, 0, 1]
+            )),
+            "the pry RPC still goes out: {out:?}"
+        );
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Rpc { index: 1, .. })),
+            "no ability-state RPC either: {out:?}"
+        );
     }
 
     #[test]

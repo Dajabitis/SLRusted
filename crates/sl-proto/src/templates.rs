@@ -228,6 +228,16 @@ pub struct DoorData {
     /// `PryableDoor._pryAnimDuration`: the pry animation and door cooldown length.
     #[serde(default)]
     pub pry_anim_duration: f32,
+    /// `PryableDoor._openOnPrying`: prying also sets the door's target state open.
+    #[serde(default)]
+    pub open_on_prying: bool,
+    /// `PryableDoor._preventedRoles`: role ids refused by `TryPryGate`.
+    #[serde(default)]
+    pub prevented_roles: Vec<i8>,
+    /// `PryableDoor.PryPositions` count: an empty list keeps SCP-096 out of the
+    /// PryingGate state even though the door itself is pried.
+    #[serde(default)]
+    pub pry_positions: usize,
 }
 
 /// The interactable an `InteractableCollider` belongs to.

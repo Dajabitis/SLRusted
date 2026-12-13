@@ -9606,6 +9606,9 @@ mod pry_gate_tests {
                 scp106_restrict_locked: false,
                 pry_block_mask: 0,
                 pry_anim_duration: 2.0,
+                open_on_prying: false,
+                prevented_roles: Vec::new(),
+                pry_positions: 1,
             }),
             blast: None,
             elevator: None,
@@ -9662,7 +9665,10 @@ mod pry_gate_tests {
 
         session
             .pending_door_ops
-            .push(crate::doors::DoorOp::PryGate { door: key });
+            .push(crate::doors::DoorOp::PryGate {
+                door: key,
+                role: crate::roles::role::SCP_096,
+            });
         assert_eq!(session.pending_door_ops.len(), 1);
 
         session.flush_door_ops_with(&mut world, &mut doors, Some(&mut server), None, 1.0);

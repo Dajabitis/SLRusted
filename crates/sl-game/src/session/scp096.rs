@@ -286,6 +286,7 @@ impl Session {
             position: g.position,
             target_state: g.target_state,
             exact_state: g.exact_state,
+            pry_positions: g.pry_positions,
         })
     }
 
@@ -356,6 +357,7 @@ impl Session {
                     position: g.position,
                     target_state: g.target_state,
                     exact_state: g.exact_state,
+                    pry_positions: g.pry_positions,
                 }),
                 None => self.scp096_gate(&msg.payload),
             }
@@ -594,13 +596,19 @@ impl Session {
                 // only when the door accepts right now (its RpcPryGate goes out
                 // inside the call, ahead of the pry and state RPCs). Without it
                 // (tests) the deferred door op keeps the previous behavior.
+                let player_role = self
+                    .roles
+                    .get(&owner)
+                    .map_or(crate::roles::role::NONE, |r| r.role);
                 if let Some(doors) = doors {
-                    if !doors.try_pry_gate(world, server, key, now) {
+                    if !doors.try_pry_gate(world, server, key, now, player_role) {
                         return Vec::new();
                     }
                 } else {
-                    self.pending_door_ops
-                        .push(crate::doors::DoorOp::PryGate { door: key });
+                    self.pending_door_ops.push(crate::doors::DoorOp::PryGate {
+                        door: key,
+                        role: player_role,
+                    });
                 }
                 let Some(p) = self.scp096_params.clone() else {
                     return Vec::new();
