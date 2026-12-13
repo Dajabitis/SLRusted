@@ -92,9 +92,31 @@ fn cs_members(record: &str, field: &str, ty: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// C# declaration fragment for one Rust field (scalar type on the first
+/// member, bare names after), derived from cs_members so declarations and
+/// generated offset checks can never disagree on member names.
+fn cs_decl(record: &str, field: &str, ty: &str) -> String {
+    let compact = ty.replace(' ', "");
+    match compact.as_str() {
+        "[f32;3]" | "[f32;4]" => {
+            let members = cs_members(record, field, ty);
+            let mut decl = format!("float {}", members[0].0);
+            for (name, _) in &members[1..] {
+                decl.push_str(&format!(", {name}"));
+            }
+            decl
+        }
+        _ => format!("{} {field}", managed_type(&compact)),
+    }
+}
+
 fn abi_manifest() -> String {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x86-64",
+        other => other,
+    };
     let mut manifest = format!(
-        "slforge-abi-v1 arch=x86-64 ptr-size={} convention=externC record-count={} table-count={}\n",
+        "slforge-abi-v1 arch={arch} ptr-size={} convention=externC record-count={} table-count={}\n",
         std::mem::size_of::<usize>(),
         RECORD_LAYOUTS.len(),
         TABLE_LAYOUTS.len()
@@ -458,22 +480,14 @@ fn game_bindings() -> String {
                 .map(upper_first)
                 .collect::<String>();
             let ty = stringify!($ty).replace(' ', "");
-            let fields = match ($name, field.as_str(), ty.as_str()) {
-                ("PlayerStateNative" | "PoseNative", "Position", "[f32;3]") => {
-                    "float X, Y, Z".into()
-                }
-                ("PoseNative", "Rotation", "[f32;4]") => "float Qx, Qy, Qz, Qw".into(),
-                ("PoseNative", "Scale", "[f32;3]") => "float Sx, Sy, Sz".into(),
-                ("PrimitiveNative", "Color", "[f32;4]") => "float R, G, B, A".into(),
-                (_, _, "[f32;3]") => format!("float {field}X, {field}Y, {field}Z"),
-                (_, _, "[f32;4]") => format!("float {field}X, {field}Y, {field}Z, {field}W"),
-                ("InventoryEntry" | "AmmoEntry", "ItemType", _) => {
+            let fields = match ($name, field.as_str()) {
+                ("InventoryEntry" | "AmmoEntry", "ItemType") => {
                     format!("readonly {} ItemTypeId", managed_type(&ty))
                 }
-                ("InventoryEntry" | "AmmoEntry", _, _) => {
+                ("InventoryEntry" | "AmmoEntry", _) => {
                     format!("readonly {} {field}", managed_type(&ty))
                 }
-                _ => format!("{} {field}", managed_type(&ty)),
+                _ => cs_decl($name, &field, &ty),
             };
             code.push_str(&format!("    public {fields};\n"));
         }};
@@ -577,6 +591,12 @@ fn game_bindings() -> String {
         code.push_str(&format!(
             "    Check<{qualified}>({size}, {align}, {});\n",
             entries.join(", ")
+        ));
+    }
+    for (rust_name, size, _align, _functions) in TABLE_LAYOUTS {
+        let cs_name = managed_type(rust_name);
+        code.push_str(&format!(
+            "    if (sizeof({cs_name}) != {size}) throw new ArgumentException($\"ABI table size mismatch for {cs_name}: {{sizeof({cs_name})}} != {size}\");\n"
         ));
     }
     code.push_str("    }\n}\n}\n");

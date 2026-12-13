@@ -54,6 +54,16 @@ jobs:
         id: clippy
         run: cargo clippy --locked --workspace --all-targets --jobs 2 -- -D warnings
 
+      - name: SLForge generated ABI tables are current
+        run: cargo run --locked --jobs 2 -p slforge-modules --bin slforge-export -- --game-tables-check
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: SLForge managed SDK tests
+        run: dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests
+
       - name: Build release
         id: build
         run: cargo build --locked --release -p slrusted --jobs 2

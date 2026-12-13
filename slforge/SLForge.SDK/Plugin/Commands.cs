@@ -78,7 +78,8 @@ public interface IPluginCommands
 {
     /// <summary>
     /// Registers a command. Names are matched case-insensitively and must be a single
-    /// token (letters, digits, '_', '-', '.'). Registering the same name twice in one
+    /// token of at most 64 characters with no whitespace or control characters and
+    /// not starting with '/', '!', '@' or '$'. Registering the same name twice in one
     /// plugin throws. The returned token unregisters; everything is also removed on
     /// unload/reload. Across plugins, the first loaded plugin claiming a name wins.
     /// <paramref name="permission"/> is a built-in Remote Admin permission name

@@ -16,6 +16,8 @@ try {
     $env:SLRUSTED_STRICT_FIXTURES = '1'
     $env:SLFORGE_TEST_THREAD = '1'
     $env:SLFORGE_TEST_EVENT_GAME_API = '1'
+    cargo run --locked --jobs 2 -p slforge-modules --bin slforge-export -- --game-tables-check
+    if ($LASTEXITCODE -ne 0) { throw 'Generated ABI tables are stale; regenerate with slforge-export --game-tables' }
     dotnet build slforge/SLForge.InProcess/SLForge.InProcess.csproj -c Release --nologo
     if ($LASTEXITCODE -ne 0) { throw 'Managed component build failed' }
     $env:SLFORGE_INPROCESS_DIR = (Resolve-Path 'slforge/SLForge.InProcess/bin/Release/net8.0').Path

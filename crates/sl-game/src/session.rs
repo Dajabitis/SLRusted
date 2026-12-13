@@ -4942,13 +4942,6 @@ impl Session {
                 continue;
             };
             server.send_packed(conn, &scenario.message(alive_time), RELIABLE, now);
-            if let Some(summary) = &mut self.summary {
-                match scenario {
-                    Scenario::ClassD => summary.end.escaped_class_ds += 1,
-                    Scenario::Scientist => summary.end.escaped_scientists += 1,
-                    Scenario::CuffedClassD | Scenario::CuffedScientist => {}
-                }
-            }
             let role = scenario.new_role();
             // EscapeObjective: the footprint reports negative time; the wave timer advances positively.
             let (wave, time) = match scenario {
@@ -4957,6 +4950,29 @@ impl Session {
                 Scenario::CuffedClassD => (Wave::Ntf, -10.0),
                 Scenario::CuffedScientist => (Wave::Chaos, -20.0),
             };
+            let committed = self.change_role(
+                conn,
+                role,
+                players,
+                world,
+                server,
+                now,
+                &mut rand::thread_rng(),
+                self.config.keep_items_after_escaping,
+            );
+            if !committed {
+                // Plugin cancelled the escape role change: no counters, wave
+                // reward or objective may be granted for an escape that did
+                // not happen (the scenario re-evaluates next tick).
+                continue;
+            }
+            if let Some(summary) = &mut self.summary {
+                match scenario {
+                    Scenario::ClassD => summary.end.escaped_class_ds += 1,
+                    Scenario::Scientist => summary.end.escaped_scientists += 1,
+                    Scenario::CuffedClassD | Scenario::CuffedScientist => {}
+                }
+            }
             self.waves.reward(wave, -time, 5.0);
             if let Some(actor) = self.objective_hub(conn) {
                 self.send_objective(
@@ -4969,16 +4985,6 @@ impl Session {
                     now,
                 );
             }
-            self.change_role(
-                conn,
-                role,
-                players,
-                world,
-                server,
-                now,
-                &mut rand::thread_rng(),
-                self.config.keep_items_after_escaping,
-            );
             logs.push(format!(
                 "connection {conn} escaped as {scenario:?}, now {}",
                 role_name(role)
@@ -6116,7 +6122,7 @@ impl Session {
         rng: &mut impl Rng,
         source: &'static str,
         reason: &'static str,
-    ) {
+    ) -> bool {
         self.change_role_inner(
             conn,
             r,
@@ -6129,7 +6135,7 @@ impl Session {
             crate::roles::spawn_flags::ALL,
             source,
             reason,
-        );
+        )
     }
 
     /// `ServerSetRole` with explicit `RoleSpawnFlags` (the `(byte)RoleSpawnFlags` value,
@@ -6148,7 +6154,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
         rng: &mut impl Rng,
-    ) {
+    ) -> bool {
         self.set_role_with_flags_and_context(
             conn,
             r,
@@ -6160,7 +6166,7 @@ impl Session {
             rng,
             "test",
             "direct",
-        );
+        )
     }
 
     /// `ServerSetRole` with flags and an explicit `role_trace` context.
@@ -6177,7 +6183,7 @@ impl Session {
         rng: &mut impl Rng,
         source: &'static str,
         reason: &'static str,
-    ) {
+    ) -> bool {
         self.change_role_inner(
             conn,
             r,
@@ -6190,7 +6196,7 @@ impl Session {
             spawn_flags,
             source,
             reason,
-        );
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6204,7 +6210,7 @@ impl Session {
         now: f64,
         rng: &mut impl Rng,
         keep_escaped_items: bool,
-    ) {
+    ) -> bool {
         self.change_role_inner(
             conn,
             r,
@@ -6217,7 +6223,7 @@ impl Session {
             crate::roles::spawn_flags::ALL,
             "escape",
             "scenario",
-        );
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6234,7 +6240,7 @@ impl Session {
         spawn_flags: u8,
         source: &'static str,
         reason: &'static str,
-    ) {
+    ) -> bool {
         let previous_role = self.role(conn).map_or(role::NONE, |state| state.role);
         // Plugin decision point, before any teardown: handlers may cancel the
         // assignment or replace role/flags. Replacements are re-validated below;
@@ -6263,7 +6269,7 @@ impl Session {
                 );
                 server.plugin_events().dispatch(&mut event);
                 if event.is_cancelled() {
-                    return;
+                    return false;
                 }
                 r = event.new_role();
                 spawn_flags = event.spawn_flags();
@@ -6271,7 +6277,7 @@ impl Session {
                     || (r == crate::roles::role::SCP_953 && !self.scp953_available())
                     || (r == crate::roles::role::DRIVABLE_CHAOS_CAR && !self.chaoscar_available())
                 {
-                    return;
+                    return false;
                 }
             }
             (r, spawn_flags)
@@ -6595,7 +6601,19 @@ impl Session {
             self.motors.remove(&conn);
         }
         let Some(target) = players.get(conn) else {
-            return;
+            // Role already committed; still report completion (identity unknown).
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::RoleChangeCompleted {
+                    connection_id: conn,
+                    net_id: 0,
+                    player_id: 0,
+                    previous_role,
+                    new_role: state.role,
+                    spawn_flags,
+                    player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
+                });
+            return true;
         };
         for &receiver in &self.order {
             if receiver == HOST_CONNECTION {
@@ -6735,6 +6753,7 @@ impl Session {
                 spawn_flags,
                 player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
             });
+        true
     }
 
     fn reset_medicine(

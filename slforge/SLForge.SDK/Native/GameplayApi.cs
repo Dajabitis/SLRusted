@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text;
+using SLForge.SDK.Events;
 
 namespace SLForge.SDK.Native;
 
@@ -190,7 +191,8 @@ public static unsafe partial class SlForgeGame
     internal static bool Damage(EntityHandle victim, EntityHandle attacker, float amount, int translation, out bool died)
     {
         EnsureGameplayApi();
-        if (!float.IsFinite(amount) || amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
+        if (!float.IsFinite(amount) || amount < 0 || amount > BeforeDamageEvent.MaxDamage)
+            throw new ArgumentOutOfRangeException(nameof(amount));
         if (translation is < 0 or > 255) throw new ArgumentOutOfRangeException(nameof(translation));
         int raw = 0;
         bool ok = Accepted(gameplayApi.Damage(Api.Ctx, victim, attacker, amount, translation, &raw));
@@ -205,6 +207,8 @@ public static unsafe partial class SlForgeGame
             !float.IsFinite(direction.X) || !float.IsFinite(direction.Y) || !float.IsFinite(direction.Z) ||
             !float.IsFinite(maxDistance) || maxDistance < 0 || maxDistance > 4096)
             throw new ArgumentOutOfRangeException(nameof(maxDistance));
+        if (direction.LengthSquared() == 0)
+            throw new ArgumentOutOfRangeException(nameof(direction));
         var result = default(RaycastHitNative);
         bool ok = Accepted(gameplayApi.Raycast(Api.Ctx, origin.X, origin.Y, origin.Z, direction.X, direction.Y, direction.Z, maxDistance, mask, &result));
         hit = result;

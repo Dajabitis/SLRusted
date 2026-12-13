@@ -73,8 +73,10 @@ internal static unsafe partial class Program
         finally { SlForgeGame.Reset(); }
     }
 
-    /// <summary>Dispatch micro-benchmark: SLFORGE_BENCH=1 dotnet run --project this project.
-    /// Prints elapsed and allocated bytes per dispatch for 0/1/10/100 subscribers.</summary>
+    /// <summary>Dispatch micro-benchmark: SLFORGE_BENCH=1 dotnet run -c Release --project this project.
+    /// Prints paired (best rep) elapsed and allocated bytes per dispatch for
+    /// 0/1/10/100 subscribers, plus a staged BeforeDamage scenario. This
+    /// measures the SDK channel only, not PluginManager end-to-end dispatch.</summary>
     static void BenchDispatch()
     {
         var evt = new RoleChangedEvent(ConnectionId, NetId, PlayerId, RoleTypeId.ClassD,
@@ -82,32 +84,58 @@ internal static unsafe partial class Program
         foreach (int subscribers in new[] { 0, 1, 10, 100 })
         {
             var plugin = new CountingPlugin();
+            long sink = 0;
             var tokens = new List<IDisposable>();
             for (int i = 0; i < subscribers; i++)
-                tokens.Add(plugin.Events.RoleChanged(_ => { }, priority: i % 7));
-            const int iterations = 100000;
-            for (int i = 0; i < 1000; i++) plugin.DispatchRoleChangedTyped(evt);
-            double bestMs = double.MaxValue;
-            long allocated = 0;
-            for (int rep = 0; rep < 3; rep++)
-            {
-                GC.Collect();
-                long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-                for (int i = 0; i < iterations; i++) plugin.DispatchRoleChangedTyped(evt);
-                stopwatch.Stop();
-                allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
-                bestMs = Math.Min(bestMs, stopwatch.Elapsed.TotalMilliseconds);
-            }
-            var stopwatchBest = TimeSpan.FromMilliseconds(bestMs);
-            Console.WriteLine(
-                $"BENCH subscribers={subscribers} iterations={iterations} best_of_3 " +
-                $"elapsed_ms={stopwatchBest.TotalMilliseconds:F2} " +
-                $"ns_per_event={stopwatchBest.TotalNanoseconds / iterations:F1} " +
-                $"allocated_bytes_per_event={(double)allocated / iterations:F1}");
+                tokens.Add(plugin.Events.RoleChanged(e => { sink += (int)e.NewRole; }, priority: i % 7));
+            BenchLoop("BENCH", subscribers, () => plugin.DispatchRoleChangedTyped(evt));
+            Console.WriteLine($"BENCH-SINK subscribers={subscribers} sink={sink}");
             foreach (var token in tokens) token.Dispose();
             plugin.ClearEventSubscriptions();
         }
+
+        // Staged dispatch (BeforeDamage): per-handler capture/restore path.
+        foreach (int subscribers in new[] { 1, 10 })
+        {
+            var plugin = new CountingPlugin();
+            long sink = 0;
+            var tokens = new List<IDisposable>();
+            for (int i = 0; i < subscribers; i++)
+                tokens.Add(plugin.Events.BeforeDamage(e => { sink += (long)e.Damage; }, priority: i % 7));
+            var args = BeforeDamageEvent.FromHost(ConnectionId, NetId, PlayerId, 7, null, 0, 0, 0, 10, false,
+                DamageKind.Universal, DamageTranslation.Unknown);
+            BenchLoop("BENCH-STAGED", subscribers, () => plugin.DispatchDamageTyped(args));
+            Console.WriteLine($"BENCH-SINK staged subscribers={subscribers} sink={sink}");
+            foreach (var token in tokens) token.Dispose();
+            plugin.ClearEventSubscriptions();
+        }
+    }
+
+    static void BenchLoop(string label, int subscribers, Action dispatch)
+    {
+        const int iterations = 100000;
+        for (int i = 0; i < 10000; i++) dispatch();
+        var stopwatch = new System.Diagnostics.Stopwatch();
+        double bestMs = double.MaxValue;
+        long bestAllocated = 0;
+        for (int rep = 0; rep < 3; rep++)
+        {
+            GC.Collect();
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            stopwatch.Restart();
+            for (int i = 0; i < iterations; i++) dispatch();
+            stopwatch.Stop();
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            if (stopwatch.Elapsed.TotalMilliseconds < bestMs)
+            {
+                bestMs = stopwatch.Elapsed.TotalMilliseconds;
+                bestAllocated = allocated;
+            }
+        }
+        Console.WriteLine(
+            $"{label} subscribers={subscribers} iterations={iterations} best_rep " +
+            $"elapsed_ms={bestMs:F2} ns_per_event={bestMs * 1_000_000 / iterations:F1} " +
+            $"allocated_bytes_per_event={(double)bestAllocated / iterations:F1}");
     }
 
     static void PluginTests()

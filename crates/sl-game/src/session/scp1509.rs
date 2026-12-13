@@ -434,7 +434,7 @@ impl Session {
         };
         let mut rng = rand::thread_rng();
         // RoleSpawnFlags.None: no spawnpoint, no inventory assignment.
-        self.set_role_with_flags_and_context(
+        let committed = self.set_role_with_flags_and_context(
             revived,
             respawn_role,
             crate::roles::spawn_flags::NONE,
@@ -446,6 +446,11 @@ impl Session {
             "scp1509",
             "resurrection",
         );
+        if !committed {
+            // Plugin cancelled the resurrection assignment: no teleport,
+            // effects, shield fill or particles for a role never assigned.
+            return;
+        }
         self.teleport(revived, position, server, now);
         let Some(tmpl) = self
             .inventories

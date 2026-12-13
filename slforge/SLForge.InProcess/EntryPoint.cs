@@ -165,6 +165,29 @@ public static unsafe class EntryPoint
     static PluginManager? manager;
     static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
 
+    // The Native* callback structs are hand-mirrored against production.rs;
+    // pin sizes and sentinel offsets so a same-size field swap on either side
+    // fails host startup instead of silently corrupting event data.
+    static EntryPoint()
+    {
+        static void Pin<T>(int size, params (string Field, int Offset)[] fields) where T : unmanaged
+        {
+            if (sizeof(T) != size)
+                throw new InvalidOperationException($"Native ABI size mismatch for {typeof(T).Name}: {sizeof(T)} != {size}");
+            foreach (var (field, offset) in fields)
+            {
+                int actual = (int)System.Runtime.InteropServices.Marshal.OffsetOf<T>(field);
+                if (actual != offset)
+                    throw new InvalidOperationException($"Native ABI offset mismatch for {typeof(T).Name}.{field}: {actual} != {offset}");
+            }
+        }
+        Pin<NativeDamage>(64, ("Damage", 16), ("AttackerIncarnation", 40), ("VictimIncarnation", 56));
+        Pin<NativePlayerDied>(64, ("Incarnation", 16), ("Damage", 40), ("AttackerIncarnation", 56));
+        Pin<NativePlayerHealed>(32, ("Incarnation", 16));
+        Pin<NativeEffectStateChanged>(48, ("Incarnation", 16));
+        Pin<NativeBeforeRoleChange>(48, ("Incarnation", 24));
+    }
+
     static string Text(byte* text, int length)
     {
         if (text == null || length <= 0 || length > 32768) throw new ArgumentException("Invalid UTF-8 input");
@@ -211,7 +234,8 @@ public static unsafe class EntryPoint
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size < (uint)sizeof(SLForge.SDK.Native.PlayerApiNative)) return 1;
+                size < (uint)sizeof(SLForge.SDK.Native.PlayerApiNative) ||
+                size % (uint)IntPtr.Size != 0) return 1;
             SLForge.SDK.Native.SlForgeGame.SetPlayerApi(*(SLForge.SDK.Native.PlayerApiNative*)api);
             return 0;
         }
@@ -224,7 +248,8 @@ public static unsafe class EntryPoint
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size < (uint)sizeof(SLForge.SDK.Native.GameplayApiNative)) return 1;
+                size < (uint)sizeof(SLForge.SDK.Native.GameplayApiNative) ||
+                size % (uint)IntPtr.Size != 0) return 1;
             SLForge.SDK.Native.SlForgeGame.SetGameplayApi(*(SLForge.SDK.Native.GameplayApiNative*)api);
             return 0;
         }
@@ -237,7 +262,8 @@ public static unsafe class EntryPoint
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size < (uint)sizeof(SLForge.SDK.Native.WorldApiNative)) return 1;
+                size < (uint)sizeof(SLForge.SDK.Native.WorldApiNative) ||
+                size % (uint)IntPtr.Size != 0) return 1;
             SLForge.SDK.Native.SlForgeGame.SetWorldApi(*(SLForge.SDK.Native.WorldApiNative*)api);
             return 0;
         }

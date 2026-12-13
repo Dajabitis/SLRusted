@@ -1,6 +1,10 @@
 namespace SLForge.SDK.Features.Players;
 
-/// <summary>Damage handler kinds (`DamageHandler.Kind` declaration order).</summary>
+/// <summary>
+/// Damage handler kinds (`DamageHandler.Kind` declaration order = wire ids).
+/// Values not listed may appear from newer hosts and remain castable; switch
+/// statements need a default case. Note `default(DamageKind)` is Recontained.
+/// </summary>
 public enum DamageKind
 {
     Recontained = 0,
@@ -29,8 +33,9 @@ public enum DamageKind
 
 /// <summary>
 /// Death translation IDs (`DeathTranslations`) selecting the kill message shown
-/// for universal damage. Values mirror the game's ids; unknown future values
-/// remain castable ints.
+/// for universal damage. Values mirror the game's wire ids (gaps are unused
+/// game ids); unknown future values remain castable. Note
+/// `default(DamageTranslation)` is Recontained (0), not Unknown (3).
 /// </summary>
 public enum DamageTranslation
 {

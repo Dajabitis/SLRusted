@@ -29,40 +29,15 @@ public static unsafe partial class SlForgeGame
     internal static int ApiReady;
     static int ownerThread;
 
-    // Independent layout expectations (x64): a field swap between same-sized
-    // fields changes offsets, not sizes, so both are pinned here.
+    // Generated records are pinned by VerifyGeneratedLayout (sizes, alignments
+    // and every field offset, emitted by slforge-export from the Rust
+    // contracts). Only the hand-written base PlayerInfoNative is pinned here.
     internal static void VerifyLayout()
     {
         VerifyGeneratedLayout();
-        static void Size<T>(int expected) where T : unmanaged
-        {
-            if (sizeof(T) != expected)
-                throw new ArgumentException($"ABI layout mismatch for {typeof(T).Name}: {sizeof(T)} != {expected}");
-        }
-        Size<PlayerInfoNative>(16);
-        Size<PlayerStateNative>(56);
-        Size<InventoryEntry>(8);
-        Size<AmmoEntry>(8);
-        Size<FirearmStateNative>(32);
-        Size<PickupStateNative>(52);
-        Size<RoomStateNative>(40);
-        Size<DoorStateNative>(44);
-        Size<RoundStateNative>(24);
-        Size<WaveStateNative>(24);
-        Size<ToyStateNative>(48);
-        Size<WarheadStateNative>(24);
-        Size<CombatStatsNative>(16);
-        Size<PoseNative>(40);
-        Size<PrimitiveNative>(64);
-        Size<PrivateVisualNative>(16);
-        Size<RaycastHitNative>(40);
-        Size<HitboxStateNative>(32);
-        Size<CenterOfMassNative>(16);
-        Size<PlayerHitNative>(36);
-        if (System.Runtime.InteropServices.Marshal.OffsetOf<PlayerStateNative>(nameof(PlayerStateNative.Incarnation)) != 48 ||
-            System.Runtime.InteropServices.Marshal.OffsetOf<RoundStateNative>(nameof(RoundStateNative.Length)) != 16 ||
-            System.Runtime.InteropServices.Marshal.OffsetOf<WarheadStateNative>(nameof(WarheadStateNative.Remaining)) != 16)
-            throw new ArgumentException("ABI field offset mismatch");
+        if (sizeof(PlayerInfoNative) != 16 ||
+            System.Runtime.InteropServices.Marshal.OffsetOf<PlayerInfoNative>(nameof(PlayerInfoNative.PlayerId)) != 8)
+            throw new ArgumentException("ABI layout mismatch for PlayerInfoNative");
     }
 
     internal static void SetApi(GameApiNative api)

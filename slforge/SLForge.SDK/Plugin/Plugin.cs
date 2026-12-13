@@ -318,29 +318,35 @@ public abstract class Plugin
 
     /// <summary>A Mirror connection is about to be registered. Cancelling rejects it.</summary>
     public virtual void OnConnectionOpening(ConnectionOpeningEvent connection) { }
-    /// <summary>A Mirror connection was registered.</summary>
+    /// <summary>A Mirror connection was registered. Typed subscribers do not exist for connection events; this virtual is the only handler.</summary>
     public virtual void OnConnectionOpened(ConnectionEvent connection) { }
-    /// <summary>A previously registered Mirror connection was removed.</summary>
+    /// <summary>A previously registered Mirror connection was removed. Virtual-only, like <see cref="OnConnectionOpened"/>.</summary>
     public virtual void OnConnectionClosed(ConnectionEvent connection) { }
-    /// <summary>A player was added, possibly before authentication. IDs are not durable handles.</summary>
+    /// <summary>A player was added, possibly before authentication. IDs are not durable handles.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerAdded"/> handlers.</summary>
     public virtual void OnPlayerAdded(PlayerEvent player) { }
-    /// <summary>Called after authentication online, or player creation in offline mode.</summary>
+    /// <summary>Called after authentication online, or player creation in offline mode.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerJoined"/> handlers.</summary>
     public virtual void OnPlayerJoined(PlayerEvent player) { }
-    /// <summary>A previously added real player is about to be removed.</summary>
+    /// <summary>A previously added real player is about to be removed.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerLeaving"/> handlers.</summary>
     public virtual void OnPlayerLeaving(PlayerEvent player) { }
     /// <summary>Role assignment finished. Copied identity only; live Game API is unavailable in dispatch.
     /// Runs after this plugin's typed <see cref="IPluginEvents.RoleChanged"/> handlers.</summary>
     public virtual void OnRoleChanged(RoleChangedEvent role) { }
-    /// <summary>Runs synchronously before the Rust damage pipeline commits.</summary>
+    /// <summary>Runs synchronously before the Rust damage pipeline commits.
+    /// Runs after this plugin's typed <see cref="IPluginEvents.BeforeDamage"/> handlers.</summary>
     public virtual void OnBeforeDamage(BeforeDamageEvent damage) { }
     /// <summary>Runs before a role assignment commits; mutate or cancel via the args.
     /// Runs after this plugin's typed <see cref="IPluginEvents.BeforeRoleChange"/> handlers.</summary>
     public virtual void OnBeforeRoleChange(BeforeRoleChangeEvent change) { }
-    /// <summary>A player died through the damage pipeline (after-only).</summary>
+    /// <summary>A player died (after-only). Runs after this plugin's typed <see cref="IPluginEvents.PlayerDied"/> handlers.</summary>
     public virtual void OnPlayerDied(PlayerDiedEvent died) { }
-    /// <summary>Health increased through the central add-health path (after-only).</summary>
+    /// <summary>Health increased through the central health setter (after-only).
+    /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerHealed"/> handlers.</summary>
     public virtual void OnPlayerHealed(PlayerHealedEvent healed) { }
-    /// <summary>An effect intensity changed through Session effect entry points (after-only).</summary>
+    /// <summary>An effect intensity changed in the effects store (after-only).
+    /// Runs after this plugin's typed <see cref="IPluginEvents.EffectStateChanged"/> handlers.</summary>
     public virtual void OnEffectStateChanged(EffectStateChangedEvent changed) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";

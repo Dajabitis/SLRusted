@@ -43,20 +43,25 @@ public sealed class HelloPlugin : Plugin<HelloConfig>
             Log.Info($"role: {e.PreviousRole} -> {e.NewRole} (flags {e.SpawnFlags})");
         });
 
-        // Damage tuning hook: halve bullet damage from SCPs, then let the virtual run.
+        // Damage tuning hook: halve any ordinary (positive) damage amount;
+        // the -1 instant-kill sentinel and zero damage pass through untouched.
         Events.BeforeDamage(e =>
         {
             if (e.Damage > 0) e.SetDamage(e.Damage * 0.5);
         }, priority: 10);
 
         // Permission-gated command on every surface (RA, server console, client console, Query).
+        // Live Game API is unavailable inside the handler, so the player
+        // lookup itself is queued onto the owner thread.
         Commands.Register("hello", ctx =>
         {
-            var target = ctx.Args.Count > 0 && Players.TryFind(ctx.Args[0], out var found)
-                ? found
-                : (Player?)null;
-            if (target is null) return "Usage: hello [player] — player not found";
-            _ = RunOnServerAsync(() => target.Value.SendBroadcast($"Hello, {target.Value.Nickname}!"));
+            if (ctx.Args.Count == 0) return "Usage: hello [player]";
+            var name = ctx.Args[0];
+            _ = RunOnServerAsync(() =>
+            {
+                if (Players.TryFind(name, out var target))
+                    target.SendBroadcast($"Hello, {target.Nickname}!");
+            });
             return "greeted";
         }, permission: "Broadcasting");
 

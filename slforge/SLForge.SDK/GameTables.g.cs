@@ -314,6 +314,9 @@ foreach (var (field, offset, fieldAlign) in fields)
     Check<HitboxStateNative>(32, 4, ("Kind", 0, 4), ("Index", 4, 4), ("CenterX", 8, 4), ("CenterY", 12, 4), ("CenterZ", 16, 4), ("SizeX", 20, 4), ("SizeY", 24, 4), ("SizeZ", 28, 4));
     Check<CenterOfMassNative>(16, 4, ("PositionX", 0, 4), ("PositionY", 4, 4), ("PositionZ", 8, 4), ("Yaw", 12, 4));
     Check<PlayerHitNative>(36, 4, ("Handle", 0, 4), ("Kind", 8, 4), ("Index", 12, 4), ("Distance", 16, 4), ("PositionX", 20, 4), ("PositionY", 24, 4), ("PositionZ", 28, 4), ("Hit", 32, 4));
+    if (sizeof(PlayerApiNative) != 56) throw new ArgumentException($"ABI table size mismatch for PlayerApiNative: {sizeof(PlayerApiNative)} != 56");
+    if (sizeof(GameplayApiNative) != 256) throw new ArgumentException($"ABI table size mismatch for GameplayApiNative: {sizeof(GameplayApiNative)} != 256");
+    if (sizeof(WorldApiNative) != 120) throw new ArgumentException($"ABI table size mismatch for WorldApiNative: {sizeof(WorldApiNative)} != 120");
     }
 }
 }

@@ -590,13 +590,13 @@ sealed unsafe class PluginManager : IDisposable
                 try
                 {
                     var plugin = item.Instance;
-                    WithTag(item.GenerationTag,() =>
+                    using (new TagScope(item.GenerationTag))
                     {
                         plugin.DispatchPlayerTyped(kind,value);
                         if (kind == 1 && item.PlayerAddedOverride) plugin.OnPlayerAdded(value);
                         else if (kind == 2 && item.PlayerJoinedOverride) plugin.OnPlayerJoined(value);
                         else if (kind == 3 && item.PlayerLeavingOverride) plugin.OnPlayerLeaving(value);
-                    });
+                    }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player event: {error}"); }
                 finally { Measure(id, kind switch { 1 => "player_added", 2 => "player_joined", 3 => "player_leaving", _ => "player_event" }, started); }
@@ -619,11 +619,11 @@ sealed unsafe class PluginManager : IDisposable
                 try
                 {
                     // Typed subscribers (priority order) run before the legacy virtual override.
-                    WithTag(item.GenerationTag,() =>
+                    using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchRoleChangedTyped(value);
                         if(item.RoleChangedOverride) item.Instance.OnRoleChanged(value);
-                    });
+                    }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} role changed: {error}"); }
                 finally { Measure(id, "role_changed", started); }
@@ -705,7 +705,7 @@ sealed unsafe class PluginManager : IDisposable
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    WithTag(item.GenerationTag, () =>
+                    using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchBeforeRoleChangeTyped(args);
                         if (item.BeforeRoleOverride)
@@ -718,7 +718,7 @@ sealed unsafe class PluginManager : IDisposable
                                 Console.Error.WriteLine($"Plugin {id} before-role-change virtual: {error}");
                             }
                         }
-                    });
+                    }
                     // Cancel is sticky and commits even when role/flags are invalid.
                     if (args.IsCancelled) cancelled = true;
                     int newRole = (int)args.NewRole;
@@ -755,11 +755,11 @@ sealed unsafe class PluginManager : IDisposable
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    WithTag(item.GenerationTag, () =>
+                    using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchDiedTyped(args);
                         if (item.DiedOverride) item.Instance.OnPlayerDied(args);
-                    });
+                    }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player died: {error}"); }
                 finally { Measure(id, "player_died", started); }
@@ -783,11 +783,11 @@ sealed unsafe class PluginManager : IDisposable
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    WithTag(item.GenerationTag, () =>
+                    using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchHealedTyped(args);
                         if (item.HealedOverride) item.Instance.OnPlayerHealed(args);
-                    });
+                    }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player healed: {error}"); }
                 finally { Measure(id, "player_healed", started); }
@@ -811,11 +811,11 @@ sealed unsafe class PluginManager : IDisposable
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    WithTag(item.GenerationTag, () =>
+                    using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchEffectTyped(args);
                         if (item.EffectOverride) item.Instance.OnEffectStateChanged(args);
-                    });
+                    }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} effect changed: {error}"); }
                 finally { Measure(id, "effect_changed", started); }
@@ -845,7 +845,8 @@ sealed unsafe class PluginManager : IDisposable
                 try
                 {
                     var item = plugins[id];
-                    WithTag(item.GenerationTag,()=>{
+                    using (new TagScope(item.GenerationTag))
+                    {
                         item.Instance.DispatchDamageTyped(args);
                         if(item.DamageOverride)
                         {
@@ -857,7 +858,7 @@ sealed unsafe class PluginManager : IDisposable
                                 Console.Error.WriteLine($"Plugin {id} damage virtual: {error}");
                             }
                         }
-                    });
+                    }
                     // Cancel is sticky and commits even when the amount is invalid.
                     if (args.IsCancelled) staged.Cancelled = 1;
                     bool unchanged = args.Damage.Equals(incoming);
@@ -994,6 +995,20 @@ sealed unsafe class PluginManager : IDisposable
         SlForgeNative.SubscriptionTag = tag;
         try { body(); }
         finally { SlForgeNative.SubscriptionTag = previous; }
+    }
+
+    /// <summary>Allocation-free generation stamp for hot dispatch loops (no closure).</summary>
+    readonly ref struct TagScope
+    {
+        readonly object? previous;
+
+        public TagScope(object? tag)
+        {
+            previous = SlForgeNative.SubscriptionTag;
+            SlForgeNative.SubscriptionTag = tag;
+        }
+
+        public void Dispose() => SlForgeNative.SubscriptionTag = previous;
     }
 }
 
