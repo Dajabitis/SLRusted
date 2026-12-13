@@ -995,7 +995,9 @@ impl TickRuntime {
     ) -> bool {
         // `checked_sub` like the inner path: an unknown kind 0 must not be attributed
         // to PACK (index 0).
-        let index = usize::from(preparation.kind.get()).checked_sub(1).unwrap_or(usize::MAX);
+        let index = usize::from(preparation.kind.get())
+            .checked_sub(1)
+            .unwrap_or(usize::MAX);
         let started = Instant::now();
         if index < PREPARATION_COUNT {
             self.metrics.batches_prepared[index] =
@@ -1844,22 +1846,32 @@ mod tests {
         let mut items = [0u32; 64];
         for _ in 0..6 {
             runtime.observe_frame(Duration::from_millis(50), 60);
-            assert!(runtime.run_batch(LOS, &mut items, |_| 1, |chunk, _| {
-                for value in chunk.iter_mut() {
-                    *value += 1;
+            assert!(runtime.run_batch(
+                LOS,
+                &mut items,
+                |_| 1,
+                |chunk, _| {
+                    for value in chunk.iter_mut() {
+                        *value += 1;
+                    }
                 }
-            }));
+            ));
             std::thread::sleep(Duration::from_millis(20));
         }
         // Cumulative submissions include the pre-Emergency windows; the regression is
         // that the *last* windows must still admit mandatory work.
         let before = runtime.metrics().pool.tasks_submitted;
         runtime.observe_frame(Duration::from_millis(50), 60);
-        assert!(runtime.run_batch(LOS, &mut items, |_| 1, |chunk, _| {
-            for value in chunk.iter_mut() {
-                *value += 1;
+        assert!(runtime.run_batch(
+            LOS,
+            &mut items,
+            |_| 1,
+            |chunk, _| {
+                for value in chunk.iter_mut() {
+                    *value += 1;
+                }
             }
-        }));
+        ));
         let after = runtime.metrics().pool.tasks_submitted;
         assert!(
             after > before,

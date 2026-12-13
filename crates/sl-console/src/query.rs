@@ -2698,7 +2698,14 @@ mod tests {
         // Wait until the worker has applied the reload (snapshot republished).
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let still = server.rights.lock().unwrap().rights.values().next().copied();
+            let still = server
+                .rights
+                .lock()
+                .unwrap()
+                .rights
+                .values()
+                .next()
+                .copied();
             if still == Some((0, 0)) || Instant::now() >= deadline {
                 break;
             }
@@ -2708,7 +2715,10 @@ mod tests {
         client.set_read_timeout(Duration::from_millis(500)).unwrap();
         match client.read_message() {
             Err(_) => {}
-            Ok(message) => panic!("revoked client received a feed line: {:?}", text_of(&message)),
+            Ok(message) => panic!(
+                "revoked client received a feed line: {:?}",
+                text_of(&message)
+            ),
         }
         server.stop();
     }
