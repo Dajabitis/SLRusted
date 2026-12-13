@@ -186,7 +186,10 @@ fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64)
 /// The trailing generation identifies the round the world was built for: a superseded
 /// build (a faster restart started a newer one) must never be applied.
 type CollisionWorld = (
-    sl_physics::PhysicsWorld,
+    // `None` when the file parsed but the physics build failed: pocket teleports and
+    // admin-toy colliders still resolve from the file, movement keeps no-world
+    // behaviour, and the round is explicitly degraded instead of silently physics-less.
+    Option<sl_physics::PhysicsWorld>,
     Vec<(u32, u8)>,
     Arc<ColliderFile>,
     Option<sl_game::chopper::ChopperFile>,
@@ -251,19 +254,27 @@ fn load_collisions(
             locker_panels: Some(&locker_panels),
             chopper: chopper.as_ref(),
         };
-        let built = ColliderFile::load(&path).and_then(|data| {
+        match ColliderFile::load(&path) {
+            Err(e) => log(format!("collision world not loaded: {e}")),
+            Ok(data) => {
             if !data.has_pit_killer_metadata() {
                 log("WARNING: world/colliders.json lacks PitKiller metadata; lethal pit zones are unavailable. Regenerate it with tools/asset-extract/extract.py ... colliders");
             }
-            let (mut physics, missing) = build_collisions_with_executor(
+            // Superseded while parsing: stop before the expensive build so rapid
+            // restarts do not run competing full builds.
+            if current_collision_generation() != generation {
+                return;
+            }
+            let built = build_collisions_with_executor(
                 &data, &facility, &owners, extras, physics_executor.as_ref(),
-            )?;
-            let walls =
-                sl_game::collision::detect_connector_walls(&data, &facility, &owners, &mut physics);
-            Ok::<_, sl_physics::data::DataError>((physics, missing, walls, data))
-        });
-        match built {
-            Ok((physics, missing, walls, data)) => {
+            );
+            match built {
+            Ok((mut physics, missing)) => {
+                if current_collision_generation() != generation {
+                    return;
+                }
+                let walls =
+                    sl_game::collision::detect_connector_walls(&data, &facility, &owners, &mut physics);
                 for m in &missing {
                     log(format!("WARNING: no colliders for {m}"));
                 }
@@ -285,11 +296,24 @@ fn load_collisions(
                     log("no rigid-body data: regenerate world/colliders.json to enable Rapier");
                 }
                 if current_collision_generation() == generation {
-                    let _ = tx.send((physics, walls, Arc::new(data), chopper, generation));
+                    let _ = tx.send((Some(physics), walls, Arc::new(data), chopper, generation));
                 }
             }
-            Err(e) => log(format!("collision world not loaded: {e}")),
-        }
+            Err(e) => {
+                // The file parsed: still deliver it (with no physics world) so pocket
+                // teleports and admin-toy colliders resolve. Movement keeps its
+                // no-world behaviour and the round is degraded, but pocket dimension
+                // is not silently dead for the whole round.
+                log(format!(
+                    "collision physics build failed: {e}; pocket teleports resolve from the file, movement has no collision world this round"
+                ));
+                if current_collision_generation() == generation {
+                    let _ = tx.send((None, Vec::new(), Arc::new(data), chopper, generation));
+                }
+            }
+            }
+            }
+            }
         })
     {
         log(format!(
@@ -2433,6 +2457,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         now,
         physics_executor.as_ref(),
     )?;
+    // Gameplay (movement/hitreg/explosions) must not run against a not-yet-arrived
+    // collision world: without physics the motor accepts client positions as-is and
+    // shots pass through walls. The round waits (network/preauth still run) until the
+    // build lands or is confirmed unavailable; with no build at all it is settled now.
+    let mut physics_settled = collisions.is_none();
+    if physics_settled {
+        pending_pocket_teleports.clear();
+    }
     let monotonic_now = Instant::now();
     let mut idle = IdleMode::new(
         IdleSettings {
@@ -3967,6 +3999,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                     collisions,
                     pending_pocket_teleports,
                 } = next;
+                physics_settled = collisions.is_none();
+                if physics_settled {
+                    pending_pocket_teleports.clear();
+                }
                 players.override_password_enabled = admin_data.permissions.override_enabled();
                 let now = driver.now();
                 driver.mirror.finish_scene_reload(now);
@@ -4022,7 +4058,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let game_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_game_tick = sl_profiling::begin(sl_profiling::scopes::GAME_TICK);
-        if gameplay_due {
+        if gameplay_due && physics_settled {
             if adaptive_physics {
                 let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
                 session.set_pickup_physics_deadline(frame_start + period);
@@ -4060,6 +4096,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     collisions = None;
+                    physics_settled = true;
                     // The pending pocket teleports can never be resolved now; drop them
                     // explicitly instead of leaving them dangling for the whole round.
                     pending_pocket_teleports.clear();
@@ -4095,19 +4132,23 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 session.set_admin_toy_colliders(Some(colliders));
-                session.set_physics(physics, &world);
-                if let Some(file) = chopper {
-                    session.set_chopper(file);
+                // A failed physics build arrives as `None`: pocket/admin-toy data above
+                // still applies, but there is no world to install or synchronize into.
+                if let Some(physics) = physics {
+                    session.set_physics(physics, &world);
+                    if let Some(file) = chopper {
+                        session.set_chopper(file);
+                    }
+                    session.sync_doors(doors.open_states(&world));
+                    // The doors' own states (including the blast doors that spawn open) are more precise
+                    // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.
+                    session.sync_door_physics(&world, &doors);
+                    session.sync_locker_physics();
+                    for (net_id, bitmask) in walls {
+                        doors.set_wall_bitmask(&mut world, net_id, bitmask);
+                    }
+                    session.register_fog_doors(&doors);
                 }
-                session.sync_doors(doors.open_states(&world));
-                // The doors' own states (including the blast doors that spawn open) are more precise
-                // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.
-                session.sync_door_physics(&world, &doors);
-                session.sync_locker_physics();
-                for (net_id, bitmask) in walls {
-                    doors.set_wall_bitmask(&mut world, net_id, bitmask);
-                }
-                session.register_fog_doors(&doors);
                 // Report how many door groups got animated panels registered (a door with none keeps
                 // static colliders and would block when open).
                 if let Some(physics) = session.physics() {
@@ -4123,9 +4164,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                         ids.len()
                     ));
                 }
+                physics_settled = true;
             }
         }
-        if gameplay_due {
+        if gameplay_due && physics_settled {
             for pass in 0..2 {
                 let changed = doors.take_changed(&world);
                 for &(door, open) in &changed {
@@ -4199,7 +4241,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
         }
-        if gameplay_due {
+        if gameplay_due && physics_settled {
             measured_tps.record(Instant::now());
             let game_tick = game_start.elapsed();
             metrics.record(Probe::GameTick, game_tick);
