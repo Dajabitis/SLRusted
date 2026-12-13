@@ -99,6 +99,44 @@ public unsafe struct NativeBeforeRoleChange
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativePlayerDied
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public int Attacker;
+    public int HasAttacker;
+    public int KindTag;
+    public int Translation;
+    public double Damage;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativePlayerHealed
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public float Amount;
+    public float HealthAfter;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeEffectStateChanged
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public byte* NamePtr;
+    public int NameLen;
+    public int Intensity;
+    public int Enabled;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -324,6 +362,48 @@ public static unsafe class EntryPoint
             var staged = *value;
             (manager ?? throw new InvalidOperationException("Host is not started")).BeforeRoleChange(ref staged);
             *value = staged;
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPlayerDied(NativePlayerDied* value)
+    {
+        try
+        {
+            if (value == null || value->HasAttacker is < 0 or > 1) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PlayerDied(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPlayerHealed(NativePlayerHealed* value)
+    {
+        try
+        {
+            if (value == null) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PlayerHealed(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostEffectStateChanged(NativeEffectStateChanged* value)
+    {
+        try
+        {
+            if (value == null || value->NameLen < 0 || value->NameLen > 4096 ||
+                (value->NameLen > 0 && value->NamePtr == null) || value->Enabled is < 0 or > 1 ||
+                value->Intensity is < 0 or > 255)
+                return 1;
+            var name = value->NameLen == 0 ? string.Empty
+                : StrictUtf8.GetString(new ReadOnlySpan<byte>(value->NamePtr, value->NameLen));
+            (manager ?? throw new InvalidOperationException("Host is not started"))
+                .EffectStateChanged(*value, name);
             return 0;
         }
         catch (Exception) { return 2; }

@@ -687,6 +687,32 @@ impl Session {
         removed
     }
 
+    fn dispatch_effect_changed(
+        &self,
+        server: &mut MirrorServer,
+        players: &Players,
+        conn: ConnectionId,
+        effect: crate::effects::Effect,
+    ) {
+        if !server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::EffectStateChanged>()
+        {
+            return;
+        }
+        let intensity = self.effects.intensity(conn, effect);
+        let handle = players.get(conn);
+        server.plugin_events().dispatch(&mut sl_plugin_api::EffectStateChanged {
+            connection_id: conn,
+            net_id: handle.map_or(0, |h| h.net_id),
+            player_id: handle.map_or(0, |h| h.player_id),
+            player_incarnation: self.plugin_player_incarnation(conn),
+            effect_name: effect.name().to_owned(),
+            intensity,
+            enabled: intensity > 0,
+        });
+    }
+
     /// `StatusEffectBase.ServerSetState` for the `effect` command.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn set_effect(
@@ -702,21 +728,33 @@ impl Session {
     ) {
         if effect == crate::effects::Effect::PocketCorroding {
             self.set_pocket_effect(conn, intensity, duration, players, world, server, now);
-            return;
-        }
-        if effect == crate::effects::Effect::Hypothermia {
+        } else if effect == crate::effects::Effect::Hypothermia {
             self.force_cold(conn, intensity, duration);
-            return;
+        } else {
+            self.effects
+                .set_state(conn, effect, intensity, duration, now, players, world);
         }
-        self.effects
-            .set_state(conn, effect, intensity, duration, now, players, world);
+        self.dispatch_effect_changed(server, players, conn, effect);
     }
 
     /// `ClearEffectsCommand`: every effect's intensity set to 0.
-    pub fn clear_effects(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
+    pub fn clear_effects(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+    ) {
+        let active: Vec<crate::effects::Effect> = crate::effects::ALL
+            .into_iter()
+            .filter(|effect| self.effects.intensity(conn, *effect) > 0)
+            .collect();
         self.clear_forced_cold(conn);
         self.pocket_dimension.forget(conn);
         self.effects.reset(conn, players, world, None);
+        for effect in active {
+            self.dispatch_effect_changed(server, players, conn, effect);
+        }
     }
 
     /// `StatBase.AddAmount(amount, percentageCap)` on the health stat.
@@ -732,9 +770,27 @@ impl Session {
         let Some(h) = self.health.get(&conn) else {
             return false;
         };
+        let before = h.health;
         let max = h.max_health * percentage_cap.clamp(0.0, 1.0);
         let value = (h.health + amount).clamp(0.0, max.max(0.0));
-        self.set_health(conn, value, players, server, now)
+        let applied = self.set_health(conn, value, players, server, now);
+        if applied
+            && value > before
+            && server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::PlayerHealed>()
+        {
+            let handle = players.get(conn);
+            server.plugin_events().dispatch(&mut sl_plugin_api::PlayerHealed {
+                connection_id: conn,
+                net_id: handle.map_or(0, |h| h.net_id),
+                player_id: handle.map_or(0, |h| h.player_id),
+                player_incarnation: self.plugin_player_incarnation(conn),
+                amount: value - before,
+                health_after: value,
+            });
+        }
+        applied
     }
 
     /// `KillCommand`: `DealDamage(new UniversalDamageHandler(-1, DeathTranslations.Unknown))`.

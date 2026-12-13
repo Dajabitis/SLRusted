@@ -8199,6 +8199,23 @@ impl Session {
                 self.send_health(victim, players, server, now);
             }
             Outcome::Death => {
+                if server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::PlayerDied>()
+                {
+                    let handle = players.get(victim);
+                    let (kind_tag, translation) = handler.plugin_tag();
+                    server.plugin_events().dispatch(&mut sl_plugin_api::PlayerDied {
+                        connection_id: victim,
+                        net_id: handle.map_or(0, |h| h.net_id),
+                        player_id: handle.map_or(0, |h| h.player_id),
+                        player_incarnation: self.plugin_player_incarnation(victim),
+                        attacker,
+                        kind_tag,
+                        translation,
+                        damage: handler.damage,
+                    });
+                }
                 self.on_scp953_victim_died(victim, attacker, players, world, server, now);
                 if role == role::SCP_953 {
                     self.scp953_queue_gone(victim, players);

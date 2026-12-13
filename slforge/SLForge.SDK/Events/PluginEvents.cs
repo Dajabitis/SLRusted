@@ -29,6 +29,15 @@ public interface IPluginEvents
 
     /// <summary>Subscribes before a role assignment commits. Same staged rules as <see cref="BeforeDamage"/>.</summary>
     IDisposable BeforeRoleChange(Action<BeforeRoleChangeEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a player dies through the damage pipeline. Informational only.</summary>
+    IDisposable PlayerDied(Action<PlayerDiedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after health increases through the central add-health path. Informational only.</summary>
+    IDisposable PlayerHealed(Action<PlayerHealedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when an effect intensity changes through Session effect entry points. Informational only.</summary>
+    IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0);
 }
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
@@ -47,6 +56,75 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly List<RoleChangeEntry> roleChangeHandlers = new();
 
     sealed record RoleChangeEntry(Action<BeforeRoleChangeEvent> Handler, int Priority, long Sequence);
+
+    readonly List<HandlerEntry<PlayerDiedEvent>> diedHandlers = new();
+    readonly List<HandlerEntry<PlayerHealedEvent>> healedHandlers = new();
+    readonly List<HandlerEntry<EffectStateChangedEvent>> effectHandlers = new();
+
+    sealed record HandlerEntry<T>(Action<T> Handler, int Priority, long Sequence);
+
+    public IDisposable PlayerDied(Action<PlayerDiedEvent> handler, int priority = 0) =>
+        SubscribeTo(diedHandlers, handler, priority);
+
+    public IDisposable PlayerHealed(Action<PlayerHealedEvent> handler, int priority = 0) =>
+        SubscribeTo(healedHandlers, handler, priority);
+
+    public IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0) =>
+        SubscribeTo(effectHandlers, handler, priority);
+
+    IDisposable SubscribeTo<T>(List<HandlerEntry<T>> list, Action<T> handler, int priority)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        HandlerEntry<T> entry;
+        lock (gate)
+        {
+            if (stopped) throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
+            entry = new HandlerEntry<T>(handler, priority, sequence++);
+            list.Add(entry);
+        }
+        return new GenericSubscription<T>(this, list, entry);
+    }
+
+    internal bool HasDiedSubscribers => HasAny(diedHandlers);
+    internal bool HasHealedSubscribers => HasAny(healedHandlers);
+    internal bool HasEffectSubscribers => HasAny(effectHandlers);
+
+    bool HasAny<T>(List<HandlerEntry<T>> list)
+    {
+        lock (gate) return list.Count != 0;
+    }
+
+    internal void DispatchDied(PlayerDiedEvent value, Action<Exception> onError) =>
+        DispatchTo(diedHandlers, value, onError);
+
+    internal void DispatchHealed(PlayerHealedEvent value, Action<Exception> onError) =>
+        DispatchTo(healedHandlers, value, onError);
+
+    internal void DispatchEffect(EffectStateChangedEvent value, Action<Exception> onError) =>
+        DispatchTo(effectHandlers, value, onError);
+
+    void DispatchTo<T>(List<HandlerEntry<T>> list, T value, Action<Exception> onError)
+    {
+        HandlerEntry<T>[] snapshot;
+        lock (gate)
+        {
+            if (list.Count == 0) return;
+            snapshot = list.OrderByDescending(e => e.Priority).ThenBy(e => e.Sequence).ToArray();
+        }
+        foreach (var entry in snapshot)
+        {
+            try { entry.Handler(value); }
+            catch (Exception error) { onError(error); }
+        }
+    }
+
+    sealed class GenericSubscription<T>(PluginEventSubscriptions owner, List<HandlerEntry<T>> list, HandlerEntry<T> entry) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner.gate) list.Remove(entry);
+        }
+    }
 
     /// <summary>Notified (outside the gate) whenever damage subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -249,6 +327,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
             playerAdded.Clear();
             playerJoined.Clear();
             playerLeaving.Clear();
+            diedHandlers.Clear();
+            healedHandlers.Clear();
+            effectHandlers.Clear();
         }
         DamageInterestChanged?.Invoke();
     }

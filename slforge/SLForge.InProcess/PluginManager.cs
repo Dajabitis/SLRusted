@@ -340,7 +340,8 @@ sealed unsafe class PluginManager : IDisposable
             var roleChangedOverride=Overrides(nameof(Plugin.OnRoleChanged));
             plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest,roleChangedOverride,generationTag,
                 Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving)),
-                ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage)),Overrides(nameof(Plugin.OnBeforeRoleChange))));
+                ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage)),Overrides(nameof(Plugin.OnBeforeRoleChange)),
+                Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged))));
             RebuildIds();
         }
         catch
@@ -704,6 +705,91 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void PlayerDied(NativePlayerDied value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new PlayerDiedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.HasAttacker != 0 ? value.Attacker : null, (DamageKind)value.KindTag,
+                (DamageTranslation)value.Translation, value.Damage);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.DiedOverride && !item.Instance.HasDiedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    WithTag(item.GenerationTag, () =>
+                    {
+                        item.Instance.DispatchDiedTyped(args);
+                        if (item.DiedOverride) item.Instance.OnPlayerDied(args);
+                    });
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player died: {error}"); }
+                finally { Measure(id, "player_died", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void PlayerHealed(NativePlayerHealed value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new PlayerHealedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Amount, value.HealthAfter);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.HealedOverride && !item.Instance.HasHealedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    WithTag(item.GenerationTag, () =>
+                    {
+                        item.Instance.DispatchHealedTyped(args);
+                        if (item.HealedOverride) item.Instance.OnPlayerHealed(args);
+                    });
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player healed: {error}"); }
+                finally { Measure(id, "player_healed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void EffectStateChanged(NativeEffectStateChanged value, string effectName)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new EffectStateChangedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                effectName, (byte)value.Intensity, value.Enabled != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.EffectOverride && !item.Instance.HasEffectSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    WithTag(item.GenerationTag, () =>
+                    {
+                        item.Instance.DispatchEffectTyped(args);
+                        if (item.EffectOverride) item.Instance.OnEffectStateChanged(args);
+                    });
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} effect changed: {error}"); }
+                finally { Measure(id, "effect_changed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -849,7 +935,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

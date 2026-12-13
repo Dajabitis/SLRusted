@@ -287,7 +287,7 @@ unsafe extern "C" fn clear_effects(ctx: *mut (), handle: Handle) -> i32 {
         let Some(conn) = resolve_player_v1(api, handle) else {
             return 2;
         };
-        (&mut *api.session).clear_effects(conn, &*api.players, &mut *api.world);
+        (&mut *api.session).clear_effects(conn, &*api.players, &mut *api.world, &mut *api.server);
         0
     })
 }

@@ -1589,7 +1589,7 @@ fn slforge_role_inventory_effect_lifecycle() {
         Some(10)
     );
     assert_eq!(f.session.plugin_effect_intensity(1, "not-an-effect"), None);
-    f.session.clear_effects(1, &f.players, &mut f.world);
+    f.session.clear_effects(1, &f.players, &mut f.world, &mut f.server);
     assert_eq!(
         f.session.plugin_effect_intensity(1, "MovementBoost"),
         Some(0)
@@ -1794,6 +1794,18 @@ fn plugin_damage_applies_and_kills() {
         &mut f.server,
         5.0
     ));
+    let died_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let healed_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let died_seen = died_events.clone();
+    let healed_seen = healed_events.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PlayerDied>(move |e| died_seen.lock().unwrap().push(*e))
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::PlayerHealed>(move |e| healed_seen.lock().unwrap().push(*e))
+        .unwrap();
     let before = f.session.health(1).expect("class-d health").health;
     let died = f
         .session
@@ -1810,6 +1822,13 @@ fn plugin_damage_applies_and_kills() {
         .expect("damage accepted");
     assert!(!died);
     assert_eq!(f.session.health(1).unwrap().health, before - 10.0);
+    // Central add-health path reports the heal.
+    assert!(f.session.add_health(1, 5.0, 1.0, &f.players, &mut f.server, 5.15));
+    let healed = healed_events.lock().unwrap();
+    assert_eq!(healed.len(), 1);
+    assert_eq!(healed[0].amount, 5.0);
+    assert_eq!(healed[0].health_after, before - 5.0);
+    drop(healed);
     let died = f
         .session
         .plugin_damage(
@@ -1824,6 +1843,14 @@ fn plugin_damage_applies_and_kills() {
         )
         .expect("lethal damage accepted");
     assert!(died, "lethal universal damage must kill through DealDamage");
+    let died_events = died_events.lock().unwrap();
+    assert_eq!(died_events.len(), 1);
+    assert_eq!(died_events[0].kind_tag, 2); // Universal
+    assert_eq!(
+        died_events[0].translation,
+        sl_game::damage::translation::UNKNOWN
+    );
+    assert_eq!(died_events[0].damage, 10_000.0);
     // BeforeRoleChange is covered by its own test below.
     // Raycast contract: degenerate inputs are rejected as no-hit, never panic.
     assert!(

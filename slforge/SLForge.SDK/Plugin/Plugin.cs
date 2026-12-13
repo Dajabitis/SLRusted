@@ -40,6 +40,19 @@ public abstract class Plugin
 
     internal bool HasBeforeRoleSubscribers => subscriptions.HasBeforeRoleSubscribers;
 
+    internal bool HasDiedSubscribers => subscriptions.HasDiedSubscribers;
+    internal bool HasHealedSubscribers => subscriptions.HasHealedSubscribers;
+    internal bool HasEffectSubscribers => subscriptions.HasEffectSubscribers;
+
+    internal void DispatchDiedTyped(PlayerDiedEvent value) =>
+        subscriptions.DispatchDied(value, error => Log.Error($"PlayerDied handler failed: {error}"));
+
+    internal void DispatchHealedTyped(PlayerHealedEvent value) =>
+        subscriptions.DispatchHealed(value, error => Log.Error($"PlayerHealed handler failed: {error}"));
+
+    internal void DispatchEffectTyped(EffectStateChangedEvent value) =>
+        subscriptions.DispatchEffect(value, error => Log.Error($"EffectStateChanged handler failed: {error}"));
+
     internal void DispatchBeforeRoleChangeTyped(BeforeRoleChangeEvent value) =>
         subscriptions.DispatchBeforeRoleChange(value, error => Log.Error($"BeforeRoleChange handler failed: {error}"));
 
@@ -306,6 +319,12 @@ public abstract class Plugin
     /// <summary>Runs before a role assignment commits; mutate or cancel via the args.
     /// Runs after this plugin's typed <see cref="IPluginEvents.BeforeRoleChange"/> handlers.</summary>
     public virtual void OnBeforeRoleChange(BeforeRoleChangeEvent change) { }
+    /// <summary>A player died through the damage pipeline (after-only).</summary>
+    public virtual void OnPlayerDied(PlayerDiedEvent died) { }
+    /// <summary>Health increased through the central add-health path (after-only).</summary>
+    public virtual void OnPlayerHealed(PlayerHealedEvent healed) { }
+    /// <summary>An effect intensity changed through Session effect entry points (after-only).</summary>
+    public virtual void OnEffectStateChanged(EffectStateChangedEvent changed) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

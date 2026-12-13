@@ -7,7 +7,7 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed, ConnectionOpened,
-    ConnectionOpening, EventBus,
+    ConnectionOpening, EffectStateChanged, EventBus, PlayerDied, PlayerHealed,
     PlayerAdded, PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
     RegistrationExhausted,
     RoleChangeCompleted,
@@ -26,6 +26,47 @@ struct NativeDamage {
     kind_tag: i32,
     translation: i32,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativePlayerDied {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    attacker: i32,
+    has_attacker: i32,
+    kind_tag: i32,
+    translation: i32,
+    damage: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativePlayerHealed {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    amount: f32,
+    health_after: f32,
+}
+
+#[repr(C)]
+struct NativeEffectStateChanged {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    name_ptr: *const u8,
+    name_len: i32,
+    intensity: i32,
+    enabled: i32,
+}
+
+type ManagedPlayerDied = unsafe extern "system" fn(*const NativePlayerDied) -> i32;
+type ManagedPlayerHealed = unsafe extern "system" fn(*const NativePlayerHealed) -> i32;
+type ManagedEffectStateChanged = unsafe extern "system" fn(*const NativeEffectStateChanged) -> i32;
 
 #[repr(C)]
 struct NativeConnectionOpening {
@@ -278,6 +319,9 @@ pub struct Host {
     role_changed: Option<ManagedFunction<ManagedRoleChanged>>,
     plugin_command: Option<ManagedFunction<ManagedPluginCommand>>,
     before_role_change: Option<ManagedFunction<ManagedBeforeRoleChange>>,
+    player_died: Option<ManagedFunction<ManagedPlayerDied>>,
+    player_healed: Option<ManagedFunction<ManagedPlayerHealed>>,
+    effect_changed: Option<ManagedFunction<ManagedEffectStateChanged>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -342,6 +386,24 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<ManagedBeforeRoleChange>(
                 name,
                 pdcstr!("HostBeforeRoleChange"),
+            )
+            .ok();
+        let player_died = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPlayerDied>(
+                name,
+                pdcstr!("HostPlayerDied"),
+            )
+            .ok();
+        let player_healed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPlayerHealed>(
+                name,
+                pdcstr!("HostPlayerHealed"),
+            )
+            .ok();
+        let effect_changed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedEffectStateChanged>(
+                name,
+                pdcstr!("HostEffectStateChanged"),
             )
             .ok();
         let connection = loader
@@ -493,6 +555,9 @@ impl Host {
             role_changed,
             plugin_command,
             before_role_change,
+            player_died,
+            player_healed,
+            effect_changed,
             connection,
             connection_opening,
             damage,
@@ -738,6 +803,74 @@ impl Host {
         event.set_spawn_flags(value.flags as u8);
         if value.cancelled != 0 {
             event.cancel();
+        }
+        Ok(())
+    }
+
+    fn player_died(&self, event: &PlayerDied) -> Result<(), String> {
+        let Some(callback) = &self.player_died else {
+            return Ok(());
+        };
+        let value = NativePlayerDied {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            attacker: event.attacker.unwrap_or_default(),
+            has_attacker: i32::from(event.attacker.is_some()),
+            kind_tag: i32::from(event.kind_tag),
+            translation: i32::from(event.translation),
+            damage: f64::from(event.damage),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed player-died event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn player_healed(&self, event: &PlayerHealed) -> Result<(), String> {
+        let Some(callback) = &self.player_healed else {
+            return Ok(());
+        };
+        let value = NativePlayerHealed {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            amount: event.amount,
+            health_after: event.health_after,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed player-healed event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn effect_changed(&self, event: &EffectStateChanged) -> Result<(), String> {
+        let Some(callback) = &self.effect_changed else {
+            return Ok(());
+        };
+        let value = NativeEffectStateChanged {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            name_ptr: event.effect_name.as_ptr(),
+            name_len: event.effect_name.len() as i32,
+            intensity: i32::from(event.intensity),
+            enabled: i32::from(event.enabled),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: borrowed name bytes stay valid for this synchronous call.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed effect-changed event failed: {status}"));
         }
         Ok(())
     }
@@ -1025,6 +1158,17 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
             BeforeRoleChange,
             |h: &Host, e: &mut BeforeRoleChange| h.before_role_change(e)
         );
+    }
+    if host.player_died.is_some() {
+        subscribe!(PlayerDied, |h: &Host, e: &mut PlayerDied| h.player_died(e));
+    }
+    if host.player_healed.is_some() {
+        subscribe!(PlayerHealed, |h: &Host, e: &mut PlayerHealed| h
+            .player_healed(e));
+    }
+    if host.effect_changed.is_some() {
+        subscribe!(EffectStateChanged, |h: &Host, e: &mut EffectStateChanged| h
+            .effect_changed(e));
     }
     if host.plugin_command.is_some() {
         subscribe!(

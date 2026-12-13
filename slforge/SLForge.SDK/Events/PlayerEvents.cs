@@ -62,6 +62,120 @@ public sealed class BeforeRoleChangeEvent
     public void Cancel() => IsCancelled = true;
 }
 
+/// <summary>A player died through the damage pipeline (after-only; death committed).</summary>
+public sealed class PlayerDiedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public int? AttackerConnectionId { get; }
+    public DamageKind Kind { get; }
+    public DamageTranslation Translation { get; }
+    /// <summary>Final damage amount after BeforeDamage adjustments.</summary>
+    public double Damage { get; }
+
+    internal PlayerDiedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        int? attackerConnectionId, DamageKind kind, DamageTranslation translation, double damage)
+    {
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        AttackerConnectionId = attackerConnectionId;
+        Kind = kind;
+        Translation = translation;
+        Damage = damage;
+    }
+
+    public bool TryGetPlayer(out Player player)
+    {
+        if (!Players.TryGetByConnectionId(ConnectionId, out player)) return false;
+        if (!player.TryReadIncarnation(out var incarnation) || incarnation != PlayerIncarnation)
+        {
+            player = default;
+            return false;
+        }
+        return true;
+    }
+}
+
+/// <summary>Health increased through the central add-health path.</summary>
+public sealed class PlayerHealedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    /// <summary>Actual health gained after clamping.</summary>
+    public float Amount { get; }
+    public float HealthAfter { get; }
+
+    internal PlayerHealedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        float amount, float healthAfter)
+    {
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Amount = amount;
+        HealthAfter = healthAfter;
+    }
+
+    public bool TryGetPlayer(out Player player)
+    {
+        if (!Players.TryGetByConnectionId(ConnectionId, out player)) return false;
+        if (!player.TryReadIncarnation(out var incarnation) || incarnation != PlayerIncarnation)
+        {
+            player = default;
+            return false;
+        }
+        return true;
+    }
+}
+
+/// <summary>
+/// An effect's intensity changed through Session effect entry points
+/// (admin/plugin enable/set/clear). Internal SCP/item applications that bypass
+/// those entry points are not yet hooked.
+/// </summary>
+public sealed class EffectStateChangedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    /// <summary>Exact server effect name.</summary>
+    public string EffectName { get; }
+    /// <summary>Known typed effect for the name, or null for server-only effects.</summary>
+    public EffectType? Effect => EffectNames.TryExact(EffectName);
+    public byte Intensity { get; }
+    public bool Enabled { get; }
+
+    internal EffectStateChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        string effectName, byte intensity, bool enabled)
+    {
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        EffectName = effectName;
+        Intensity = intensity;
+        Enabled = enabled;
+    }
+
+    public bool TryGetPlayer(out Player player)
+    {
+        if (!Players.TryGetByConnectionId(ConnectionId, out player)) return false;
+        if (!player.TryReadIncarnation(out var incarnation) || incarnation != PlayerIncarnation)
+        {
+            player = default;
+            return false;
+        }
+        return true;
+    }
+}
+
 public sealed class BeforeDamageEvent
 {
     public const double MaxDamage = 1_000_000;

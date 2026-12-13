@@ -342,6 +342,47 @@ pub struct PluginCommandAttempt {
     pub response: Option<String>,
 }
 
+/// A player died through the damage pipeline (after-only, death committed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerDied {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub attacker: Option<i32>,
+    pub kind_tag: u8,
+    pub translation: u8,
+    /// Final damage amount after BeforeDamage adjustments.
+    pub damage: f32,
+}
+
+/// Health increased through the central add-health path (admin/plugin heals,
+/// SSS/candy/medicine funnels). Internal stat writes bypass this event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerHealed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    /// Actual health gained after clamping.
+    pub amount: f32,
+    pub health_after: f32,
+}
+
+/// An effect's intensity changed through Session effect entry points
+/// (admin/plugin enable/set/clear). Internal SCP/item applications that call
+/// the effects store directly are not yet hooked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectStateChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub effect_name: String,
+    pub intensity: u8,
+    pub enabled: bool,
+}
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {
