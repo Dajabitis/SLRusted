@@ -1716,6 +1716,12 @@ fn build_round(
             template.local_rotation,
             now,
         );
+        if template
+            .behaviour_index("PlayerRoles.PlayableScps.Trackers.LastHumanTracker")
+            .is_some()
+        {
+            session.set_last_human_tracker(id, template, world);
+        }
     }
     session.set_pocket_exit_count(config.gameplay.pd_exit_count);
     let pocket_triggers = pocket_teleport_triggers(&config.world.data, &facility);

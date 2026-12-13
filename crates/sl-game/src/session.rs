@@ -408,6 +408,35 @@ pub(crate) struct PrismaticCloudState {
     pub expires: f64,
 }
 
+/// The registered `Last Human Tracker` scene object: where its two SyncVars
+/// live (`_lastTargetPos` bit 1, `_lastTargetNetId` bit 2) and what was last
+/// written, so updates only go out on change like the Mirror setters.
+struct LastHumanTrackerObject {
+    net_id: u32,
+    component: usize,
+    pos_index: usize,
+    net_index: usize,
+    sent_pos: Option<[f32; 3]>,
+    sent_net: u32,
+}
+
+/// `LastHumanTracker.SerializeSyncVars` pieces: the nullable position is a bool
+/// followed by the vector when present; the net id is a plain u32.
+fn last_human_pos_bytes(pos: Option<[f32; 3]>) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_bool(pos.is_some());
+    if let Some(p) = pos {
+        w.write_f32(p[0]).write_f32(p[1]).write_f32(p[2]);
+    }
+    w.into_bytes()
+}
+
+fn last_human_net_bytes(net: u32) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u32(net);
+    w.into_bytes()
+}
+
 /// `MovementTracer(15, 3, 50)`: a 15-slot ring sampled every 4 fixed updates
 /// (0.08 s), recording server positions including stationary frames. Teleports
 /// never clear it (backtrackers are built with `ignoreTp: true`).
@@ -626,6 +655,8 @@ pub struct Session {
     scp106_passage_slowdown: HashMap<ConnectionId, f32>,
     /// `LastHumanTracker._lastTargetNetId` snapshot (updated only while a round runs).
     last_human_target: Option<u32>,
+    /// The `Last Human Tracker` scene object registration (`LastHumanTracker`).
+    last_human_tracker: Option<LastHumanTrackerObject>,
     /// Pooled SCP-106 subroutine carryover (sync damage dict, stalk RPC type,
     /// movement-detector anchor) captured when a state is dropped.
     scp106_pool_stash: Option<(HashMap<i32, u8>, u8, [f32; 3])>,
@@ -922,6 +953,7 @@ impl Session {
             corroding_attacker: HashMap::new(),
             scp106_passage_slowdown: HashMap::new(),
             last_human_target: None,
+            last_human_tracker: None,
             scp106_pool_stash: None,
             scp096_pool_stash: None,
             pending_spawn_for_door: Vec::new(),
@@ -5899,7 +5931,7 @@ impl Session {
         }
         if tick {
             self.send_radio_positions(players, server, ready_clients, now);
-            self.update_last_human_target(players);
+            self.update_last_human_target(players, world);
             logs.extend(self.update_abilities(players, world, server, now));
             logs.extend(self.update_scp0492(players, world, server, now, dt));
             logs.extend(self.update_scp096(players, world, server, now, dt));
@@ -7120,11 +7152,12 @@ impl Session {
     /// `LastHumanTracker.ServerUpdateLastHumanTracking`: while a round runs, the
     /// snapshot is the sole alive human's net id when at least one SCP lives.
     /// (`IsHuman` is team-based: not SCPs, not Dead, not the flamingo family.)
-    fn update_last_human_target(&mut self, players: &Players) {
+    fn update_last_human_target(&mut self, players: &Players, world: &mut World) {
         if !self.round_started() {
             return;
         }
         let mut human: Option<u32> = None;
+        let mut human_pos: Option<[f32; 3]> = None;
         let mut humans = 0usize;
         let mut scps = 0usize;
         for (&conn, state) in &self.roles {
@@ -7134,7 +7167,12 @@ impl Session {
             if conn == sl_net::world::HOST_CONNECTION {
                 continue;
             }
-            let team = if state.role == crate::roles::role::NONE {
+            let team = if matches!(
+                state.role,
+                crate::roles::role::NONE
+                    | crate::roles::role::SPECTATOR
+                    | crate::roles::role::OVERWATCH
+            ) {
                 crate::roles::team::DEAD as i32
             } else {
                 self.spawnpoints
@@ -7148,9 +7186,75 @@ impl Session {
             {
                 humans += 1;
                 human = players.get(conn).map(|h| h.net_id);
+                human_pos = Some(state.position);
             }
         }
         self.last_human_target = if humans == 1 && scps > 0 { human } else { None };
+
+        // `LastHumanTracker.ServerUpdateLastHumanTracking`: publish the same
+        // snapshot as the scene object's SyncVars (pos null / net 0 when there
+        // is no sole human target), written only on change.
+        if let Some(tracker) = &mut self.last_human_tracker {
+            let (new_pos, new_net) = if humans == 1 && scps > 0 {
+                (human_pos, human.unwrap_or(0))
+            } else {
+                (None, 0)
+            };
+            if new_pos != tracker.sent_pos || new_net != tracker.sent_net {
+                if let Some(object) = world.get_mut(tracker.net_id) {
+                    let state = object.components[tracker.component].state_mut();
+                    if new_pos != tracker.sent_pos {
+                        state
+                            .sync_vars
+                            .set(tracker.pos_index, last_human_pos_bytes(new_pos));
+                    }
+                    if new_net != tracker.sent_net {
+                        state
+                            .sync_vars
+                            .set(tracker.net_index, last_human_net_bytes(new_net));
+                    }
+                }
+                tracker.sent_pos = new_pos;
+                tracker.sent_net = new_net;
+            }
+        }
+    }
+
+    /// Registers the `Last Human Tracker` scene object (called by the binary's
+    /// scene spawn loop) and writes its initial SyncVar state (null pos, net 0),
+    /// matching the force-all spawn payload of a fresh tracker.
+    pub fn set_last_human_tracker(
+        &mut self,
+        net_id: u32,
+        template: &sl_proto::ObjectTemplate,
+        world: &mut World,
+    ) -> bool {
+        let Some(component) =
+            template.behaviour_index("PlayerRoles.PlayableScps.Trackers.LastHumanTracker")
+        else {
+            return false;
+        };
+        let behaviour = &template.behaviours[component];
+        let (Some(pos_index), Some(net_index)) = (
+            behaviour.sync_var_index("_lastTargetPos"),
+            behaviour.sync_var_index("_lastTargetNetId"),
+        ) else {
+            return false;
+        };
+        self.last_human_tracker = Some(LastHumanTrackerObject {
+            net_id,
+            component,
+            pos_index,
+            net_index,
+            sent_pos: None,
+            sent_net: 0,
+        });
+        if let Some(object) = world.get_mut(net_id) {
+            let state = object.components[component].state_mut();
+            state.sync_vars.set(pos_index, last_human_pos_bytes(None));
+            state.sync_vars.set(net_index, last_human_net_bytes(0));
+        }
+        true
     }
 
     /// Every SCP-173's and SCP-049's frame update.
@@ -8878,6 +8982,18 @@ mod view_yaw_tests {
     use crate::roles::role;
     use crate::waypoints::RelativePosition;
     use std::sync::Arc;
+
+    #[test]
+    fn last_human_syncvar_bytes_match_mirror_layout() {
+        // `WriteVector3Nullable`: bool, then the vector when present.
+        assert_eq!(last_human_pos_bytes(None), vec![0]);
+        assert_eq!(
+            last_human_pos_bytes(Some([1.0, 2.0, 3.0])),
+            vec![1, 0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64]
+        );
+        assert_eq!(last_human_net_bytes(0x0102_0304), vec![4, 3, 2, 1]);
+        assert_eq!(last_human_net_bytes(0), vec![0, 0, 0, 0]);
+    }
 
     /// `MovementTracer.GenerateBounds`: 0.08 s record cadence, quantized sample
     /// counts, and the wrap off-by-one that skips slot 14.

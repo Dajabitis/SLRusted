@@ -1031,6 +1031,127 @@ fn last_human_dies_instead_of_entering_pocket_during_round() {
     assert!(f.rpcs(1, f.params.attack, 2.5).is_empty());
 }
 
+/// `LastHumanTracker` SyncVars mirror the capture snapshot byte for byte: null
+/// pos + net 0 when there is no sole human target, the human's position and
+/// net id while it is the last one, cleared again when it dies.
+#[test]
+fn last_human_tracker_publishes_orb_syncvars() {
+    use sl_game::damage::{DamageHandler, KILL, translation};
+
+    let Some(mut f) = fixture() else { return };
+    let root = scp_fixtures::root();
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let template = templates
+        .scene
+        .iter()
+        .find(|t| t.object == "Last Human Tracker")
+        .expect("the tracker scene object")
+        .clone();
+    let comp = template
+        .behaviour_index("PlayerRoles.PlayableScps.Trackers.LastHumanTracker")
+        .unwrap();
+    let pos_idx = template.behaviours[comp]
+        .sync_var_index("_lastTargetPos")
+        .unwrap();
+    let net_idx = template.behaviours[comp]
+        .sync_var_index("_lastTargetNetId")
+        .unwrap();
+    let tracker_id = f.world.spawn(
+        &mut f.server,
+        sl_game::objects::instantiate(&template),
+        None,
+        0.0,
+    );
+    assert!(
+        f.session
+            .set_last_human_tracker(tracker_id, &template, &mut f.world)
+    );
+
+    let bytes = |f: &Fixture| {
+        let object = f.world.get(tracker_id).unwrap();
+        (
+            object.components[comp]
+                .state()
+                .sync_vars
+                .get(pos_idx)
+                .to_vec(),
+            object.components[comp]
+                .state()
+                .sync_vars
+                .get(net_idx)
+                .to_vec(),
+        )
+    };
+    assert_eq!(bytes(&f), (vec![0], vec![0, 0, 0, 0]), "initial state");
+
+    // A second human joins the fixture round: with two humans there is no target.
+    f.server.on_connected(3, 0.0);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, 0.0)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(3);
+    f.ready.push((3, "ID_Offline_3".to_owned()));
+    f.session.set_role(
+        3,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.5,
+        &mut f.rng,
+    );
+
+    assert!(f.session.force_start(&mut f.world, 0.6));
+    f.update(1.0);
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.1);
+    assert_eq!(
+        bytes(&f),
+        (vec![0], vec![0, 0, 0, 0]),
+        "two humans: no sole target is published"
+    );
+
+    // One human dies: the survivor becomes the published last target.
+    f.session.deal_damage(
+        3,
+        DamageHandler::universal(KILL, translation::UNKNOWN),
+        Some(1),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.2,
+    );
+    f.update(1.3);
+    let human_net = f.players.get(2).unwrap().net_id;
+    let (pos, net) = bytes(&f);
+    assert_eq!(pos.len(), 13, "present nullable vector: bool + 3 floats");
+    assert_eq!(pos[0], 1, "position present");
+    assert_eq!(net, human_net.to_le_bytes(), "sole human net id published");
+
+    // The last human dies while the round is still started: the tracker clears
+    // to null pos / net 0 (it only stops updating once the round has ended).
+    f.session.deal_damage(
+        2,
+        DamageHandler::universal(KILL, translation::UNKNOWN),
+        Some(1),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.4,
+    );
+    f.update(1.5);
+    assert_eq!(
+        bytes(&f),
+        (vec![0], vec![0, 0, 0, 0]),
+        "cleared when the last human dies during the round"
+    );
+    let _ = (pos, net);
+}
+
 #[test]
 fn active_ability_does_not_survive_death_reconnect_role_change_or_fast_restart() {
     use sl_game::damage::{DamageHandler, KILL, translation};
