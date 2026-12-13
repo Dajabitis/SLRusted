@@ -113,10 +113,33 @@ fn movement_reaches_the_other_player() {
         .iter()
         .filter(|(c, m)| players.get(*c).unwrap().net_id.to_le_bytes() != unpack(m).unwrap().1[..4])
         .collect();
-    assert!(
-        others.iter().all(|(_, m)| unpack(m).unwrap().1[4] == 3),
-        "only the public admin flags of others"
-    );
+    // PlayerStats.DefinedModules. Scp939BreathController.SpawnObject makes
+    // only the wolf's stamina public, regardless of which player drew that role.
+    const STAMINA_SYNC_ID: u8 = 2;
+    const ADMIN_FLAGS_SYNC_ID: u8 = 3;
+    for (receiver, owner) in [(1, 2), (2, 1)] {
+        let owner_role = session.role(owner).unwrap().role;
+        let mut public = others
+            .iter()
+            .filter(|(conn, _)| *conn == receiver)
+            .map(|(_, m)| {
+                let payload = unpack(m).unwrap().1;
+                assert_eq!(
+                    payload[..4],
+                    players.get(owner).unwrap().net_id.to_le_bytes()
+                );
+                payload[4]
+            })
+            .collect::<Vec<_>>();
+        public.sort_unstable();
+        public.dedup();
+        let expected = if owner_role == sl_game::roles::role::SCP_939 {
+            vec![STAMINA_SYNC_ID, ADMIN_FLAGS_SYNC_ID]
+        } else {
+            vec![ADMIN_FLAGS_SYNC_ID]
+        };
+        assert_eq!(public, expected, "public stats for role {owner_role}");
+    }
 
     // Player 1 moves.
     let moved = RelativePosition {
