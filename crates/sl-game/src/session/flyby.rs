@@ -48,6 +48,7 @@ impl Session {
             let Some(index) = model.overlap_capsule(
                 state.position,
                 yaw,
+                self.scale(conn),
                 event.event.from,
                 event.event.to,
                 config.radius,

@@ -1719,8 +1719,11 @@ fn build_round(
         if template
             .behaviour_index("PlayerRoles.PlayableScps.Trackers.LastHumanTracker")
             .is_some()
+            && !session.set_last_human_tracker(id, template, world)
         {
-            session.set_last_human_tracker(id, template, world);
+            log(
+                "LastHumanTracker scene object has no usable SyncVars: re-run tools/asset-extract identities",
+            );
         }
     }
     session.set_pocket_exit_count(config.gameplay.pd_exit_count);

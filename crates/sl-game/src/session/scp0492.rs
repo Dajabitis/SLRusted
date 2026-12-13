@@ -78,6 +78,7 @@ impl Session {
                     .overlap_sphere(
                         state.position,
                         yaw,
+                        self.scale(conn),
                         center,
                         radius,
                         self.hitbox_capsule_scale(conn, state.role),

@@ -283,6 +283,7 @@ impl ModelHitboxes {
         &self,
         center: Vec3,
         yaw: f32,
+        hub_scale: Vec3,
         from: Vec3,
         to: Vec3,
         radius: f32,
@@ -296,7 +297,15 @@ impl ModelHitboxes {
             let t = step as f32 / steps as f32;
             let point = add(from, scale(delta, t));
             if let Some(&index) = self
-                .overlap_sphere(center, yaw, point, radius, capsule_scale, root_offset)
+                .overlap_sphere(
+                    center,
+                    yaw,
+                    hub_scale,
+                    point,
+                    radius,
+                    capsule_scale,
+                    root_offset,
+                )
                 .first()
             {
                 return Some(index);
@@ -312,17 +321,22 @@ impl ModelHitboxes {
 
     /// `Physics.OverlapSphere` against the model's hitboxes: the indices of the hitboxes the
     /// sphere overlaps, for a player whose capsule is centered at `center` and who looks `yaw`.
+    #[allow(clippy::too_many_arguments)]
     pub fn overlap_sphere(
         &self,
         center: Vec3,
         yaw: f32,
+        hub_scale: Vec3,
         sphere: Vec3,
         radius: f32,
         capsule_scale: f32,
         root_offset: Vec3,
     ) -> Vec<u8> {
         let body = yaw_rotation(yaw);
-        let root_position = add(center, rotate(body, add(self.local_position, root_offset)));
+        let root_position = add(
+            center,
+            rotate(body, self.scaled_root_offset(root_offset, hub_scale)),
+        );
         let inverse = conjugate(multiply(self.local_rotation, body));
         let local = rotate(inverse, sub(sphere, root_position));
         let mut out: Vec<u8> = self
@@ -331,7 +345,7 @@ impl ModelHitboxes {
             .filter(|c| {
                 sl_physics::data::sphere_overlaps_primitive(
                     &scaled_shape(&c.shape, capsule_scale),
-                    &Affine::from_rows(&c.matrix),
+                    &Self::scaled_affine(&Affine::from_rows(&c.matrix), hub_scale),
                     local,
                     radius,
                 )
@@ -344,36 +358,68 @@ impl ModelHitboxes {
     }
     /// Model-space point to world for a player capsule at `center` looking `yaw`
     /// (the inverse of the transform `overlap_sphere` applies).
-    fn model_to_world(&self, center: Vec3, yaw: f32, root_offset: Vec3, local_point: Vec3) -> Vec3 {
+    fn model_to_world(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        hub_scale: Vec3,
+        root_offset: Vec3,
+        local_point: Vec3,
+    ) -> Vec3 {
         let body = yaw_rotation(yaw);
-        let root = add(center, rotate(body, add(self.local_position, root_offset)));
+        let root = add(
+            center,
+            rotate(body, self.scaled_root_offset(root_offset, hub_scale)),
+        );
         add(
             root,
             rotate(multiply(self.local_rotation, body), local_point),
         )
     }
 
+    /// `(local_position + root_offset)` scaled componentwise by the hub scale
+    /// (`CharacterModel.OnPlayerMove` applies model offsets through the scaled
+    /// hub transform).
+    fn scaled_root_offset(&self, root_offset: Vec3, hub_scale: Vec3) -> Vec3 {
+        [
+            (self.local_position[0] + root_offset[0]) * hub_scale[0],
+            (self.local_position[1] + root_offset[1]) * hub_scale[1],
+            (self.local_position[2] + root_offset[2]) * hub_scale[2],
+        ]
+    }
+
     /// World `CenterOfMass` (`HitboxIdentity.FastTr.position`: the hitbox collider's own
     /// transform origin) of every hitbox collider the sphere overlaps.
+    #[allow(clippy::too_many_arguments)]
     pub fn sphere_hit_centers(
         &self,
         center: Vec3,
         yaw: f32,
+        hub_scale: Vec3,
         sphere: Vec3,
         radius: f32,
         capsule_scale: f32,
         root_offset: Vec3,
     ) -> Vec<Vec3> {
         let body = yaw_rotation(yaw);
-        let root_position = add(center, rotate(body, add(self.local_position, root_offset)));
+        let root_position = add(
+            center,
+            rotate(body, self.scaled_root_offset(root_offset, hub_scale)),
+        );
         let inverse = conjugate(multiply(self.local_rotation, body));
         let local = rotate(inverse, sub(sphere, root_position));
         let mut out: Vec<Vec3> = Vec::new();
         for c in &self.colliders {
-            let affine = Affine::from_rows(&c.matrix);
+            let affine = Self::scaled_affine(&Affine::from_rows(&c.matrix), hub_scale);
             let shape = scaled_shape(&c.shape, capsule_scale);
             if sl_physics::data::sphere_overlaps_primitive(&shape, &affine, local, radius) {
-                let point = self.model_to_world(center, yaw, root_offset, affine.point([0.0; 3]));
+                let point = self.model_to_world(
+                    center,
+                    yaw,
+                    hub_scale,
+                    root_offset,
+                    affine.point([0.0; 3]),
+                );
                 if !out.contains(&point) {
                     out.push(point);
                 }
@@ -484,6 +530,7 @@ impl ModelHitboxes {
         &self,
         center: Vec3,
         yaw: f32,
+        hub_scale: Vec3,
         query: Vec3,
         half: Vec3,
         rotation: [f32; 4],
@@ -491,16 +538,25 @@ impl ModelHitboxes {
         root_offset: Vec3,
     ) -> Vec<Vec3> {
         let body = yaw_rotation(yaw);
-        let root = add(center, rotate(body, add(self.local_position, root_offset)));
+        let root = add(
+            center,
+            rotate(body, self.scaled_root_offset(root_offset, hub_scale)),
+        );
         let inverse = conjugate(multiply(self.local_rotation, body));
         let local = rotate(inverse, sub(query, root));
         let orientation = multiply(inverse, rotation);
         let mut out: Vec<Vec3> = Vec::new();
         for c in &self.colliders {
-            let affine = Affine::from_rows(&c.matrix);
+            let affine = Self::scaled_affine(&Affine::from_rows(&c.matrix), hub_scale);
             let shape = scaled_shape(&c.shape, capsule_scale);
             if sl_physics::data::box_overlaps_primitive(&shape, &affine, local, half, orientation) {
-                let point = self.model_to_world(center, yaw, root_offset, affine.point([0.0; 3]));
+                let point = self.model_to_world(
+                    center,
+                    yaw,
+                    hub_scale,
+                    root_offset,
+                    affine.point([0.0; 3]),
+                );
                 if !out.contains(&point) {
                     out.push(point);
                 }
@@ -553,12 +609,21 @@ mod tests {
         let query = [1.0, 0.0, 0.0];
         assert!(
             !model
-                .overlap_sphere([0.0; 3], 0.0, query, length(half), 1.0, [0.0; 3])
+                .overlap_sphere([0.0; 3], 0.0, [1.0; 3], query, length(half), 1.0, [0.0; 3])
                 .is_empty()
         );
         assert!(
             model
-                .box_hit_centers([0.0; 3], 0.0, query, half, yaw_rotation(0.0), 1.0, [0.0; 3])
+                .box_hit_centers(
+                    [0.0; 3],
+                    0.0,
+                    [1.0; 3],
+                    query,
+                    half,
+                    yaw_rotation(0.0),
+                    1.0,
+                    [0.0; 3]
+                )
                 .is_empty()
         );
         assert!(
@@ -566,6 +631,7 @@ mod tests {
                 .box_hit_centers(
                     [0.0; 3],
                     0.0,
+                    [1.0; 3],
                     query,
                     half,
                     yaw_rotation(90.0),
@@ -634,20 +700,52 @@ mod tests {
 
         // A 0.1 sphere 0.39 from the axis: clear of the 0.2 surface, inside the 0.3 one.
         assert!(
-            m.sphere_hit_centers([0.0; 3], 0.0, [0.39, 0.0, 0.0], 0.1, 1.0, [0.0; 3])
-                .is_empty()
+            m.sphere_hit_centers(
+                [0.0; 3],
+                0.0,
+                [1.0; 3],
+                [0.39, 0.0, 0.0],
+                0.1,
+                1.0,
+                [0.0; 3]
+            )
+            .is_empty()
         );
         assert_eq!(
-            m.sphere_hit_centers([0.0; 3], 0.0, [0.39, 0.0, 0.0], 0.1, 1.5, [0.0; 3]),
+            m.sphere_hit_centers(
+                [0.0; 3],
+                0.0,
+                [1.0; 3],
+                [0.39, 0.0, 0.0],
+                0.1,
+                1.5,
+                [0.0; 3]
+            ),
             vec![[0.0; 3]],
             "the center does not move when the capsule scales"
         );
         assert!(
-            m.overlap_sphere([0.0; 3], 0.0, [0.39, 0.0, 0.0], 0.1, 1.0, [0.0; 3])
-                .is_empty()
+            m.overlap_sphere(
+                [0.0; 3],
+                0.0,
+                [1.0; 3],
+                [0.39, 0.0, 0.0],
+                0.1,
+                1.0,
+                [0.0; 3]
+            )
+            .is_empty()
         );
         assert_eq!(
-            m.overlap_sphere([0.0; 3], 0.0, [0.39, 0.0, 0.0], 0.1, 1.5, [0.0; 3]),
+            m.overlap_sphere(
+                [0.0; 3],
+                0.0,
+                [1.0; 3],
+                [0.39, 0.0, 0.0],
+                0.1,
+                1.5,
+                [0.0; 3]
+            ),
             vec![0]
         );
 
@@ -757,12 +855,35 @@ mod tests {
         .unwrap();
         // Head world centre is [0, 0.7, 0] for a player at the origin.
         assert!(
-            m.sphere_hit_centers([0.0; 3], 0.0, [0.0, 1.2, 0.0], 0.1, 1.0, [0.0; 3])
+            m.sphere_hit_centers([0.0; 3], 0.0, [1.0; 3], [0.0, 1.2, 0.0], 0.1, 1.0, [0.0; 3])
                 .is_empty()
         );
         assert_eq!(
-            m.sphere_hit_centers([0.0; 3], 0.0, [0.0, 1.2, 0.0], 0.1, 1.0, [0.0, 0.5, 0.0]),
+            m.sphere_hit_centers(
+                [0.0; 3],
+                0.0,
+                [1.0; 3],
+                [0.0, 1.2, 0.0],
+                0.1,
+                1.0,
+                [0.0, 0.5, 0.0]
+            ),
             vec![[0.0, 1.2, 0.0]]
+        );
+        // Hub scale multiplies the root offset as well as collider placement:
+        // scale y=2 puts the root at -2, the +0.5 offset lands it at -1, and
+        // the head centre (1.7 scaled to 3.4) ends up at y=2.4.
+        assert_eq!(
+            m.sphere_hit_centers(
+                [0.0; 3],
+                0.0,
+                [1.0, 2.0, 1.0],
+                [0.0, 2.4, 0.0],
+                0.1,
+                1.0,
+                [0.0, 0.5, 0.0]
+            ),
+            vec![[0.0, 2.4, 0.0]]
         );
     }
 

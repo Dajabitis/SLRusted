@@ -1666,8 +1666,16 @@ impl Session {
         // `AntiWallclipSubcontroller.RecalculateOffsets`: ease the model forward
         // shift toward the sphere-cast target at the current max speed. Only
         // models carrying the subcontroller (SCP-953) ever move it.
+        // Disguise models carry no AntiWallclip subcontroller: the offset (and
+        // its easing) pauses while SCP-953 is in a disguise form.
+        let disguised_953 = role == crate::roles::role::SCP_953
+            && self.scp953.get(&conn).is_some_and(|s| {
+                self.scp953_params
+                    .as_ref()
+                    .is_some_and(|p| s.target_disguised(p))
+            });
         if role == crate::roles::role::SCP_953
-            && !noclip
+            && !disguised_953
             && let Some(aw) = stats.antiwallclip
             && let Some(mask) = player_mask_full
             && let Some(physics) = self.physics.as_ref()
@@ -1678,7 +1686,8 @@ impl Session {
             let forward =
                 crate::geometry::rotate(crate::geometry::yaw_rotation(yaw), [0.0, 0.0, 1.0]);
             let range = aw.forward + aw.back;
-            let filter = sl_physics::Filter::solid(mask);
+            // Vanilla SphereCast uses the default trigger interaction (triggers count).
+            let filter = sl_physics::Filter::from(mask);
             let hit_forward = physics
                 .sphere_cast(
                     position,
@@ -1705,7 +1714,15 @@ impl Session {
                 hit_back,
             );
             let current = self.antiwallclip_offsets.get(&conn).copied().unwrap_or(0.0);
-            let next = crate::geometry::move_towards(current, target, max_horiz_speed * dt);
+            // `MaxMovementSpeed` does not vanish while movement-locked (the
+            // frozen offset only diverges in that rare window); fall back to
+            // the unstopped role speed when the solve speed was zeroed.
+            let ease_speed = if max_horiz_speed > 0.0 {
+                max_horiz_speed
+            } else {
+                role_speed
+            };
+            let next = crate::geometry::move_towards(current, target, ease_speed * dt);
             self.antiwallclip_offsets.insert(conn, next);
         }
         if moved {

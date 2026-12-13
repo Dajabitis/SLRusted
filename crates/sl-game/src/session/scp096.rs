@@ -132,6 +132,7 @@ impl Session {
                         None => model.box_hit_centers(
                             pose,
                             yaw,
+                            self.scale(conn),
                             center,
                             half,
                             rotation,
@@ -157,6 +158,7 @@ impl Session {
                         None => model.sphere_hit_centers(
                             pose,
                             yaw,
+                            self.scale(conn),
                             center,
                             radius,
                             capsule_scale,
@@ -609,6 +611,15 @@ impl Session {
                         door: key,
                         role: player_role,
                     });
+                    // Deferred path: a prevented role must not confirm into
+                    // PryingGate either (the flush will refuse the door op).
+                    if self
+                        .pry_gates
+                        .get(&key)
+                        .is_some_and(|g| g.prevented_roles.contains(&player_role))
+                    {
+                        return Vec::new();
+                    }
                 }
                 let Some(p) = self.scp096_params.clone() else {
                     return Vec::new();

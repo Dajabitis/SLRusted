@@ -37,6 +37,9 @@ pub struct SpawnedConnector {
     pub unseeded_candidates: Option<Vec<u8>>,
     /// The template carries a `RoomCullingConnection`.
     pub has_culling_connection: bool,
+    /// The template carries a `DoorVariant`: its `IRoomConnector` registers
+    /// rooms through `TryGetRoom` probes, not grid cells.
+    pub is_door: bool,
 }
 
 /// A live spawnpoint instance (`RoomConnectorSpawnpointBase` after `Awake`).
@@ -337,6 +340,7 @@ fn spawn(
         spawnpoint: sp.data.path.clone(),
         unseeded_candidates: unseeded,
         has_culling_connection: template.has_culling_connection,
+        is_door: template.is_door,
     })
 }
 

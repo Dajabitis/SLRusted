@@ -274,8 +274,9 @@ impl Session {
         };
         for pose in &self.connector_poses {
             // `SafeLocationFinder` only sees valid `RoomLink`s (`ValidateDestinationConnection`).
-            if let Some(linked) = crate::pocket_exit::connector_link(&self.rooms, pose)
-                && linked.contains(&room)
+            if let Some(linked) = crate::pocket_exit::connector_link(&self.rooms, pose, &|pos| {
+                self.rooms.room_at(pos, physics)
+            }) && linked.contains(&room)
             {
                 push(0, pose.position, &mut out);
             }

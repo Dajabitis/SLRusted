@@ -103,7 +103,7 @@ impl StatModifier {
 #[derive(Clone, Debug)]
 pub struct Template {
     pub ads_sync_id: Option<u8>,
-    transition_time: f32,
+    pub(crate) transition_time: f32,
     hip_deviation: f32,
     ads_deviation: f32,
     movement: Option<Movement>,

@@ -2318,6 +2318,61 @@ mod tests {
         );
     }
 
+    /// The threshold is strict (`AdsAmount > 0.6f`) and the scope must also be
+    /// enabled in the attachment code: at exactly 0.6, or with the code bit
+    /// cleared at full ADS, the scope stays dark.
+    #[test]
+    fn night_vision_scope_boundary_and_disabled_code_stay_dark() {
+        let mut firearms = Firearms::new(FirearmTemplates {
+            templates: HashMap::new(),
+        });
+        let mut tmpl = template();
+        tmpl.attachment_table.night_vision_scope_sync_id = Some(2);
+        firearms.templates.templates.insert(23, tmpl);
+        firearms.on_added(
+            56,
+            23,
+            AddReason::MapPickup,
+            0b100,
+            &mut Bank(HashMap::new()),
+        );
+
+        let mut itmpl = inaccuracy::Template::default();
+        itmpl.ads_sync_id = Some(9);
+        // Transition 0.5 s: at 0.30 s the amount is exactly 0.6 (binary-exact
+        // scaling in the f64 offset computation).
+        itmpl.transition_time = 0.5;
+        {
+            let f = firearms.get_mut(56).unwrap();
+            let mut r = NetworkReader::new(&[1u8]);
+            assert!(f.inaccuracy.on_command(&itmpl, 9, &mut r).unwrap());
+            let mut out = Vec::new();
+            f.inaccuracy.equip_update(&itmpl, 1.0, true, 0.0, &mut out);
+            f.inaccuracy.equip_update(&itmpl, 1.0, true, 0.3, &mut out);
+            assert_eq!(f.inaccuracy.ads_amount(), 0.6);
+        }
+        assert!(
+            !firearms.is_emitting_light(56),
+            "exactly 0.6 does not pass the strict threshold"
+        );
+        {
+            let f = firearms.get_mut(56).unwrap();
+            let mut out = Vec::new();
+            f.inaccuracy.equip_update(&itmpl, 1.0, true, 0.31, &mut out);
+            assert!(f.inaccuracy.ads_amount() > 0.6);
+        }
+        assert!(
+            firearms.is_emitting_light(56),
+            "past 0.6 with the bit set emits"
+        );
+
+        firearms.get_mut(56).unwrap().code = 0;
+        assert!(
+            !firearms.is_emitting_light(56),
+            "scope disabled in the attachment code stays dark at full ADS"
+        );
+    }
+
     /// A no-op `AlwaysUpdate` serial is filtered out of the per-tick work list and produces no
     /// effects or state change when called directly; ordering of working serials stays sorted.
     #[test]

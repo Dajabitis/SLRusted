@@ -1626,7 +1626,19 @@ mod tests {
         };
         let mut p = params();
         p.submerge_curve = Some(offset_curve(-2.1));
-        p.appear_curve = Some(offset_curve(-2.1));
+        // The real appear curve is asymmetric: clamped at 0 until progress
+        // 0.94, then plunging to -2.1. A distinct curve here pins the
+        // submerge/appear selection (identical curves would let a swap pass).
+        p.appear_curve = Some(
+            serde_json::from_value(serde_json::json!({
+                "keys": [
+                    {"time": 0.94, "value": 0.0, "inSlope": 0.0, "outSlope": 0.0, "weightedMode": 0, "inWeight": 0.3333, "outWeight": 0.3333},
+                    {"time": 1.0, "value": -2.1, "inSlope": 0.0, "outSlope": 0.0, "weightedMode": 0, "inWeight": 0.3333, "outWeight": 0.3333}
+                ],
+                "pre_infinity": 2, "post_infinity": 2
+            }))
+            .unwrap(),
+        );
 
         let mut s = Scp106::spawn(&p, [0.0, 0.9, 0.0]);
         assert_eq!(
@@ -1650,8 +1662,12 @@ mod tests {
         s.submerged = false;
         s.transition_duration = 1.0;
         assert!(
-            (s.model_offset_y(&p, 0.5) + 1.05).abs() < 1e-4,
-            "halfway back up"
+            (s.model_offset_y(&p, 0.0) + 2.1).abs() < 1e-4,
+            "emergence starts from the fully submerged offset"
+        );
+        assert!(
+            s.model_offset_y(&p, 0.5).abs() < 1e-4,
+            "the appear curve stays clamped at 0 for progress <= 0.94"
         );
         assert!((s.model_offset_y(&p, 1.0)).abs() < 1e-4, "surfaced again");
     }

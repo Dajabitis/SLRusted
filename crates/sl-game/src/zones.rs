@@ -7,7 +7,7 @@ use sl_net::ConnectionId;
 use sl_physics::PhysicsWorld;
 
 use crate::collision::ELEVATOR_OWNER;
-use crate::geometry::{Bounds, Vec3};
+use crate::geometry::{Bounds, Vec3, add, rotate};
 
 /// `MapGeneration.FacilityZone`.
 pub mod zone {
@@ -62,18 +62,26 @@ pub struct Rooms {
 
 impl Rooms {
     pub fn new(facility: &Facility) -> Self {
+        // `RoomIdentifier.RegisterCoords`: not-aligned rooms never register;
+        // aligned rooms register their origin cell plus every additional
+        // preculling point's cell (later registrations overwrite earlier).
+        let mut index: HashMap<[i32; 3], usize> = HashMap::new();
+        for (i, r) in facility.rooms.iter().enumerate() {
+            if r.not_aligned_with_grid {
+                continue;
+            }
+            index.insert(coords(r.position), i);
+            for p in &r.additional_preculling_points {
+                index.insert(coords(add(r.position, rotate(r.rotation, *p))), i);
+            }
+        }
         Self {
             zones: facility
                 .rooms
                 .iter()
                 .map(|r| (coords(r.position), r.zone))
                 .collect(),
-            index: facility
-                .rooms
-                .iter()
-                .enumerate()
-                .map(|(i, r)| (coords(r.position), i))
-                .collect(),
+            index,
             rooms: facility
                 .rooms
                 .iter()

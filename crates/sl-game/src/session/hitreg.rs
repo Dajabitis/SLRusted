@@ -314,6 +314,16 @@ impl Session {
     /// else (including SCP-953's FoxHunt visual transition, Phase 2) is zero.
     pub(super) fn model_root_offset(&self, conn: ConnectionId, role: i8) -> Vec3 {
         if role == crate::roles::role::SCP_953 {
+            // Disguise models carry no AntiWallclip subcontroller (only the
+            // reveal form does), so the shift applies only while revealed.
+            let disguised = self.scp953.get(&conn).is_some_and(|s| {
+                self.scp953_params
+                    .as_ref()
+                    .is_some_and(|p| s.target_disguised(p))
+            });
+            if disguised {
+                return [0.0; 3];
+            }
             return [
                 0.0,
                 0.0,

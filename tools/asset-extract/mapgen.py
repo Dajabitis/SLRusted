@@ -292,6 +292,15 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
             and ex.script_name(c.component.deref()).endswith("CullableRoom")
             for c in go.m_Component
         ),
+        # `RoomIdentifier.RegisterCoords`: not-aligned rooms never enter
+        # RoomsByCoords; additional preculling points register extra cells at
+        # their (prefab-local) positions.
+        "not_aligned_with_grid": bool(identifier.get("<NotAlignedWithGrid>k__BackingField", False)),
+        "additional_preculling_points": [
+            h["transforms"][p["m_PathID"]]["local_position"]
+            for p in (identifier.get("_additionalPreCullingPoints") or [])
+            if p.get("m_PathID") in h["transforms"]
+        ],
         "min_amount": tree["MinAmount"],
         "max_amount": tree["MaxAmount"],
         "chance_multiplier": tree["ChanceMultiplier"],

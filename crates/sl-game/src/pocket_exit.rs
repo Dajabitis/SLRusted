@@ -3,10 +3,11 @@
 //! one. SCP-330's `TeleportOutcome` (black candy) uses the same poses of LCZ and HCZ.
 //!
 //! A pose is a `RoomCullingConnection` (each spawned connector) or a `BasicDoor`, both reduced
-//! to a position and a forward vector. Two Unity details are approximated: connector poses come
-//! from every extracted connector (the original only has a `RoomCullingConnection` on some
-//! prefabs, which the extracted map data does not single out), and a door's forward is the
-//! object root's, because the `DoorVariant` component's local rotation is not extracted.
+//! to a position and a forward vector. Connector candidates are gated by `connector_link`
+//! (template carries the connection component, exactly two linked rooms, both cullable);
+//! door templates register their rooms through `TryGetRoom` probes like `DoorVariant`, plain
+//! connectors through grid cells like `RoomConnector`. A door's forward is still the object
+//! root's, because the `DoorVariant` component's local rotation is not extracted.
 
 use rand::Rng;
 use sl_physics::PhysicsWorld;
@@ -57,18 +58,33 @@ pub struct ConnectorPose {
     /// The spawned template carries a `RoomCullingConnection`; without one the
     /// connector never enters `AllInstances` and cannot form a `RoomLink`.
     pub has_culling_connection: bool,
+    /// The template is a door connector: its rooms register through
+    /// `RoomUtils.TryGetRoom` probes (grid + raycast), not grid cells alone.
+    pub is_door: bool,
 }
 
 /// `RoomCullingConnection.OnRoomsRegistered` + `RoomLink.Valid`: a connector
-/// links exactly two grid-neighbour rooms, both carrying a `CullableRoom`.
-/// Returns the linked room pair when valid.
-pub fn connector_link(rooms: &Rooms, pose: &ConnectorPose) -> Option<[usize; 2]> {
+/// links exactly two neighbour rooms, both carrying a `CullableRoom`. Plain
+/// connectors probe grid cells (`RoomConnector.RegisterRooms`); door
+/// connectors probe through `room_at` (`DoorVariant.RegisterRooms` →
+/// `RoomUtils.TryGetRoom`). Returns the linked room pair when valid.
+pub fn connector_link(
+    rooms: &Rooms,
+    pose: &ConnectorPose,
+    room_at: &dyn Fn(Vec3) -> Option<usize>,
+) -> Option<[usize; 2]> {
     if !pose.has_culling_connection {
         return None;
     }
     let mut linked: Vec<usize> = Vec::with_capacity(2);
     for offset in CONNECTOR_OFFSETS {
-        if let Some(room) = rooms.grid_room(coords(add(pose.position, offset)))
+        let probe = add(pose.position, offset);
+        let found = if pose.is_door {
+            room_at(probe)
+        } else {
+            rooms.grid_room(coords(probe))
+        };
+        if let Some(room) = found
             && !linked.contains(&room)
         {
             linked.push(room);
@@ -93,12 +109,13 @@ pub fn poses_for_zone(
     connectors: &[ConnectorPose],
     doors: &[ExitDoor],
     zone: i32,
+    room_at: &dyn Fn(Vec3) -> Option<usize>,
 ) -> Vec<Pose> {
     let mut poses: Vec<Pose> = Vec::new();
     for connector in connectors {
         // `ValidateDestinationConnection`: valid link, and the zone filter
         // applies to both linked rooms.
-        let Some(linked) = connector_link(rooms, connector) else {
+        let Some(linked) = connector_link(rooms, connector, room_at) else {
             continue;
         };
         if !linked.iter().all(|&room| valid_room(rooms, room, zone)) {
@@ -256,6 +273,7 @@ impl Session {
                 position: connector.position,
                 rotation: connector.rotation,
                 has_culling_connection: connector.has_culling_connection,
+                is_door: connector.is_door,
             })
             .collect();
     }
@@ -266,11 +284,13 @@ impl Session {
         let doors = doors.map(|doors| {
             doors.exit_finder_doors(|position| self.rooms.room_at(position, self.physics.as_ref()))
         });
+        let physics = self.physics.as_ref();
         poses_for_zone(
             &self.rooms,
             &self.connector_poses,
             doors.as_deref().unwrap_or_default(),
             zone,
+            &|position| self.rooms.room_at(position, physics),
         )
     }
 
@@ -319,6 +339,8 @@ mod tests {
             rotation: [0.0, 0.0, 0.0, 1.0],
             world_bounds: None,
             cullable: true,
+            not_aligned_with_grid: false,
+            additional_preculling_points: Vec::new(),
             duplicate_id: 0,
             coords: None,
             identities: Vec::new(),
@@ -353,25 +375,30 @@ mod tests {
                 position: [7.5, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 has_culling_connection: true,
+                is_door: false,
             },
             // Links HCZ and the blacklisted HczTesla room: rejected.
             ConnectorPose {
                 position: [22.5, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 has_culling_connection: true,
+                is_door: false,
             },
             // Inside a single room: only one grid cell, so `RoomLink.Valid` is false.
             ConnectorPose {
                 position: [3.0, 0.0, 3.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 has_culling_connection: true,
+                is_door: false,
             },
         ];
-        let poses = poses_for_zone(&rooms, &connectors, &[], zone::HEAVY_CONTAINMENT);
+        let poses = poses_for_zone(&rooms, &connectors, &[], zone::HEAVY_CONTAINMENT, &|_| None);
         assert_eq!(poses.len(), 1);
         assert_eq!(poses[0].position, [7.5, 0.0, 0.0]);
         // The same connectors are not LCZ poses.
-        assert!(poses_for_zone(&rooms, &connectors, &[], zone::LIGHT_CONTAINMENT).is_empty());
+        assert!(
+            poses_for_zone(&rooms, &connectors, &[], zone::LIGHT_CONTAINMENT, &|_| None).is_empty()
+        );
     }
 
     #[test]
@@ -386,13 +413,14 @@ mod tests {
             position: [7.5, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             has_culling_connection: true,
+            is_door: false,
         };
         let without_rcc = ConnectorPose {
             has_culling_connection: false,
             ..with_rcc
         };
         assert!(
-            connector_link(&unlinked, &with_rcc).is_none(),
+            connector_link(&unlinked, &with_rcc, &|_| None).is_none(),
             "a non-cullable linked room invalidates the link"
         );
 
@@ -400,14 +428,22 @@ mod tests {
             room(0, zone::HEAVY_CONTAINMENT, [0.0, 0.0, 0.0]),
             room(0, zone::HEAVY_CONTAINMENT, [15.0, 0.0, 0.0]),
         ]);
-        let link = connector_link(&linked_rooms, &with_rcc).expect("both rooms cullable");
+        let link =
+            connector_link(&linked_rooms, &with_rcc, &|_| None).expect("both rooms cullable");
         assert!(link.contains(&0) && link.contains(&1));
         assert!(
-            connector_link(&linked_rooms, &without_rcc).is_none(),
+            connector_link(&linked_rooms, &without_rcc, &|_| None).is_none(),
             "no RoomCullingConnection, no candidate"
         );
         assert!(
-            poses_for_zone(&linked_rooms, &[without_rcc], &[], zone::HEAVY_CONTAINMENT).is_empty()
+            poses_for_zone(
+                &linked_rooms,
+                &[without_rcc],
+                &[],
+                zone::HEAVY_CONTAINMENT,
+                &|_| None
+            )
+            .is_empty()
         );
     }
 
@@ -431,7 +467,7 @@ mod tests {
                 rooms: vec![0, 2],
             },
         ];
-        let poses = poses_for_zone(&rooms, &[], &doors, zone::LIGHT_CONTAINMENT);
+        let poses = poses_for_zone(&rooms, &[], &doors, zone::LIGHT_CONTAINMENT, &|_| None);
         assert_eq!(poses.len(), 1);
         assert_eq!(poses[0].position, [7.5, 0.0, 0.0]);
     }
@@ -446,6 +482,7 @@ mod tests {
             position: [7.5, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             has_culling_connection: true,
+            is_door: false,
         };
         let door = ExitDoor {
             position: [7.5, 0.0, 0.0],
@@ -457,6 +494,7 @@ mod tests {
             &[connector, connector],
             &[door.clone(), door],
             zone::HEAVY_CONTAINMENT,
+            &|_| None,
         );
         assert_eq!(poses.len(), 1);
     }

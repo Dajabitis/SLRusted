@@ -120,8 +120,15 @@ pub struct RoomData {
     pub renderer_bounds: Vec<[[f32; 3]; 4]>,
     /// The room prefab carries a `CullableRoom` (`RoomLink.Valid` needs one on
     /// each linked room; the surface ArtPass room has none).
-    #[serde(default)]
+    #[serde(default = "yes")]
     pub cullable: bool,
+    /// `RoomIdentifier.NotAlignedWithGrid`: never registers grid cells.
+    #[serde(default)]
+    pub not_aligned_with_grid: bool,
+    /// `RoomIdentifier._additionalPreCullingPoints` in prefab-local positions:
+    /// each registers its world cell alongside the room origin cell.
+    #[serde(default)]
+    pub additional_preculling_points: Vec<[f32; 3]>,
     pub min_amount: i32,
     pub max_amount: i32,
     pub chance_multiplier: f32,
@@ -475,7 +482,7 @@ pub struct ConnectorTemplate {
     pub is_door: bool,
     /// The template hierarchy carries a `RoomCullingConnection` (only such
     /// connectors enter `AllInstances` and can form a valid `RoomLink`).
-    #[serde(default)]
+    #[serde(default = "yes")]
     pub has_culling_connection: bool,
     #[serde(rename = "type")]
     pub connector_type: u8,

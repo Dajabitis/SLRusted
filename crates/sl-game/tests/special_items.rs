@@ -525,6 +525,8 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
                     [position[0] + 7.5, 105.0, position[2] + 7.5],
                 ]),
                 cullable: true,
+                not_aligned_with_grid: false,
+                additional_preculling_points: Vec::new(),
                 duplicate_id: 0,
                 coords: None,
                 identities: Vec::new(),

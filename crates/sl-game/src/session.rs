@@ -6487,8 +6487,8 @@ impl Session {
         self.scp096_shield_blocked.remove(&conn);
         if r == role::SCP_096 && self.scp096_params.is_some() {
             let mut spawned = crate::scp096::Scp096::spawn();
-            if let Some(state) = &self.scp096_pool_stash {
-                spawned.restore_pool_state(*state);
+            if let Some(state) = self.scp096_pool_stash.take() {
+                spawned.restore_pool_state(state);
             }
             self.scp096.insert(conn, spawned);
         }
@@ -6501,8 +6501,8 @@ impl Session {
         {
             let position = self.roles.get(&conn).map_or([0.0; 3], |s| s.position);
             let mut spawned = crate::scp106::Scp106::spawn(p, position);
-            if let Some((dict, rpc_type, last)) = &self.scp106_pool_stash {
-                spawned.restore_pool_state(dict.clone(), *rpc_type, *last);
+            if let Some((dict, rpc_type, last)) = self.scp106_pool_stash.take() {
+                spawned.restore_pool_state(dict, rpc_type, last);
             }
             self.scp106.insert(conn, spawned);
         }
@@ -7172,6 +7172,8 @@ impl Session {
                 crate::roles::role::NONE
                     | crate::roles::role::SPECTATOR
                     | crate::roles::role::OVERWATCH
+                    | crate::roles::role::FILMMAKER
+                    | crate::roles::role::DESTROYED
             ) {
                 crate::roles::team::DEAD as i32
             } else {
@@ -7195,10 +7197,9 @@ impl Session {
         // snapshot as the scene object's SyncVars (pos null / net 0 when there
         // is no sole human target), written only on change.
         if let Some(tracker) = &mut self.last_human_tracker {
-            let (new_pos, new_net) = if humans == 1 && scps > 0 {
-                (human_pos, human.unwrap_or(0))
-            } else {
-                (None, 0)
+            let (new_pos, new_net) = match (humans == 1 && scps > 0, human, human_pos) {
+                (true, Some(net), Some(pos)) => (Some(pos), net),
+                _ => (None, 0),
             };
             if new_pos != tracker.sent_pos || new_net != tracker.sent_net {
                 if let Some(object) = world.get_mut(tracker.net_id) {
@@ -9659,7 +9660,7 @@ mod pry_gate_tests {
     fn pry_gate_snapshot_and_queued_door_op() {
         let (mut session, mut world, mut doors, mut server, key) = fixture();
         session.sync_door_physics(&world, &doors);
-        let gate = session.pry_gates[&key];
+        let gate = &session.pry_gates[&key];
         assert_eq!(gate.net_id, key.0);
         assert!(gate.can_pry);
 

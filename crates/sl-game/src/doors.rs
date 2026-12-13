@@ -476,7 +476,7 @@ struct BlastDoorAnim {
 
 /// A `PryableDoor` named by a `WriteNetworkBehaviour` command payload. The command is validated
 /// against the server's door state before the pry is allowed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PryableGate {
     pub net_id: u32,
     pub component: u8,
@@ -491,6 +491,8 @@ pub struct PryableGate {
     pub can_pry: bool,
     /// `PryableDoor.PryPositions` count (0 keeps SCP-096 out of PryingGate state).
     pub pry_positions: usize,
+    /// `PryableDoor._preventedRoles` (used by the deferred pry path's gate).
+    pub prevented_roles: Vec<i8>,
 }
 
 /// A door as the Remote Admin door commands see it (`DoorVariant.AllDoors`).
@@ -1774,6 +1776,7 @@ impl Doors {
             exact_state: door.exact_state(self.destroyed(world, key)),
             can_pry: self.can_pry_gate(world, key),
             pry_positions: door.pry_positions,
+            prevented_roles: door.prevented_roles.clone(),
         })
     }
 
@@ -1798,8 +1801,9 @@ impl Doors {
         if door.pry_block_mask != 0 && self.locks_of(world, key) & door.pry_block_mask != 0 {
             return false;
         }
-        // PryableDoor.AllowInteracting defers to BasicDoor while its own cooldown is idle.
-        door.pry_cooldown <= 0.0 && door.anim_cooldown <= 0.0
+        // PryableDoor.AllowInteracting defers to BasicDoor while its own cooldown is idle;
+        // BasicDoor also requires no pending (blocked) animation refresh.
+        door.pry_cooldown <= 0.0 && door.anim_cooldown <= 0.0 && !door.anim_pending
     }
 
     /// `PryableDoor.TryPryGate`: refuse prevented roles, check the serialized
@@ -3825,6 +3829,14 @@ mod tests {
             ),
             "SCP-096 is on this door's prevented list"
         );
+        assert_eq!(
+            doors.doors[&key].pry_cooldown, 0.0,
+            "a refusal starts no pry cooldown"
+        );
+        assert!(
+            !doors.doors[&key].is_being_pried,
+            "a refusal does not mark the door as being pried"
+        );
         assert!(
             doors.try_pry_gate(
                 &mut world,
@@ -3850,6 +3862,21 @@ mod tests {
         assert!(
             doors.target_state(&world, key),
             "_openOnPrying opens the door on a successful pry"
+        );
+
+        // Without `_openOnPrying` a successful pry leaves the target state alone.
+        let (mut doors, mut world, _id, key) = fixture();
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        assert!(doors.try_pry_gate(
+            &mut world,
+            &mut server,
+            key,
+            1.0,
+            crate::roles::role::SCP_096
+        ));
+        assert!(
+            !doors.target_state(&world, key),
+            "no _openOnPrying: the door stays shut"
         );
     }
 
