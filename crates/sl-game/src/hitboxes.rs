@@ -342,6 +342,95 @@ impl ModelHitboxes {
         out
     }
 
+    /// `diag(scale) ∘ affine`: the collider placement with the hub scale applied
+    /// in model space (hub `localScale` inherited through the model parent).
+    fn scaled_affine(affine: &Affine, scale: Vec3) -> Affine {
+        let mut rows = affine.0;
+        for i in 0..3 {
+            rows[i] = rows[i].map(|c| c * scale[i]);
+        }
+        Affine(rows)
+    }
+
+    /// Pose-and-scale sphere centres, mirroring `raycast_in_pose_scaled`: the
+    /// query is taken through the scaled root, colliders keep their animated
+    /// pose matrices with the hub scale premultiplied.
+    pub fn sphere_hit_centers_in_pose(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        scale: Vec3,
+        matrices: &[[f32; 12]],
+        sphere: Vec3,
+        radius: f32,
+    ) -> Vec<Vec3> {
+        let body = yaw_rotation(yaw);
+        let scaled_offset = [
+            self.local_position[0] * scale[0],
+            self.local_position[1] * scale[1],
+            self.local_position[2] * scale[2],
+        ];
+        let root = add(center, rotate(body, scaled_offset));
+        let inverse = conjugate(multiply(self.local_rotation, body));
+        let local = rotate(inverse, sub(sphere, root));
+        let forward = multiply(self.local_rotation, body);
+        let mut out: Vec<Vec3> = Vec::new();
+        for c in &self.colliders {
+            let Some(pose) = matrices.get(c.hitbox) else {
+                continue;
+            };
+            let affine = Self::scaled_affine(&Affine::from_rows(pose), scale);
+            if sl_physics::data::sphere_overlaps_primitive(&c.shape, &affine, local, radius) {
+                let point = add(root, rotate(forward, affine.point([0.0; 3])));
+                if !out.contains(&point) {
+                    out.push(point);
+                }
+            }
+        }
+        out
+    }
+
+    /// Pose-and-scale box centres, the `DamageBox` counterpart of
+    /// `sphere_hit_centers_in_pose`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn box_hit_centers_in_pose(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        scale: Vec3,
+        matrices: &[[f32; 12]],
+        query: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+    ) -> Vec<Vec3> {
+        let body = yaw_rotation(yaw);
+        let scaled_offset = [
+            self.local_position[0] * scale[0],
+            self.local_position[1] * scale[1],
+            self.local_position[2] * scale[2],
+        ];
+        let root = add(center, rotate(body, scaled_offset));
+        let inverse = conjugate(multiply(self.local_rotation, body));
+        let local = rotate(inverse, sub(query, root));
+        let orientation = multiply(inverse, rotation);
+        let forward = multiply(self.local_rotation, body);
+        let mut out: Vec<Vec3> = Vec::new();
+        for c in &self.colliders {
+            let Some(pose) = matrices.get(c.hitbox) else {
+                continue;
+            };
+            let affine = Self::scaled_affine(&Affine::from_rows(pose), scale);
+            if sl_physics::data::box_overlaps_primitive(&c.shape, &affine, local, half, orientation)
+            {
+                let point = add(root, rotate(forward, affine.point([0.0; 3])));
+                if !out.contains(&point) {
+                    out.push(point);
+                }
+            }
+        }
+        out
+    }
+
     /// World `CenterOfMass` of every hitbox collider the oriented box overlaps
     /// (`Scp096HitHandler.DamageBox`).
     pub(crate) fn box_hit_centers(

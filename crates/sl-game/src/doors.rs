@@ -2647,6 +2647,12 @@ impl Doors {
         out
     }
 
+    /// Whether any door component is registered under this net id (the
+    /// `TryGetComponentInParent<DoorVariant>` test of a collider's group).
+    pub fn has_door(&self, net_id: u32) -> bool {
+        self.doors.keys().any(|(n, _)| *n == net_id)
+    }
+
     /// Damageable door components and positions for firearm/explosion collision routing.
     pub fn damageable_components(&self) -> Vec<(u32, usize, [f32; 3])> {
         self.doors

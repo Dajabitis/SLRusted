@@ -408,6 +408,63 @@ pub(crate) struct PrismaticCloudState {
     pub expires: f64,
 }
 
+/// `MovementTracer(15, 3, 50)`: a 15-slot ring sampled every 4 fixed updates
+/// (0.08 s), recording server positions including stationary frames. Teleports
+/// never clear it (backtrackers are built with `ignoreTp: true`).
+#[derive(Clone, Copy)]
+pub(crate) struct MovementTracerRing {
+    clock: usize,
+    positions: [crate::geometry::Vec3; 15],
+    last_record_at: f64,
+    recorded: bool,
+}
+
+impl MovementTracerRing {
+    fn new() -> Self {
+        Self {
+            clock: 0,
+            positions: [[0.0; 3]; 15],
+            last_record_at: 0.0,
+            recorded: false,
+        }
+    }
+
+    fn record(&mut self, now: f64, position: crate::geometry::Vec3) {
+        if self.recorded && now - self.last_record_at < 0.08 {
+            return;
+        }
+        self.recorded = true;
+        self.last_record_at = now;
+        self.clock += 1;
+        if self.clock >= 15 {
+            self.clock = 0;
+        }
+        self.positions[self.clock] = position;
+    }
+
+    /// `MovementTracer.GenerateBounds(time, ignoreTp: true)`: `floor(time/0.08)`
+    /// samples walking back from the clock, including the wrap off-by-one.
+    fn bounds(&self, window: f64) -> crate::geometry::Bounds {
+        let mut num = (window / 0.08).floor() as i32;
+        if num <= 0 {
+            num = 1;
+        } else if num > 15 {
+            num = 15;
+        }
+        let mut bounds = crate::geometry::Bounds::point(self.positions[self.clock]);
+        for i in 1..num {
+            let mut idx = self.clock as i32 - i;
+            if idx < 0 {
+                idx += 14;
+            }
+            if idx >= 0 {
+                bounds.encapsulate(self.positions[idx as usize]);
+            }
+        }
+        bounds
+    }
+}
+
 struct ActiveLockerWaypoint {
     id: u8,
     frame: crate::waypoints::LockerFrame,
@@ -569,6 +626,9 @@ pub struct Session {
     scp106_passage_slowdown: HashMap<ConnectionId, f32>,
     /// `LastHumanTracker._lastTargetNetId` snapshot (updated only while a round runs).
     last_human_target: Option<u32>,
+    /// Pooled SCP-106 subroutine carryover (sync damage dict, stalk RPC type,
+    /// movement-detector anchor) captured when a state is dropped.
+    scp106_pool_stash: Option<(HashMap<i32, u8>, u8, [f32; 3])>,
     /// Doors SCP-106 passed through at exact state 0 this tick
     /// (`ServerSpawnForAllDoor`), drained by the binary's distribution pass.
     pending_spawn_for_door: Vec<u32>,
@@ -721,6 +781,8 @@ pub struct Session {
     warhead_events: Vec<crate::warhead::Event>,
     /// The facility's rooms by grid cell, and each player's last known zone.
     pub(crate) rooms: crate::zones::Rooms,
+    /// Per-player `MovementTracer` rings for backtracker bounds.
+    backtrack_tracers: HashMap<ConnectionId, MovementTracerRing>,
     /// The spawned connectors (`RoomCullingConnection` poses) of the pocket exit finder.
     pub(crate) connector_poses: Vec<crate::pocket_exit::ConnectorPose>,
     /// Whether `Timed173PryableDoor` has opened this round.
@@ -856,6 +918,7 @@ impl Session {
             corroding_attacker: HashMap::new(),
             scp106_passage_slowdown: HashMap::new(),
             last_human_target: None,
+            scp106_pool_stash: None,
             pending_spawn_for_door: Vec::new(),
             scp1509_save_at: HashMap::new(),
             scp939_params: None,
@@ -940,6 +1003,7 @@ impl Session {
             warhead_panels: Default::default(),
             warhead_events: Vec::new(),
             rooms: crate::zones::Rooms::default(),
+            backtrack_tracers: HashMap::new(),
             connector_poses: Vec::new(),
             lockers: Lockers::default(),
             locker_waypoints: Default::default(),
@@ -4533,7 +4597,10 @@ impl Session {
         self.scp0492.remove(&conn);
         self.scp096.remove(&conn);
         self.scp096_shield_blocked.remove(&conn);
-        self.scp106.remove(&conn);
+        if let Some(s) = self.scp106.remove(&conn) {
+            self.scp106_pool_stash =
+                Some((s.sync_damage.clone(), s.stalk_rpc_type(), s.last_position()));
+        }
         self.scp953_queue_gone_disconnect(conn, net_id);
         self.scp953.remove(&conn);
         self.detach_scp939_cloud(conn);
@@ -4602,6 +4669,7 @@ impl Session {
         self.pending_firearm_sync.retain(|c| *c != conn);
         self.fpc.remove(&conn);
         self.motors.remove(&conn);
+        self.backtrack_tracers.remove(&conn);
         self.gravities.remove(&conn);
         self.sent.remove(&conn);
         self.clear_sent_position(conn);
@@ -4824,6 +4892,7 @@ impl Session {
     /// Round role history and SCP tickets belong to the server, not to the Facility scene.
     pub fn carry_role_history(&mut self, previous: &mut Self) {
         self.assigner = std::mem::take(&mut previous.assigner);
+        self.scp106_pool_stash = previous.scp106_pool_stash.take();
     }
 
     fn record_round_spawn(&mut self, conn: ConnectionId) {
@@ -6375,13 +6444,19 @@ impl Session {
         if r == role::SCP_096 && self.scp096_params.is_some() {
             self.scp096.insert(conn, crate::scp096::Scp096::spawn());
         }
-        self.scp106.remove(&conn);
+        if let Some(s) = self.scp106.remove(&conn) {
+            self.scp106_pool_stash =
+                Some((s.sync_damage.clone(), s.stalk_rpc_type(), s.last_position()));
+        }
         if r == role::SCP_106
             && let Some(p) = &self.scp106_params
         {
             let position = self.roles.get(&conn).map_or([0.0; 3], |s| s.position);
-            self.scp106
-                .insert(conn, crate::scp106::Scp106::spawn(p, position));
+            let mut spawned = crate::scp106::Scp106::spawn(p, position);
+            if let Some((dict, rpc_type, last)) = &self.scp106_pool_stash {
+                spawned.restore_pool_state(dict.clone(), *rpc_type, *last);
+            }
+            self.scp106.insert(conn, spawned);
         }
         self.detach_scp939_cloud(conn);
         if r == role::SCP_939 && self.scp939_params.is_some() {
@@ -7037,11 +7112,18 @@ impl Session {
         let mut humans = 0usize;
         let mut scps = 0usize;
         for (&conn, state) in &self.roles {
-            if !state.is_alive() {
+            // The host pseudo-connection has no real hub; `NoneRole`'s team is Dead.
+            // Other template-less roles fall back to OtherAlive (`GetTeam`), and
+            // `IsHuman` is team-only (CUSTOM_ROLE counts as human).
+            if conn == sl_net::world::HOST_CONNECTION {
                 continue;
             }
-            let Some(team) = self.spawnpoints.team(i32::from(state.role)) else {
-                continue;
+            let team = if state.role == crate::roles::role::NONE {
+                crate::roles::team::DEAD as i32
+            } else {
+                self.spawnpoints
+                    .team(i32::from(state.role))
+                    .unwrap_or(crate::roles::team::OTHER_ALIVE as i32)
             };
             if team == crate::roles::team::SCPS as i32 {
                 scps += 1;
@@ -7928,12 +8010,11 @@ impl Session {
         if self.config.spawn_protect.enabled && !pit_kill {
             let protected_shooter = self.config.spawn_protect.can_shoot
                 && attacker.is_some_and(|a| a != victim && self.spawn_protected(a));
-            let protected_victim = self.spawn_protected(victim)
-                && match attacker {
-                    Some(a) if a != victim => true,
-                    None if self.config.spawn_protect.prevent_all => true,
-                    _ => false,
-                };
+            // 15.0 `PlayerStats.DealDamage` refuses every handler while the
+            // victim's SpawnProtected effect is enabled, attacker or not
+            // (`prevent_all` only mirrors the modifier path for non-attacker
+            // handlers, which DealDamage pre-empts).
+            let protected_victim = self.spawn_protected(victim);
             if protected_shooter {
                 // `AttackerDamageHandler.DisableSpawnProtect` zeroes the damage before the
                 // victim's damage modifiers run, so no `SpawnProtected` pulse is sent.
@@ -7956,6 +8037,7 @@ impl Session {
         // IDamageHandlerProcessingRole (Scp3114DamageProcessor) runs before ApplyDamage.
         self.scp3114_process_damage(victim, &mut handler);
         self.scp953_process_damage(victim, &mut handler, now);
+        self.scp106_process_damage(victim, &mut handler);
         let grenade = matches!(handler.kind, Kind::Explosion { .. });
         // `StandardDamageHandler.ProcessDamage` runs after the firearm's hitbox choice and
         // armor, multiplying by every enabled `IDamageModifierEffect`.

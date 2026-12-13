@@ -45,44 +45,49 @@ impl Instance {
     }
 
     fn primitive_pose(&self) -> Option<(r::SharedShape, r::Pose)> {
-        Some(match self.shape {
-            Shape::Box => {
-                let (at, residual) = split(&self.transform);
-                let half = residual.diagonal().abs() * 0.5;
-                let shape = if (residual - r::Matrix::from_diagonal(residual.diagonal()))
-                    .to_cols_array()
-                    .into_iter()
-                    .all(|v| v.abs() <= 1e-6)
-                {
-                    r::SharedShape::cuboid(half.x, half.y, half.z)
-                } else {
-                    // A rotated child of a nonuniformly scaled parent can be sheared.
-                    let vertices = std::array::from_fn::<_, 8, _>(|i| {
-                        let corner = std::array::from_fn(|axis| ((i >> axis) & 1) as f32 - 0.5);
-                        residual * r::Vector::from_array(corner)
-                    });
-                    r::SharedShape::convex_hull(&vertices)?
-                };
-                (shape, at)
-            }
-            Shape::Sphere { center, radius } => (
-                r::SharedShape::ball(radius),
-                r::Pose::from_translation(center.into()),
-            ),
-            Shape::Capsule { a, b, radius } => {
-                let center = (r::Vector::from_array(a) + r::Vector::from_array(b)) * 0.5;
-                (
-                    r::SharedShape::capsule(
-                        r::Vector::from_array(a) - center,
-                        r::Vector::from_array(b) - center,
-                        radius,
-                    ),
-                    r::Pose::from_translation(center),
-                )
-            }
-            Shape::Mesh(_) => return None,
-        })
+        shape_pose(&self.shape, &self.transform)
     }
+}
+
+/// Parry shape and pose for a placed primitive shape under `transform`.
+pub(crate) fn shape_pose(shape: &Shape, transform: &Affine) -> Option<(r::SharedShape, r::Pose)> {
+    Some(match *shape {
+        Shape::Box => {
+            let (at, residual) = split(transform);
+            let half = residual.diagonal().abs() * 0.5;
+            let shape = if (residual - r::Matrix::from_diagonal(residual.diagonal()))
+                .to_cols_array()
+                .into_iter()
+                .all(|v| v.abs() <= 1e-6)
+            {
+                r::SharedShape::cuboid(half.x, half.y, half.z)
+            } else {
+                // A rotated child of a nonuniformly scaled parent can be sheared.
+                let vertices = std::array::from_fn::<_, 8, _>(|i| {
+                    let corner = std::array::from_fn(|axis| ((i >> axis) & 1) as f32 - 0.5);
+                    residual * r::Vector::from_array(corner)
+                });
+                r::SharedShape::convex_hull(&vertices)?
+            };
+            (shape, at)
+        }
+        Shape::Sphere { center, radius } => (
+            r::SharedShape::ball(radius),
+            r::Pose::from_translation(center.into()),
+        ),
+        Shape::Capsule { a, b, radius } => {
+            let center = (r::Vector::from_array(a) + r::Vector::from_array(b)) * 0.5;
+            (
+                r::SharedShape::capsule(
+                    r::Vector::from_array(a) - center,
+                    r::Vector::from_array(b) - center,
+                    radius,
+                ),
+                r::Pose::from_translation(center),
+            )
+        }
+        Shape::Mesh(_) => return None,
+    })
 }
 
 impl PhysicsWorld {
@@ -111,6 +116,10 @@ impl PhysicsWorld {
         let Some(mesh) = self.meshes.get(mesh_index as usize) else {
             return aabb_intersects_obb(&inst.bounds, center, half, rotation);
         };
+        // The sweep bounds are a superset of every pose: a miss there cannot hit.
+        if !aabb_intersects_obb(&inst.bounds, center, half, rotation) {
+            return false;
+        }
         let norm = rotation.iter().map(|c| c * c).sum::<f32>().sqrt();
         if !norm.is_finite() || norm <= 0.0 {
             return false;

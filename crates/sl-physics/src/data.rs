@@ -384,6 +384,36 @@ pub fn sphere_overlaps_primitive(
     }
 }
 
+/// Oriented-box (`Physics.OverlapBox`) narrow phase against one primitive collider
+/// placed by `transform`, in the same space as `sphere_overlaps_primitive`.
+pub fn box_overlaps_primitive(
+    shape: &ShapeData,
+    transform: &Affine,
+    center: Vec3,
+    half: Vec3,
+    rotation: [f32; 4],
+) -> bool {
+    let Some((shape, transform)) = primitive_geometry(shape, transform) else {
+        return false;
+    };
+    let Some((shape, at)) = crate::dynamics::shape_pose(&shape, &transform) else {
+        return false;
+    };
+    let norm = rotation.iter().map(|c| c * c).sum::<f32>().sqrt();
+    if !norm.is_finite() || norm <= 0.0 {
+        return false;
+    }
+    let q = rotation.map(|c| c / norm);
+    let pose = rapier3d::prelude::Pose::from_parts(
+        center.into(),
+        rapier3d::prelude::Rotation::from_array(q).normalize(),
+    );
+    let query = rapier3d::prelude::Cuboid::new(rapier3d::prelude::Vector::from_array(half));
+    rapier3d::parry::query::intersection_test(&pose, &query, &at, shape.as_ref())
+        .map(|hit| hit.intersecting)
+        .unwrap_or(false)
+}
+
 /// A moving body's id, local colliders, and the pose at which it is first registered.
 type BodyEntry = (u32, Vec<ColliderPlacement>, (Vec3, [f32; 4]));
 

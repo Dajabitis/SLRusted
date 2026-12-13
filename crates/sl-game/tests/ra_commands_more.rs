@@ -2345,7 +2345,8 @@ fn spawn_protection_cancels_damage_after_a_role_change() {
     assert_eq!(outcome, sl_game::damage::Outcome::Nothing);
     assert_eq!(dealt, 0.0);
     assert_eq!(f.session.health(2).unwrap().health, before);
-    // A world hit is not cancelled unless prevent_all is set.
+    // 15.0 `PlayerStats.DealDamage` refuses every handler while SpawnProtected
+    // is enabled, including attacker-less world damage.
     let (_, dealt) = f.session.deal_damage(
         2,
         sl_game::damage::DamageHandler::universal(10.0, sl_game::damage::translation::UNKNOWN),
@@ -2355,7 +2356,7 @@ fn spawn_protection_cancels_damage_after_a_role_change() {
         &mut f.server,
         0.6,
     );
-    assert_eq!(dealt, 10.0);
+    assert_eq!(dealt, 0.0);
     f.session.config.spawn_protect.prevent_all = true;
     f.set_role(2, role::CLASS_D);
     let (_, dealt) = f.session.deal_damage(

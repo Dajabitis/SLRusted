@@ -496,6 +496,29 @@ impl Session {
         // `PocketCorroding.OnTick` only damages while the victim's last known room is Pocket;
         // outside it the effect disables itself (and the captive is released).
         let pocket_rooms = self.rooms_named(room_name::POCKET);
+        // Non-captives carrying the effect (e.g. a capture that found no pocket
+        // room) self-disable outside the pocket room too.
+        let carriers: Vec<ConnectionId> = self
+            .roles
+            .iter()
+            .filter_map(|(&conn, state)| {
+                (state.is_alive()
+                    && self.fpc.contains_key(&conn)
+                    && !self.pocket_dimension.is_captive(conn)
+                    && self
+                        .effects
+                        .active(conn, Status::PocketCorroding, self.simulation_now)
+                    && !self
+                        .current_room(conn)
+                        .or_else(|| self.rooms.last_known_room(conn))
+                        .is_some_and(|room| pocket_rooms.contains(&room)))
+                .then_some(conn)
+            })
+            .collect();
+        for conn in carriers {
+            self.effects
+                .disable(conn, Status::PocketCorroding, players, world);
+        }
         for (victim, amount) in self.pocket_dimension.take_damage_ticks(self.simulation_now) {
             if !self.pocket_dimension.is_captive(victim) {
                 continue;

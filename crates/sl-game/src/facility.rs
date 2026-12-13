@@ -198,6 +198,17 @@ impl FacilityObjects {
         count
     }
 
+    /// `RoomLightController.IsInDarkenedRoom`: any light controller of the room
+    /// within 50 m in Y is disabled.
+    pub fn room_darkened(&self, world: &World, room: usize, y: f32) -> bool {
+        self.objects.iter().any(|(&id, o)| {
+            o.room == Some(room)
+                && o.template.behaviour_index("RoomLightController").is_some()
+                && (o.position[1] - y).abs() <= 50.0
+                && !self.lights_enabled(world, id)
+        })
+    }
+
     /// `RoomLightController.LightsEnabled` of the controller `id` (treated as on when unknown).
     pub fn lights_enabled(&self, world: &World, id: u32) -> bool {
         let Some(o) = self.objects.get(&id) else {

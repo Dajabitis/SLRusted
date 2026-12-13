@@ -10,7 +10,6 @@ use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect;
 use crate::geometry::add;
 use crate::players::Players;
-use crate::roles::role;
 use crate::scp106::{self, Action, AtlasDoor, Collisions, Context, Me, Target};
 use crate::subroutines::SubroutineMessage;
 
@@ -155,14 +154,20 @@ impl Session {
             .get(&other)
             .and_then(|m| m.received())
             .map_or(accepted, |r| self.waypoints.world(&r));
-        let health = self.health.get(&other)?;
+        // Traumatized observers enter the dictionary at 0 before any HP read
+        // in vanilla; a missing health record must not drop them.
+        let traumatized = self.effects.active(other, Effect::Traumatized, now);
+        let missing = self
+            .health
+            .get(&other)
+            .map_or(0.0, |h| h.max_health - h.health);
         Some(ObserverInfo {
             player_id: players.get(other)?.player_id,
-            traumatized: self.effects.active(other, Effect::Traumatized, now),
+            traumatized,
             invigorated: self.effects.active(other, Effect::Invigorated, now),
             accepted_dist: crate::geometry::length(crate::geometry::sub(accepted, owner_position)),
             received_dist: crate::geometry::length(crate::geometry::sub(received, owner_position)),
-            missing: health.max_health - health.health,
+            missing,
         })
     }
 
@@ -191,7 +196,7 @@ impl Session {
         }
     }
 
-    fn scp106_me(&self, conn: ConnectionId, players: &Players, now: f64) -> Me {
+    fn scp106_me(&self, conn: ConnectionId, now: f64) -> Me {
         let state = self.roles.get(&conn).copied().unwrap_or_default();
         // `FpcMotor.MovementDetected`: the last client sync carried a position bit.
         let movement_detected = self
@@ -200,7 +205,6 @@ impl Session {
             .is_some_and(|m| m.movement_detected());
         Me {
             conn,
-            player_id: players.get(conn).map_or(0, |h| h.player_id),
             position: state.position,
             camera: self.camera(conn, &state),
             grounded: self.fpc.get(&conn).is_none_or(|f| f.grounded),
@@ -210,7 +214,7 @@ impl Session {
     }
 
     /// Every other player as SCP-106's attack sees them.
-    fn scp106_targets(&self, owner: ConnectionId, players: &Players, now: f64) -> Vec<Target> {
+    fn scp106_targets(&self, owner: ConnectionId, players: &Players, _now: f64) -> Vec<Target> {
         let mut out = Vec::new();
         for &conn in &self.order {
             if conn == HOST_CONNECTION || conn == owner {
@@ -229,8 +233,7 @@ impl Session {
                 player_id: handle.player_id,
                 team,
                 fpc: self.fpc.contains_key(&conn),
-                position: state.position,
-                recent: self.recent_bounds(conn, state.position, scp106::TARGET_TRACE_TIME, now),
+                recent: self.tracer_bounds(conn, state.position, scp106::TARGET_TRACE_TIME),
                 corroding: self
                     .effects
                     .active(conn, Effect::Corroding, self.simulation_now),
@@ -283,7 +286,7 @@ impl Session {
                     linked.push(r);
                 }
             }
-            if linked.len() >= 2 && linked.contains(&room) {
+            if linked.len() == 2 && linked.contains(&room) {
                 push(0, pose.position, &mut out);
             }
         }
@@ -320,7 +323,7 @@ impl Session {
         else {
             return Ok(Vec::new());
         };
-        let mut me = self.scp106_me(conn, players, now);
+        let mut me = self.scp106_me(conn, now);
         // `FpcBacktracker` for the owner (0.1 s window + 0.15 s forecast): expand
         // the recent bounds the core's claimed-owner lookup runs against.
         if msg.index == p.attack
@@ -394,7 +397,7 @@ impl Session {
         let mut logs = Vec::new();
         let owners: Vec<ConnectionId> = self.scp106.keys().copied().collect();
         for conn in owners {
-            let me = self.scp106_me(conn, players, now);
+            let me = self.scp106_me(conn, now);
             let Some(mut s) = self.scp106.remove(&conn) else {
                 continue;
             };
@@ -407,7 +410,7 @@ impl Session {
             };
             // Scp106MovementModule.ProcessColliders: the slowdown from the colliders the
             // capsule touches (passable doors and glass).
-            let slowdown = self.scp106_slowdown(conn, &me, doors, world);
+            let slowdown = self.scp106_slowdown(conn, &s);
             s.set_slowdown_target(slowdown);
             let rooms = &self.rooms;
             let physics = self.physics.as_ref();
@@ -426,11 +429,9 @@ impl Session {
             if s.visibility_due(now) {
                 let mut entries = Vec::new();
                 for &other in &self.order {
-                    if let (Some(handle), Some(&value)) = (
-                        players.get(other),
-                        s.sync_damage
-                            .get(&players.get(other).map_or(0, |h| h.player_id)),
-                    ) {
+                    if let Some(handle) = players.get(other)
+                        && let Some(&value) = s.sync_damage.get(&handle.player_id)
+                    {
                         entries.push((handle.player_id, value));
                     }
                 }
@@ -475,53 +476,79 @@ impl Session {
         radius: f32,
         height: f32,
         skin: f32,
-    ) -> ([u32; 8], f32, Vec<u32>) {
+        max_speed: f32,
+        dt: f32,
+    ) -> ([u32; 16], f32, Vec<u32>) {
         let mask = physics.layers().mask(&["Door", "Glass"]);
-        let door_layer = physics.layers().index("Door");
         let glass_layer = physics.layers().index("Glass");
         let detect_radius = radius + skin;
-        let end = target.unwrap_or(start);
+        // The cast runs along this frame's clamped move (`GetFrameMove`: each
+        // horizontal axis limited to the claim), not to the claimed target.
+        let raw_end = target.unwrap_or(start);
+        let reach = max_speed * dt;
+        let end = [
+            start[0] + (raw_end[0] - start[0]).clamp(-reach, reach),
+            raw_end[1],
+            start[2] + (raw_end[2] - start[2]).clamp(-reach, reach),
+        ];
         let move_len = crate::geometry::length(crate::geometry::sub(end, start));
         let move_steps = (move_len / (detect_radius * 0.5).max(0.02)).ceil() as usize;
-        let vert_steps = ((height / detect_radius.max(0.02)) / 2.0).ceil() as usize;
+        let vert_steps = (height / (detect_radius * 0.5).max(0.02)).ceil() as usize;
         let mut seen: Vec<usize> = Vec::new();
-        let mut groups = [0u32; 8];
-        let mut group_count = 0usize;
+        let mut excluded = [u32::MAX; 16];
+        let mut excluded_count = 0usize;
         let mut slowdown = 0.0f32;
         let mut spawn_doors: Vec<u32> = Vec::new();
+        let mut exact_cache: Vec<(u32, Option<f32>)> = Vec::new();
         let classify = |overlap: &sl_physics::Overlap,
-                        groups: &mut [u32; 8],
-                        group_count: &mut usize,
+                        excluded: &mut [u32; 16],
+                        excluded_count: &mut usize,
                         slowdown: &mut f32,
-                        spawn_doors: &mut Vec<u32>| {
-            if Some(overlap.layer) == glass_layer {
+                        spawn_doors: &mut Vec<u32>,
+                        exact_cache: &mut Vec<(u32, Option<f32>)>| {
+            let exclude = |excluded: &mut [u32; 16], count: &mut usize| {
+                if let Ok(idx) = u32::try_from(overlap.instance)
+                    && !excluded.contains(&idx)
+                    && *count < 16
+                {
+                    excluded[*count] = idx;
+                    *count += 1;
+                }
+            };
+            // Door parentage first (`TryGetComponentInParent<DoorVariant>`): a
+            // collider of any door component decides by that door alone.
+            let door_exact = doors.and_then(|doors| {
+                if overlap.group == 0 || !doors.has_door(overlap.group) {
+                    return None;
+                }
+                match exact_cache.iter().find(|(g, _)| *g == overlap.group) {
+                    Some((_, exact)) => *exact,
+                    None => {
+                        let exact = doors.passable_106_exact_state(world, overlap.group);
+                        exact_cache.push((overlap.group, exact));
+                        exact
+                    }
+                }
+            });
+            if doors.is_some_and(|d| overlap.group != 0 && d.has_door(overlap.group)) {
+                if let Some(exact) = door_exact {
+                    let value = (1.0 - exact).clamp(0.0, 1.0);
+                    *slowdown = slowdown.max(value);
+                    if value > 0.0 {
+                        exclude(excluded, excluded_count);
+                    }
+                    if exact <= 0.0 && !spawn_doors.contains(&overlap.group) {
+                        spawn_doors.push(overlap.group);
+                    }
+                }
+            } else if Some(overlap.layer) == glass_layer {
                 // `GetSlowdownFromCollider`: only BoxCollider glass is passable, at 1.0.
                 let is_box = physics
                     .instance(overlap.instance)
                     .is_some_and(|i| i.shape == sl_physics::Shape::Box);
                 if is_box {
                     *slowdown = 1.0;
-                    if overlap.group != 0 && !groups.contains(&overlap.group) && *group_count < 8 {
-                        groups[*group_count] = overlap.group;
-                        *group_count += 1;
-                    }
-                }
-            } else if Some(overlap.layer) == door_layer
-                && let Some(doors) = doors
-                && let Some(exact) = doors.passable_106_exact_state(world, overlap.group)
-            {
-                let value = (1.0 - exact).clamp(0.0, 1.0);
-                *slowdown = slowdown.max(value);
-                if value > 0.0
-                    && overlap.group != 0
-                    && !groups.contains(&overlap.group)
-                    && *group_count < 8
-                {
-                    groups[*group_count] = overlap.group;
-                    *group_count += 1;
-                }
-                if exact <= 0.0 && !spawn_doors.contains(&overlap.group) {
-                    spawn_doors.push(overlap.group);
+                    exclude(excluded, excluded_count);
                 }
             }
         };
@@ -533,7 +560,7 @@ impl Session {
             );
             for v in 0..=vert_steps.max(1) {
                 let f = v as f32 / vert_steps.max(1) as f32;
-                let point = [base[0], start[1] - height / 2.0 + height * f, base[2]];
+                let point = [base[0], base[1] - height / 2.0 + height * f, base[2]];
                 for overlap in physics.overlap_sphere(point, detect_radius, mask) {
                     if seen.contains(&overlap.instance) {
                         continue;
@@ -541,10 +568,11 @@ impl Session {
                     seen.push(overlap.instance);
                     classify(
                         &overlap,
-                        &mut groups,
-                        &mut group_count,
+                        &mut excluded,
+                        &mut excluded_count,
                         &mut slowdown,
                         &mut spawn_doors,
+                        &mut exact_cache,
                     );
                 }
             }
@@ -552,38 +580,17 @@ impl Session {
                 break;
             }
         }
-        (groups, slowdown, spawn_doors)
+        (excluded, slowdown, spawn_doors)
     }
 
     /// The slowdown target detected during this tick's motor pass; without a motor
-    /// pass (no physics at move time) detections are recomputed at the current pose.
-    fn scp106_slowdown(
-        &self,
-        conn: ConnectionId,
-        me: &Me,
-        doors: Option<&crate::doors::Doors>,
-        world: &World,
-    ) -> f32 {
-        if let Some(&slowdown) = self.scp106_passage_slowdown.get(&conn) {
-            return slowdown;
-        }
-        let Some(physics) = self.physics.as_ref() else {
-            return 0.0;
-        };
-        let stats = self.spawnpoints.stats(i32::from(role::SCP_106));
-        let (radius, height, skin) =
-            stats.map_or((0.36, 1.8, 0.06), |s| (s.radius, s.height, s.skin_width));
-        Self::scp106_passage(
-            physics,
-            doors,
-            world,
-            me.position,
-            None,
-            radius,
-            height,
-            skin,
-        )
-        .1
+    /// pass (noclip/no physics) the previous target stands, like vanilla's
+    /// `_slowndownTarget` persisting when `Move` never runs.
+    fn scp106_slowdown(&self, conn: ConnectionId, s: &scp106::Scp106) -> f32 {
+        self.scp106_passage_slowdown
+            .get(&conn)
+            .copied()
+            .unwrap_or_else(|| s.slowdown_target())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -633,11 +640,18 @@ impl Session {
             }
             Action::Capture { target } => {
                 // `IsLastScpTarget` reads the LastHumanTracker snapshot (refreshed
-                // only while a round runs). A successful last-human kill returns
+                // only while a round runs) and still requires the target to be
+                // human by team right now. A successful last-human kill returns
                 // before capture, vigor, hitmarker and attack cooldown.
                 if players
                     .get(target)
                     .is_some_and(|h| self.last_human_target == Some(h.net_id))
+                    && self.roles.get(&target).is_some_and(|r| {
+                        let team = self.team_of(target);
+                        team != crate::roles::team::SCPS as i32
+                            && team != crate::roles::team::DEAD as i32
+                            && !crate::roles::is_flamingo(r.role)
+                    })
                     && self.scp106_damage(
                         owner,
                         target,
@@ -668,6 +682,16 @@ impl Session {
                     .first()
                     .and_then(|&r| self.room_position(r))
                 else {
+                    // `PocketCorroding.Enabled` enables the effect before its room
+                    // lookup fails; the effect then disables itself on the next tick
+                    // outside the pocket (swept in `update_pocket_dimension`).
+                    self.effects.enable_until_disabled(
+                        target,
+                        Effect::PocketCorroding,
+                        self.simulation_now,
+                        players,
+                        world,
+                    );
                     return Some(Vec::new());
                 };
                 let position = add(pocket, [0.0, 1.5, 0.0]);
@@ -720,6 +744,32 @@ impl Session {
         };
         self.deal_damage(target, handler, Some(owner), players, world, server, now)
             .0
+    }
+
+    /// `Scp106Role.ProcessDamageHandler`: while hidden in the sinkhole, firearm,
+    /// tesla, explosion and MicroHID damage (and SCP-018 while stalking) is
+    /// replaced by a zero-damage universal handler before application.
+    pub(super) fn scp106_process_damage(&self, victim: ConnectionId, handler: &mut DamageHandler) {
+        use crate::damage::{Kind, translation};
+        let Some(s) = self.scp106.get(&victim) else {
+            return;
+        };
+        if !s.is_hidden(self.simulation_now) {
+            return;
+        }
+        let banned = matches!(
+            handler.kind,
+            Kind::Firearm { .. }
+                | Kind::Explosion { .. }
+                | Kind::MicroHid { .. }
+                | Kind::Universal {
+                    translation: translation::TESLA,
+                    ..
+                }
+        ) || (s.stalk_active && matches!(handler.kind, Kind::Scp018 { .. }));
+        if banned {
+            *handler = DamageHandler::universal(0.0, translation::UNKNOWN);
+        }
     }
 
     /// `Scp106HumeShieldController.HsRegeneration`: only while stalking and hidden.

@@ -271,14 +271,15 @@ pub struct Overlap {
 }
 
 /// What a query looks at: a layer mask, whether triggers count (`QueryTriggerInteraction`;
-/// a plain mask hits them, as Unity's queries do by default), and collider groups to skip
-/// entirely (the per-move `Collider.enabled = false` SCP-106 makes for passable doors and
-/// glass, `Scp106MovementModule.ProcessColliders`). Group 0 is never excluded.
+/// a plain mask hits them, as Unity's queries do by default), and individual collider
+/// instances to skip entirely (the per-move `Collider.enabled = false` SCP-106 makes
+/// for the exact door/glass colliders it touches,
+/// `Scp106MovementModule.ProcessColliders`). `u32::MAX` entries name no instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Filter {
     pub layers: u32,
     pub triggers: bool,
-    pub excluded_groups: [u32; 8],
+    pub excluded_instances: [u32; 16],
 }
 
 impl Filter {
@@ -287,16 +288,16 @@ impl Filter {
         Self {
             layers,
             triggers: false,
-            excluded_groups: [0; 8],
+            excluded_instances: [u32::MAX; 16],
         }
     }
 
-    /// A solid filter that ignores the given collider groups for this query only.
-    pub fn solid_excluding(layers: u32, excluded_groups: [u32; 8]) -> Self {
+    /// A solid filter that ignores the given collider instances for this query only.
+    pub fn solid_excluding(layers: u32, excluded_instances: [u32; 16]) -> Self {
         Self {
             layers,
             triggers: false,
-            excluded_groups,
+            excluded_instances,
         }
     }
 }
@@ -306,7 +307,7 @@ impl From<u32> for Filter {
         Self {
             layers,
             triggers: true,
-            excluded_groups: [0; 8],
+            excluded_instances: [u32::MAX; 16],
         }
     }
 }
@@ -1681,7 +1682,7 @@ impl PhysicsWorld {
         self.dynamics.as_deref_mut()
     }
 
-    fn active(&self, i: &Instance, filter: Filter) -> bool {
+    fn active(&self, index: usize, i: &Instance, filter: Filter) -> bool {
         // Layer indices outside Unity's 32-bit mask cannot be selected by a filter.
         let Some(bit) = 1u32.checked_shl(u32::from(i.layer)) else {
             return false;
@@ -1689,7 +1690,8 @@ impl PhysicsWorld {
         filter.layers & bit != 0
             && (filter.triggers || (!i.trigger && !self.triggers.contains(&i.group)))
             && (i.group == 0 || !self.disabled.contains(&i.group))
-            && (i.group == 0 || !filter.excluded_groups.contains(&i.group))
+            && (index == usize::MAX
+                || u32::try_from(index).is_ok_and(|idx| !filter.excluded_instances.contains(&idx)))
     }
 
     /// The front-face hit of one instance within `limit`: distance and world normal.
@@ -1744,7 +1746,7 @@ impl PhysicsWorld {
         limit: f32,
         mask: Filter,
     ) -> Option<Hit> {
-        if !self.active(inst, mask) || inst.bounds.ray(origin, inv_dir, limit).is_none() {
+        if !self.active(index, inst, mask) || inst.bounds.ray(origin, inv_dir, limit).is_none() {
             return None;
         }
         let (dist, normal) = self.ray_instance(inst, origin, dir, limit)?;
@@ -1902,7 +1904,7 @@ impl PhysicsWorld {
     ) -> bool {
         let r2 = radius * radius;
         {
-            if !self.active(inst, mask) || !inst.bounds.overlaps(query) {
+            if !self.active(index, inst, mask) || !inst.bounds.overlaps(query) {
                 return true;
             }
             let near = |p: Vec3| {
@@ -1935,11 +1937,20 @@ impl PhysicsWorld {
                 Shape::Box => {
                     let local = inst.inverse.point(center);
                     let clamped = local.map(|c| c.clamp(-0.5, 0.5));
-                    let p = inst.transform.point(clamped);
-                    if near(p) {
-                        visit(index, 0, p, outward(p, [0.0, 1.0, 0.0]))
+                    if clamped == local {
+                        // Center inside the box: the closest point is the center
+                        // itself, so the outward direction is undefined. Use the
+                        // fallback directly; round-tripping through the transform
+                        // would normalize float noise into a spurious horizontal
+                        // normal that blocks sweeps starting inside the box.
+                        visit(index, 0, center, [0.0, 1.0, 0.0])
                     } else {
-                        true
+                        let p = inst.transform.point(clamped);
+                        if near(p) {
+                            visit(index, 0, p, outward(p, [0.0, 1.0, 0.0]))
+                        } else {
+                            true
+                        }
                     }
                 }
                 Shape::Sphere {
@@ -2006,7 +2017,7 @@ impl PhysicsWorld {
         let mut visit = |inst: &Instance| {
             if let Some(id) = inst.pit_killer
                 && inst.bounds.overlaps(&query)
-                && self.active(inst, layers.into())
+                && self.active(usize::MAX, inst, layers.into())
                 && self
                     .sphere_instance(
                         inst,
@@ -2289,7 +2300,7 @@ impl PhysicsWorld {
         mesh_mode: SphereMeshMode,
         accepts_normal: impl Fn(Vec3) -> bool,
     ) -> Option<Hit> {
-        if !self.active(inst, mask)
+        if !self.active(index, inst, mask)
             || inst
                 .bounds
                 .ray_padded([radius; 3], origin, inv_dir, limit)

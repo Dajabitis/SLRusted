@@ -217,12 +217,9 @@ pub struct Context<'a> {
 /// SCP-096 itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Me {
-    pub player_id: i32,
     pub position: Vec3,
     pub camera: Camera,
     pub x_screen_edge: f32,
-    /// The hub's `transform.forward` (yaw only).
-    pub body_forward: Vec3,
     pub grounded: bool,
     pub recent: crate::geometry::Bounds,
 }
@@ -231,15 +228,9 @@ impl Me {
     /// `Scp096CharacterModel.Head.position`: the model root under the player, turned by the
     /// hub's yaw, plus the head point.
     pub fn head_position(&self, p: &Scp096Params) -> Vec3 {
-        let yaw = self.camera.yaw;
-        let root = add(
-            self.position,
-            rotate(crate::geometry::yaw_rotation(yaw), p.model_local_position),
-        );
-        add(
-            root,
-            rotate(crate::geometry::yaw_rotation(yaw), p.head_point),
-        )
+        let yaw_rot = crate::geometry::yaw_rotation(self.camera.yaw);
+        let root = add(self.position, rotate(yaw_rot, p.model_local_position));
+        add(root, rotate(yaw_rot, p.head_point))
     }
 }
 
@@ -254,9 +245,6 @@ pub struct Target {
     pub position: Vec3,
     pub camera: Camera,
     pub x_screen_edge: f32,
-    pub radius: f32,
-    pub height: f32,
-    pub yaw: f32,
     /// World `CenterOfMass` of each of this player's hitbox colliders the attack volume
     /// overlaps (session-computed; empty when it overlaps none). SCP-096's hit handler
     /// linecasts to each collider's own center, like `Scp096HitHandler.ProcessHits`.
@@ -266,7 +254,6 @@ pub struct Target {
     /// `VisionInformation.CheckIsInDarkness`: 096's head is in a darkened room and the
     /// viewer has neither a light-emitting held item nor NightVision.
     pub darkness_blocked: bool,
-    pub recent: crate::geometry::Bounds,
 }
 
 /// A destructible the attack found (a window or a damageable door).
@@ -370,7 +357,8 @@ impl Scp096 {
             left_attack: false,
             hit_result: hit_result::NONE,
             // A fresh `AbilityCooldown` is (0, 0); `Clear()` (the Rust default) is
-            // (next=1), which the first charge RPC must not write.
+            // (next=1), which the first charge RPC must not write. Pooled reuse in
+            // vanilla would carry the previous life's pair; not replicated here.
             charge_cooldown: AbilityCooldown {
                 initial_time: 0.0,
                 next_use: 0.0,
@@ -1355,7 +1343,6 @@ mod tests {
 
     fn me() -> Me {
         Me {
-            player_id: 1,
             position: [0.0, 0.9, 0.0],
             camera: Camera {
                 position: [0.0, 1.528, 0.0],
@@ -1363,7 +1350,6 @@ mod tests {
                 pitch: 0.0,
             },
             x_screen_edge: x_screen_edge(16.0 / 9.0),
-            body_forward: [0.0, 0.0, 1.0],
             grounded: true,
             recent: Bounds::point([0.0, 0.9, 0.0]),
         }
@@ -1383,13 +1369,9 @@ mod tests {
                 pitch: 0.0,
             },
             x_screen_edge: x_screen_edge(16.0 / 9.0),
-            radius: 0.36,
-            height: 1.8,
-            yaw,
             hit_centers: Vec::new(),
             fog_blocked: false,
             darkness_blocked: false,
-            recent: Bounds::point(position),
         }
     }
 

@@ -55,7 +55,7 @@ impl Reference<'_> {
         limit: f32,
         mask: Filter,
     ) -> Option<Hit> {
-        if !self.0.active(inst, mask)
+        if !self.0.active(index, inst, mask)
             || inst
                 .bounds
                 .padded([0.0; 3])
@@ -386,7 +386,7 @@ impl Reference<'_> {
         mask: Filter,
         initial_overlap: bool,
     ) -> Option<Hit> {
-        if !self.0.active(inst, mask)
+        if !self.0.active(index, inst, mask)
             || inst
                 .bounds
                 .padded([radius; 3])

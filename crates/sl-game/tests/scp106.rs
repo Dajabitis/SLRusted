@@ -1209,6 +1209,54 @@ fn scp106_passes_through_a_closed_passable_door() {
     assert!(xd < 2.0, "Class-D is stopped by the same panel: x={xd}");
 }
 
+/// `Doors::atlas_candidate_doors`: only passable doors whose registered-room
+/// probes (1 m either side of the portal) reach the destination room qualify.
+#[test]
+fn atlas_candidates_are_passable_doors_registered_to_the_room() {
+    use sl_game::doors::Doors;
+
+    let Some(mut f) = fixture() else { return };
+    let root = scp_fixtures::root();
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let template = templates
+        .nested
+        .values()
+        .filter(|t| {
+            t.behaviours.iter().any(|b| {
+                b.door
+                    .as_ref()
+                    .is_some_and(|d| d.damageable && d.scp106_passable)
+            })
+        })
+        .min_by_key(|t| t.object.clone())
+        .expect("a passable breakable door template")
+        .clone();
+    let mut doors = Doors::new(schema);
+    let mut ids = Vec::new();
+    for x in [10.0f32, 20.0] {
+        let id = f.world.spawn(
+            &mut f.server,
+            sl_game::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        doors.add(id, &template, [x, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        ids.push(id);
+    }
+    // Room 7 around the first door's probes, room 9 around the second's.
+    let room_at = |pos: [f32; 3]| {
+        if pos[0] > 15.0 { Some(9) } else { Some(7) }
+    };
+    let found = doors.atlas_candidate_doors(&f.world, 7, room_at);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, ids[0]);
+    let found9 = doors.atlas_candidate_doors(&f.world, 9, room_at);
+    assert_eq!(found9.len(), 1, "{found9:?}");
+    assert_eq!(found9[0].0, ids[1]);
+}
+
 /// Pins every extracted SCP-106 parameter against independently documented 15.0
 /// prefab values (see the SCP-096 counterpart).
 #[test]

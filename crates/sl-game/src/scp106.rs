@@ -180,7 +180,6 @@ pub struct Context<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Me {
     pub conn: ConnectionId,
-    pub player_id: i32,
     pub position: Vec3,
     pub camera: Camera,
     pub grounded: bool,
@@ -196,7 +195,6 @@ pub struct Target {
     pub player_id: i32,
     pub team: i32,
     pub fpc: bool,
-    pub position: Vec3,
     pub recent: Bounds,
     /// `Corroding.IsEnabled`.
     pub corroding: bool,
@@ -345,6 +343,27 @@ impl Scp106 {
             payload,
             to: Recipients::All,
         }
+    }
+
+    pub fn stalk_rpc_type(&self) -> u8 {
+        self.stalk_rpc_type
+    }
+
+    pub fn last_position(&self) -> Vec3 {
+        self.last_position
+    }
+
+    /// Pooled-instance carryover: the vanilla subroutine objects are pooled and
+    /// `ResetObject` never clears `SyncDamage`, `_rpcType`, or `_lastPosition`.
+    pub fn restore_pool_state(
+        &mut self,
+        sync_damage: std::collections::HashMap<i32, u8>,
+        stalk_rpc_type: u8,
+        last_position: Vec3,
+    ) {
+        self.sync_damage = sync_damage;
+        self.stalk_rpc_type = stalk_rpc_type;
+        self.last_position = last_position;
     }
 
     /// The room sent with the accepted atlas command (`_syncRoom`).
@@ -858,15 +877,21 @@ impl Scp106 {
             return None;
         }
         let returned = add(ground.point, [0.0, p.height, 0.0]);
-        // `TryClearPath`: every door/glass hit between the candidate and the
-        // destination direction must be passable for SCP-106.
-        for hit in c.world.raycast_all(returned, dir, max_dis, c.passable_mask) {
+        // `TryClearPath(pos, …)` starts at the low candidate point, before the
+        // height raise for the return value. Door parentage decides first
+        // (`GetSlowdownFromCollider`): a door's glass is passable only with its
+        // door, whatever its shape; other glass only as a box.
+        for hit in c.world.raycast_all(pos, dir, max_dis, c.passable_mask) {
             let Some(inst) = c.world.instance(hit.instance) else {
                 continue;
             };
-            let passable = (Some(inst.layer) == c.glass_layer
-                && inst.shape == sl_physics::Shape::Box)
-                || (Some(inst.layer) == c.door_layer && c.passable_doors.contains(&inst.group));
+            let passable = if c.passable_doors.contains(&inst.group) && inst.group != 0 {
+                true
+            } else if Some(inst.layer) == c.door_layer {
+                false
+            } else {
+                Some(inst.layer) == c.glass_layer && inst.shape == sl_physics::Shape::Box
+            };
             if !passable {
                 return None;
             }
@@ -878,6 +903,10 @@ impl Scp106 {
     /// player's capsule touches (passable doors and glass slow, everything else blocks).
     pub fn set_slowdown_target(&mut self, target: f32) {
         self.slowdown_target = if self.submerged { 1.0 } else { target };
+    }
+
+    pub fn slowdown_target(&self) -> f32 {
+        self.slowdown_target
     }
 
     /// A `SubroutineMessage` from SCP-106's owner.
@@ -980,7 +1009,6 @@ mod tests {
     fn me() -> Me {
         Me {
             conn: 1,
-            player_id: 1,
             position: [0.0, 0.9, 0.0],
             camera: Camera {
                 position: [0.0, 1.528, 0.0],
@@ -999,7 +1027,6 @@ mod tests {
             player_id: conn + 1,
             team: 4,
             fpc: true,
-            position,
             recent: Bounds::point(position),
             corroding: false,
             traumatized: false,

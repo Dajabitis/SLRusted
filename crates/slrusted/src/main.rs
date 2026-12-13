@@ -4010,31 +4010,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                         }
                     }
                 }
-                // `Scp106MovementModule.GetSlowdownFromCollider`: passing a closed
-                // passable door spawns what waited for it (`ServerSpawnForAllDoor`),
-                // without the door opening.
-                for door in session.take_scp106_spawn_doors() {
-                    session.on_door_opened(door, &mut world);
-                    let spawned = distribution.on_door_opened(
-                        door,
-                        &mapgen,
-                        &schema,
-                        &templates,
-                        &mut session,
-                        &mut world,
-                        &mut driver.mirror,
-                        now,
-                    );
-                    if spawned != Default::default() {
-                        log(format!(
-                            "door {door} passed by SCP-106: spawned {} structures, {} pickups",
-                            spawned.structures, spawned.pickups
-                        ));
-                    }
-                    for w in std::mem::take(&mut distribution.warnings) {
-                        log(format!("WARNING: {w}"));
-                    }
-                }
                 if !changed.is_empty() {
                     session.sync_doors(changed);
                 }
@@ -4079,6 +4054,31 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Some(&players),
                         now,
                     );
+                    // `Scp106MovementModule.GetSlowdownFromCollider`: passing a closed
+                    // passable door spawns what waited for it (`ServerSpawnForAllDoor`),
+                    // without the door opening (and without releasing HID pedestals,
+                    // which only poll TargetState/destroyed).
+                    for door in session.take_scp106_spawn_doors() {
+                        let spawned = distribution.on_door_opened(
+                            door,
+                            &mapgen,
+                            &schema,
+                            &templates,
+                            &mut session,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        );
+                        if spawned != Default::default() {
+                            log(format!(
+                                "door {door} passed by SCP-106: spawned {} structures, {} pickups",
+                                spawned.structures, spawned.pickups
+                            ));
+                        }
+                        for w in std::mem::take(&mut distribution.warnings) {
+                            log(format!("WARNING: {w}"));
+                        }
+                    }
                 }
             }
         }

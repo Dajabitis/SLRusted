@@ -433,6 +433,24 @@ impl Firearms {
         self.templates.get(item_type).is_some()
     }
 
+    /// `ILightEmittingItem.IsEmittingLight` for a held firearm: the flashlight
+    /// attachment switched on, or a disruptor aimed in (ADS past the vanilla
+    /// threshold). Night-vision scopes are not modelled here.
+    pub fn is_emitting_light(&self, serial: u16) -> bool {
+        let Some(f) = self.instances.get(&serial) else {
+            return false;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return false;
+        };
+        if f.attachments
+            .is_emitting_light(&tmpl.attachment_table, f.code)
+        {
+            return true;
+        }
+        matches!(f.state, ArchetypeState::Disruptor(_)) && f.inaccuracy.ads_amount() > 0.6
+    }
+
     /// Dynamic instance weight in kilograms (`BaseWeight` + enabled attachment weights).
     pub fn weight_kg(&self, serial: u16) -> Option<f32> {
         let f = self.instances.get(&serial)?;

@@ -44,11 +44,10 @@ impl Session {
         }
     }
 
-    fn scp096_me(&self, conn: ConnectionId, players: &Players, now: f64) -> Me {
+    fn scp096_me(&self, conn: ConnectionId, now: f64) -> Me {
         let state = self.roles.get(&conn).copied().unwrap_or_default();
         let camera = self.camera(conn, &state);
         Me {
-            player_id: players.get(conn).map_or(0, |h| h.player_id),
             position: state.position,
             camera,
             x_screen_edge: self
@@ -56,7 +55,6 @@ impl Session {
                 .get(&conn)
                 .copied()
                 .unwrap_or(DEFAULT_X_SCREEN_EDGE),
-            body_forward: camera.body_forward(),
             grounded: self.fpc.get(&conn).is_none_or(|f| f.grounded),
             recent: self.recent_bounds(conn, state.position, 0.1, now),
         }
@@ -78,13 +76,11 @@ impl Session {
         claims: &[(i32, Vec3)],
     ) -> Vec<Target> {
         // `VisionInformation.CheckIsInDarkness` room half: any light controller of
-        // the head's room within 50 m in Y is disabled (the session helper returns
-        // that room's controller).
+        // the head's room within 50 m in Y is disabled.
         let head_dark = self
             .rooms
             .room_at(head, self.physics.as_ref())
-            .and_then(|room| self.facility.room_light_controller(room, head[1]))
-            .is_some_and(|id| !self.facility.lights_enabled(world, id));
+            .is_some_and(|room| self.facility.room_darkened(world, room, head[1]));
         let mut out = Vec::new();
         for &conn in &self.order {
             if conn == HOST_CONNECTION || conn == owner {
@@ -98,15 +94,14 @@ impl Session {
             } else {
                 5
             };
-            let stats = self.spawnpoints.stats(state.role as i32);
-            let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
             let fpc = self.fpc.contains_key(&conn);
             let yaw = self.view_yaw(conn, state.yaw);
-            let recent = self.recent_bounds(conn, state.position, TARGET_BACKTRACKING, now);
+            let recent = self.tracer_bounds(conn, state.position, TARGET_BACKTRACKING);
             // Slap claims move the victim's hitboxes to the backtracked pose
             // (`FpcBacktracker` for the target, current rotation kept).
             let pose = claims
                 .iter()
+                .rev()
                 .find(|(id, _)| *id == handle.player_id)
                 .map_or(state.position, |(_, claimed)| {
                     recent.closest_point(*claimed)
@@ -120,24 +115,47 @@ impl Session {
                     }),
                     Some(model),
                 ) if sqr_distance(center, pose) <= (reach + 2.5) * (reach + 2.5) => {
-                    model.box_hit_centers(pose, yaw, center, half, rotation)
+                    match self.current_pose(conn, state.role, now) {
+                        Some(matrices) => model.box_hit_centers_in_pose(
+                            pose,
+                            yaw,
+                            self.scale(conn),
+                            matrices,
+                            center,
+                            half,
+                            rotation,
+                        ),
+                        None => model.box_hit_centers(pose, yaw, center, half, rotation),
+                    }
                 }
                 (Some(HitVolume { center, radius, .. }), Some(model))
                     if sqr_distance(center, pose) <= (radius + 2.5) * (radius + 2.5) =>
                 {
-                    model.sphere_hit_centers(pose, yaw, center, radius)
+                    match self.current_pose(conn, state.role, now) {
+                        Some(matrices) => model.sphere_hit_centers_in_pose(
+                            pose,
+                            yaw,
+                            self.scale(conn),
+                            matrices,
+                            center,
+                            radius,
+                        ),
+                        None => model.sphere_hit_centers(pose, yaw, center, radius),
+                    }
                 }
                 _ => Vec::new(),
             };
             let camera = self.camera(conn, state);
-            // `CheckAttachments`: the held light-emitting item (flashlight/lantern
-            // with its light on). Firearm flashlight attachments are not consulted.
+            // `CheckAttachments`: the held item emits light — a switched-on
+            // flashlight/lantern, or a firearm whose flashlight attachment (or
+            // disruptor ADS) emits (`ModularAutosyncItem` is `ILightEmittingItem`).
             let viewer_light = self.inventories.as_ref().is_some_and(|inv| {
                 inv.current(conn).is_some_and(|(serial, item)| {
-                    matches!(
+                    (matches!(
                         item,
                         crate::inventory::item::FLASHLIGHT | crate::inventory::item::LANTERN
-                    ) && inv.light_enabled(serial)
+                    ) && inv.light_enabled(serial))
+                        || inv.firearms.is_emitting_light(serial)
                 })
             });
             out.push(Target {
@@ -153,15 +171,11 @@ impl Session {
                     .get(&conn)
                     .copied()
                     .unwrap_or(DEFAULT_X_SCREEN_EDGE),
-                radius,
-                height,
-                yaw,
                 hit_centers,
                 fog_blocked: self.searches.fog_blocks_sight(camera.position, head, world),
                 darkness_blocked: head_dark
                     && !viewer_light
                     && !self.effects.active(conn, Effect::NightVision, now),
-                recent,
             });
         }
         out
@@ -183,7 +197,7 @@ impl Session {
                 && self
                     .door_states
                     .get(&net_id)
-                    .is_some_and(|d| !d.enabled || d.exact >= 1.0)
+                    .is_some_and(|d| !d.enabled || d.exact == 1.0)
             {
                 return;
             }
@@ -196,21 +210,28 @@ impl Session {
         if let Some(world) = &self.physics {
             let mask = world.layers().mask(&["Door", "Glass"]);
             for hit in world.overlap_sphere(center, radius, mask) {
-                let Some(instance) = world.instance(hit.instance) else {
+                let net_id = hit.group;
+                let window = self.windows.windows.get(&net_id);
+                let is_window = window.is_some_and(|w| !w.broken);
+                let is_door = window.is_none() && self.door_targets.contains_key(&net_id);
+                if !is_window && !is_door {
                     continue;
-                };
+                }
+                // Group membership first: scenery mesh colliders (DummyDoor LODs)
+                // never reach the oriented-box narrow phase.
                 if let Some((half, rotation)) = oriented
                     && !world.instance_intersects_box(hit.instance, center, half, rotation)
                 {
                     continue;
                 }
-                let net_id = hit.group;
-                let window = self.windows.windows.get(&net_id);
+                let Some(instance) = world.instance(hit.instance) else {
+                    continue;
+                };
                 // `BreakableGlass.CenterOfMass` is the window object's position, the same
                 // point `WindowInstance.position` stores; every child collider shares it.
-                if let Some(w) = window.filter(|w| !w.broken) {
-                    add_hit(net_id, w.position, true);
-                } else if window.is_none() && self.door_targets.contains_key(&net_id) {
+                if is_window {
+                    add_hit(net_id, window.unwrap().position, true);
+                } else {
                     add_hit(net_id, instance.bounds.center(), false);
                 }
             }
@@ -262,10 +283,20 @@ impl Session {
         let (Some(p), Some(mut s)) = (self.scp096_params.clone(), self.scp096.remove(&conn)) else {
             return Ok(Vec::new());
         };
-        let mut me = self.scp096_me(conn, players, now);
+        let mut me = self.scp096_me(conn, now);
         // The attack's sphere / the charge's box from the claimed position.
         // `FpcBacktracker` for the owner (0.1 s + 0.15 s forecast) expands the
         // recent bounds both the sphere centre and the core's LOS camera derive from.
+        // `Scp096TryNotToCryAbility.ServerValidate` backtracks with the default
+        // owner backtracker (0.1 s + forecast), like the slap's owner claim.
+        if msg.index == p.try_not_to_cry && !msg.payload.is_empty() {
+            let mut r = mirror_proto::NetworkReader::new(&msg.payload);
+            if let Ok(claim) = RelativePosition::read(&mut r) {
+                let eye = me.camera.position[1] - me.position[1];
+                let claimed = self.waypoints.world(&claim);
+                me.recent = self.backtrack_bounds(conn, me.position, eye, claimed, now, 0.1);
+            }
+        }
         let claims = if msg.index == p.attack {
             match attack_claims(&msg.payload, &self.waypoints) {
                 Some((claimed_owner, claims)) => {
@@ -294,7 +325,19 @@ impl Session {
         };
         let destructibles = volume.map_or_else(Vec::new, |v| self.scp096_destructibles(v));
         let gate = if msg.index == p.prygate {
-            self.scp096_gate(&msg.payload)
+            // With the live registry at hand, resolve the gate now (vanilla reads
+            // TargetState/GetExactState live in ServerProcessCmd); the snapshot is
+            // only the fallback when no registry was threaded through.
+            match doors.as_deref() {
+                Some(doors) => doors.pryable_gate(world, &msg.payload).map(|g| Gate {
+                    net_id: g.net_id,
+                    component: g.component,
+                    position: g.position,
+                    target_state: g.target_state,
+                    exact_state: g.exact_state,
+                }),
+                None => self.scp096_gate(&msg.payload),
+            }
         } else {
             None
         };
@@ -339,7 +382,7 @@ impl Session {
         let mut logs = Vec::new();
         let owners: Vec<ConnectionId> = self.scp096.keys().copied().collect();
         for conn in owners {
-            let me = self.scp096_me(conn, players, now);
+            let me = self.scp096_me(conn, now);
             // The charge's box: the hub's position + offset, the box's reach as the radius.
             let charging = self.scp096.get(&conn).is_some_and(|s| s.is_charging());
             let pry_sphere = self
@@ -370,6 +413,9 @@ impl Session {
             let Some(mut s) = self.scp096.remove(&conn) else {
                 continue;
             };
+            // `ServerCheckTargets` iterates every hub including 096 itself:
+            // a self-attacker target (own grenade) is removed by the enemy gate.
+            s.on_player_removed(conn);
             let actions = s.update(
                 &p,
                 &self.scp096_context(now),
@@ -508,13 +554,20 @@ impl Session {
                 let key = (gate.net_id, usize::from(gate.component));
                 // The door's own acceptance is checked against this frame's snapshot, and the
                 // snapshot is consumed so two 096s cannot pry one door on the same frame.
-                let Some(cached) = self.pry_gates.get_mut(&key) else {
-                    return Vec::new();
-                };
-                if !cached.can_pry {
-                    return Vec::new();
+                // With a live registry the synchronous `try_pry_gate` below is the
+                // atomic gate (its cooldown rejects diabolic second attempts), so
+                // the snapshot only consumes without gating.
+                let live = doors.is_some();
+                match self.pry_gates.get_mut(&key) {
+                    Some(cached) => {
+                        if !live && !cached.can_pry {
+                            return Vec::new();
+                        }
+                        cached.can_pry = false;
+                    }
+                    None if !live => return Vec::new(),
+                    None => {}
                 }
-                cached.can_pry = false;
                 // `PryableDoor.TryPryGate` runs synchronously inside the vanilla
                 // `ServerProcessCmd`: with the live registry at hand, 096 confirms
                 // only when the door accepts right now (its RpcPryGate goes out

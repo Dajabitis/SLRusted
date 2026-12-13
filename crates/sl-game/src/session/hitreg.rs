@@ -295,7 +295,12 @@ impl Session {
         }
     }
 
-    fn current_pose(&self, conn: ConnectionId, role: i8, now: f64) -> Option<&[[f32; 12]]> {
+    pub(super) fn current_pose(
+        &self,
+        conn: ConnectionId,
+        role: i8,
+        now: f64,
+    ) -> Option<&[[f32; 12]]> {
         let motion = self.hitbox_motion.get(&conn)?;
         let (mode, yaw) = self.hitbox_motion_input(conn, now)?;
         if motion.restarts(mode, yaw) {
@@ -385,31 +390,52 @@ impl Session {
         }
     }
 
-    /// `FpcBacktracker` bounds for an attacker claim: recent positions over `window`,
-    /// plus the forecast point when the claimed position has no vision-layer line of
-    /// sight from the current camera (`FpcBacktracker.cs:42-46`).
+    /// `FpcBacktracker` bounds for an attacker claim: the movement tracer's
+    /// quantized sample window, plus the forecast point (`Motor.Velocity` of the
+    /// last completed frame) when the claimed position has no vision-layer line
+    /// of sight from the current camera (`FpcBacktracker.cs:42-46`).
     pub(super) fn backtrack_bounds(
         &self,
         owner: ConnectionId,
         position: Vec3,
         camera_height: f32,
         claimed: Vec3,
-        now: f64,
+        _now: f64,
         window: f64,
     ) -> crate::geometry::Bounds {
-        let mut bounds = self.recent_bounds(owner, position, window, now);
+        let mut bounds = self.tracer_bounds(owner, position, window);
         if bounds.contains(claimed) {
             return bounds;
         }
         let camera = add(position, [0.0, camera_height, 0.0]);
-        if self.physics.as_ref().is_some_and(|physics| {
+        let blocked = self.physics.as_ref().is_some_and(|physics| {
             let vision = physics.layers().mask(&["Door", "Default"]);
-            !physics.linecast(camera, claimed, vision)
-        }) {
-            let forecast = scale(self.sampled_velocity(owner, now), ATTACKER_FORECAST_SECONDS);
+            physics.linecast(camera, claimed, vision)
+        });
+        if !blocked {
+            let velocity = self
+                .motors
+                .get(&owner)
+                .map_or([0.0; 3], |m| m.frame_velocity());
+            let forecast = scale(velocity, ATTACKER_FORECAST_SECONDS);
             bounds.encapsulate(add(position, forecast));
         }
         bounds
+    }
+
+    /// `MovementTracer.GenerateBounds(window, ignoreTp: true)` for a player: the
+    /// quantized ring samples (no forecast). Falls back to the current position
+    /// before the first record.
+    pub(super) fn tracer_bounds(
+        &self,
+        conn: ConnectionId,
+        position: Vec3,
+        window: f64,
+    ) -> crate::geometry::Bounds {
+        match self.backtrack_tracers.get(&conn) {
+            Some(tracer) => tracer.bounds(window),
+            None => crate::geometry::Bounds::point(position),
+        }
     }
 
     fn backtrack_shooter(

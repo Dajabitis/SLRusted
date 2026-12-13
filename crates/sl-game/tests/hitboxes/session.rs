@@ -174,9 +174,17 @@ fn shooter_backtrack_uses_recent_motion_and_requires_visibility_for_forecast() {
     let owner = 1;
     let now = 1.0;
     let current = [0.0, 1.0, 0.0];
-    session.record_position(owner, [-1.0, 1.0, 0.0], 0.8);
-    session.record_position(owner, [-0.1, 1.0, 0.0], 0.95);
-    session.record_position(owner, current, now);
+    // `MovementTracer.GenerateBounds(0.1)` quantizes to the single latest sample
+    // (0.08 s cadence), and the forecast uses `Motor.Velocity` of the last frame.
+    let tracer = session
+        .backtrack_tracers
+        .entry(owner)
+        .or_insert_with(super::super::MovementTracerRing::new);
+    tracer.record(0.8, [-1.0, 1.0, 0.0]);
+    tracer.record(0.9, [-0.1, 1.0, 0.0]);
+    let mut motor = super::super::movement::Motor::new(role::SCP_106, &Default::default(), now);
+    motor.record_frame_velocity([-0.1, 1.0, 0.0], current, 0.05);
+    session.motors.insert(owner, motor);
 
     let wall_group = 1;
     let wall = Affine([
@@ -199,7 +207,8 @@ fn shooter_backtrack_uses_recent_motion_and_requires_visibility_for_forecast() {
 
     let forward = [0.5, 1.0, 0.0];
     let blocked = session.backtrack_shooter(owner, current, camera_height, forward, now);
-    assert_eq!(blocked, current);
+    // No forecast without visibility: the claim clamps to the latest tracer sample.
+    assert_eq!(blocked, [-0.1, 1.0, 0.0]);
 
     session
         .physics

@@ -562,6 +562,8 @@ pub struct Scp953 {
     pub last_damaged_role: Option<i32>,
     // Unlockable (military) disguises, by disguise index.
     pub unlocked: Vec<bool>,
+    /// `Scp106Disguise` slowdown amount (MoveTowards at 5.5/s toward the detected target).
+    cur_slowdown: f32,
 }
 
 impl Scp953 {
@@ -607,7 +609,27 @@ impl Scp953 {
             pending_identity: None,
             last_damaged_role: None,
             unlocked: Vec::new(),
+            cur_slowdown: 0.0,
         }
+    }
+
+    /// Fully disguised in the given role's form.
+    pub fn disguised_as(&self, p: &Scp953Params, now: f64, role: i32) -> bool {
+        self.fully_disguised(p, now)
+            && p.disguises
+                .get(self.disguise)
+                .is_some_and(|d| d.target_role == role)
+    }
+
+    /// Fully disguised as SCP-106 (`Scp106Disguise` collider processing applies).
+    pub fn disguised_as_106(&self, p: &Scp953Params, now: f64) -> bool {
+        self.disguised_as(p, now, i32::from(crate::roles::role::SCP_106))
+    }
+
+    /// `Scp106Disguise.ProcessColliders`: ease the current slowdown toward the
+    /// detected target at the movement module's 5.5/s transition speed.
+    pub fn note_disguise_slowdown(&mut self, target: f32, dt: f32) {
+        self.cur_slowdown = crate::geometry::move_towards(self.cur_slowdown, target, dt * 5.5);
     }
 
     pub fn init_unlocks(&mut self, p: &Scp953Params) {
@@ -1770,6 +1792,15 @@ impl Scp953 {
         }
         if now < self.boost_until {
             mul *= p.grapple_speed_multiplier;
+        }
+        // `Scp106Disguise.GetSpeedModifierForInstance`: Lerp(1, multiplier, slowdown).
+        if self.disguised_as_106(p, now)
+            && let Some(m) = p
+                .disguises
+                .get(self.disguise)
+                .and_then(|d| d.slowdown_speed_multiplier)
+        {
+            mul *= 1.0 + (m - 1.0) * self.cur_slowdown;
         }
         if now < self.transition_end {
             limit = limit.min(p.disguise_speed_limit);
