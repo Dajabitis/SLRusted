@@ -51,6 +51,7 @@ impl Session {
                 event.event.from,
                 event.event.to,
                 config.radius,
+                self.hitbox_capsule_scale(conn, state.role),
             ) else {
                 continue;
             };

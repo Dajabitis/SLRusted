@@ -106,7 +106,13 @@ impl Session {
             let yaw = self.view_yaw(conn, state.yaw);
             let hitbox_hit = match (sphere, self.spawnpoints.model(presented as i32)) {
                 (Some((center, radius)), Some(model)) => !model
-                    .overlap_sphere(state.position, yaw, center, radius)
+                    .overlap_sphere(
+                        state.position,
+                        yaw,
+                        center,
+                        radius,
+                        self.hitbox_capsule_scale(conn, state.role),
+                    )
                     .is_empty(),
                 (Some((center, radius)), None) => {
                     sqr_distance(center, state.position) <= (radius + height * 0.5).powi(2)

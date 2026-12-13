@@ -4,8 +4,7 @@
 use std::collections::HashMap;
 
 use serde::Deserialize;
-use sl_physics::PhysicsWorld;
-use sl_physics::data::{ColliderData, ColliderFile, ShapeData, WorldBuilder, raycast_primitive};
+use sl_physics::data::{ShapeData, raycast_primitive};
 use sl_physics::math::Affine;
 
 use crate::geometry::{Vec3, add, length, multiply, rotate, scale, sub};
@@ -49,7 +48,6 @@ pub struct ModelHit {
 /// A role's hitboxes in model space.
 #[derive(Clone, Debug)]
 pub struct ModelHitboxes {
-    world: PhysicsWorld,
     local_position: Vec3,
     local_rotation: [f32; 4],
     kinds: HashMap<usize, u8>,
@@ -67,59 +65,37 @@ fn conjugate(q: [f32; 4]) -> [f32; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
 
+/// `Scp096CharacterModel.ScalableHitbox.SetScale`: capsule radius and height scale
+/// about the collider's own center; every other shape and all transforms (hence
+/// every `CenterOfMass`) stay put.
+fn scaled_shape(shape: &ShapeData, scale: f32) -> ShapeData {
+    match shape {
+        ShapeData::Capsule {
+            center,
+            radius,
+            height,
+            direction,
+        } if scale != 1.0 => ShapeData::Capsule {
+            center: *center,
+            radius: radius * scale,
+            height: height * scale,
+            direction: *direction,
+        },
+        other => other.clone(),
+    }
+}
+
 impl ModelHitboxes {
     /// `None` for a model without hitbox colliders.
     pub fn new(data: &ModelData) -> Option<Self> {
         if data.colliders.is_empty() {
             return None;
         }
-        let mut prefabs: HashMap<String, Vec<ColliderData>> = HashMap::new();
         let mut kinds = HashMap::new();
         for c in &data.colliders {
             kinds.insert(c.hitbox, c.kind);
-            prefabs
-                .entry(c.hitbox.to_string())
-                .or_default()
-                .push(ColliderData {
-                    material: Default::default(),
-                    attachments: Vec::new(),
-                    wall_panel: None,
-                    animated: None,
-                    layer: 0,
-                    trigger: false,
-                    pit_killer: false,
-                    matrix: c.matrix,
-                    identity: None,
-                    identity_source: None,
-                    path: String::new(),
-                    shape: c.shape.clone(),
-                });
-        }
-        let file = ColliderFile {
-            dynamics: None,
-            layers: vec!["Hitbox".into()],
-            collision_matrix: vec![1],
-            meshes: Vec::new(),
-            terrains: Vec::new(),
-            prefabs,
-            connector_walls: HashMap::new(),
-            primitive_meshes: HashMap::new(),
-        };
-        let mut builder = WorldBuilder::new(&file);
-        for &index in kinds.keys() {
-            // The owner is the hitbox index + 1.
-            builder
-                .add_prefab(
-                    &index.to_string(),
-                    [0.0; 3],
-                    [0.0, 0.0, 0.0, 1.0],
-                    index as u32 + 1,
-                    |_| 0,
-                )
-                .ok()?;
         }
         Some(Self {
-            world: builder.build(),
             local_position: data.local_position,
             local_rotation: data.local_rotation,
             kinds,
@@ -142,11 +118,13 @@ impl ModelHitboxes {
         dir: Vec3,
         max: f32,
     ) -> Option<ModelHit> {
-        self.raycast_scaled(center, yaw, [1.0; 3], origin, dir, max)
+        self.raycast_scaled(center, yaw, [1.0; 3], origin, dir, max, 1.0)
     }
 
     /// `raycast` with the owner's `FpcScaleController.Scale`. The hitboxes remain in model space
-    /// and the input ray range and returned distance use world units.
+    /// and the input ray range and returned distance use world units. `capsule_scale` is the
+    /// victim-side capsule multiplier (SCP-096's rage scale); centers do not move.
+    #[allow(clippy::too_many_arguments)]
     pub fn raycast_scaled(
         &self,
         center: Vec3,
@@ -155,18 +133,25 @@ impl ModelHitboxes {
         origin: Vec3,
         dir: Vec3,
         max: f32,
+        capsule_scale: f32,
     ) -> Option<ModelHit> {
         let (local_origin, local_dir, units_per_meter) =
             self.model_ray(center, yaw, scale, origin, dir)?;
-        let hit = self
-            .world
-            .raycast(local_origin, local_dir, max * units_per_meter, 1)?;
-        let index = hit.owner.checked_sub(1)? as usize;
-        Some(ModelHit {
-            distance: hit.distance / units_per_meter,
-            index: index as u8,
-            kind: self.kinds.get(&index).copied().unwrap_or(0),
-        })
+        let local_limit = max * units_per_meter;
+        self.colliders
+            .iter()
+            .filter_map(|collider| {
+                let affine = Affine::from_rows(&collider.matrix);
+                let shape = scaled_shape(&collider.shape, capsule_scale);
+                let distance =
+                    raycast_primitive(&shape, &affine, local_origin, local_dir, local_limit)?;
+                Some(ModelHit {
+                    distance: distance / units_per_meter,
+                    index: u8::try_from(collider.hitbox).ok()?,
+                    kind: collider.kind,
+                })
+            })
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
 
     /// Raycast the primitive colliders at the supplied native poses, indexed by `HitboxIdentity`.
@@ -180,11 +165,12 @@ impl ModelHitboxes {
         dir: Vec3,
         max: f32,
     ) -> Option<ModelHit> {
-        self.raycast_in_pose_scaled(center, yaw, matrices, [1.0; 3], origin, dir, max)
+        self.raycast_in_pose_scaled(center, yaw, matrices, [1.0; 3], origin, dir, max, 1.0)
     }
 
     /// `raycast_in_pose` with the owner's scale: the pose matrices are in the model's local
-    /// space, and the ray is divided by the scale in `model_ray`.
+    /// space, and the ray is divided by the scale in `model_ray`. `capsule_scale` is the
+    /// victim-side capsule multiplier (SCP-096's rage scale).
     #[allow(clippy::too_many_arguments)]
     pub fn raycast_in_pose_scaled(
         &self,
@@ -195,6 +181,7 @@ impl ModelHitboxes {
         origin: Vec3,
         dir: Vec3,
         max: f32,
+        capsule_scale: f32,
     ) -> Option<ModelHit> {
         let (origin, dir, units_per_meter) = self.model_ray(center, yaw, scale, origin, dir)?;
         let local_limit = max * units_per_meter;
@@ -202,8 +189,8 @@ impl ModelHitboxes {
             .iter()
             .filter_map(|collider| {
                 let matrix = Affine::from_rows(matrices.get(collider.hitbox)?);
-                let distance =
-                    raycast_primitive(&collider.shape, &matrix, origin, dir, local_limit)?;
+                let shape = scaled_shape(&collider.shape, capsule_scale);
+                let distance = raycast_primitive(&shape, &matrix, origin, dir, local_limit)?;
                 Some(ModelHit {
                     distance: distance / units_per_meter,
                     index: u8::try_from(collider.hitbox).ok()?,
@@ -262,6 +249,7 @@ impl ModelHitboxes {
         from: Vec3,
         to: Vec3,
         radius: f32,
+        capsule_scale: f32,
     ) -> Option<u8> {
         let delta = sub(to, from);
         let distance = length(delta);
@@ -269,7 +257,10 @@ impl ModelHitboxes {
         for step in 0..=steps {
             let t = step as f32 / steps as f32;
             let point = add(from, scale(delta, t));
-            if let Some(&index) = self.overlap_sphere(center, yaw, point, radius).first() {
+            if let Some(&index) = self
+                .overlap_sphere(center, yaw, point, radius, capsule_scale)
+                .first()
+            {
                 return Some(index);
             }
         }
@@ -283,7 +274,14 @@ impl ModelHitboxes {
 
     /// `Physics.OverlapSphere` against the model's hitboxes: the indices of the hitboxes the
     /// sphere overlaps, for a player whose capsule is centered at `center` and who looks `yaw`.
-    pub fn overlap_sphere(&self, center: Vec3, yaw: f32, sphere: Vec3, radius: f32) -> Vec<u8> {
+    pub fn overlap_sphere(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        sphere: Vec3,
+        radius: f32,
+        capsule_scale: f32,
+    ) -> Vec<u8> {
         let body = yaw_rotation(yaw);
         let root_position = add(center, rotate(body, self.local_position));
         let inverse = conjugate(multiply(self.local_rotation, body));
@@ -293,7 +291,7 @@ impl ModelHitboxes {
             .iter()
             .filter(|c| {
                 sl_physics::data::sphere_overlaps_primitive(
-                    &c.shape,
+                    &scaled_shape(&c.shape, capsule_scale),
                     &Affine::from_rows(&c.matrix),
                     local,
                     radius,
@@ -324,6 +322,7 @@ impl ModelHitboxes {
         yaw: f32,
         sphere: Vec3,
         radius: f32,
+        capsule_scale: f32,
     ) -> Vec<Vec3> {
         let body = yaw_rotation(yaw);
         let root_position = add(center, rotate(body, self.local_position));
@@ -332,7 +331,8 @@ impl ModelHitboxes {
         let mut out: Vec<Vec3> = Vec::new();
         for c in &self.colliders {
             let affine = Affine::from_rows(&c.matrix);
-            if sl_physics::data::sphere_overlaps_primitive(&c.shape, &affine, local, radius) {
+            let shape = scaled_shape(&c.shape, capsule_scale);
+            if sl_physics::data::sphere_overlaps_primitive(&shape, &affine, local, radius) {
                 let point = self.model_to_world(center, yaw, affine.point([0.0; 3]));
                 if !out.contains(&point) {
                     out.push(point);
@@ -355,6 +355,7 @@ impl ModelHitboxes {
     /// Pose-and-scale sphere centres, mirroring `raycast_in_pose_scaled`: the
     /// query is taken through the scaled root, colliders keep their animated
     /// pose matrices with the hub scale premultiplied.
+    #[allow(clippy::too_many_arguments)]
     pub fn sphere_hit_centers_in_pose(
         &self,
         center: Vec3,
@@ -363,6 +364,7 @@ impl ModelHitboxes {
         matrices: &[[f32; 12]],
         sphere: Vec3,
         radius: f32,
+        capsule_scale: f32,
     ) -> Vec<Vec3> {
         let body = yaw_rotation(yaw);
         let scaled_offset = [
@@ -380,7 +382,8 @@ impl ModelHitboxes {
                 continue;
             };
             let affine = Self::scaled_affine(&Affine::from_rows(pose), scale);
-            if sl_physics::data::sphere_overlaps_primitive(&c.shape, &affine, local, radius) {
+            let shape = scaled_shape(&c.shape, capsule_scale);
+            if sl_physics::data::sphere_overlaps_primitive(&shape, &affine, local, radius) {
                 let point = add(root, rotate(forward, affine.point([0.0; 3])));
                 if !out.contains(&point) {
                     out.push(point);
@@ -402,6 +405,7 @@ impl ModelHitboxes {
         query: Vec3,
         half: Vec3,
         rotation: [f32; 4],
+        capsule_scale: f32,
     ) -> Vec<Vec3> {
         let body = yaw_rotation(yaw);
         let scaled_offset = [
@@ -420,8 +424,8 @@ impl ModelHitboxes {
                 continue;
             };
             let affine = Self::scaled_affine(&Affine::from_rows(pose), scale);
-            if sl_physics::data::box_overlaps_primitive(&c.shape, &affine, local, half, orientation)
-            {
+            let shape = scaled_shape(&c.shape, capsule_scale);
+            if sl_physics::data::box_overlaps_primitive(&shape, &affine, local, half, orientation) {
                 let point = add(root, rotate(forward, affine.point([0.0; 3])));
                 if !out.contains(&point) {
                     out.push(point);
@@ -440,6 +444,7 @@ impl ModelHitboxes {
         query: Vec3,
         half: Vec3,
         rotation: [f32; 4],
+        capsule_scale: f32,
     ) -> Vec<Vec3> {
         let body = yaw_rotation(yaw);
         let root = add(center, rotate(body, self.local_position));
@@ -447,12 +452,11 @@ impl ModelHitboxes {
         let local = rotate(inverse, sub(query, root));
         let orientation = multiply(inverse, rotation);
         let mut out: Vec<Vec3> = Vec::new();
-        for hit in self.world.overlap_sphere(local, length(half), u32::MAX) {
-            let Some(instance) = self.world.instance(hit.instance) else {
-                continue;
-            };
-            if instance.intersects_box(local, half, orientation) {
-                let point = self.model_to_world(center, yaw, instance.transform.point([0.0; 3]));
+        for c in &self.colliders {
+            let affine = Affine::from_rows(&c.matrix);
+            let shape = scaled_shape(&c.shape, capsule_scale);
+            if sl_physics::data::box_overlaps_primitive(&shape, &affine, local, half, orientation) {
+                let point = self.model_to_world(center, yaw, affine.point([0.0; 3]));
                 if !out.contains(&point) {
                     out.push(point);
                 }
@@ -505,17 +509,17 @@ mod tests {
         let query = [1.0, 0.0, 0.0];
         assert!(
             !model
-                .overlap_sphere([0.0; 3], 0.0, query, length(half))
+                .overlap_sphere([0.0; 3], 0.0, query, length(half), 1.0)
                 .is_empty()
         );
         assert!(
             model
-                .box_hit_centers([0.0; 3], 0.0, query, half, yaw_rotation(0.0))
+                .box_hit_centers([0.0; 3], 0.0, query, half, yaw_rotation(0.0), 1.0)
                 .is_empty()
         );
         assert!(
             !model
-                .box_hit_centers([0.0; 3], 0.0, query, half, yaw_rotation(90.0))
+                .box_hit_centers([0.0; 3], 0.0, query, half, yaw_rotation(90.0), 1.0)
                 .is_empty()
         );
     }
@@ -552,15 +556,75 @@ mod tests {
         );
     }
 
-    /// Damage hitboxes are a private query world. They are never inserted into the map's
-    /// `PhysicsWorld` or its Rapier dynamics, so they cannot push a character controller.
+    /// `Scp096CharacterModel.ScalableHitbox`: enraged SCP-096's capsule hitboxes scale
+    /// radius and height by 1.5 about their own centers; transforms (hence every
+    /// `CenterOfMass`) and non-capsule shapes are untouched.
     #[test]
-    fn hitbox_world_is_query_only_and_separate_from_player_collision() {
-        let m = model();
-        assert_eq!(m.world.layers().names, ["Hitbox"]);
-        assert_eq!(m.world.layers().collision_matrix, [1]);
-        assert!(m.world.dynamics().is_none());
-        assert!(m.world.instances().iter().all(|c| c.layer == 0));
+    fn capsule_rage_scale_widens_capsules_about_their_center() {
+        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let m = ModelHitboxes::new(&ModelData {
+            prefab: String::new(),
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            colliders: vec![HitboxColliderData {
+                hitbox: 0,
+                kind: 0,
+                matrix: identity,
+                shape: ShapeData::Capsule {
+                    center: [0.0; 3],
+                    radius: 0.2,
+                    height: 1.0,
+                    direction: 1,
+                },
+            }],
+        })
+        .unwrap();
+
+        // A 0.1 sphere 0.39 from the axis: clear of the 0.2 surface, inside the 0.3 one.
+        assert!(
+            m.sphere_hit_centers([0.0; 3], 0.0, [0.39, 0.0, 0.0], 0.1, 1.0)
+                .is_empty()
+        );
+        assert_eq!(
+            m.sphere_hit_centers([0.0; 3], 0.0, [0.39, 0.0, 0.0], 0.1, 1.5),
+            vec![[0.0; 3]],
+            "the center does not move when the capsule scales"
+        );
+        assert!(
+            m.overlap_sphere([0.0; 3], 0.0, [0.39, 0.0, 0.0], 0.1, 1.0)
+                .is_empty()
+        );
+        assert_eq!(
+            m.overlap_sphere([0.0; 3], 0.0, [0.39, 0.0, 0.0], 0.1, 1.5),
+            vec![0]
+        );
+
+        // A ray past the segment end: vertical gap 0.25 from the scaled segment end
+        // (0.45) is inside the scaled radius (0.3) but outside the base radius (0.2).
+        assert!(
+            m.raycast_scaled(
+                [0.0; 3],
+                0.0,
+                [1.0; 3],
+                [5.0, 0.7, 0.0],
+                [-1.0, 0.0, 0.0],
+                10.0,
+                1.0
+            )
+            .is_none()
+        );
+        let hit = m
+            .raycast_scaled(
+                [0.0; 3],
+                0.0,
+                [1.0; 3],
+                [5.0, 0.7, 0.0],
+                [-1.0, 0.0, 0.0],
+                10.0,
+                1.5,
+            )
+            .expect("the scaled capsule catches the ray past its segment end");
+        assert_eq!(hit.index, 0);
     }
 
     #[test]
@@ -575,19 +639,19 @@ mod tests {
 
         assert!(
             model
-                .raycast_scaled(center, 0.0, scale, origin, direction, 4.7)
+                .raycast_scaled(center, 0.0, scale, origin, direction, 4.7, 1.0)
                 .is_none()
         );
         assert!(
             model
-                .raycast_in_pose_scaled(center, 0.0, &pose, scale, origin, direction, 4.7)
+                .raycast_in_pose_scaled(center, 0.0, &pose, scale, origin, direction, 4.7, 1.0)
                 .is_none()
         );
         let static_hit = model
-            .raycast_scaled(center, 0.0, scale, origin, direction, 5.0)
+            .raycast_scaled(center, 0.0, scale, origin, direction, 5.0, 1.0)
             .unwrap();
         let animated_hit = model
-            .raycast_in_pose_scaled(center, 0.0, &pose, scale, origin, direction, 5.0)
+            .raycast_in_pose_scaled(center, 0.0, &pose, scale, origin, direction, 5.0, 1.0)
             .unwrap();
         assert_eq!((static_hit.index, animated_hit.index), (1, 1));
         assert!((static_hit.distance - 4.76).abs() < 1e-4, "{static_hit:?}");

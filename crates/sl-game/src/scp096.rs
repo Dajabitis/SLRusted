@@ -86,6 +86,9 @@ const PRY_DOOR_KILL_DAMAGE: f32 = 200.0;
 pub const DOCILE_SPEED: f32 = 4.2;
 pub const SLOWED_SPEED: f32 = 3.3;
 pub const RAGE_SPEED: f32 = 7.5;
+/// `Scp096CharacterModel.HitboxRageMultiplier`: while enraged, every capsule hitbox
+/// scales radius and height by this factor about its own center.
+pub const HITBOX_RAGE_MULTIPLIER: f32 = 1.5;
 pub const CHARGE_SPEED: f32 = 18.5;
 pub const PRYING_SPEED: f32 = DOCILE_SPEED;
 
