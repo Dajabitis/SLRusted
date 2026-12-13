@@ -326,8 +326,11 @@ impl Round {
         if args.scenario != "stress" || std::env::var_os("SLRUSTED_P1B_MOVING").is_none() {
             session.force_start(&mut world, 0.0);
         }
-        session.update(&players, &mut world, &mut server, &ready, 1.0);
-        // Everyone alive as a human so movement, stats and inventory run (forceclass path).
+        // Everyone alive as a human so movement, stats and inventory run (forceclass
+        // path). Assigned *before* the update that triggers round start: with living
+        // roles already present, `start_round`'s eligible set is empty and its
+        // `thread_rng` role assignment never consumes spawnpoint state, keeping the
+        // whole bench reproducible across processes (see CONCURRENCY.md D9-F1).
         for i in 0..args.players {
             let conn = (i + 1) as ConnectionId;
             let r = if i % 3 == 0 {
@@ -339,6 +342,7 @@ impl Round {
             };
             session.set_role(conn, r, &players, &mut world, &mut server, 1.0, &mut rng);
         }
+        session.update(&players, &mut world, &mut server, &ready, 1.0);
         session.update(&players, &mut world, &mut server, &ready, 1.02);
         let mut round = Self {
             world,
