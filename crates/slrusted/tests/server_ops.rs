@@ -748,14 +748,17 @@ fn query_server_executes_commands_with_permissions() {
     let reply = client.wait_reply("List of players").unwrap();
     assert!(reply.contains("(0)"), "no players yet: {reply}");
 
-    // An RA command through '/': forceclass needs the player id; the host is 1.
+    // The host has no player role. Query must report the rejected change.
     client.send_command("/forceclass 1 Scientist").unwrap();
     let reply = client.wait_reply("FORCECLASS#").unwrap();
-    assert!(reply.contains("Done!"), "{reply}");
+    assert!(reply.contains("No role changes committed"), "{reply}");
 
     // Dummy commands execute in the running server without creating a transport peer.
     client.send_command("/dummy spawn QueryBot").unwrap();
     client.wait_reply("A dummy has been spawned.").unwrap();
+    client.send_command("/forceclass 2 Scientist").unwrap();
+    let reply = client.wait_reply("FORCECLASS#").unwrap();
+    assert!(reply.contains("Done!"), "{reply}");
     client.send_command("players").unwrap();
     let reply = client.wait_reply("List of players").unwrap();
     assert!(!reply.contains("QueryBot"), "{reply}");

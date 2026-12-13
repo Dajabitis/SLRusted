@@ -1371,7 +1371,8 @@ fn scp106_passes_through_a_closed_passable_door() {
             [2.0, 2.0, 1.2],
             [2.0, -30.0, 1.2],
         ],
-        vec![[0, 1, 2], [0, 2, 3]],
+        // The character approaches from -X. Face the one-sided triangles toward it.
+        vec![[0, 2, 1], [0, 3, 2]],
     );
     f.session.set_physics(
         PhysicsWorld::new(

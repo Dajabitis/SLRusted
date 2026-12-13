@@ -15,6 +15,7 @@ use sl_net::{MirrorServer, ServerConfig, world::World};
 
 #[derive(Deserialize)]
 struct Oracle {
+    game_version: String,
     seed: i32,
     chambers: Vec<Chamber>,
     panels: Vec<Panel>,
@@ -57,25 +58,28 @@ fn compare_panels(trace_path: &str) {
         "world/mapgen.json",
         "world/elevators.json",
     ]
-    .map(|p| data.join(p));
+    .map(|p| {
+        if p == trace_path {
+            data.join(p)
+        } else {
+            data.join("research/14.2.9").join(p)
+        }
+    });
     if paths.iter().any(|path| !path.exists()) {
+        assert!(
+            std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
+            "missing 14.2.9 elevator bundle: {paths:?}"
+        );
         eprintln!("skipped: local elevator oracle or extracted data missing");
         return;
     }
     let oracle: Oracle = serde_json::from_slice(&std::fs::read(&paths[0]).unwrap()).unwrap();
+    assert_eq!(oracle.game_version, "14.2.9");
     let schema = Arc::new(sl_proto::Schema::load(&paths[1]).unwrap());
     let templates = sl_proto::Templates::load(&schema, &paths[2]).unwrap();
     let facility = MapGenerator::new(&MapGenData::load(&paths[3]).unwrap())
         .unwrap()
         .generate(oracle.seed);
-    let mut legacy_templates = templates.clone();
-    legacy_templates.nested_by_source.clear();
-    let (_, legacy_missing) = map_objects(&facility, &legacy_templates);
-    assert!(
-        legacy_missing
-            .iter()
-            .any(|entry| entry.contains("ambiguous; regenerate"))
-    );
     let (objects, _) = map_objects(&facility, &templates);
     let mut world = World::new();
     let mut server = MirrorServer::new(ServerConfig::default());
@@ -248,4 +252,44 @@ fn compare_panels(trace_path: &str) {
     elevators.set_dynamic_lock(&mut world, &mut doors, group, false);
     assert_eq!(doors.locks(&world, old_door), 0);
     assert_eq!(doors.locks(&world, next_door), warhead);
+}
+
+#[test]
+fn current_map_needs_nested_source_keys() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let paths = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "oracle/map_12345.json",
+    ]
+    .map(|p| root.join(p));
+    if paths.iter().any(|p| !p.exists()) {
+        assert!(
+            std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
+            "missing current map bundle"
+        );
+        return;
+    }
+    let schema = sl_proto::Schema::load(&paths[0]).unwrap();
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let oracle: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&paths[3]).unwrap()).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(oracle["seed"].as_i64().unwrap() as i32);
+    let (_, missing) = map_objects(&facility, &templates);
+    assert!(
+        !missing
+            .iter()
+            .any(|entry| entry.contains("ambiguous; regenerate"))
+    );
+    let mut legacy_templates = templates.clone();
+    legacy_templates.nested_by_source.clear();
+    let (_, legacy_missing) = map_objects(&facility, &legacy_templates);
+    assert!(
+        legacy_missing
+            .iter()
+            .any(|entry| entry.contains("ambiguous; regenerate"))
+    );
 }

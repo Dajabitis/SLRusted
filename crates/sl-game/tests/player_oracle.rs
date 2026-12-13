@@ -43,7 +43,18 @@ fn fresh_player_matches() {
     let Some((factory, oracle)) = data() else {
         return;
     };
-    assert_eq!(factory.effect_count(), 56);
+    // PlayerEffectsController initial SyncList starts with the u32 count after the size byte.
+    let effects = oracle["player_prefab"]["behaviours"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["script"] == "PlayerEffectsController")
+        .unwrap();
+    let initial = effects["initial"].as_str().unwrap();
+    let count = u32::from_str_radix(&initial[2..10], 16)
+        .unwrap()
+        .swap_bytes();
+    assert_eq!(factory.effect_count(), count as usize);
     // The oracle instantiated its player after the host (player id 1).
     let player = factory.instantiate(2).unwrap();
     assert_matches(&player, &oracle["player_prefab"]);

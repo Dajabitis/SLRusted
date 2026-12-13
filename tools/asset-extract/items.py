@@ -904,12 +904,13 @@ def _keycard_words(ex, owner, ref) -> dict | None:
         return None
     reader = ex.pptr(owner, ref).deref()
     tree = ex.typetree(reader, ex.script_name(reader))
-    if tree is not None:
+    values = (tree or {}).get("Words", (tree or {}).get("<Words>k__BackingField"))
+    if isinstance(values, list):
         name = tree.get("m_Name") or ""
-        words = [w for w in (tree.get("Words") or []) if isinstance(w, str)]
+        words = [w.rstrip("\r\n\x00") for w in values if isinstance(w, str)]
     else:
-        # TypeTreeGenerator fails on `KeycardWordsCollection`; the object is a plain
-        # `m_Name`, `_ids`, `_lastId`, `_lastSeed`, `Words` layout.
+        # In 15.0 the generator can decode the backing array as one string.
+        # Read the serialized count and aligned strings directly in that case.
         name, words = _keycard_words_raw(reader.get_raw_data())
     if not words:
         return None

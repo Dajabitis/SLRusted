@@ -189,8 +189,8 @@ impl Decontamination {
     /// This is the watchdog form of [`Self::start`] used by the per-frame update.
     pub fn ensure_started(
         &mut self,
-        _schema: &Schema,
-        _world: &mut World,
+        schema: &Schema,
+        world: &mut World,
         now: f64,
         round_started: bool,
     ) {
@@ -205,14 +205,17 @@ impl Decontamination {
         // 15.0 removed the RoundStartTime/_timeOffset SyncVars: the elapsed clock
         // is internal and synchronised with DecontaminationElapsedMessage instead.
         self.round_start = now.max(f64::MIN_POSITIVE);
+        // Historical schemas only. set_var ignores fields absent in 15.0.
+        self.set_var(schema, world, "RoundStartTime", json!(self.round_start));
     }
 
     /// `TimeOffset` setter: give a newly adjusted clock one second before its next announcement.
-    pub fn set_time_offset(&mut self, _schema: &Schema, _world: &mut World, value: f32, now: f64) {
+    pub fn set_time_offset(&mut self, schema: &Schema, world: &mut World, value: f32, now: f64) {
         if !value.is_finite() {
             return;
         }
         self.time_offset = value;
+        self.set_var(schema, world, "_timeOffset", json!(value));
         self.just_joined_cooldown = 9.0;
         self.last_update = Some(now);
     }

@@ -72,11 +72,15 @@ fn decontamination_resume_crossed_boundaries_matches_original() {
 fn compare_decontamination_trace(trace_file: &str, expected_commands: usize, boundaries: bool) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
-        root.join("schema/schema.json"),
-        root.join("world/identities.json"),
+        root.join("research/14.2.9/schema/schema.json"),
+        root.join("research/14.2.9/world/identities.json"),
         root.join("research").join(trace_file),
     ];
     if paths.iter().any(|path| !path.exists()) {
+        assert!(
+            std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
+            "missing 14.2.9 decontamination bundle: {paths:?}"
+        );
         eprintln!("skipped: decontamination oracle or extracted assets missing");
         return;
     }

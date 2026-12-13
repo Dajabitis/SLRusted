@@ -223,8 +223,11 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
     writeln!(stdin, "/forceclass 2 FacilityGuard\n/forceclass 3 ClassD").unwrap();
     stdin.flush().unwrap();
     let role_sync = message_id("PlayerRoles.RoleSyncInfo");
+    // Console commands drain after physics initialization. Keep both UDP peers alive
+    // while a cold debug build loads the collision world.
     first
-        .run_until(Duration::from_secs(5), Duration::from_millis(5), |_, e| {
+        .run_until(Duration::from_secs(40), Duration::from_millis(5), |_, e| {
+            second.poll().unwrap();
             let Event::Receive { data, .. } = e else {
                 return None;
             };
