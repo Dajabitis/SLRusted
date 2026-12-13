@@ -114,6 +114,15 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                 if script == "Coffee":
                     from items import _curve
                     entry["settings"]["heal_curve"] = _curve(tree["_healProgress"])
+                if script == "PlayerRoles.Voice.LandlinePhones.LandlinePhone":
+                    from items import _curve
+                    entry["settings"] = {
+                        "max_ringing_time_before_busy": tree["_maxRingingTimeBeforeBusy"],
+                        "on_disconnect_cooldown": tree["_onDisconnectCooldown"],
+                        "audible_range": tree["_audibleRange"],
+                        "auto_hangup_without_usage_time": tree["_autoHangupWithoutUsageTime"],
+                        "transmitter_volume_over_distance": _curve(tree["_transmitterVolumeOverDistance"]),
+                    }
                 if script == "AdminToys.Scp079CameraToy":
                     # The toy forwards its Scp079Camera's serialized settings: the label, whether
                     # it is the map's main camera, and the per-axis constraints.
