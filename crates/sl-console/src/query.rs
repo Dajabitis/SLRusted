@@ -936,13 +936,15 @@ fn bind_listener(endpoint: SocketAddr, dual_mode: bool, linger: bool) -> io::Res
 fn write_with_timeout(stream: &mut TcpStream, mut data: &[u8]) -> io::Result<()> {
     let deadline = Instant::now() + WRITE_TIMEOUT;
     while !data.is_empty() {
+        // Absolute deadline on every iteration: a trickling reader accepting a few
+        // bytes at a time must not roll the timeout forward forever.
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         match stream.write(data) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(n) => data = &data[n..],
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
                 std::thread::sleep(Duration::from_millis(1));
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
