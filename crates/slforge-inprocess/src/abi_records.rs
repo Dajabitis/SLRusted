@@ -136,3 +136,39 @@ game_records! {
         pub hit: i32,
     }
 }
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// Sizes/offsets mirrored by SLForge.SDK VerifyLayout (x64 C layout).
+    #[test]
+    fn record_layouts_match_managed() {
+        assert_eq!(std::mem::size_of::<PlayerStateV1>(), 56);
+        assert_eq!(std::mem::offset_of!(PlayerStateV1, incarnation), 48);
+        assert_eq!(std::mem::size_of::<InventoryEntryV1>(), 8);
+        assert_eq!(std::mem::size_of::<AmmoEntryV1>(), 8);
+        assert_eq!(std::mem::size_of::<FirearmStateV1>(), 32);
+        assert_eq!(std::mem::size_of::<PickupStateV1>(), 52);
+        assert_eq!(std::mem::size_of::<RoomStateV1>(), 40);
+        assert_eq!(std::mem::offset_of!(RoomStateV1, position), 24);
+        assert_eq!(std::mem::size_of::<DoorStateV1>(), 44);
+        assert_eq!(std::mem::size_of::<RoundStateV1>(), 24);
+        assert_eq!(std::mem::offset_of!(RoundStateV1, length), 16);
+        assert_eq!(std::mem::size_of::<WaveStateV1>(), 24);
+        assert_eq!(std::mem::size_of::<ToyStateV1>(), 48);
+        assert_eq!(std::mem::size_of::<WarheadStateV1>(), 24);
+        assert_eq!(std::mem::offset_of!(WarheadStateV1, remaining), 16);
+        assert_eq!(std::mem::size_of::<CombatStatsV1>(), 16);
+        assert_eq!(std::mem::size_of::<PoseV1>(), 40);
+        assert_eq!(std::mem::size_of::<PrimitiveV1>(), 64);
+        assert_eq!(std::mem::offset_of!(PrimitiveV1, shape), 56);
+        assert_eq!(std::mem::size_of::<PrivateVisualV1>(), 16);
+        assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
+        assert_eq!(std::mem::offset_of!(RaycastHitV1, distance), 24);
+        assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);
+        assert_eq!(std::mem::size_of::<CenterOfMassV1>(), 16);
+        assert_eq!(std::mem::size_of::<PlayerHitV1>(), 36);
+        assert_eq!(std::mem::offset_of!(PlayerHitV1, position), 20);
+    }
+}

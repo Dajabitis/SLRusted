@@ -54,6 +54,10 @@ public static unsafe partial class SlForgeGame
         Size<PoseNative>(40);
         Size<PrimitiveNative>(64);
         Size<PrivateVisualNative>(16);
+        Size<RaycastHitNative>(40);
+        Size<HitboxStateNative>(32);
+        Size<CenterOfMassNative>(16);
+        Size<PlayerHitNative>(36);
         if (System.Runtime.InteropServices.Marshal.OffsetOf<PlayerStateNative>(nameof(PlayerStateNative.Incarnation)) != 48 ||
             System.Runtime.InteropServices.Marshal.OffsetOf<RoundStateNative>(nameof(RoundStateNative.Length)) != 16 ||
             System.Runtime.InteropServices.Marshal.OffsetOf<WarheadStateNative>(nameof(WarheadStateNative.Remaining)) != 16)

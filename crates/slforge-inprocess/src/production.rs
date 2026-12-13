@@ -69,6 +69,9 @@ struct NativeEffectStateChanged {
     enabled: i32,
 }
 
+// Managed exports use CallConvCdecl. The loader's ManagedFunction requires
+// Abi::System fn pointers; on the supported x86-64 targets System is exactly
+// the Cdecl/Win64 convention those exports use.
 type ManagedPlayerDied = unsafe extern "system" fn(*const NativePlayerDied) -> i32;
 type ManagedPlayerHealed = unsafe extern "system" fn(*const NativePlayerHealed) -> i32;
 type ManagedEffectStateChanged = unsafe extern "system" fn(*const NativeEffectStateChanged) -> i32;
@@ -1238,8 +1241,15 @@ mod tests {
 
     #[test]
     fn damage_abi_layout() {
-        assert_eq!(std::mem::size_of::<NativeDamage>(), 24);
+        assert_eq!(std::mem::size_of::<NativeDamage>(), 48);
         assert_eq!(std::mem::offset_of!(NativeDamage, damage), 16);
+        assert_eq!(std::mem::offset_of!(NativeDamage, attacker_incarnation), 40);
+        assert_eq!(std::mem::size_of::<NativePlayerDied>(), 64);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, damage), 40);
+        assert_eq!(
+            std::mem::offset_of!(NativePlayerDied, attacker_incarnation),
+            56
+        );
     }
 
     #[test]
