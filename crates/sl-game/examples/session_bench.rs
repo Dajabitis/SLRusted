@@ -539,6 +539,7 @@ pub(crate) fn run(
         args.scenario, args.players, args.ticks, args.pickups, args.physics, args.tickrate
     );
     println!("SIMULATED sessions (no Unity clients, no UDP transport, no authentication)");
+    println!("pacing: unpaced synthetic dt (no scheduler pressure simulation; tickrate is synthetic time, not wall pacing)");
     let build_start = Instant::now();
     let mut round = Round::build(&f, &args, physics_executor)?;
     println!(
