@@ -185,9 +185,10 @@ pub enum Probe {
     Preauth,
     /// One round rebuild (`build_round`).
     RoundBuild,
-    /// Start-to-start interval between consecutive owner-loop frames. Together with
-    /// `Frame` (work duration) this exposes scheduling jitter and sleep overshoot,
-    /// which duration-only probes cannot show.
+    /// Start-to-start interval between consecutive executed gameplay blocks. Together
+    /// with `GameTick` (block duration) this exposes scheduling jitter, coalesced
+    /// ticks and sleep overshoot, which duration-only probes cannot show. The first
+    /// block after start/restart has no predecessor and records nothing.
     FrameInterval,
 }
 

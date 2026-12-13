@@ -92,7 +92,7 @@ pub fn spawn(
 fn accept_loop(listener: TcpListener, metrics: Arc<Metrics>, shutdown: Arc<AtomicBool>) {
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((stream, _)) => serve(stream, &metrics),
+            Ok((stream, _)) => serve(stream, &metrics, &shutdown),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
             // A transient accept error must not kill the endpoint.
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -100,7 +100,7 @@ fn accept_loop(listener: TcpListener, metrics: Arc<Metrics>, shutdown: Arc<Atomi
     }
 }
 
-fn serve(mut stream: TcpStream, metrics: &Metrics) {
+fn serve(mut stream: TcpStream, metrics: &Metrics, shutdown: &Arc<AtomicBool>) {
     // The listener is nonblocking; accepted sockets may inherit that on some platforms.
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
@@ -133,11 +133,36 @@ fn serve(mut stream: TcpStream, metrics: &Metrics) {
     } else {
         ("404 Not Found", "not found\n".to_string())
     };
-    let _ = write!(
-        stream,
+    let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
+    // Chunked write against a total deadline (not per-syscall): a client trickling
+    // reads must not hold `serve` — and therefore the endpoint's shutdown `join` —
+    // indefinitely by resetting the socket timeout with each partial write.
+    let write_deadline = std::time::Instant::now() + IO_TIMEOUT;
+    let mut offset = 0usize;
+    while offset < response.len() {
+        if shutdown.load(Ordering::Acquire) || std::time::Instant::now() >= write_deadline {
+            return;
+        }
+        let end = (offset + 4096).min(response.len());
+        match stream.write(&response.as_bytes()[offset..end]) {
+            Ok(0) => return,
+            Ok(n) => offset += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return,
+        }
+    }
     let _ = stream.flush();
 }
 

@@ -2686,19 +2686,12 @@ fn run() -> Result<(), Box<dyn Error>> {
             sl_profiling::scopes::FRAME.with_deadline(milliseconds.saturating_mul(1_000_000))
         });
 
-    let mut previous_frame_start: Option<Instant> = None;
+    // Start of the previous *executed gameplay block*: the FrameInterval probe is a
+    // gameplay start-to-start jitter measure, recorded where gameplay blocks actually
+    // run (the 1 ms poll cadence between them is not tick jitter).
+    let mut previous_gameplay_start: Option<Instant> = None;
     loop {
         let frame_start = Instant::now();
-        // Start-to-start frame interval (jitter): the Frame probe measures work
-        // duration only; this pair exposes sleep overshoot and long stalls between
-        // iterations. One Instant subtraction per frame.
-        if let Some(previous) = previous_frame_start {
-            metrics.record(
-                sl_metrics::Probe::FrameInterval,
-                frame_start.saturating_duration_since(previous),
-            );
-        }
-        previous_frame_start = Some(frame_start);
         server_info.tps = measured_tps.rate(frame_start);
         #[cfg(feature = "profiling")]
         let _profile_frame = sl_profiling::begin(frame_scope);
@@ -4000,6 +3993,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     pending_pocket_teleports,
                 } = next;
                 physics_settled = collisions.is_none();
+                previous_gameplay_start = None;
                 if physics_settled {
                     pending_pocket_teleports.clear();
                 }
@@ -4242,6 +4236,13 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         if gameplay_due && physics_settled {
+            if let Some(previous) = previous_gameplay_start {
+                metrics.record(
+                    sl_metrics::Probe::FrameInterval,
+                    game_start.saturating_duration_since(previous),
+                );
+            }
+            previous_gameplay_start = Some(game_start);
             measured_tps.record(Instant::now());
             let game_tick = game_start.elapsed();
             metrics.record(Probe::GameTick, game_tick);
