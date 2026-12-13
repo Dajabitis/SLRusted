@@ -3099,6 +3099,19 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::session::landline::SELF_REPORT) =>
+                {
+                    if !session.on_landline_self_report(
+                        conn,
+                        &payload,
+                        &players,
+                        &mut driver.mirror,
+                        now,
+                    ) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
                     if id == message_id(sl_game::voice::OVERWATCH_SETTINGS) =>
                 {
                     if !session.on_overwatch_settings(conn, &payload) {
@@ -3536,6 +3549,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 &players,
                                 &mut world,
                                 &mut driver.mirror,
+                                now,
+                            );
+                            continue;
+                        }
+                        if session.phone_handles(target) {
+                            session.interact_phone(
+                                conn,
+                                target,
+                                call.payload[4],
+                                &players,
+                                &mut world,
                                 now,
                             );
                             continue;

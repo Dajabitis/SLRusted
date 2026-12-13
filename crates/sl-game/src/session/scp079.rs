@@ -232,6 +232,22 @@ impl Session {
                     );
                 }
             }
+            // `Scp079LandlinePhoneAbility.SpawnObject`: late clients get the
+            // current `CurPhone` of every 079.
+            if s.phone.is_some() {
+                let rpc = self.scp079_phone_rpc(&p, s.phone);
+                if let Action::Rpc { index, payload, .. } = rpc {
+                    self.send_scp079_rpc(
+                        owner,
+                        index,
+                        payload,
+                        &Recipients::Only(vec![conn]),
+                        players,
+                        server,
+                        now,
+                    );
+                }
+            }
         }
     }
 
@@ -274,7 +290,13 @@ impl Session {
                     .unwrap_or_else(|| coords(position));
                 (room, z, main)
             };
-            return Ok(s.cmd_camera(p, &cameras, place, target, state, now, spectators));
+            let mut actions = s.cmd_camera(p, &cameras, place, target, state, now, spectators);
+            // `Scp079LandlinePhoneAbility.Awake`: a camera change that breaks
+            // the interaction clears `CurPhone` (without a ServerInteract).
+            if let Some(rpc) = self.scp079_phone_camera_cleared(p, s) {
+                actions.push(rpc);
+            }
+            return Ok(actions);
         }
         if index == p.rotation {
             let mut cameras = std::mem::take(&mut self.scp079_cameras);
@@ -416,6 +438,9 @@ impl Session {
         }
         if index == p.scanner_team_filter {
             return s.cmd_scanner_teams(p, payload);
+        }
+        if index == p.phone {
+            return self.scp079_phone_command(p, s, payload, world, now);
         }
         // The camera selectors and the speaker ability send no commands of their own.
         Ok(Vec::new())

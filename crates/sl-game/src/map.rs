@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use mirror_proto::NetworkReader;
 use serde_json::json;
 use sl_mapgen::Facility;
 use sl_net::world::NetObject;
@@ -187,6 +188,92 @@ pub fn apply_spawn_state(
                 .collect()
         })
         .collect();
+    // `LandlinePhone.Start` (server): phones sharing a prefab name are
+    // suffixed with NATO codes in spawn order — the second phone renames the
+    // first to `<name> ALPHA`, the third is `<name> CHARLIE`, and from the
+    // 27th duplicate on the suffix is numeric. Names are finalized here,
+    // before the objects spawn (the vanilla rename lands a frame later but
+    // reaches the same wire state).
+    {
+        const LANDLINE_PHONE: &str = "PlayerRoles.Voice.LandlinePhones.LandlinePhone";
+        const CODES: [&str; 26] = [
+            "ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA",
+            "JULIETT", "KILO", "LIMA", "MIKE", "NOVEMBER", "OSCAR", "PAPA", "QUEBEC", "ROMEO",
+            "SIERRA", "TANGO", "UNIFORM", "VICTOR", "WHISKEY", "XRAY", "YANKEE", "ZULU",
+        ];
+        let mut phone_objects: Vec<usize> = Vec::new();
+        let mut phone_names: Vec<String> = Vec::new();
+        let mut renames: Vec<(usize, String)> = Vec::new();
+        for (i, o) in objects.iter().enumerate() {
+            let Some(component) = o.template.behaviour_index(LANDLINE_PHONE) else {
+                continue;
+            };
+            let behaviour = &o.template.behaviours[component];
+            if !behaviour.enabled || behaviour.path != o.template.object {
+                continue;
+            }
+            let Some(var) = behaviour.sync_var_index("<PhoneName>k__BackingField") else {
+                continue;
+            };
+            let bytes = o.object.components[component].state().sync_vars.get(var);
+            if bytes.is_empty() {
+                continue;
+            }
+            let mut reader = NetworkReader::new(bytes);
+            let Ok(Some(base)) = reader.read_string() else {
+                continue;
+            };
+            let mut num = 0usize;
+            let mut first: Option<usize> = None;
+            for (j, name) in phone_names.iter().enumerate() {
+                if name.starts_with(&base) {
+                    if num == 0 {
+                        first = Some(j);
+                    }
+                    num += 1;
+                }
+            }
+            let final_name = if num == 0 {
+                base.clone()
+            } else if num >= CODES.len() {
+                format!("{base} {num}")
+            } else {
+                if num == 1
+                    && let Some(j) = first
+                {
+                    let renamed = format!("{base} {}", CODES[0]);
+                    phone_names[j] = renamed.clone();
+                    renames.push((phone_objects[j], renamed));
+                }
+                format!("{base} {}", CODES[num])
+            };
+            phone_objects.push(i);
+            phone_names.push(final_name);
+        }
+        for (index, name) in renames {
+            let o = &mut objects[index];
+            let _ = set_sync_var(
+                schema,
+                &o.template.clone(),
+                &mut o.object,
+                LANDLINE_PHONE,
+                "<PhoneName>k__BackingField",
+                json!(name),
+            );
+        }
+        // Every phone whose final name differs from its prefab base name.
+        for (&index, name) in phone_objects.iter().zip(&phone_names) {
+            let o = &mut objects[index];
+            let _ = set_sync_var(
+                schema,
+                &o.template.clone(),
+                &mut o.object,
+                LANDLINE_PHONE,
+                "<PhoneName>k__BackingField",
+                json!(name),
+            );
+        }
+    }
     let mut door_ids: HashMap<(Owner, String), u8> = HashMap::new();
     for (o, owners) in objects.iter_mut().zip(owners) {
         let template = &o.template;

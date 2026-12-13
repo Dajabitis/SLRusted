@@ -280,6 +280,7 @@ mod grenade_actions;
 mod hitreg;
 pub mod intercom;
 mod jailbird;
+pub mod landline;
 mod marshmallow;
 mod microhid;
 mod movement;
@@ -826,6 +827,10 @@ pub struct Session {
     lockdown_unlock: Option<(Option<i32>, f64)>,
     /// Players who still need the firearm state of everyone (`ServerOnPlayerConnected`).
     pending_firearm_sync: Vec<ConnectionId>,
+    /// The facility's landline phones and their registered users
+    /// (`LandlineCallManager.ServerPhoneUsers`).
+    pub(crate) phones: Vec<landline::PhoneRuntime>,
+    pub(crate) phone_users: HashMap<ConnectionId, landline::PhoneUser>,
 }
 
 struct RoundSummary {
@@ -1025,6 +1030,8 @@ impl Session {
             ragdoll_records: HashMap::new(),
             physics: None,
             chopper: None,
+            phones: Vec::new(),
+            phone_users: HashMap::new(),
             door_states: HashMap::new(),
             locker_states: HashMap::new(),
             chamber_states: HashMap::new(),
@@ -2456,6 +2463,7 @@ impl Session {
         // Connection ids are reused by LiteNetLib's free list; a fresh incarnation
         // prevents prepared work from the previous owner being applied here.
         self.player_meta.touch(conn);
+        self.on_landline_player_added(conn);
         self.roles.insert(conn, PlayerRole::default());
         self.friendly_fire
             .on_player_added(conn, self.simulation_now);
@@ -3769,6 +3777,9 @@ impl Session {
         let round_started = self.round_started();
         // Intercom.CheckPerms(speaker) is the same for every listener.
         let intercom = self.intercom_permits(conn, speaker.position);
+        // `LandlineCallManager.GetConnectionBetweenPlayers`: computed once per
+        // packet; the per-recipient half runs only when visibility failed.
+        let speaker_landline = self.phone_users.contains_key(&conn);
         // `speaker.roleManager.CurrentRole is SpectatorRole`: overwatch derives from it too.
         let speaker_is_spectator = matches!(
             VoiceRole::for_role(speaker.role),
@@ -3835,6 +3846,12 @@ impl Session {
                     listener_on_surface,
                 })
             };
+            // The landline exception: a registered phone user hears the
+            // speaker's proximity voice through any visibility failure (and,
+            // for SCP-079, regardless of the camera). It never creates a
+            // channel; `ScpChat` and friends are unaffected upstream.
+            let proximity_visible =
+                proximity_visible || (speaker_landline && self.phone_users.contains_key(&target));
             let ctx = voice::ReceiveContext {
                 flags: self.voice.flags(target),
                 round_started,
@@ -4604,6 +4621,7 @@ impl Session {
         self.player_meta.forget(conn, net_id);
         self.rooms.forget(conn);
         self.grenades.held.remove(&conn);
+        self.on_landline_disconnected(conn);
         self.voice.on_disconnected(conn);
         if let Some(inv) = &mut self.inventories {
             inv.on_disconnected(conn);
@@ -4778,6 +4796,7 @@ impl Session {
         now: f64,
     ) -> Option<Log> {
         self.send_locker_late_join(conn, server, now);
+        self.send_landline_initial(conn, players, server, now);
         self.send_scp953_late_join(conn, players, server, now);
         // Scp096StateController.OnPlayerJoin only sends the two state bytes.
         if let Some(p) = &self.scp096_params {
@@ -5712,6 +5731,7 @@ impl Session {
         drop(join_span);
         self.facility
             .update(&self.schema, world, simulation_dt as f32);
+        self.update_landline(players, world, server, now, simulation_dt);
         self.update_intercom(world, server, now);
         self.update_workstations(world, now);
         self.update_disarming(players, world, server, now);

@@ -232,6 +232,8 @@ pub struct Params {
     pub door_lock: u8,
     pub elevator: u8,
     pub tesla: u8,
+    /// `Scp079LandlinePhoneAbility`'s subroutine index.
+    pub phone: u8,
 
     /// `Scp079TierManager._levelupThresholds` (relative).
     pub levelup_thresholds: Vec<i32>,
@@ -361,6 +363,7 @@ impl Params {
             door_lock: index(".Scp079DoorLockChanger")?,
             elevator: index(".Scp079ElevatorStateChanger")?,
             tesla: index(".Scp079TeslaAbility")?,
+            phone: index(".Scp079LandlinePhoneAbility")?,
             levelup_thresholds: ints(&tier["_levelupThresholds"])?,
             aux_max: floats(&aux["_maxPerTier"])?,
             aux_regen: floats(&aux["_regenerationPerTier"])?,
@@ -732,6 +735,8 @@ pub struct Scp079 {
     map_sync: Vec3,
     /// `Scp079SpeakerAbility._syncUsing`.
     speaker_using: bool,
+    /// `Scp079LandlinePhoneAbility.CurPhone`: the phone this 079 is using.
+    pub phone: Option<u32>,
     /// `Scp079RewardManager._markedRooms`.
     marked_rooms: HashMap<usize, f64>,
     scanner: Scanner,
@@ -764,6 +769,7 @@ impl Scp079 {
             map_open: false,
             map_sync: [0.0; 3],
             speaker_using: false,
+            phone: None,
             marked_rooms: HashMap::new(),
             scanner: Scanner::new(p.scanner_teams.len()),
         }
@@ -2125,6 +2131,7 @@ mod tests {
             door_lock: 25,
             elevator: 26,
             tesla: 27,
+            phone: 28,
             levelup_thresholds: vec![80, 130, 250, 500],
             aux_max: vec![100.0, 110.0, 125.0, 150.0, 200.0],
             aux_regen: vec![1.9, 2.5, 4.1, 5.1, 6.9],

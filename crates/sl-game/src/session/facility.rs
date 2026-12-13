@@ -23,6 +23,7 @@ impl Session {
         self.windows
             .add_from_template(id, template, position, rotation);
         self.add_intercom(id, template, position);
+        self.add_phone(id, template, position, rotation);
         self.add_workstation(id, template, position, rotation);
         self.register_candy_bowl(id, template, position, rotation);
         if template.behaviour_index("TeslaGate").is_some()
