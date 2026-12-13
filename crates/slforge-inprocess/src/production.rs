@@ -2360,8 +2360,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<NativeAttachmentChanged>(), 40);
         assert_eq!(std::mem::size_of::<NativeReloadEvent>(), 40);
         assert_eq!(std::mem::offset_of!(NativeReloadEvent, unloading), 32);
-        assert_eq!(std::mem::size_of::<NativeWorldEvent>(), 48);
-        assert_eq!(std::mem::offset_of!(NativeWorldEvent, opened), 44);
+        assert_eq!(std::mem::size_of::<NativeWorldEvent>(), 40);
+        assert_eq!(std::mem::offset_of!(NativeWorldEvent, opened), 36);
         assert_eq!(std::mem::size_of::<NativeRoundEvent>(), 20);
         assert_eq!(std::mem::size_of::<NativeAbilityUsed>(), 32);
         assert_eq!(std::mem::offset_of!(NativeAbilityUsed, ability_index), 28);

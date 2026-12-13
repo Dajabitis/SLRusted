@@ -295,7 +295,7 @@ public static unsafe class EntryPoint
         Pin<NativeShotFired>(40, ("Incarnation", 16), ("Bullets", 36));
         Pin<NativeAttachmentChanged>(40, ("Incarnation", 16), ("NewCode", 36));
         Pin<NativeReloadEvent>(40, ("Incarnation", 16), ("Unloading", 32));
-        Pin<NativeWorldEvent>(48, ("Incarnation", 16), ("Opened", 44));
+        Pin<NativeWorldEvent>(40, ("Incarnation", 16), ("Opened", 36));
         Pin<NativeRoundEvent>(20, ("Winner", 4), ("Automatic", 16));
         Pin<NativeAbilityUsed>(32, ("Incarnation", 16), ("AbilityIndex", 28));
         Pin<NativeEffectStateChanged>(48, ("Incarnation", 16));
