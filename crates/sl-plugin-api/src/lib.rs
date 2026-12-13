@@ -359,6 +359,8 @@ pub struct BeforeDamage {
     attacker: Option<i32>,
     damage: f32,
     cancelled: bool,
+    kind_tag: u8,
+    translation: u8,
 }
 
 impl BeforeDamage {
@@ -368,7 +370,24 @@ impl BeforeDamage {
             attacker,
             damage,
             cancelled: false,
+            kind_tag: 0,
+            translation: 0,
         }
+    }
+
+    /// Sets the plugin-facing damage kind tag and translation (see DamageHandler::plugin_tag).
+    pub fn with_kind(mut self, kind_tag: u8, translation: u8) -> Self {
+        self.kind_tag = kind_tag;
+        self.translation = translation;
+        self
+    }
+
+    pub fn kind_tag(&self) -> u8 {
+        self.kind_tag
+    }
+
+    pub fn translation(&self) -> u8 {
+        self.translation
     }
 
     pub fn victim(&self) -> i32 {

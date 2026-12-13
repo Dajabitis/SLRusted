@@ -8082,7 +8082,9 @@ impl Session {
             }
         }
         // A single canonical hook; adapters must not apply the damage themselves.
-        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage);
+        let (kind_tag, translation) = handler.plugin_tag();
+        let mut event =
+            sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage).with_kind(kind_tag, translation);
         server.plugin_events().dispatch(&mut event);
         if sl_plugin_api::Cancellable::is_cancelled(&event) {
             return (Outcome::Nothing, 0.0);

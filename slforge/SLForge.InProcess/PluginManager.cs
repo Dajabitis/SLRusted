@@ -715,7 +715,8 @@ sealed unsafe class PluginManager : IDisposable
             {
                 // Plugins with neither override nor typed handlers cannot mutate staged damage.
                 if (!plugins[id].DamageOverride && !plugins[id].Instance.HasDamageSubscribers) continue;
-                var args = new BeforeDamageEvent(staged.Victim, staged.HasAttacker != 0 ? staged.Attacker : null, staged.Damage, staged.Cancelled != 0);
+                var args = new BeforeDamageEvent(staged.Victim, staged.HasAttacker != 0 ? staged.Attacker : null, staged.Damage, staged.Cancelled != 0,
+                    (DamageKind)staged.KindTag, (DamageTranslation)staged.Translation);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {

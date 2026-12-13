@@ -65,17 +65,26 @@ public sealed class BeforeRoleChangeEvent
 public sealed class BeforeDamageEvent
 {
     public const double MaxDamage = 1_000_000;
+    /// <summary>Victim connection ID (not a durable handle).</summary>
     public int Victim { get; }
+    /// <summary>Attacker connection ID, when the damage has one.</summary>
     public int? Attacker { get; }
     public double Damage { get; private set; }
     public bool IsCancelled { get; private set; }
+    /// <summary>Damage handler kind of this attempt.</summary>
+    public DamageKind Kind { get; }
+    /// <summary>Death translation for Universal/Scp kinds; Unknown otherwise.</summary>
+    public DamageTranslation Translation { get; }
 
-    public BeforeDamageEvent(int victim, int? attacker, double damage, bool cancelled = false)
+    public BeforeDamageEvent(int victim, int? attacker, double damage, bool cancelled = false,
+        DamageKind kind = DamageKind.Universal, DamageTranslation translation = DamageTranslation.Unknown)
     {
         Victim = victim;
         Attacker = attacker;
         Damage = damage;
         IsCancelled = cancelled;
+        Kind = kind;
+        Translation = translation;
     }
 
     public void SetDamage(double damage)

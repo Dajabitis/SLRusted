@@ -39,6 +39,8 @@ public struct NativeDamage
     public int HasAttacker;
     public int Cancelled;
     public double Damage;
+    public int KindTag;
+    public int Translation;
 }
 
 [StructLayout(LayoutKind.Sequential)]

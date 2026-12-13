@@ -468,6 +468,36 @@ impl DamageHandler {
         }
     }
 
+    /// Stable plugin-facing (kind tag, translation) pair. Tags follow the
+    /// `Kind` declaration order; translation is meaningful only for
+    /// Universal/Scp kinds and 0 otherwise.
+    pub fn plugin_tag(&self) -> (u8, u8) {
+        match self.kind {
+            Kind::Recontained => (0, 0),
+            Kind::Warhead => (1, 0),
+            Kind::Universal { translation, .. } => (2, translation),
+            Kind::Scp { translation } => (3, translation),
+            Kind::Scp049 { .. } => (4, 0),
+            Kind::Scp096 { .. } => (5, 0),
+            Kind::Scp939 { .. } => (6, 0),
+            Kind::Scp953 { .. } => (7, 0),
+            Kind::GrayCandy => (8, 0),
+            Kind::Explosion { .. } => (9, 0),
+            Kind::Firearm { .. } => (10, 0),
+            Kind::CustomReasonFirearm { .. } => (11, 0),
+            Kind::MicroHid { .. } => (12, 0),
+            Kind::Scp018 { .. } => (13, 0),
+            Kind::Disruptor { .. } => (14, 0),
+            Kind::Jailbird { .. } => (15, 0),
+            Kind::Snowball { .. } => (16, 0),
+            Kind::Scp1509 { .. } => (17, 0),
+            Kind::Scp1507 => (18, 0),
+            Kind::Marshmallow => (19, 0),
+            Kind::Scp956 { .. } => (20, 0),
+            Kind::Scp3114 { .. } => (21, 0),
+        }
+    }
+
     /// `new UniversalDamageHandler(damage, translation)`.
     pub fn universal(damage: f32, translation: u8) -> Self {
         Self {

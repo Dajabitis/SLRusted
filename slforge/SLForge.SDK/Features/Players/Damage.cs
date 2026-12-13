@@ -1,5 +1,32 @@
 namespace SLForge.SDK.Features.Players;
 
+/// <summary>Damage handler kinds (`DamageHandler.Kind` declaration order).</summary>
+public enum DamageKind
+{
+    Recontained = 0,
+    Warhead = 1,
+    Universal = 2,
+    Scp = 3,
+    Scp049 = 4,
+    Scp096 = 5,
+    Scp939 = 6,
+    Scp953 = 7,
+    GrayCandy = 8,
+    Explosion = 9,
+    Firearm = 10,
+    CustomReasonFirearm = 11,
+    MicroHid = 12,
+    Scp018 = 13,
+    Disruptor = 14,
+    Jailbird = 15,
+    Snowball = 16,
+    Scp1509 = 17,
+    Scp1507 = 18,
+    Marshmallow = 19,
+    Scp956 = 20,
+    Scp3114 = 21,
+}
+
 /// <summary>
 /// Death translation IDs (`DeathTranslations`) selecting the kill message shown
 /// for universal damage. Values mirror the game's ids; unknown future values

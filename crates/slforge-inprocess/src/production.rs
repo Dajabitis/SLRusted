@@ -23,6 +23,8 @@ struct NativeDamage {
     has_attacker: i32,
     cancelled: i32,
     damage: f64,
+    kind_tag: i32,
+    translation: i32,
 }
 
 #[repr(C)]
@@ -779,6 +781,8 @@ impl Host {
             has_attacker: i32::from(event.attacker().is_some()),
             cancelled: i32::from(event.is_cancelled()),
             damage: f64::from(original),
+            kind_tag: i32::from(event.kind_tag()),
+            translation: i32::from(event.translation()),
         };
         // SAFETY: the value is a C-layout stack object borrowed for the synchronous call.
         let status = unsafe { (self.damage)(&mut value) };
