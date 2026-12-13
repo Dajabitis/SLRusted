@@ -286,6 +286,7 @@ fn managed_loader(
         .map_err(|e| e.to_string())
 }
 
+pub mod abi_fingerprint;
 pub mod cost;
 pub mod production;
 pub mod resources;

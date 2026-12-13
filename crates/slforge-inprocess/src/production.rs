@@ -72,6 +72,7 @@ struct NativeEffectStateChanged {
 // Managed exports use CallConvCdecl. The loader's ManagedFunction requires
 // Abi::System fn pointers; on the supported x86-64 targets System is exactly
 // the Cdecl/Win64 convention those exports use.
+type ManagedAbiFingerprint = unsafe extern "system" fn(*mut u8, i32, *mut i32) -> i32;
 type ManagedPlayerDied = unsafe extern "system" fn(*const NativePlayerDied) -> i32;
 type ManagedPlayerHealed = unsafe extern "system" fn(*const NativePlayerHealed) -> i32;
 type ManagedEffectStateChanged = unsafe extern "system" fn(*const NativeEffectStateChanged) -> i32;
@@ -334,6 +335,7 @@ pub struct Host {
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
     set_game_api: ManagedFunction<ManagedSetGameApi>,
+    abi_fingerprint: Option<ManagedFunction<ManagedAbiFingerprint>>,
     set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
     set_gameplay_api: Option<ManagedFunction<ManagedSetGameplayApi>>,
     set_world_api: Option<ManagedFunction<ManagedSetWorldApi>>,
@@ -439,6 +441,12 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<SetGameApiFn>(name, pdcstr!("SetGameApi"))
             .map_err(|e| e.to_string())?;
         // Old ABI-2 assemblies may omit the player extension. Never extend the old table in place.
+        let abi_fingerprint = loader
+            .get_function_with_unmanaged_callers_only::<ManagedAbiFingerprint>(
+                name,
+                pdcstr!("HostAbiFingerprint"),
+            )
+            .ok();
         let set_player_api = loader
             .get_function_with_unmanaged_callers_only::<SetPlayerApiFn>(
                 name,
@@ -553,6 +561,26 @@ impl Host {
                 ));
             }
         }
+        // Diagnostic only: version+size gates above are the hard compatibility
+        // checks; a fingerprint mismatch (e.g. append-only table growth) warns.
+        if let Some(fingerprint_fn) = &abi_fingerprint {
+            let mut buffer = [0u8; 64];
+            let mut written: i32 = 0;
+            // SAFETY: stack buffer and out-cell outlive the synchronous call;
+            // the managed side bounds-checks capacity before writing.
+            let status =
+                unsafe { (fingerprint_fn)(buffer.as_mut_ptr(), buffer.len() as i32, &mut written) };
+            if status == 0 && written > 0 {
+                let count = (written as usize).min(buffer.len());
+                let sdk = String::from_utf8_lossy(&buffer[..count]);
+                if sdk != crate::abi_fingerprint::ABI_FINGERPRINT {
+                    eprintln!(
+                        "[SLForge] ABI fingerprint mismatch (diagnostic only): host={} sdk={sdk}",
+                        crate::abi_fingerprint::ABI_FINGERPRINT
+                    );
+                }
+            }
+        }
         Ok(Arc::new(Self {
             owner: std::thread::current().id(),
             active: AtomicBool::new(true),
@@ -570,6 +598,7 @@ impl Host {
             connection_opening,
             damage,
             set_game_api,
+            abi_fingerprint,
             set_player_api,
             pending_work,
             set_world_api,

@@ -33,6 +33,7 @@ public static unsafe partial class SlForgeGame
     // fields changes offsets, not sizes, so both are pinned here.
     internal static void VerifyLayout()
     {
+        VerifyGeneratedLayout();
         static void Size<T>(int expected) where T : unmanaged
         {
             if (sizeof(T) != expected)

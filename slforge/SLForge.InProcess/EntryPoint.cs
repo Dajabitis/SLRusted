@@ -200,13 +200,15 @@ public static unsafe class EntryPoint
     }
 
     /// Separately versioned, optional player extension. The base ABI-2 table is unchanged.
+    /// Append-only growth is accepted: a newer host table with extra trailing
+    /// functions copies only the known prefix; a smaller table is rejected.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int SetPlayerApiV1(uint version, uint size, IntPtr api)
     {
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size != (uint)sizeof(SLForge.SDK.Native.PlayerApiNative)) return 1;
+                size < (uint)sizeof(SLForge.SDK.Native.PlayerApiNative)) return 1;
             SLForge.SDK.Native.SlForgeGame.SetPlayerApi(*(SLForge.SDK.Native.PlayerApiNative*)api);
             return 0;
         }
@@ -219,7 +221,7 @@ public static unsafe class EntryPoint
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size != (uint)sizeof(SLForge.SDK.Native.GameplayApiNative)) return 1;
+                size < (uint)sizeof(SLForge.SDK.Native.GameplayApiNative)) return 1;
             SLForge.SDK.Native.SlForgeGame.SetGameplayApi(*(SLForge.SDK.Native.GameplayApiNative*)api);
             return 0;
         }
@@ -232,8 +234,26 @@ public static unsafe class EntryPoint
         try
         {
             if (manager is null || api == IntPtr.Zero || version != 1 ||
-                size != (uint)sizeof(SLForge.SDK.Native.WorldApiNative)) return 1;
+                size < (uint)sizeof(SLForge.SDK.Native.WorldApiNative)) return 1;
             SLForge.SDK.Native.SlForgeGame.SetWorldApi(*(SLForge.SDK.Native.WorldApiNative*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    /// <summary>Diagnostic contract fingerprint of the loaded SDK (generated with the
+    /// game tables). The host compares it with its own generated value and only
+    /// warns on mismatch; hard compatibility gates remain version+size.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int HostAbiFingerprint(byte* buffer, int capacity, int* written)
+    {
+        try
+        {
+            if (written == null || capacity < 0 || (capacity > 0 && buffer == null)) return 1;
+            var bytes = System.Text.Encoding.UTF8.GetBytes(SLForge.SDK.Native.SlForgeGame.AbiFingerprint);
+            *written = bytes.Length;
+            if (capacity < bytes.Length) return 3;
+            bytes.CopyTo(new Span<byte>(buffer, capacity));
             return 0;
         }
         catch (Exception) { return 2; }

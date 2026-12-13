@@ -324,6 +324,10 @@ internal static unsafe partial class Program
     {
         Check(sizeof(PlayerApiNative) == 7 * IntPtr.Size, "extension table layout");
         Check(sizeof(PlayerStateNative) == 56, "player state layout");
+        Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 96,
+            "generated ABI contract counts");
+        Check(SlForgeGame.AbiFingerprint.StartsWith("fnv1a64:") && SlForgeGame.AbiManifest.Contains("table GameplayApiV1"),
+            "generated ABI fingerprint and manifest");
         Check(sizeof(InventoryEntry) == 8 && sizeof(AmmoEntry) == 8, "entry layout");
         Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
         Expect<NotSupportedException>(() => _ = Players.List);
