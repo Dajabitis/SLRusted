@@ -1046,7 +1046,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemUseStartedOverride && !item.Instance.HasItemUseSubscribers) continue;
+                if (!item.ItemUseStartedOverride && !item.Instance.HasItemUseStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -1074,7 +1074,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemUseActivatedOverride && !item.Instance.HasItemUseSubscribers) continue;
+                if (!item.ItemUseActivatedOverride && !item.Instance.HasItemUseActivatedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -1102,7 +1102,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemUseCompletedOverride && !item.Instance.HasItemUseSubscribers) continue;
+                if (!item.ItemUseCompletedOverride && !item.Instance.HasItemUseCompletedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -1130,7 +1130,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ItemUseCancelledOverride && !item.Instance.HasItemUseSubscribers) continue;
+                if (!item.ItemUseCancelledOverride && !item.Instance.HasItemUseCancelledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -1214,7 +1214,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ReloadStartedOverride && !item.Instance.HasReloadSubscribers) continue;
+                if (!item.ReloadStartedOverride && !item.Instance.HasReloadStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -1242,7 +1242,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ReloadCompletedOverride && !item.Instance.HasReloadSubscribers) continue;
+                if (!item.ReloadCompletedOverride && !item.Instance.HasReloadCompletedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -1270,7 +1270,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.ReloadCancelledOverride && !item.Instance.HasReloadSubscribers) continue;
+                if (!item.ReloadCancelledOverride && !item.Instance.HasReloadCancelledSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -1431,7 +1431,7 @@ sealed unsafe class PluginManager : IDisposable
         dispatchDepth++;
         try
         {
-            var args = new WaveSpawnedEvent(value.Wave, value.Spawned);
+            var args = new WaveSpawnedEvent((WaveKind)value.Wave, value.Spawned);
             foreach (var id in Ids)
             {
                 var item = plugins[id];
@@ -1462,7 +1462,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.WarheadStartedOverride && !item.Instance.HasWarheadSubscribers) continue;
+                if (!item.WarheadStartedOverride && !item.Instance.HasWarheadStartedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
@@ -1489,7 +1489,7 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 var item = plugins[id];
-                if (!item.WarheadDetonatedOverride && !item.Instance.HasWarheadSubscribers) continue;
+                if (!item.WarheadDetonatedOverride && !item.Instance.HasWarheadDetonatedSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {

@@ -27,17 +27,26 @@ public sealed class RoundEndedEvent
     public RoundWinner Winner { get; }
 }
 
+/// <summary>Respawn wave kinds (wire values).</summary>
+public enum WaveKind
+{
+    Ntf = 0,
+    Chaos = 1,
+    NtfMini = 2,
+    ChaosMini = 3,
+}
+
 /// <summary>A respawn wave executed (after-only).</summary>
 public sealed class WaveSpawnedEvent
 {
-    internal WaveSpawnedEvent(int wave, int spawned)
+    internal WaveSpawnedEvent(WaveKind wave, int spawned)
     {
         Wave = wave;
         Spawned = spawned;
     }
 
-    /// <summary>Primary wave value (0 NTF, 1 Chaos, 2 NTF mini, 3 Chaos mini).</summary>
-    public int Wave { get; }
+    /// <summary>The executed wave (mini waves keep their own values).</summary>
+    public WaveKind Wave { get; }
     /// <summary>Players actually committed by this wave.</summary>
     public int Spawned { get; }
 }

@@ -287,19 +287,21 @@ public static unsafe class EntryPoint
                     throw new InvalidOperationException($"Native ABI offset mismatch for {typeof(T).Name}.{field}: {actual} != {offset}");
             }
         }
-        Pin<NativeDamage>(64, ("Damage", 16), ("AttackerIncarnation", 40), ("VictimIncarnation", 56));
-        Pin<NativePlayerDied>(64, ("Incarnation", 16), ("Damage", 40), ("AttackerIncarnation", 56));
-        Pin<NativePlayerHealed>(32, ("Incarnation", 16));
-        Pin<NativeItemEvent>(64, ("Incarnation", 16), ("Serial", 24), ("Cause", 56));
-        Pin<NativeItemUse>(32, ("Incarnation", 16), ("Serial", 24));
-        Pin<NativeShotFired>(40, ("Incarnation", 16), ("Bullets", 36));
-        Pin<NativeAttachmentChanged>(40, ("Incarnation", 16), ("NewCode", 36));
-        Pin<NativeReloadEvent>(40, ("Incarnation", 16), ("Unloading", 32));
-        Pin<NativeWorldEvent>(40, ("Incarnation", 16), ("Opened", 36));
-        Pin<NativeRoundEvent>(20, ("Winner", 4), ("Automatic", 16));
-        Pin<NativeAbilityUsed>(32, ("Incarnation", 16), ("AbilityIndex", 28));
-        Pin<NativeEffectStateChanged>(48, ("Incarnation", 16));
-        Pin<NativeBeforeRoleChange>(48, ("Incarnation", 24));
+        Pin<NativeDamage>(64, ("Victim", 0), ("Attacker", 4), ("HasAttacker", 8), ("Cancelled", 12), ("Damage", 16), ("KindTag", 24), ("Translation", 28), ("AttackerNetId", 32), ("AttackerPlayerId", 36), ("AttackerIncarnation", 40), ("VictimNetId", 48), ("VictimPlayerId", 52), ("VictimIncarnation", 56));
+        Pin<NativePlayerDied>(64, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Attacker", 24), ("HasAttacker", 28), ("KindTag", 32), ("Translation", 36), ("Damage", 40), ("AttackerNetId", 48), ("AttackerPlayerId", 52), ("AttackerIncarnation", 56));
+        Pin<NativePlayerHealed>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Amount", 24), ("HealthAfter", 28));
+        Pin<NativeItemEvent>(64, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("PickupNetId", 32), ("PreviousSerial", 36), ("PreviousType", 40), ("Source", 44), ("FromLocker", 48), ("Reason", 52), ("Cause", 56));
+        Pin<NativeItemUse>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28));
+        Pin<NativeShotFired>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("AmmoType", 32), ("Bullets", 36));
+        Pin<NativeAttachmentChanged>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("OldCode", 32), ("NewCode", 36));
+        Pin<NativeReloadEvent>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("Unloading", 32));
+        Pin<NativeWorldEvent>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("TargetNetId", 24), ("ColliderId", 28), ("Chamber", 32), ("Opened", 36));
+        Pin<NativeRoundEvent>(20, ("PlayersSpawned", 0), ("Winner", 4), ("Wave", 8), ("Spawned", 12), ("Automatic", 16));
+        Pin<NativeAbilityUsed>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Role", 24), ("AbilityIndex", 28));
+        Pin<NativeEffectStateChanged>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("NamePtr", 24), ("NameLen", 32), ("Intensity", 36), ("Enabled", 40));
+        Pin<NativeBeforeRoleChange>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("PreviousRole", 12), ("NewRole", 16), ("Flags", 20), ("Incarnation", 24), ("ReasonPtr", 32), ("ReasonLen", 40), ("Cancelled", 44));
+        Pin<NativeRoleChanged>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("PreviousRole", 12), ("NewRole", 16), ("Flags", 20), ("Incarnation", 24), ("ReasonPtr", 32), ("ReasonLen", 40));
+        Pin<NativeConnectionOpening>(8, ("ConnectionId", 0), ("Cancelled", 4));
     }
 
     static string Text(byte* text, int length)
@@ -597,7 +599,9 @@ public static unsafe class EntryPoint
 
     static bool ValidItemEvent(NativeItemEvent* value) =>
         value != null && value->ConnectionId >= 0 && value->Serial <= ushort.MaxValue
-        && value->PreviousSerial <= ushort.MaxValue && value->FromLocker is 0 or 1;
+        && value->PreviousSerial <= ushort.MaxValue && value->FromLocker is 0 or 1
+        && value->Source is >= 0 and <= 3 && value->Reason is >= 0 and <= 9
+        && value->Cause is >= 0 and <= 3;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostItemPickedUp(NativeItemEvent* value)
@@ -703,7 +707,8 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue) return 1;
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue
+                || value->Bullets is < 0 or > 64) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).ShotFired(*value);
             return 0;
         }
@@ -806,7 +811,7 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null) return 1;
+            if (value == null || value->PlayersSpawned < 0) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).RoundStarted(*value);
             return 0;
         }
@@ -818,7 +823,7 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null) return 1;
+            if (value == null || value->Winner is < 0 or > 4) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).RoundEnded(*value);
             return 0;
         }
@@ -830,7 +835,7 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null) return 1;
+            if (value == null || value->Wave is < 0 or > 3 || value->Spawned < 0) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).WaveSpawned(*value);
             return 0;
         }
@@ -866,7 +871,8 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null || value->ConnectionId < 0) return 1;
+            if (value == null || value->ConnectionId < 0 || value->Role is < -128 or > 127
+                || value->AbilityIndex < 0) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).AbilityUsed(*value);
             return 0;
         }

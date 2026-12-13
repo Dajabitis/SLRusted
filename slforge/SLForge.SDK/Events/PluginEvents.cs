@@ -333,20 +333,20 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<ItemUseActivatedEvent> itemUseActivatedHandlers;
     readonly EventChannel<ItemUseCompletedEvent> itemUseCompletedHandlers;
     readonly EventChannel<ItemUseCancelledEvent> itemUseCancelledHandlers;
-    readonly EventChannel<ShotFiredEvent> shotFiredHandlers = new();
-    readonly EventChannel<AttachmentChangedEvent> attachmentChangedHandlers = new();
-    readonly EventChannel<ReloadStartedEvent> reloadStartedHandlers = new();
-    readonly EventChannel<ReloadCompletedEvent> reloadCompletedHandlers = new();
-    readonly EventChannel<ReloadCancelledEvent> reloadCancelledHandlers = new();
-    readonly EventChannel<DoorInteractedEvent> doorInteractedHandlers = new();
-    readonly EventChannel<ElevatorUsedEvent> elevatorUsedHandlers = new();
-    readonly EventChannel<LockerToggledEvent> lockerToggledHandlers = new();
-    readonly EventChannel<RoundStartedEvent> roundStartedHandlers = new();
-    readonly EventChannel<RoundEndedEvent> roundEndedHandlers = new();
-    readonly EventChannel<WaveSpawnedEvent> waveSpawnedHandlers = new();
-    readonly EventChannel<WarheadStartedEvent> warheadStartedHandlers = new();
-    readonly EventChannel<WarheadDetonatedEvent> warheadDetonatedHandlers = new();
-    readonly EventChannel<AbilityUsedEvent> abilityUsedHandlers = new();
+    readonly EventChannel<ShotFiredEvent> shotFiredHandlers;
+    readonly EventChannel<AttachmentChangedEvent> attachmentChangedHandlers;
+    readonly EventChannel<ReloadStartedEvent> reloadStartedHandlers;
+    readonly EventChannel<ReloadCompletedEvent> reloadCompletedHandlers;
+    readonly EventChannel<ReloadCancelledEvent> reloadCancelledHandlers;
+    readonly EventChannel<DoorInteractedEvent> doorInteractedHandlers;
+    readonly EventChannel<ElevatorUsedEvent> elevatorUsedHandlers;
+    readonly EventChannel<LockerToggledEvent> lockerToggledHandlers;
+    readonly EventChannel<RoundStartedEvent> roundStartedHandlers;
+    readonly EventChannel<RoundEndedEvent> roundEndedHandlers;
+    readonly EventChannel<WaveSpawnedEvent> waveSpawnedHandlers;
+    readonly EventChannel<WarheadStartedEvent> warheadStartedHandlers;
+    readonly EventChannel<WarheadDetonatedEvent> warheadDetonatedHandlers;
+    readonly EventChannel<AbilityUsedEvent> abilityUsedHandlers;
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -366,6 +366,20 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         itemUseActivatedHandlers = new EventChannel<ItemUseActivatedEvent>(() => DamageInterestChanged?.Invoke());
         itemUseCompletedHandlers = new EventChannel<ItemUseCompletedEvent>(() => DamageInterestChanged?.Invoke());
         itemUseCancelledHandlers = new EventChannel<ItemUseCancelledEvent>(() => DamageInterestChanged?.Invoke());
+        shotFiredHandlers = new EventChannel<ShotFiredEvent>(() => DamageInterestChanged?.Invoke());
+        attachmentChangedHandlers = new EventChannel<AttachmentChangedEvent>(() => DamageInterestChanged?.Invoke());
+        reloadStartedHandlers = new EventChannel<ReloadStartedEvent>(() => DamageInterestChanged?.Invoke());
+        reloadCompletedHandlers = new EventChannel<ReloadCompletedEvent>(() => DamageInterestChanged?.Invoke());
+        reloadCancelledHandlers = new EventChannel<ReloadCancelledEvent>(() => DamageInterestChanged?.Invoke());
+        doorInteractedHandlers = new EventChannel<DoorInteractedEvent>(() => DamageInterestChanged?.Invoke());
+        elevatorUsedHandlers = new EventChannel<ElevatorUsedEvent>(() => DamageInterestChanged?.Invoke());
+        lockerToggledHandlers = new EventChannel<LockerToggledEvent>(() => DamageInterestChanged?.Invoke());
+        roundStartedHandlers = new EventChannel<RoundStartedEvent>(() => DamageInterestChanged?.Invoke());
+        roundEndedHandlers = new EventChannel<RoundEndedEvent>(() => DamageInterestChanged?.Invoke());
+        waveSpawnedHandlers = new EventChannel<WaveSpawnedEvent>(() => DamageInterestChanged?.Invoke());
+        warheadStartedHandlers = new EventChannel<WarheadStartedEvent>(() => DamageInterestChanged?.Invoke());
+        warheadDetonatedHandlers = new EventChannel<WarheadDetonatedEvent>(() => DamageInterestChanged?.Invoke());
+        abilityUsedHandlers = new EventChannel<AbilityUsedEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -486,11 +500,18 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasItemUseSubscribers =>
         itemUseStartedHandlers.HasSubscribers || itemUseActivatedHandlers.HasSubscribers
         || itemUseCompletedHandlers.HasSubscribers || itemUseCancelledHandlers.HasSubscribers;
+    internal bool HasItemUseStartedSubscribers => itemUseStartedHandlers.HasSubscribers;
+    internal bool HasItemUseActivatedSubscribers => itemUseActivatedHandlers.HasSubscribers;
+    internal bool HasItemUseCompletedSubscribers => itemUseCompletedHandlers.HasSubscribers;
+    internal bool HasItemUseCancelledSubscribers => itemUseCancelledHandlers.HasSubscribers;
     internal bool HasShotFiredSubscribers => shotFiredHandlers.HasSubscribers;
     internal bool HasAttachmentChangedSubscribers => attachmentChangedHandlers.HasSubscribers;
     internal bool HasReloadSubscribers =>
         reloadStartedHandlers.HasSubscribers || reloadCompletedHandlers.HasSubscribers
         || reloadCancelledHandlers.HasSubscribers;
+    internal bool HasReloadStartedSubscribers => reloadStartedHandlers.HasSubscribers;
+    internal bool HasReloadCompletedSubscribers => reloadCompletedHandlers.HasSubscribers;
+    internal bool HasReloadCancelledSubscribers => reloadCancelledHandlers.HasSubscribers;
     internal bool HasDoorInteractedSubscribers => doorInteractedHandlers.HasSubscribers;
     internal bool HasElevatorUsedSubscribers => elevatorUsedHandlers.HasSubscribers;
     internal bool HasLockerToggledSubscribers => lockerToggledHandlers.HasSubscribers;
@@ -499,6 +520,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasWaveSpawnedSubscribers => waveSpawnedHandlers.HasSubscribers;
     internal bool HasWarheadSubscribers =>
         warheadStartedHandlers.HasSubscribers || warheadDetonatedHandlers.HasSubscribers;
+    internal bool HasWarheadStartedSubscribers => warheadStartedHandlers.HasSubscribers;
+    internal bool HasWarheadDetonatedSubscribers => warheadDetonatedHandlers.HasSubscribers;
     internal bool HasAbilityUsedSubscribers => abilityUsedHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch

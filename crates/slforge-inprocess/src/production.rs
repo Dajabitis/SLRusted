@@ -644,133 +644,133 @@ impl Host {
                 name,
                 pdcstr!("HostItemPickedUp"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let item_dropped = loader
             .get_function_with_unmanaged_callers_only::<ManagedItemEvent>(
                 name,
                 pdcstr!("HostItemDropped"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let item_selected = loader
             .get_function_with_unmanaged_callers_only::<ManagedItemEvent>(
                 name,
                 pdcstr!("HostItemSelected"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let item_removed = loader
             .get_function_with_unmanaged_callers_only::<ManagedItemEvent>(
                 name,
                 pdcstr!("HostItemRemoved"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let item_use_started = loader
             .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
                 name,
                 pdcstr!("HostItemUseStarted"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let item_use_activated = loader
             .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
                 name,
                 pdcstr!("HostItemUseActivated"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let item_use_completed = loader
             .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
                 name,
                 pdcstr!("HostItemUseCompleted"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let item_use_cancelled = loader
             .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
                 name,
                 pdcstr!("HostItemUseCancelled"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let shot_fired = loader
             .get_function_with_unmanaged_callers_only::<ManagedShotFired>(
                 name,
                 pdcstr!("HostShotFired"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let attachment_changed = loader
             .get_function_with_unmanaged_callers_only::<ManagedAttachmentChanged>(
                 name,
                 pdcstr!("HostAttachmentChanged"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let reload_started = loader
             .get_function_with_unmanaged_callers_only::<ManagedReloadEvent>(
                 name,
                 pdcstr!("HostReloadStarted"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let reload_completed = loader
             .get_function_with_unmanaged_callers_only::<ManagedReloadEvent>(
                 name,
                 pdcstr!("HostReloadCompleted"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let reload_cancelled = loader
             .get_function_with_unmanaged_callers_only::<ManagedReloadEvent>(
                 name,
                 pdcstr!("HostReloadCancelled"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let door_interacted = loader
             .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
                 name,
                 pdcstr!("HostDoorInteracted"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let elevator_used = loader
             .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
                 name,
                 pdcstr!("HostElevatorUsed"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let locker_toggled = loader
             .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
                 name,
                 pdcstr!("HostLockerToggled"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let round_started = loader
             .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
                 name,
                 pdcstr!("HostRoundStarted"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let round_ended = loader
             .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
                 name,
                 pdcstr!("HostRoundEnded"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let wave_spawned = loader
             .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
                 name,
                 pdcstr!("HostWaveSpawned"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let warhead_started = loader
             .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
                 name,
                 pdcstr!("HostWarheadStarted"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let warhead_detonated = loader
             .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
                 name,
                 pdcstr!("HostWarheadDetonated"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let ability_used = loader
             .get_function_with_unmanaged_callers_only::<ManagedAbilityUsed>(
                 name,
                 pdcstr!("HostAbilityUsed"),
             )
-            .ok();
+            .map_err(|e| e.to_string())?;
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -949,28 +949,28 @@ impl Host {
             player_died,
             player_healed,
             effect_changed,
-            item_picked_up,
-            item_dropped,
-            item_selected,
-            item_removed,
-            item_use_started,
-            item_use_activated,
-            item_use_completed,
-            item_use_cancelled,
-            shot_fired,
-            attachment_changed,
-            reload_started,
-            reload_completed,
-            reload_cancelled,
-            door_interacted,
-            elevator_used,
-            locker_toggled,
-            round_started,
-            round_ended,
-            wave_spawned,
-            warhead_started,
-            warhead_detonated,
-            ability_used,
+            item_picked_up: Some(item_picked_up),
+            item_dropped: Some(item_dropped),
+            item_selected: Some(item_selected),
+            item_removed: Some(item_removed),
+            item_use_started: Some(item_use_started),
+            item_use_activated: Some(item_use_activated),
+            item_use_completed: Some(item_use_completed),
+            item_use_cancelled: Some(item_use_cancelled),
+            shot_fired: Some(shot_fired),
+            attachment_changed: Some(attachment_changed),
+            reload_started: Some(reload_started),
+            reload_completed: Some(reload_completed),
+            reload_cancelled: Some(reload_cancelled),
+            door_interacted: Some(door_interacted),
+            elevator_used: Some(elevator_used),
+            locker_toggled: Some(locker_toggled),
+            round_started: Some(round_started),
+            round_ended: Some(round_ended),
+            wave_spawned: Some(wave_spawned),
+            warhead_started: Some(warhead_started),
+            warhead_detonated: Some(warhead_detonated),
+            ability_used: Some(ability_used),
             connection,
             connection_opening,
             damage,
@@ -2342,31 +2342,125 @@ mod tests {
     #[test]
     fn damage_abi_layout() {
         assert_eq!(std::mem::size_of::<NativeDamage>(), 64);
+        assert_eq!(std::mem::offset_of!(NativeDamage, victim), 0);
+        assert_eq!(std::mem::offset_of!(NativeDamage, attacker), 4);
+        assert_eq!(std::mem::offset_of!(NativeDamage, has_attacker), 8);
+        assert_eq!(std::mem::offset_of!(NativeDamage, cancelled), 12);
         assert_eq!(std::mem::offset_of!(NativeDamage, damage), 16);
+        assert_eq!(std::mem::offset_of!(NativeDamage, kind_tag), 24);
+        assert_eq!(std::mem::offset_of!(NativeDamage, translation), 28);
+        assert_eq!(std::mem::offset_of!(NativeDamage, attacker_net_id), 32);
+        assert_eq!(std::mem::offset_of!(NativeDamage, attacker_player_id), 36);
         assert_eq!(std::mem::offset_of!(NativeDamage, attacker_incarnation), 40);
+        assert_eq!(std::mem::offset_of!(NativeDamage, victim_net_id), 48);
+        assert_eq!(std::mem::offset_of!(NativeDamage, victim_player_id), 52);
         assert_eq!(std::mem::offset_of!(NativeDamage, victim_incarnation), 56);
         assert_eq!(std::mem::size_of::<NativePlayerDied>(), 64);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, connection_id), 0);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, net_id), 4);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, player_id), 8);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, incarnation), 16);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, attacker), 24);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, has_attacker), 28);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, kind_tag), 32);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, translation), 36);
         assert_eq!(std::mem::offset_of!(NativePlayerDied, damage), 40);
+        assert_eq!(std::mem::offset_of!(NativePlayerDied, attacker_net_id), 48);
+        assert_eq!(
+            std::mem::offset_of!(NativePlayerDied, attacker_player_id),
+            52
+        );
         assert_eq!(
             std::mem::offset_of!(NativePlayerDied, attacker_incarnation),
             56
         );
+        assert_eq!(std::mem::size_of::<NativePlayerHealed>(), 32);
+        assert_eq!(std::mem::offset_of!(NativePlayerHealed, incarnation), 16);
+        assert_eq!(std::mem::offset_of!(NativePlayerHealed, amount), 24);
+        assert_eq!(std::mem::offset_of!(NativePlayerHealed, health_after), 28);
         assert_eq!(std::mem::size_of::<NativeItemEvent>(), 64);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, connection_id), 0);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, net_id), 4);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, player_id), 8);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, incarnation), 16);
         assert_eq!(std::mem::offset_of!(NativeItemEvent, serial), 24);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, item_type), 28);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, pickup_net_id), 32);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, previous_serial), 36);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, previous_type), 40);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, source), 44);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, from_locker), 48);
+        assert_eq!(std::mem::offset_of!(NativeItemEvent, reason), 52);
         assert_eq!(std::mem::offset_of!(NativeItemEvent, cause), 56);
         assert_eq!(std::mem::size_of::<NativeItemUse>(), 32);
+        assert_eq!(std::mem::offset_of!(NativeItemUse, connection_id), 0);
+        assert_eq!(std::mem::offset_of!(NativeItemUse, incarnation), 16);
+        assert_eq!(std::mem::offset_of!(NativeItemUse, serial), 24);
+        assert_eq!(std::mem::offset_of!(NativeItemUse, item_type), 28);
         assert_eq!(std::mem::size_of::<NativeShotFired>(), 40);
+        assert_eq!(std::mem::offset_of!(NativeShotFired, incarnation), 16);
+        assert_eq!(std::mem::offset_of!(NativeShotFired, serial), 24);
+        assert_eq!(std::mem::offset_of!(NativeShotFired, item_type), 28);
+        assert_eq!(std::mem::offset_of!(NativeShotFired, ammo_type), 32);
         assert_eq!(std::mem::offset_of!(NativeShotFired, bullets), 36);
         assert_eq!(std::mem::size_of::<NativeAttachmentChanged>(), 40);
+        assert_eq!(std::mem::offset_of!(NativeAttachmentChanged, serial), 24);
+        assert_eq!(std::mem::offset_of!(NativeAttachmentChanged, old_code), 32);
+        assert_eq!(std::mem::offset_of!(NativeAttachmentChanged, new_code), 36);
         assert_eq!(std::mem::size_of::<NativeReloadEvent>(), 40);
+        assert_eq!(std::mem::offset_of!(NativeReloadEvent, serial), 24);
+        assert_eq!(std::mem::offset_of!(NativeReloadEvent, item_type), 28);
         assert_eq!(std::mem::offset_of!(NativeReloadEvent, unloading), 32);
         assert_eq!(std::mem::size_of::<NativeWorldEvent>(), 40);
+        assert_eq!(std::mem::offset_of!(NativeWorldEvent, target_net_id), 24);
+        assert_eq!(std::mem::offset_of!(NativeWorldEvent, collider_id), 28);
+        assert_eq!(std::mem::offset_of!(NativeWorldEvent, chamber), 32);
         assert_eq!(std::mem::offset_of!(NativeWorldEvent, opened), 36);
         assert_eq!(std::mem::size_of::<NativeRoundEvent>(), 20);
+        assert_eq!(std::mem::offset_of!(NativeRoundEvent, players_spawned), 0);
+        assert_eq!(std::mem::offset_of!(NativeRoundEvent, winner), 4);
+        assert_eq!(std::mem::offset_of!(NativeRoundEvent, wave), 8);
+        assert_eq!(std::mem::offset_of!(NativeRoundEvent, spawned), 12);
+        assert_eq!(std::mem::offset_of!(NativeRoundEvent, automatic), 16);
         assert_eq!(std::mem::size_of::<NativeAbilityUsed>(), 32);
+        assert_eq!(std::mem::offset_of!(NativeAbilityUsed, incarnation), 16);
+        assert_eq!(std::mem::offset_of!(NativeAbilityUsed, role), 24);
         assert_eq!(std::mem::offset_of!(NativeAbilityUsed, ability_index), 28);
-        assert_eq!(std::mem::offset_of!(NativeAttachmentChanged, new_code), 36);
-        assert_eq!(std::mem::offset_of!(NativeItemUse, serial), 24);
+        assert_eq!(std::mem::size_of::<NativeEffectStateChanged>(), 48);
+        assert_eq!(
+            std::mem::offset_of!(NativeEffectStateChanged, incarnation),
+            16
+        );
+        assert_eq!(std::mem::offset_of!(NativeEffectStateChanged, name_ptr), 24);
+        assert_eq!(std::mem::offset_of!(NativeEffectStateChanged, name_len), 32);
+        assert_eq!(
+            std::mem::offset_of!(NativeEffectStateChanged, intensity),
+            36
+        );
+        assert_eq!(std::mem::offset_of!(NativeEffectStateChanged, enabled), 40);
+        assert_eq!(std::mem::size_of::<NativeBeforeRoleChange>(), 48);
+        assert_eq!(
+            std::mem::offset_of!(NativeBeforeRoleChange, previous_role),
+            12
+        );
+        assert_eq!(std::mem::offset_of!(NativeBeforeRoleChange, new_role), 16);
+        assert_eq!(std::mem::offset_of!(NativeBeforeRoleChange, flags), 20);
+        assert_eq!(
+            std::mem::offset_of!(NativeBeforeRoleChange, incarnation),
+            24
+        );
+        assert_eq!(std::mem::offset_of!(NativeBeforeRoleChange, reason_ptr), 32);
+        assert_eq!(std::mem::offset_of!(NativeBeforeRoleChange, reason_len), 40);
+        assert_eq!(std::mem::offset_of!(NativeBeforeRoleChange, cancelled), 44);
+        assert_eq!(std::mem::size_of::<NativeRoleChanged>(), 48);
+        assert_eq!(std::mem::offset_of!(NativeRoleChanged, previous_role), 12);
+        assert_eq!(std::mem::offset_of!(NativeRoleChanged, new_role), 16);
+        assert_eq!(std::mem::offset_of!(NativeRoleChanged, flags), 20);
+        assert_eq!(std::mem::offset_of!(NativeRoleChanged, incarnation), 24);
+        assert_eq!(std::mem::offset_of!(NativeRoleChanged, reason_ptr), 32);
+        assert_eq!(std::mem::offset_of!(NativeRoleChanged, reason_len), 40);
+        assert_eq!(std::mem::size_of::<NativeConnectionOpening>(), 8);
+        assert_eq!(std::mem::offset_of!(NativeConnectionOpening, cancelled), 4);
     }
 
     /// Sizes/offsets mirrored by SLForge.SDK VerifyLayout (x64 C layout).

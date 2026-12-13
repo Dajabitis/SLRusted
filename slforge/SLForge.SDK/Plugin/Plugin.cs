@@ -118,9 +118,16 @@ public abstract class Plugin
     internal bool HasItemSelectedSubscribers => subscriptions.HasItemSelectedSubscribers;
     internal bool HasItemRemovedSubscribers => subscriptions.HasItemRemovedSubscribers;
     internal bool HasItemUseSubscribers => subscriptions.HasItemUseSubscribers;
+    internal bool HasItemUseStartedSubscribers => subscriptions.HasItemUseStartedSubscribers;
+    internal bool HasItemUseActivatedSubscribers => subscriptions.HasItemUseActivatedSubscribers;
+    internal bool HasItemUseCompletedSubscribers => subscriptions.HasItemUseCompletedSubscribers;
+    internal bool HasItemUseCancelledSubscribers => subscriptions.HasItemUseCancelledSubscribers;
     internal bool HasShotFiredSubscribers => subscriptions.HasShotFiredSubscribers;
     internal bool HasAttachmentChangedSubscribers => subscriptions.HasAttachmentChangedSubscribers;
     internal bool HasReloadSubscribers => subscriptions.HasReloadSubscribers;
+    internal bool HasReloadStartedSubscribers => subscriptions.HasReloadStartedSubscribers;
+    internal bool HasReloadCompletedSubscribers => subscriptions.HasReloadCompletedSubscribers;
+    internal bool HasReloadCancelledSubscribers => subscriptions.HasReloadCancelledSubscribers;
     internal bool HasDoorInteractedSubscribers => subscriptions.HasDoorInteractedSubscribers;
     internal bool HasElevatorUsedSubscribers => subscriptions.HasElevatorUsedSubscribers;
     internal bool HasLockerToggledSubscribers => subscriptions.HasLockerToggledSubscribers;
@@ -128,6 +135,8 @@ public abstract class Plugin
     internal bool HasRoundEndedSubscribers => subscriptions.HasRoundEndedSubscribers;
     internal bool HasWaveSpawnedSubscribers => subscriptions.HasWaveSpawnedSubscribers;
     internal bool HasWarheadSubscribers => subscriptions.HasWarheadSubscribers;
+    internal bool HasWarheadStartedSubscribers => subscriptions.HasWarheadStartedSubscribers;
+    internal bool HasWarheadDetonatedSubscribers => subscriptions.HasWarheadDetonatedSubscribers;
     internal bool HasAbilityUsedSubscribers => subscriptions.HasAbilityUsedSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>

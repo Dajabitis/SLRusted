@@ -32,11 +32,14 @@ public enum ItemRemovalCause
     Consumed = 0,
     AdminRemove = 1,
     Strip = 2,
+    LoadoutReset = 3,
 }
 
 /// <summary>
 /// A pickup transfer completed (after-only). <see cref="PickupNetId"/> is 0
 /// when the source pickup is unknown (SCP-914 results, candy bags).
+/// Items appearing via admin give or role loadout do not raise this event;
+/// inventory tracking plugins should resync on role changes.
 /// </summary>
 public sealed class ItemPickedUpEvent
 {
