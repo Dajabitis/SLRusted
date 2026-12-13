@@ -37,6 +37,9 @@ public abstract class Plugin
     readonly Action<Exception> diedError;
     readonly Action<Exception> healedError;
     readonly Action<Exception> effectError;
+    readonly Action<Exception> connectionOpeningError;
+    readonly Action<Exception> connectionOpenedError;
+    readonly Action<Exception> connectionClosedError;
 
     protected Plugin()
     {
@@ -48,6 +51,9 @@ public abstract class Plugin
         diedError = error => Log.Error($"PlayerDied handler failed: {error}");
         healedError = error => Log.Error($"PlayerHealed handler failed: {error}");
         effectError = error => Log.Error($"EffectStateChanged handler failed: {error}");
+        connectionOpeningError = error => Log.Error($"ConnectionOpening handler failed: {error}");
+        connectionOpenedError = error => Log.Error($"ConnectionOpened handler failed: {error}");
+        connectionClosedError = error => Log.Error($"ConnectionClosed handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -60,6 +66,9 @@ public abstract class Plugin
     internal bool HasDiedSubscribers => subscriptions.HasDiedSubscribers;
     internal bool HasHealedSubscribers => subscriptions.HasHealedSubscribers;
     internal bool HasEffectSubscribers => subscriptions.HasEffectSubscribers;
+    internal bool HasConnectionOpeningSubscribers => subscriptions.HasConnectionOpeningSubscribers;
+    internal bool HasConnectionOpenedSubscribers => subscriptions.HasConnectionOpenedSubscribers;
+    internal bool HasConnectionClosedSubscribers => subscriptions.HasConnectionClosedSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -75,6 +84,15 @@ public abstract class Plugin
 
     internal void DispatchDamageTyped(BeforeDamageEvent value) =>
         subscriptions.DispatchDamage(value, damageError);
+
+    internal void DispatchConnectionOpeningTyped(ConnectionOpeningEvent value) =>
+        subscriptions.DispatchConnectionOpening(value, connectionOpeningError);
+
+    internal void DispatchConnectionOpenedTyped(ConnectionEvent value) =>
+        subscriptions.DispatchConnectionOpened(value, connectionOpenedError);
+
+    internal void DispatchConnectionClosedTyped(ConnectionEvent value) =>
+        subscriptions.DispatchConnectionClosed(value, connectionClosedError);
 
     IModuleContext? context;
 

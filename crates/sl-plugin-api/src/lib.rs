@@ -318,7 +318,7 @@ pub struct PlayerLeaving {
 /// `player_incarnation` is the Session player incarnation at commit time: a deferred
 /// owner command must re-check it before acting, because connection IDs are reused
 /// after disconnect and may then belong to a different player.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoleChangeCompleted {
     pub connection_id: i32,
     pub net_id: u32,
@@ -327,6 +327,8 @@ pub struct RoleChangeCompleted {
     pub new_role: i8,
     pub spawn_flags: u8,
     pub player_incarnation: u64,
+    /// Originating change reason (same string BeforeRoleChange carries).
+    pub change_reason: String,
 }
 
 /// Sender kinds for a plugin command attempt. Values cross to the managed host.

@@ -38,6 +38,15 @@ public interface IPluginEvents
 
     /// <summary>Subscribes when an effect intensity changes. Informational only.</summary>
     IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes before a connection is registered; staged cancel rules like <see cref="BeforeDamage"/>. Typed handlers run before the legacy virtual.</summary>
+    IDisposable ConnectionOpening(Action<ConnectionOpeningEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a connection is registered. Informational only.</summary>
+    IDisposable ConnectionOpened(Action<ConnectionEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a registered connection is removed. Informational only.</summary>
+    IDisposable ConnectionClosed(Action<ConnectionEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -247,6 +256,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<PlayerDiedEvent> diedHandlers = new();
     readonly EventChannel<PlayerHealedEvent> healedHandlers = new();
     readonly EventChannel<EffectStateChangedEvent> effectHandlers = new();
+    readonly EventChannel<ConnectionOpeningEvent> connectionOpeningHandlers = new();
+    readonly EventChannel<ConnectionEvent> connectionOpenedHandlers = new();
+    readonly EventChannel<ConnectionEvent> connectionClosedHandlers = new();
 
     /// <summary>Notified (outside any channel gate) whenever damage/role-change subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -284,12 +296,24 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0) =>
         effectHandlers.Subscribe(handler, priority);
 
+    public IDisposable ConnectionOpening(Action<ConnectionOpeningEvent> handler, int priority = 0) =>
+        connectionOpeningHandlers.Subscribe(handler, priority);
+
+    public IDisposable ConnectionOpened(Action<ConnectionEvent> handler, int priority = 0) =>
+        connectionOpenedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ConnectionClosed(Action<ConnectionEvent> handler, int priority = 0) =>
+        connectionClosedHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
     internal bool HasDiedSubscribers => diedHandlers.HasSubscribers;
     internal bool HasHealedSubscribers => healedHandlers.HasSubscribers;
     internal bool HasEffectSubscribers => effectHandlers.HasSubscribers;
+    internal bool HasConnectionOpeningSubscribers => connectionOpeningHandlers.HasSubscribers;
+    internal bool HasConnectionOpenedSubscribers => connectionOpenedHandlers.HasSubscribers;
+    internal bool HasConnectionClosedSubscribers => connectionClosedHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -337,6 +361,18 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchEffect(EffectStateChangedEvent value, Action<Exception> onError) =>
         effectHandlers.Dispatch(value, onError);
 
+    internal void DispatchConnectionOpening(ConnectionOpeningEvent value, Action<Exception> onError) =>
+        connectionOpeningHandlers.DispatchStaged(value,
+            static args => args.IsCancelled,
+            static (args, state) => args.RestoreState(state),
+            onError);
+
+    internal void DispatchConnectionOpened(ConnectionEvent value, Action<Exception> onError) =>
+        connectionOpenedHandlers.Dispatch(value, onError);
+
+    internal void DispatchConnectionClosed(ConnectionEvent value, Action<Exception> onError) =>
+        connectionClosedHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -348,5 +384,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         diedHandlers.Clear();
         healedHandlers.Clear();
         effectHandlers.Clear();
+        connectionOpeningHandlers.Clear();
+        connectionOpenedHandlers.Clear();
+        connectionClosedHandlers.Clear();
     }
 }

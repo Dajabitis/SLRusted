@@ -301,9 +301,14 @@ impl Session {
             }
             Action::Heal(amount) => {
                 // `HealthStat.ServerHeal`: current + |amount|, clamped to the max.
-                if let Some(h) = self.health.get_mut(&owner) {
+                let gain = self.health.get_mut(&owner).map(|h| {
+                    let before = h.health;
                     h.health = (h.health + amount.abs()).min(h.max_health);
+                    (before, h.health)
+                });
+                if let Some((before, after)) = gain {
                     self.send_health(owner, players, server, now);
+                    self.dispatch_player_healed(owner, before, after, players, server);
                 }
                 Vec::new()
             }

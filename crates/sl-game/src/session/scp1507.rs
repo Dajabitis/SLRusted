@@ -163,11 +163,16 @@ impl Session {
             };
             let (actions, heal) = state.update(&p, &me, &flamingos, dt);
             self.scp1507.insert(conn, state);
-            if heal > 0.0
-                && let Some(health) = self.health.get_mut(&conn)
-            {
-                health.health = (health.health + heal).min(health.max_health);
-                self.send_health(conn, players, server, now);
+            if heal > 0.0 {
+                let gain = self.health.get_mut(&conn).map(|health| {
+                    let before = health.health;
+                    health.health = (health.health + heal).min(health.max_health);
+                    (before, health.health)
+                });
+                if let Some((before, after)) = gain {
+                    self.send_health(conn, players, server, now);
+                    self.dispatch_player_healed(conn, before, after, players, server);
+                }
             }
             for action in actions {
                 logs.extend(self.run_scp1507_action(conn, action, players, world, server, now));

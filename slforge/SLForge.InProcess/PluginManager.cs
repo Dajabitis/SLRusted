@@ -359,7 +359,8 @@ sealed unsafe class PluginManager : IDisposable
             plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest,roleChangedOverride,generationTag,
                 Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving)),
                 ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage)),Overrides(nameof(Plugin.OnBeforeRoleChange)),
-                Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged))));
+                Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged)),
+                Overrides(nameof(Plugin.OnConnectionOpening)),Overrides(nameof(Plugin.OnConnectionOpened)),Overrides(nameof(Plugin.OnConnectionClosed))));
             RebuildIds();
         }
         catch
@@ -526,16 +527,28 @@ sealed unsafe class PluginManager : IDisposable
             var value = new ConnectionEvent(connectionId);
             foreach (var id in Ids)
             {
+                var item = plugins[id];
+                bool hasOverride = kind == 1 ? item.ConnectionOpenedOverride : item.ConnectionClosedOverride;
+                bool hasSubscribers = kind == 1 ? item.Instance.HasConnectionOpenedSubscribers : item.Instance.HasConnectionClosedSubscribers;
+                if (kind is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(kind));
+                if (!hasOverride && !hasSubscribers) continue;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var plugin = plugins[id].Instance;
-                    WithTag(plugins[id].GenerationTag,() =>
+                    var plugin = item.Instance;
+                    using (new TagScope(item.GenerationTag))
                     {
-                        if (kind == 1) plugin.OnConnectionOpened(value);
-                        else if (kind == 2) plugin.OnConnectionClosed(value);
-                        else throw new ArgumentOutOfRangeException(nameof(kind));
-                    });
+                        if (kind == 1)
+                        {
+                            plugin.DispatchConnectionOpenedTyped(value);
+                            if (item.ConnectionOpenedOverride) plugin.OnConnectionOpened(value);
+                        }
+                        else
+                        {
+                            plugin.DispatchConnectionClosedTyped(value);
+                            if (item.ConnectionClosedOverride) plugin.OnConnectionClosed(value);
+                        }
+                    }
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection event: {error}"); }
                 finally { Measure(id, kind == 1 ? "connection_opened" : "connection_closed", started); }
@@ -553,12 +566,28 @@ sealed unsafe class PluginManager : IDisposable
             var staged = value;
             foreach (var id in Ids)
             {
+                var item = plugins[id];
+                if (!item.ConnectionOpeningOverride && !item.Instance.HasConnectionOpeningSubscribers) continue;
                 var args = new ConnectionOpeningEvent(staged.ConnectionId, staged.Cancelled != 0);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    WithTag(plugins[id].GenerationTag,()=>plugins[id].Instance.OnConnectionOpening(args));
-                    staged.Cancelled = args.IsCancelled ? 1 : 0;
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchConnectionOpeningTyped(args);
+                        if (item.ConnectionOpeningOverride)
+                        {
+                            bool snapshot = args.IsCancelled;
+                            try { item.Instance.OnConnectionOpening(args); }
+                            catch (Exception error)
+                            {
+                                args.RestoreState(snapshot);
+                                Console.Error.WriteLine($"Plugin {id} connection-opening virtual: {error}");
+                            }
+                        }
+                    }
+                    // Sticky across plugins (monotonic commit).
+                    if (args.IsCancelled) staged.Cancelled = 1;
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection opening: {error}"); }
                 finally { Measure(id, "connection_opening", started); }
@@ -987,7 +1016,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

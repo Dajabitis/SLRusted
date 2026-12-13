@@ -104,6 +104,8 @@ struct NativeRoleChanged {
     new_role: i32,
     flags: u32,
     incarnation: u64,
+    reason_ptr: *const u8,
+    reason_len: i32,
 }
 
 /// Borrowed strings plus caller-owned response buffer for one plugin command call.
@@ -775,8 +777,11 @@ impl Host {
             new_role: i32::from(event.new_role),
             flags: u32::from(event.spawn_flags),
             incarnation: event.player_incarnation,
+            reason_ptr: event.change_reason.as_ptr(),
+            reason_len: event.change_reason.len() as i32,
         };
-        // SAFETY: copied scalar values only; no live game pointer crosses this call.
+        // SAFETY: borrowed reason bytes stay valid for this synchronous call;
+        // all other values are copied scalars.
         let status = unsafe { (callback)(&value) };
         if status != 0 {
             return Err(format!("managed role event failed: {status}"));

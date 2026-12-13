@@ -8,7 +8,8 @@ namespace SLForge.SDK.Events;
 /// is re-checked, so a connection ID reused by a later player never matches.
 /// </summary>
 public sealed record RoleChangedEvent(int ConnectionId, uint NetId, int PlayerId,
-    RoleTypeId PreviousRole, RoleTypeId NewRole, RoleSpawnFlags SpawnFlags, ulong PlayerIncarnation)
+    RoleTypeId PreviousRole, RoleTypeId NewRole, RoleSpawnFlags SpawnFlags, ulong PlayerIncarnation,
+    string ChangeReason = "")
 {
     /// <summary>Connection ID (non-negative; 0 is the legitimate host connection in tests).</summary>
     public int ConnectionId { get; init; } = ConnectionId >= 0

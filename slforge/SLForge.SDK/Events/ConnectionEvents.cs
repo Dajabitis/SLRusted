@@ -26,4 +26,6 @@ public sealed class ConnectionOpeningEvent
     }
 
     public void Cancel() => IsCancelled = true;
+
+    internal void RestoreState(bool cancelled) => IsCancelled = cancelled;
 }

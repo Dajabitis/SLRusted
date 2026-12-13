@@ -422,10 +422,13 @@ impl Session {
                     && let Some(health) = self.health.get_mut(&conn)
                 {
                     self.sugar_high.insert(conn, health.max_health);
+                    let before = health.health;
                     health.max_health += 200.0;
                     health.health = (health.health + 200.0).min(health.max_health);
+                    let after = health.health;
                     self.send_health(conn, players, server, now);
                     self.send_max_stat(conn, players, server, now);
+                    self.dispatch_player_healed(conn, before, after, players, server);
                 }
             }
             // `HauntedCandyPurple`: `SlowMetabolism` for 40 s and a 330/330/8.25 process.
@@ -782,10 +785,15 @@ impl Session {
                 if let Some(old) = previous.filter(|&old| old != conn) {
                     self.send_health(old, players, server, now);
                 }
-                if let Some(health) = self.health.get_mut(&conn) {
+                let rainbow_gain = self.health.get_mut(&conn).map(|health| {
+                    let before = health.health;
                     health.health = (health.health + 15.0).min(health.max_health);
                     health.ahp.add_rainbow(carry + 20.0);
+                    (before, health.health)
+                });
+                if let Some((before, after)) = rainbow_gain {
                     self.send_health(conn, players, server, now);
+                    self.dispatch_player_healed(conn, before, after, players, server);
                 }
                 // `CandyRainbow`: Invigorated uses addDuration: true.
                 self.effects.extend_state(

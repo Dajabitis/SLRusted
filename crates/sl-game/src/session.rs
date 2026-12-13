@@ -4400,11 +4400,16 @@ impl Session {
                     None
                 }
             };
-            if let Some((c, hp)) = heal
-                && let Some(h) = self.health.get_mut(&c)
-            {
-                h.health = (h.health + hp).min(h.max_health);
-                self.send_health(c, players, server, now);
+            if let Some((c, hp)) = heal {
+                let gain = self.health.get_mut(&c).map(|h| {
+                    let before = h.health;
+                    h.health = (h.health + hp).min(h.max_health);
+                    (before, h.health)
+                });
+                if let Some((before, after)) = gain {
+                    self.send_health(c, players, server, now);
+                    self.dispatch_player_healed(c, before, after, players, server);
+                }
             }
         }
     }
@@ -7020,6 +7025,7 @@ impl Session {
                     new_role: state.role,
                     spawn_flags,
                     player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
+                    change_reason: reason.to_owned(),
                 });
             return true;
         };
@@ -7170,6 +7176,7 @@ impl Session {
                 new_role: state.role,
                 spawn_flags,
                 player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
+                change_reason: reason.to_owned(),
             });
         true
     }

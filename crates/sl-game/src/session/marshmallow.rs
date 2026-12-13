@@ -53,16 +53,17 @@ impl Session {
             })
             .unwrap_or_default();
         for (owner, heal) in healing {
-            let healed = {
+            let (prior, healed) = {
                 let Some(health) = self.health.get_mut(&owner) else {
                     continue;
                 };
                 let prior = health.health;
                 health.health = (health.health + heal.abs()).min(health.max_health);
-                health.health - prior
+                (prior, health.health - prior)
             };
             if healed > 0.0 {
                 self.send_health(owner, players, server, now);
+                self.dispatch_player_healed(owner, prior, prior + healed, players, server);
             }
         }
         // `MarshmallowItem.OnAdded` and `AlwaysUpdate` call `ServerSelectItem(ItemSerial)` on the

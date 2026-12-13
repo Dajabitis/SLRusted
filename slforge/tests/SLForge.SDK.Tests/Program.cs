@@ -228,6 +228,28 @@ internal static unsafe partial class Program
             "invalid role mutation rolled back before next handler");
         rollbackPlugin.ClearEventSubscriptions();
 
+        // Connection typed subscriptions: staged cancel rollback per handler,
+        // priority order, informational dispatch.
+        var connPlugin = new CountingPlugin();
+        var connOrder = new List<string>();
+        connPlugin.Events.ConnectionOpening(e => { connOrder.Add("low"); e.Cancel(); throw new InvalidOperationException("boom"); });
+        connPlugin.Events.ConnectionOpening(e => connOrder.Add($"high:{e.IsCancelled}"), priority: 10);
+        var opening = new ConnectionOpeningEvent(5);
+        connPlugin.DispatchConnectionOpeningTyped(opening);
+        Check(string.Join(",", connOrder) == "high:False,low" && !opening.IsCancelled,
+            "connection opening: priority order and cancel-then-throw rollback");
+        connPlugin.Events.ConnectionOpened(e => connOrder.Add($"opened:{e.ConnectionId}"));
+        connPlugin.Events.ConnectionClosed(e => connOrder.Add($"closed:{e.ConnectionId}"));
+        connPlugin.DispatchConnectionOpenedTyped(new ConnectionEvent(5));
+        connPlugin.DispatchConnectionClosedTyped(new ConnectionEvent(5));
+        Check(connOrder.Contains("opened:5") && connOrder.Contains("closed:5"),
+            "connection opened/closed typed dispatch");
+        Check(connPlugin.HasConnectionOpeningSubscribers && connPlugin.HasConnectionOpenedSubscribers,
+            "connection interest visible");
+        connPlugin.ClearEventSubscriptions();
+        Check(!connPlugin.HasConnectionOpeningSubscribers, "connection subscriptions cleared with generation");
+        Expect<ObjectDisposedException>(() => connPlugin.Events.ConnectionOpened(_ => { }));
+
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();

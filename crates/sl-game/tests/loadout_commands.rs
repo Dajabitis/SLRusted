@@ -1651,7 +1651,7 @@ fn slforge_role_inventory_effect_lifecycle() {
     f.server
         .plugin_events()
         .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
-            observed.lock().unwrap().push(*event);
+            observed.lock().unwrap().push(event.clone());
         })
         .unwrap();
     assert!(f.session.plugin_set_role(
@@ -1663,7 +1663,8 @@ fn slforge_role_inventory_effect_lifecycle() {
         &mut f.server,
         2.0
     ));
-    let event = events.lock().unwrap()[0];
+    let event = events.lock().unwrap()[0].clone();
+    assert_eq!(event.change_reason, "plugin");
     assert_eq!(event.connection_id, 1);
     assert_eq!(event.net_id, f.players.get(1).unwrap().net_id);
     assert_eq!(event.previous_role, previous);
@@ -2285,7 +2286,7 @@ fn before_role_change_cancels_and_mutates() {
     f.server
         .plugin_events()
         .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
-            observed.lock().unwrap().push(*event);
+            observed.lock().unwrap().push(event.clone());
         })
         .unwrap();
     // Round-start assignment is RNG-driven, so pick targets relative to the

@@ -57,7 +57,7 @@ public struct NativeConnectionOpening
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct NativeRoleChanged
+public unsafe struct NativeRoleChanged
 {
     public int ConnectionId;
     public uint NetId;
@@ -66,6 +66,11 @@ public struct NativeRoleChanged
     public int NewRole;
     public uint Flags;
     public ulong Incarnation;
+    public byte* ReasonPtr;
+    public int ReasonLen;
+
+    public string Reason => ReasonLen <= 0 || ReasonPtr == null ? string.Empty
+        : new System.Text.UTF8Encoding(false, true).GetString(new ReadOnlySpan<byte>(ReasonPtr, ReasonLen));
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -368,10 +373,11 @@ public static unsafe class EntryPoint
     {
         try
         {
-            if (value == null || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 || value->Flags > 255) return 1;
+            if (value == null || value->ConnectionId < 0 || value->PreviousRole is < -128 or > 127 || value->NewRole is < -128 or > 127 || value->Flags > 255 ||
+                value->ReasonLen < 0 || value->ReasonLen > 4096 || (value->ReasonLen > 0 && value->ReasonPtr == null)) return 1;
             (manager ?? throw new InvalidOperationException("Host is not started")).RoleChanged(
                 new SLForge.SDK.Events.RoleChangedEvent(value->ConnectionId, value->NetId, value->PlayerId, (SLForge.SDK.Features.Roles.RoleTypeId)value->PreviousRole,
-                    (SLForge.SDK.Features.Roles.RoleTypeId)value->NewRole, SLForge.SDK.Features.Roles.RoleSpawnFlagsWire.FromWireByte((byte)value->Flags), value->Incarnation));
+                    (SLForge.SDK.Features.Roles.RoleTypeId)value->NewRole, SLForge.SDK.Features.Roles.RoleSpawnFlagsWire.FromWireByte((byte)value->Flags), value->Incarnation, value->Reason));
             return 0;
         }
         catch (Exception) { return 2; }
@@ -597,7 +603,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 3;
+    public static int AbiVersion() => 4;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
