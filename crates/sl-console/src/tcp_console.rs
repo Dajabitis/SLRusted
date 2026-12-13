@@ -210,7 +210,8 @@ impl TcpConsoleSender {
             return;
         }
         let len = entry.len();
-        let charged = self.shared.queued_bytes.fetch_add(len, Ordering::Relaxed) + len;
+        let previous = self.shared.queued_bytes.fetch_add(len, Ordering::Relaxed);
+        let charged = previous.checked_add(len).unwrap_or(usize::MAX);
         if charged > MAX_QUEUED_BYTES {
             self.shared.queued_bytes.fetch_sub(len, Ordering::Relaxed);
             self.shared.dropped.fetch_add(1, Ordering::Relaxed);
@@ -240,7 +241,12 @@ impl TcpConsoleSender {
     /// single-queue `TcpConsole.Send` wrote them.
     pub fn send_code(&self, code: OutputCode) {
         if code == OutputCode::Heartbeat {
-            let _ = self.heartbeat_tx.try_send(encode_code(code).to_vec());
+            // Tariffed like every other entry (1 byte): the writer releases the charge
+            // on write, so accounting stays balanced. A full slot means a beat is
+            // already pending — coalesced, not charged twice.
+            if self.heartbeat_tx.try_send(encode_code(code).to_vec()).is_ok() {
+                self.shared.queued_bytes.fetch_add(1, Ordering::Relaxed);
+            }
             return;
         }
         self.enqueue(encode_code(code).to_vec());
@@ -437,7 +443,7 @@ fn receive_loop(
             }
             Err(_) => break,
         }
-        let Ok(Some(command)) = read_command(&mut stream, max_command_length) else {
+        let Ok(Some(command)) = read_command(&mut stream, max_command_length, &shared) else {
             break;
         };
         let mut pending = Some(command);
@@ -462,14 +468,41 @@ fn receive_loop(
 /// longer than that are a protocol violation and end the link). The body is grown
 /// incrementally instead of preallocating the announced length. `Ok(None)` when the
 /// connection is gone or the frame is invalid.
-fn read_command(stream: &mut impl Read, max_command_length: usize) -> io::Result<Option<String>> {
+fn read_command(
+    stream: &mut impl Read,
+    max_command_length: usize,
+    shared: &Shared,
+) -> io::Result<Option<String>> {
+    // One absolute deadline for the whole frame. The reader socket uses a short
+    // per-read timeout for shutdown polling, so a LocalAdmin pause *between segments
+    // of one frame* must retry the remainder here instead of killing the link (a
+    // partial frame is not a disconnect). Closing aborts promptly.
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut header = [0u8; 4];
-    if let Err(e) = stream.read_exact(&mut header) {
-        return if e.kind() == io::ErrorKind::UnexpectedEof {
-            Ok(None)
-        } else {
+    let mut header_read = 0usize;
+    while header_read < header.len() {
+        match stream.read(&mut header[header_read..]) {
+            Ok(0) => return Ok(None),
+            Ok(n) => header_read += n,
             Err(e)
-        };
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                if shared.closing.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    return Ok(None);
+                }
+                std::thread::sleep(SEND_POLL);
+            }
+            Err(e) => {
+                return if e.kind() == io::ErrorKind::UnexpectedEof {
+                    Ok(None)
+                } else {
+                    Err(e)
+                };
+            }
+        }
     }
     let Ok(length) = usize::try_from(i32::from_le_bytes(header)) else {
         return Ok(None);
@@ -480,11 +513,21 @@ fn read_command(stream: &mut impl Read, max_command_length: usize) -> io::Result
     let mut body = Vec::with_capacity(length.min(8192));
     let mut chunk = [0u8; 8192];
     while body.len() < length {
+        if shared.closing.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Ok(None);
+        }
         let want = (length - body.len()).min(chunk.len());
         match stream.read(&mut chunk[..want]) {
             Ok(0) => return Ok(None),
             Ok(n) => body.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
             Err(e) => return Err(e),
         }
     }
@@ -499,9 +542,18 @@ fn read_command(stream: &mut impl Read, max_command_length: usize) -> io::Result
 /// transient stall retries the remainder until `WRITE_ENTRY_DEADLINE`, or the shorter
 /// closing flush deadline once shutdown begins, so neither joint can hang: the
 /// per-syscall timeout is only `WRITE_POLL`, and deadlines are rechecked per chunk.
-fn write_entry(stream: &mut TcpStream, entry: &[u8], shared: &Shared) -> bool {
+fn write_entry(
+    stream: &mut TcpStream,
+    entry: &[u8],
+    shared: &Shared,
+    flush_deadline: Option<Instant>,
+) -> bool {
     let started = Instant::now();
-    let mut closing_deadline: Option<Instant> = None;
+    // The closing flush passes one shared deadline for the whole drain: a fresh
+    // per-entry deadline would let a trickling peer extend shutdown by FLUSH_TIMEOUT
+    // per queued entry. In normal operation a locally created closing deadline still
+    // bounds a write that straddles the closing flip.
+    let mut closing_deadline = flush_deadline;
     let mut offset = 0usize;
     while offset < entry.len() {
         if shared.closing.load(Ordering::Acquire) && closing_deadline.is_none() {
@@ -539,7 +591,10 @@ fn write_entry(stream: &mut TcpStream, entry: &[u8], shared: &Shared) -> bool {
     }
     shared
         .queued_bytes
-        .fetch_sub(entry.len(), Ordering::Relaxed);
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            Some(current.saturating_sub(entry.len()))
+        })
+        .ok();
     true
 }
 
@@ -567,13 +622,14 @@ fn send_loop(
 ) {
     'outer: loop {
         if let Ok(beat) = heartbeat.try_recv()
-            && !write_entry(&mut stream, &beat, &shared)
+            && !write_entry(&mut stream, &beat, &shared, None)
         {
             return;
         }
         if shared.closing.load(Ordering::Acquire) {
-            // Flush what is queued (heartbeat first, then FIFO), bounded by the
-            // writer's own closing deadline inside `write_entry`.
+            // Flush what is queued (heartbeat first, then FIFO) under ONE shared
+            // deadline for the whole drain.
+            let flush_deadline = Instant::now() + FLUSH_TIMEOUT;
             let mut flushed = 0usize;
             while flushed < MAX_QUEUED_ENTRIES {
                 let entry = match heartbeat.try_recv().or_else(|_| queue.try_recv()) {
@@ -581,7 +637,7 @@ fn send_loop(
                     Err(_) => break,
                 };
                 flushed += 1;
-                if !write_entry(&mut stream, &entry, &shared) {
+                if !write_entry(&mut stream, &entry, &shared, Some(flush_deadline)) {
                     count_remaining(&queue, &shared);
                     return;
                 }
@@ -591,7 +647,7 @@ fn send_loop(
         }
         match queue.recv_timeout(SEND_POLL) {
             Ok(entry) => {
-                if !write_entry(&mut stream, &entry, &shared) {
+                if !write_entry(&mut stream, &entry, &shared, None) {
                     return;
                 }
             }
@@ -599,7 +655,7 @@ fn send_loop(
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 // All senders gone: flush the coalesced heartbeat (if any), then stop.
                 if let Ok(beat) = heartbeat.try_recv()
-                    && !write_entry(&mut stream, &beat, &shared)
+                    && !write_entry(&mut stream, &beat, &shared, None)
                 {
                     return;
                 }
@@ -651,22 +707,23 @@ mod tests {
 
     #[test]
     fn command_frames() {
+        let shared = Shared { connected: AtomicBool::new(true), closing: AtomicBool::new(false), queued_bytes: std::sync::atomic::AtomicUsize::new(0), dropped: std::sync::atomic::AtomicUsize::new(0) };
         assert_eq!(encode_command("ls"), vec![2, 0, 0, 0, b'l', b's']);
         let mut wire: &[u8] = &[3, 0, 0, 0, b'h', b'e', b'y', 1, 0, 0, 0, 0xFF];
         assert_eq!(
-            read_command(&mut wire, 1024).unwrap().as_deref(),
+            read_command(&mut wire, 1024, &shared).unwrap().as_deref(),
             Some("hey")
         );
         assert_eq!(
-            read_command(&mut wire, 1024).unwrap().as_deref(),
+            read_command(&mut wire, 1024, &shared).unwrap().as_deref(),
             Some("\u{FFFD}")
         );
-        assert_eq!(read_command(&mut wire, 1024).unwrap(), None);
+        assert_eq!(read_command(&mut wire, 1024, &shared).unwrap(), None);
         let mut negative: &[u8] = &[0xFF, 0xFF, 0xFF, 0xFF];
-        assert_eq!(read_command(&mut negative, 1024).unwrap(), None);
+        assert_eq!(read_command(&mut negative, 1024, &shared).unwrap(), None);
         // Over the negotiated cap: rejected without allocating the announced body.
         let mut oversized: &[u8] = &[0xFF, 0xFF, 0x0F, 0x00];
-        assert_eq!(read_command(&mut oversized, 1024).unwrap(), None);
+        assert_eq!(read_command(&mut oversized, 1024, &shared).unwrap(), None);
     }
 
     #[test]
@@ -779,6 +836,32 @@ mod tests {
             stream.contains(&23),
             "heartbeat must get through after the stall"
         );
+        drop(console);
+    }
+
+    /// Round-2 diagnostic D4-01: a LocalAdmin pause > the reader's 200 ms poll
+    /// timeout *inside one frame* must retry the remainder, not kill the link (which
+    /// would make the game loop quit while LocalAdmin is alive).
+    #[test]
+    fn partial_frame_with_pause_still_delivers() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let console = TcpConsole::connect(port).unwrap();
+        let (mut admin, _) = listener.accept().unwrap();
+        let frame = encode_command("split-frame-command");
+        admin.write_all(&frame[..5]).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        admin.write_all(&frame[5..]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut received = None;
+        while received.is_none() && Instant::now() < deadline {
+            received = console.try_recv_command();
+            if received.is_none() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(received.as_deref(), Some("split-frame-command"));
+        assert!(console.is_connected(), "paused frame must not kill the link");
         drop(console);
     }
 
