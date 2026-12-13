@@ -183,6 +183,10 @@ struct Shared {
     connected: AtomicBool,
     /// Set when the console is dropped: the writer flushes and stops.
     closing: AtomicBool,
+    /// Absolute deadline for the whole closing flush, set once by `Drop` before the
+    /// writer is joined: every flush-stage write (straddling entry, heartbeat, FIFO
+    /// drain) shares it instead of minting a fresh timeout per stage.
+    flush_deadline: Mutex<Option<Instant>>,
     /// Bytes currently charged to the FIFO output queue (approximate budget; the
     /// writer releases each entry's bytes after writing it).
     queued_bytes: std::sync::atomic::AtomicUsize,
@@ -241,15 +245,15 @@ impl TcpConsoleSender {
     /// single-queue `TcpConsole.Send` wrote them.
     pub fn send_code(&self, code: OutputCode) {
         if code == OutputCode::Heartbeat {
-            // Tariffed like every other entry (1 byte): the writer releases the charge
-            // on write, so accounting stays balanced. A full slot means a beat is
-            // already pending — coalesced, not charged twice.
-            if self
-                .heartbeat_tx
-                .try_send(encode_code(code).to_vec())
-                .is_ok()
-            {
-                self.shared.queued_bytes.fetch_add(1, Ordering::Relaxed);
+            if self.shared.closing.load(Ordering::Acquire) || !self.is_connected() {
+                return;
+            }
+            // Tariffed like every other entry (1 byte), charged *before* publication
+            // (refunded on shed) so the writer's release can never precede its charge.
+            // A full slot means a beat is already pending — coalesced, not charged twice.
+            self.shared.queued_bytes.fetch_add(1, Ordering::Relaxed);
+            if self.heartbeat_tx.try_send(encode_code(code).to_vec()).is_err() {
+                self.shared.queued_bytes.fetch_sub(1, Ordering::Relaxed);
             }
             return;
         }
@@ -307,6 +311,7 @@ impl TcpConsole {
         let shared = Arc::new(Shared {
             connected: AtomicBool::new(true),
             closing: AtomicBool::new(false),
+            flush_deadline: Mutex::new(None),
             queued_bytes: std::sync::atomic::AtomicUsize::new(0),
             dropped: std::sync::atomic::AtomicUsize::new(0),
         });
@@ -406,6 +411,9 @@ impl Drop for TcpConsole {
     /// its command-send loop also polls `closing`, so a full command queue cannot
     /// strand it either.
     fn drop(&mut self) {
+        if let Ok(mut deadline) = self.sender.shared.flush_deadline.lock() {
+            *deadline = Some(Instant::now() + FLUSH_TIMEOUT);
+        }
         self.sender.shared.closing.store(true, Ordering::Release);
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
@@ -560,8 +568,15 @@ fn write_entry(
     // The closing flush passes one shared deadline for the whole drain: a fresh
     // per-entry deadline would let a trickling peer extend shutdown by FLUSH_TIMEOUT
     // per queued entry. In normal operation a locally created closing deadline still
-    // bounds a write that straddles the closing flip.
-    let mut closing_deadline = flush_deadline;
+    // bounds a write that straddles the closing flip. The Drop-published shared
+    // deadline (set before `closing`) takes precedence so every stage of the flush
+    // observes the same absolute bound.
+    let shared_deadline = shared
+        .flush_deadline
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .filter(|_| shared.closing.load(Ordering::Acquire));
+    let mut closing_deadline = shared_deadline.or(flush_deadline);
     let mut offset = 0usize;
     while offset < entry.len() {
         if shared.closing.load(Ordering::Acquire) && closing_deadline.is_none() {
@@ -606,15 +621,34 @@ fn write_entry(
     true
 }
 
-/// Counts whatever remains in a queue at writer exit into `dropped` (shutdown losses
-/// stay observable instead of vanishing silently).
-fn count_remaining(queue: &mpsc::Receiver<Vec<u8>>, shared: &Shared) {
+/// Terminal accounting at writer exit: drains both queues, releases their byte
+/// charges, and counts leftovers into `dropped` — failed-write and shutdown losses
+/// stay observable and the byte budget never leaks charges for abandoned entries.
+fn count_remaining(
+    heartbeat: &mpsc::Receiver<Vec<u8>>,
+    queue: &mpsc::Receiver<Vec<u8>>,
+    shared: &Shared,
+) {
     let mut remaining = 0usize;
-    while queue.try_recv().is_ok() {
+    let mut bytes = 0usize;
+    while let Ok(entry) = queue.try_recv() {
         remaining += 1;
+        bytes += entry.len();
+    }
+    while let Ok(entry) = heartbeat.try_recv() {
+        remaining += 1;
+        bytes += entry.len();
     }
     if remaining > 0 {
         shared.dropped.fetch_add(remaining, Ordering::Relaxed);
+    }
+    if bytes > 0 {
+        shared
+            .queued_bytes
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                Some(current.saturating_sub(bytes))
+            })
+            .ok();
     }
 }
 
@@ -628,11 +662,16 @@ fn send_loop(
     queue: mpsc::Receiver<Vec<u8>>,
     shared: Arc<Shared>,
 ) {
+    // Bytes of the entry whose write failed (abandoned mid-frame when the deadline or
+    // socket error hit): released and counted by the terminal drain below.
+    let mut failed_entry: Option<usize> = None;
     'outer: loop {
-        if let Ok(beat) = heartbeat.try_recv()
-            && !write_entry(&mut stream, &beat, &shared, None)
-        {
-            return;
+        if let Ok(beat) = heartbeat.try_recv() {
+            let len = beat.len();
+            if !write_entry(&mut stream, &beat, &shared, None) {
+                failed_entry = Some(len);
+                break;
+            }
         }
         if shared.closing.load(Ordering::Acquire) {
             // Flush what is queued (heartbeat first, then FIFO) under ONE shared
@@ -646,17 +685,17 @@ fn send_loop(
                 };
                 flushed += 1;
                 if !write_entry(&mut stream, &entry, &shared, Some(flush_deadline)) {
-                    count_remaining(&queue, &shared);
-                    return;
+                    failed_entry = Some(entry.len());
+                    break 'outer;
                 }
             }
-            count_remaining(&queue, &shared);
             break;
         }
         match queue.recv_timeout(SEND_POLL) {
             Ok(entry) => {
                 if !write_entry(&mut stream, &entry, &shared, None) {
-                    return;
+                    failed_entry = Some(entry.len());
+                    break;
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue 'outer,
@@ -665,12 +704,22 @@ fn send_loop(
                 if let Ok(beat) = heartbeat.try_recv()
                     && !write_entry(&mut stream, &beat, &shared, None)
                 {
-                    return;
+                    failed_entry = Some(beat.len());
                 }
                 break;
             }
         }
     }
+    if let Some(len) = failed_entry {
+        shared.dropped.fetch_add(1, Ordering::Relaxed);
+        shared
+            .queued_bytes
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                Some(current.saturating_sub(len))
+            })
+            .ok();
+    }
+    count_remaining(&heartbeat, &queue, &shared);
     let _ = stream.flush();
 }
 
@@ -718,6 +767,7 @@ mod tests {
         let shared = Shared {
             connected: AtomicBool::new(true),
             closing: AtomicBool::new(false),
+            flush_deadline: Mutex::new(None),
             queued_bytes: std::sync::atomic::AtomicUsize::new(0),
             dropped: std::sync::atomic::AtomicUsize::new(0),
         };
