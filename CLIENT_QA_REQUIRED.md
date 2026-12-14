@@ -1,5 +1,13 @@
 # Original-client acceptance
 
+## Dedicated 15.0 Public Beta 1 · pending owner checks
+
+Use a matching client. Record the server build and seed. Keep the normal multiplayer sequence below separate from this seed 12345 check.
+
+- Follow a spectator selected for the primary NTF wave. Compare the arriving player's view with an observer. Record the trigger, role assignment, rope descent and landing separately. The 14.1-second animation timer does not establish the rendered landing time.
+- Check that the selected player receives one loadout, can move after landing and has no lingering Rappelling effect. Check the guard keycard with the card holstered and selected.
+- On Surface, verify the helicopter sequence and Gate A elevator doors, then reconnect and check for duplicated or missing objects. Report observations separately from Oracle comparisons.
+
 ## Alpha 5 - local multiplayer check (14 December 2026)
 
 **Original client: NOT TESTED.** The owner runs this with matching offline SCP:SL 15.0.0 clients on **one PC**. Four distinct clients are needed for the full check, not five at once. If a client, role or viewpoint is unavailable, mark the affected steps NOT TESTED with the reason. Do not open the server to the network or change authentication to fill a slot.

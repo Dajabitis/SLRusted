@@ -1,5 +1,13 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 · сверка с Dedicated 0b66881b · 14 декабря 2026
+
+На b0c1a286 воспроизведены четыре падения. В d23f4ef1 тест проверяет момент выдачи роли на границе 331 + 14.1f секунды по NtfSpawnWave.AnimationDuration. Проверки экипировки и прав карты сохранены. Отдельно обновлены приватные эталоны. Все четыре сравнения прошли.
+
+Источник — установленный Dedicated 15.0.0-public-beta-1-0b66881b, Northwood.SCPSL.dll SHA-256 `0A27E90CC12C3C1545EB43E5EAAA4FEA746791BB412C89290EBC88587247F3AA`. SLOracle, Windows x64, отдельный AppContainer без сетевых возможностей, offline, loopback, seed 12345, Holiday None, выход 0. Журналы и снимки в `D:/unified-check/four`. В другом worktree получите пару через `SLORACLE_EXTENDED=1` и `SLORACLE_QUIT=1`. Поместите spawns.json и map_12345.json одного запуска в data/oracle-spawns, а копию карты в data/oracle. Не добавляйте их в Git.
+
+Вместо 750ba439 эталон содержит Rappelling на индексе 60 после тех же 60 эффектов. Начальное состояние PlayerEffectsController занимает 70 байт с байтом длины. Маска SyncObject относится к дельтам. Все 122 комнаты совпадают со старой записью. NTF Heli Sequence занимает ID 529, за ним идут сдвинутые идентификаторы Surface. Проверены 448 идентификаторов и 134 соединителя без запасных совпадений. Приёмка оригинальным клиентом остаётся за владельцем.
+
 ## Alpha 5 · локальная интеграция · 14 декабря 2026
 
 Сервер 47ebec8f, gameplay d83ed13d и SLForge b5f232cc объединены в 084cacb6. В d4b78ca0 добавлен шаблон pickup для регрессии выхода с аптечкой. Windows x64, данные alpha5rope из overnight, схема 15.0.0. Локальные журналы в D:/unified-check.

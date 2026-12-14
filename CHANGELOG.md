@@ -1,5 +1,10 @@
 # Changelog
 
+## Alpha 5 · Dedicated 15.0 Public Beta 1 reference update
+
+- Check the primary NTF wave immediately before and at the 14.1-second animation deadline. Keep the guard inventory and keycard assertions.
+- Refresh the private seed 12345 layout and player snapshots from Dedicated 0b66881b. The release adds Rappelling to the initial effect list and a helicopter sequence to Surface identities. The captures stay outside Git.
+
 ## Alpha 5 unified candidate · local only
 
 - Merged December server sync, gameplay parity and SLForge ABI 22. RoundStarted fires once after assignment and reports PlayersSpawned. The optional eight-word interest sink preserves the ABI 22 family gates.
