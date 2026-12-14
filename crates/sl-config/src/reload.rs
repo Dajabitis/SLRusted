@@ -419,6 +419,10 @@ pub fn classify(running: &Config, next: &Config) -> Change {
     );
     restart("world.data", running.world.data != next.world.data);
     restart(
+        "world.generation",
+        running.world.generation != next.world.generation,
+    );
+    restart(
         "central_server",
         running.central_server != next.central_server,
     );

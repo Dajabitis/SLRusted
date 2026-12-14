@@ -38,6 +38,11 @@ online = true
 data = "data"
 # Map seed; 0 picks a random one every start (map_seed).
 seed = 0
+# Facility generation: "vanilla" (default) builds the seeded facility. "disabled" sends the
+# SeedSynchronizer generation-disabled seed (-1) and builds no vanilla facility; the world is
+# then supplied by plugins and world/custom-spawnpoints.json (required in the data folder).
+# Note: a negative seed alone still means "random" — disabling is this separate setting.
+generation = "vanilla"
 
 [lobby]
 # Seconds of countdown once two players are in (lobby_waiting_time).
@@ -213,12 +218,28 @@ impl Default for Network {
     }
 }
 
+/// Vanilla facility generation (`world.generation`).
+///
+/// `Disabled` is the wire-level `SeedSynchronizer.GenerationDisabledSeed` (-1): no vanilla
+/// facility is generated on the server and clients skip generating it. A custom world is then
+/// supplied by plugins/admin toys over the persistent scene objects; round spawns come from
+/// `world/custom-spawnpoints.json` in the data folder.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationMode {
+    #[default]
+    Vanilla,
+    Disabled,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct World {
     pub data: PathBuf,
     /// 0 for a random seed.
     pub seed: i32,
+    /// Facility generation mode; `Vanilla` unless a custom world is opted in.
+    pub generation: GenerationMode,
 }
 
 impl Default for World {
@@ -226,6 +247,7 @@ impl Default for World {
         Self {
             data: PathBuf::from("data"),
             seed: 0,
+            generation: GenerationMode::Vanilla,
         }
     }
 }
@@ -1122,6 +1144,11 @@ impl Config {
     pub fn seed(&self) -> Option<i32> {
         (self.world.seed >= 1).then_some(self.world.seed)
     }
+
+    /// Whether vanilla facility generation is disabled for a custom world.
+    pub fn generation_disabled(&self) -> bool {
+        self.world.generation == GenerationMode::Disabled
+    }
 }
 
 #[cfg(test)]
@@ -1212,6 +1239,25 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn generation_mode_defaults_to_vanilla_and_parses_disabled() {
+        assert_eq!(
+            Config::parse("", "test").unwrap().world.generation,
+            GenerationMode::Vanilla
+        );
+        assert!(!Config::parse("", "test").unwrap().generation_disabled());
+        let disabled = Config::parse("[world]\ngeneration = 'disabled'\n", "test").unwrap();
+        assert_eq!(disabled.world.generation, GenerationMode::Disabled);
+        assert!(disabled.generation_disabled());
+        assert!(Config::parse("[world]\ngeneration = 'off'\n", "test").is_err());
+        // A disabled generation is a restart-required world change, never a live one.
+        assert!(
+            reload::classify(&Config::default(), &disabled)
+                .restart_required
+                .contains(&"world.generation")
+        );
     }
 
     #[test]

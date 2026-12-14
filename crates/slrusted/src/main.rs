@@ -67,6 +67,9 @@ mod tick_runtime;
 mod tps;
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
+/// `SeedSynchronizer.GenerationDisabledSeed`: clients skip facility generation entirely
+/// (`GenerateLevel(false)`), so a custom world is built only from scene objects and toys.
+const GENERATION_DISABLED_SEED: i32 = -1;
 const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
 /// `RoundRestartType.RegularRestart`: only the type byte follows.
 const REGULAR_RESTART: u8 = 0;
@@ -103,6 +106,9 @@ Settings come from the config file (slrusted.toml by default, created with every
 documented when missing); the flags override it.";
 
 fn round_seed(config: &Config) -> i32 {
+    if config.generation_disabled() {
+        return GENERATION_DISABLED_SEED;
+    }
     config
         .seed()
         .unwrap_or_else(|| rand::thread_rng().gen_range(1..i32::MAX))
@@ -1597,9 +1603,20 @@ fn build_round(
         3 => sl_mapgen::Holiday::AprilFools,
         _ => sl_mapgen::Holiday::None,
     };
-    let facility = MapGenerator::new(mapgen)?
-        .with_holiday(holiday)
-        .generate(seed);
+    let generation_disabled = config.generation_disabled();
+    let facility = if generation_disabled {
+        // `GenerateLevel(false)`: no rooms or connectors exist, and none are registered
+        // below. Scene objects above stay unconditional, as in the stock client.
+        log("map generation disabled: no vanilla facility is built (seed -1 on the wire)");
+        sl_mapgen::Facility {
+            seed: GENERATION_DISABLED_SEED,
+            ..Default::default()
+        }
+    } else {
+        MapGenerator::new(mapgen)?
+            .with_holiday(holiday)
+            .generate(seed)
+    };
     for warning in &facility.warnings {
         log(format!("map generation: {warning}"));
     }
@@ -1720,7 +1737,15 @@ fn build_round(
             "WARNING: world/roles.json lacks SCP-1507 relocation metadata; special footsteps and SCP-939 ripples are unavailable for affected roles. Regenerate it with tools/asset-extract/extract.py ... roles",
         );
     }
-    let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
+    let mut spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
+    if generation_disabled {
+        // Without rooms every role handler is empty and assignment would silently keep the
+        // previous position; a custom world must declare its spawnpoints instead.
+        let custom = sl_game::spawnpoints::CustomSpawnpoints::load(
+            &config.world.data.join("world/custom-spawnpoints.json"),
+        )?;
+        spawnpoints = spawnpoints.with_custom_spawnpoints(custom);
+    }
     let round_start = templates
         .scene
         .iter()
@@ -1796,7 +1821,7 @@ fn build_round(
     session.set_connectors(&facility);
     // The holiday NetworkBehaviours (SCP-956 pinata, SCP-559 cake): only when the server owner
     // opted into a holiday (the stock build compiles ActiveHoliday = None).
-    if config.gameplay.active_holiday != sl_game::seasonal::holiday::NONE {
+    if !generation_disabled && config.gameplay.active_holiday != sl_game::seasonal::holiday::NONE {
         let seasonal_path = config.world.data.join("world/seasonal.json");
         match sl_game::seasonal::SeasonalData::load(&seasonal_path) {
             Ok(data) => session.set_seasonal_data(data),
@@ -1909,8 +1934,9 @@ fn build_round(
             .is_some()
     }) {
         Some((template, &id)) if session.set_decontamination(id, template) => {
-            // DecontaminationController.Start: disable_decontamination.
-            if config.gameplay.disable_decontamination {
+            // DecontaminationController.Start: disable_decontamination. A disabled-generation
+            // world has no LCZ rooms to decontaminate, so it is disabled there too.
+            if config.gameplay.disable_decontamination || generation_disabled {
                 session.set_decontamination_status(
                     sl_game::decontamination::Status::Disabled,
                     world,
@@ -2199,7 +2225,16 @@ fn build_round(
 /// A successfully built world can still be unusable: a valid-but-empty file, or one
 /// whose dynamics section is absent, must not settle gameplay as "ready". Returns the
 /// fatal reason, if any.
-fn collider_world_fatal_reason(physics: &sl_physics::PhysicsWorld) -> Option<&'static str> {
+fn collider_world_fatal_reason(
+    physics: &sl_physics::PhysicsWorld,
+    generation_disabled: bool,
+) -> Option<&'static str> {
+    if generation_disabled {
+        // A custom world supplies its own geometry through toys and physics-only colliders;
+        // an empty vanilla collision world is the expected starting state, not a data error.
+        // A failed build (no world at all) is still fatal at the call site.
+        return None;
+    }
     if physics.instances().is_empty() || physics.triangle_count() == 0 {
         return Some("built world has no collision geometry");
     }
@@ -4389,7 +4424,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             if let Some(reason) = physics
                 .as_ref()
-                .and_then(|p| collider_world_fatal_reason(p))
+                .and_then(|p| collider_world_fatal_reason(p, config.generation_disabled()))
             {
                 return Err(format!(
                     "collision world unavailable: {reason}; regenerate world/colliders.json"
@@ -5092,8 +5127,24 @@ mod elevator_command_tests {
         };
         let empty = PhysicsWorld::new(layers, Vec::new(), Vec::new());
         assert_eq!(
-            super::collider_world_fatal_reason(&empty),
+            super::collider_world_fatal_reason(&empty, false),
             Some("built world has no collision geometry")
         );
+        // A custom world builds no vanilla geometry: the empty world is expected there.
+        assert_eq!(super::collider_world_fatal_reason(&empty, true), None);
+    }
+
+    #[test]
+    fn disabled_generation_round_seed_is_the_disabled_seed() {
+        use sl_config::Config;
+        assert_eq!(super::GENERATION_DISABLED_SEED, -1);
+        let disabled =
+            Config::parse("[world]\ngeneration = 'disabled'\nseed = 12345\n", "test").unwrap();
+        assert_eq!(super::round_seed(&disabled), -1);
+        // Vanilla mode is untouched: a fixed seed still wins, -1 in YAML still means random.
+        let fixed = Config::parse("[world]\nseed = 12345\n", "test").unwrap();
+        assert_eq!(super::round_seed(&fixed), 12345);
+        let random = Config::parse("[world]\nseed = -1\n", "test").unwrap();
+        assert!(super::round_seed(&random) >= 1);
     }
 }

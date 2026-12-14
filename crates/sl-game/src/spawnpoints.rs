@@ -622,9 +622,71 @@ impl SpawnpointHandler {
     }
 }
 
+/// One custom-world spawn pose: a world position and a yaw in degrees (the unit
+/// `SpawnpointHandler::get` returns).
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct CustomSpawnPose {
+    pub position: [f32; 3],
+    pub yaw: f32,
+}
+
+/// Operator-authored spawnpoints for a custom world without a generated facility
+/// (`world/custom-spawnpoints.json` in the data folder):
+/// `{ "fallback": {...}, "roles": { "<role id>": [{...}, ...] } }`. Roles without an entry
+/// use the fallback; per-role lists cycle deterministically.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CustomSpawnpoints {
+    pub fallback: CustomSpawnPose,
+    #[serde(default)]
+    pub roles: HashMap<String, Vec<CustomSpawnPose>>,
+}
+
+impl CustomSpawnpoints {
+    pub fn load(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            format!(
+                "{}: {e} (a disabled-generation world requires custom spawnpoints; \
+                 see world/custom-spawnpoints.json in the data folder)",
+                path.display()
+            )
+        })?;
+        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()).into())
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let custom: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        custom.validate()?;
+        Ok(custom)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let finite = |pose: &CustomSpawnPose| {
+            pose.position.iter().all(|v| v.is_finite()) && pose.yaw.is_finite()
+        };
+        if !finite(&self.fallback) {
+            return Err("fallback spawn pose must be finite".into());
+        }
+        for (role, poses) in &self.roles {
+            if role.parse::<i32>().is_err() {
+                return Err(format!("role key {role:?} is not a role id"));
+            }
+            if poses.is_empty() {
+                return Err(format!("role {role} has no spawn poses"));
+            }
+            if !poses.iter().all(finite) {
+                return Err(format!("role {role} has a non-finite spawn pose"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Spawnpoint handlers of every human role (base variants: no holiday is active), for one map.
 pub struct RoleSpawnpoints {
     handlers: HashMap<i32, SpawnpointHandler>,
+    /// Custom-world spawnpoints replacing the room handlers when generation is disabled.
+    custom: Option<CustomSpawnpoints>,
+    custom_next: HashMap<i32, usize>,
     teams: HashMap<i32, i32>,
     stats: HashMap<i32, RoleStats>,
     shields: HashMap<i32, HumeShieldData>,
@@ -723,6 +785,8 @@ impl RoleSpawnpoints {
         }
         Self {
             handlers,
+            custom: None,
+            custom_next: HashMap::new(),
             teams,
             stats,
             shields,
@@ -731,6 +795,13 @@ impl RoleSpawnpoints {
             flamingo_relocations,
             heads,
         }
+    }
+
+    /// Replaces the room-based handlers with operator-authored custom-world spawnpoints.
+    /// SCP-079 keeps the vanilla handling (parked by the session), so it never resolves here.
+    pub fn with_custom_spawnpoints(mut self, custom: CustomSpawnpoints) -> Self {
+        self.custom = Some(custom);
+        self
     }
 
     /// The role's model hitboxes, when extracted.
@@ -781,6 +852,96 @@ impl RoleSpawnpoints {
     }
 
     pub fn get(&mut self, role: i32, rng: &mut impl Rng) -> Option<([f32; 3], f32)> {
+        if let Some(custom) = &self.custom {
+            if role == i32::from(crate::roles::role::SCP_079) {
+                return self.handlers.get_mut(&role)?.get(rng);
+            }
+            let poses = custom
+                .roles
+                .get(&role.to_string())
+                .filter(|poses| !poses.is_empty());
+            let pose = match poses {
+                Some(poses) => {
+                    let next = self.custom_next.entry(role).or_insert(0);
+                    let pose = poses[*next % poses.len()];
+                    *next = next.wrapping_add(1);
+                    pose
+                }
+                None => custom.fallback,
+            };
+            return Some((pose.position, pose.yaw));
+        }
         self.handlers.get_mut(&role)?.get(rng)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn role(role: i32) -> HumanRoleData {
+        serde_json::from_value(serde_json::json!({
+            "role": role,
+            "team": 1,
+            "object": "TestRole",
+            "active": true,
+            "spawnpoint_handler": null,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn custom_spawnpoints_supply_fallback_and_role_points_without_rooms() {
+        let roles = [role(1), role(i32::from(crate::roles::role::SCP_079))];
+        let mut spawnpoints =
+            RoleSpawnpoints::new(&roles, &Facility::default(), &mut rand::thread_rng())
+                .with_custom_spawnpoints(
+                    CustomSpawnpoints::parse(
+                        r#"{
+                            "fallback": {"position": [1.0, 2.0, 3.0], "yaw": 90.0},
+                            "roles": {"1": [
+                                {"position": [4.0, 5.0, 6.0], "yaw": 10.0},
+                                {"position": [7.0, 8.0, 9.0], "yaw": 20.0}
+                            ]}
+                        }"#,
+                    )
+                    .unwrap(),
+                );
+        let mut rng = rand::thread_rng();
+        // Per-role points cycle deterministically; unlisted roles use the fallback.
+        assert_eq!(spawnpoints.get(1, &mut rng), Some(([4.0, 5.0, 6.0], 10.0)));
+        assert_eq!(spawnpoints.get(1, &mut rng), Some(([7.0, 8.0, 9.0], 20.0)));
+        assert_eq!(spawnpoints.get(1, &mut rng), Some(([4.0, 5.0, 6.0], 10.0)));
+        assert_eq!(spawnpoints.get(2, &mut rng), Some(([1.0, 2.0, 3.0], 90.0)));
+        // SCP-079 keeps its vanilla park position handling in the session.
+        assert_eq!(
+            spawnpoints.get(i32::from(crate::roles::role::SCP_079), &mut rng),
+            None
+        );
+    }
+
+    #[test]
+    fn custom_spawnpoints_reject_invalid_files() {
+        // Missing fallback.
+        assert!(CustomSpawnpoints::parse(r#"{"roles": {}}"#).is_err());
+        // Empty per-role list.
+        assert!(
+            CustomSpawnpoints::parse(
+                r#"{"fallback": {"position": [0.0, 0.0, 0.0], "yaw": 0.0}, "roles": {"1": []}}"#
+            )
+            .is_err()
+        );
+        // Unknown role id.
+        assert!(CustomSpawnpoints::parse(
+            r#"{"fallback": {"position": [0.0, 0.0, 0.0], "yaw": 0.0}, "roles": {"x": [{"position": [0.0, 0.0, 0.0], "yaw": 0.0}]}}"#
+        )
+        .is_err());
+        // Non-finite coordinates (1e999 overflows f32/f64 parsing to infinity).
+        assert!(
+            CustomSpawnpoints::parse(
+                r#"{"fallback": {"position": [1e999, 0.0, 0.0], "yaw": 0.0}}"#
+            )
+            .is_err()
+        );
     }
 }
