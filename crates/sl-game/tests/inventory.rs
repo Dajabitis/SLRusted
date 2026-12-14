@@ -144,9 +144,18 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
     session.update(&players, &mut world, &mut server, &ready, 330.9);
     assert_eq!(session.role(guard).unwrap().role, role::SPECTATOR);
     session.update(&players, &mut world, &mut server, &ready, 331.0);
-    session.update(&players, &mut world, &mut server, &ready, 348.94);
+    // Dedicated 15.0 NtfSpawnWave.AnimationDuration is a Single. The primary
+    // wave starts at 331, and 345.1 as f64 is still just before the deadline.
+    let arrival = 331.0 + f64::from(14.1_f32);
+    session.update(
+        &players,
+        &mut world,
+        &mut server,
+        &ready,
+        arrival.next_down(),
+    );
     assert_eq!(session.role(guard).unwrap().role, role::SPECTATOR);
-    session.update(&players, &mut world, &mut server, &ready, 349.0);
+    session.update(&players, &mut world, &mut server, &ready, arrival);
     let spawned = session.role(guard).unwrap();
     assert_eq!(spawned.role, role::NTF_PRIVATE);
     assert_eq!(spawned.unit_name_id, 1);
