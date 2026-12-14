@@ -672,10 +672,22 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        if self.scale(conn) == scale {
+            return;
+        }
         self.scales.insert(conn, scale);
+        let Some(handle) = players.get(conn) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut w, handle.player_id);
+        w.write_f32(scale[0]);
+        w.write_f32(scale[1]);
+        w.write_f32(scale[2]);
+        let packed = pack(self.network.scale_id, w.as_bytes());
         for receiver in players.connections() {
             if server.is_ready(receiver) {
-                self.send_scale(receiver, conn, scale, players, server, now);
+                server.send_packed(receiver, &packed, RELIABLE, now);
             }
         }
     }
@@ -748,9 +760,23 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        if self.gravity(conn) == gravity {
+            return;
+        }
         self.gravities.insert(conn, gravity);
+        let Some(handle) = players.get(conn) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut w, handle.player_id);
+        w.write_f32(gravity[0]);
+        w.write_f32(gravity[1]);
+        w.write_f32(gravity[2]);
+        let packed = pack(self.network.gravity_id, w.as_bytes());
         for receiver in players.connections() {
-            self.send_gravity(receiver, conn, gravity, players, server, now);
+            if server.is_ready(receiver) {
+                server.send_packed(receiver, &packed, RELIABLE, now);
+            }
         }
     }
 

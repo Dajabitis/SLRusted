@@ -115,7 +115,16 @@ impl Session {
         let event = station.controller.interact(collider, None);
         let Some(event) = event else { return true };
         match event {
-            crate::scp914::Event::KnobChanged { current, .. } => {
+            crate::scp914::Event::KnobChanged { previous, current } => {
+                if conn >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::Scp914KnobChanged {
+                            conn,
+                            previous: i32::from(previous),
+                            current: i32::from(current),
+                        },
+                    );
+                }
                 if let Some(object) = world.get_mut(id) {
                     let _ = set_sync_var(
                         &self.schema,
@@ -128,7 +137,16 @@ impl Session {
                 }
                 self.scp914_sound(0, world, server, now);
             }
-            crate::scp914::Event::BeginCycle => self.scp914_sound(1, world, server, now),
+            crate::scp914::Event::BeginCycle => {
+                self.scp914_activator = (conn >= 0).then_some(conn);
+                let setting = i32::from(station.controller.setting());
+                if conn >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::Scp914Activated { conn, setting },
+                    );
+                }
+                self.scp914_sound(1, world, server, now);
+            }
             _ => {}
         }
         let _ = players;
@@ -175,6 +193,13 @@ impl Session {
                     );
                     logs.extend(
                         self.scp914_upgrade_items(world, server, now, setting, mode, &snapshot),
+                    );
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::Scp914CycleCompleted {
+                            activator: self.scp914_activator.take(),
+                            setting: i32::from(setting),
+                            mode: i32::from(mode),
+                        },
                     );
                 }
                 _ => {}
@@ -337,7 +362,15 @@ impl Session {
                         return;
                     };
                     if inv
-                        .release_item(conn, serial, players, world, server, now)
+                        .release_item(
+                            conn,
+                            serial,
+                            players,
+                            world,
+                            server,
+                            now,
+                            crate::inventory::item_event::DROP_SCP914,
+                        )
                         .is_some()
                     {
                         inv.destroy_item_state(serial);
@@ -359,7 +392,15 @@ impl Session {
                 return;
             };
             if inv
-                .release_item(conn, serial, players, world, server, now)
+                .release_item(
+                    conn,
+                    serial,
+                    players,
+                    world,
+                    server,
+                    now,
+                    crate::inventory::item_event::DROP_SCP914,
+                )
                 .is_none()
             {
                 continue;
@@ -623,8 +664,19 @@ impl Session {
             return None;
         }
         let inv = self.inventories.as_mut()?;
+        let old_code = inv.firearms.get(serial).map_or(0, |f| f.code);
         let (code, effect) = inv.firearms.scp914_reroll(serial)?;
         inv.push_effects(owner, serial, item_type, vec![effect]);
+        if code != old_code && owner != sl_net::world::HOST_CONNECTION {
+            inv.pending_item_events
+                .push(crate::inventory::PendingItemEvent::AttachmentChanged {
+                    conn: owner,
+                    serial,
+                    item_type,
+                    old_code,
+                    new_code: code,
+                });
+        }
         Some(code)
     }
 

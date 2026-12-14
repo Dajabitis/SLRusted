@@ -42,7 +42,50 @@ public static unsafe partial class SlForgeGame
             api.Raycast == null ||
             api.Hitboxes == null ||
             api.CenterOfMass == null ||
-            api.RaycastPlayers == null)
+            api.RaycastPlayers == null ||
+            api.WarheadStart == null ||
+            api.WarheadCancel == null ||
+            api.WarheadForceTime == null ||
+            api.WarheadSetLocked == null ||
+            api.WarheadSetEnabled == null ||
+            api.ElevatorSend == null ||
+            api.ElevatorSetLock == null ||
+            api.CassieEnqueue == null ||
+            api.CassieClear == null ||
+            api.CassiePending == null ||
+            api.RoundCancelEnding == null ||
+            api.IntercomSetState == null ||
+            api.EngageAllGenerators == null ||
+            api.PlayerSetScale == null ||
+            api.PlayerSetGravity == null ||
+            api.PlayerSetAdminFlag == null ||
+            api.PlayerMuteFlags == null ||
+            api.PlayerSetMuteFlags == null ||
+            api.PlayerDisarm == null ||
+            api.PlayerRelease == null ||
+            api.DropItem == null ||
+            api.PlayerScale == null ||
+            api.PlayerGravity == null ||
+            api.PlayerAdminFlags == null ||
+            api.IntercomState == null ||
+            api.CustomItemRegister == null ||
+            api.CustomItemUnregisterOwner == null ||
+            api.CustomItemSpawnPlayer == null ||
+            api.CustomItemSpawnWorld == null ||
+            api.CustomItemSetState == null ||
+            api.CustomItemGetState == null ||
+            api.CustomItemDestroy == null ||
+            api.CustomItemTypeOf == null ||
+            api.CustomItemUnregisterType == null ||
+            api.CustomEffectRegister == null ||
+            api.CustomEffectUnregisterOwner == null ||
+            api.CustomEffectUnregisterType == null ||
+            api.CustomEffectApply == null ||
+            api.CustomEffectRemove == null ||
+            api.CustomEffectInfo == null ||
+            api.CustomEffectSetState == null ||
+            api.CustomEffectUpdateParams == null ||
+            api.CustomEffectList == null)
             throw new ArgumentException("Incomplete gameplay extension", nameof(api));
         gameplayApi = api;
         System.Threading.Volatile.Write(ref gameplayApiReady, 1);

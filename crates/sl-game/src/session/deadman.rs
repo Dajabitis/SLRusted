@@ -112,9 +112,14 @@ impl Session {
             .warhead
             .as_mut()
             .is_some_and(|w| w.start_deadman(&self.schema, world, now));
+        if allowed && !already_started {
+            self.pending_world_events
+                .push(crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: true });
+        }
         if !self.deadman.activate(allowed) {
             return false;
         }
+        let mut gains = Vec::new();
         for (&conn, state) in &self.roles {
             if already_started {
                 continue;
@@ -125,9 +130,14 @@ impl Session {
                 continue;
             }
             if let Some(health) = self.health.get_mut(&conn) {
+                let before = health.health;
                 health.health = activation_heal(health.health, health.max_health);
+                gains.push((conn, before, health.health));
                 self.pending_stats.push(conn);
             }
+        }
+        for (conn, before, after) in gains {
+            self.dispatch_player_healed(conn, before, after, players, server);
         }
         for &conn in &self.order {
             self.sync_deadman_to(conn, server, now);

@@ -5,6 +5,22 @@
 - Firearms: buckshot `MaxHits` damage divisor/per-target cap and miss-sized hitmarker, 7f airborne inaccuracy penalty, Disruptor rapid handler and single-shot final-count divisor, A7 forward-sphere burn with duration cap, SCP-127 `Scp127Bullets` death translation, random map-pickup attachment codes, SCP-item category limit 2, Disruptor/MicroHID unconditional dropping, and no chamber double-count for SCP-914 revolver ammo.
 - SCPs: SCP-049-2 bloodlust constants (0.3 s / 0.125 / 0.25 per tick), SCP-049 sense duration clear and unconditional `TargetNull` resurrection error, SCP-079 zero spawn aux plus warhead signal-loss/Surface-camera forcing and conditional warhead immunity, SCP-939 claw cooldown 0.72 s, SCP-953 grapple disguise fallback (last same-team, then random role disguise).
 - Server behaviour: AFK manager with kick message and immunity, lethal disconnect damage behind `disconnect_drop`, intercom timing config, `914_mode` and YAML `pd_exit_count` wiring, vanilla spawn-protection defaults (enabled, prevent-all, 12 s), warhead wave timers capped at 60 s for nearly-ready waves, BarbedWire pulse, Decontaminating Cassie override, `ScpReviveBlockMessage` handling, and `DoorPermissionFlags.All` corrected to `0x7FF`.
+## SLForge SDK stabilization (unpublished, 2026-12-14)
+
+- Keep ABI 22 and public signatures; avoid unused damage snapshots on an empty native bus and redundant stack materialization in optimized handlers.
+- Share immutable identity fields and use borrowed lookup in the warmed timing sink. Keep generation, owner, validation, cancellation and rollback checks.
+- Add [comparative fanout measurements and caveats](docs/SLFORGE-DAMAGE-MEASUREMENTS.md) and a [proposal for generated service wrappers](docs/SLFORGE-NATIVE-WRAPPER-PLAN.md). No runtime migration.
+
+## SLForge public SDK · unpublished, 2026-12-14
+
+- Add [C# and Rust examples](slforge/README.md) for joins, staged damage decisions, per-item state, stacked effects, permission-gated commands and map interactions. The Rust host explicitly opts in; no dynamic Rust loader is introduced.
+- Keep gameplay in the existing server registries. Capture custom-item state before consumption; reuse definitions but not instances across round replacement. Reject stale unregister requests.
+- **Rebuild the server, managed host, SDK and plugins together.** Managed ABI 22 changes damage and completed-use payloads and the unregister signature. Plugin manifest `apiVersion` remains 1.
+
+## SLForge Custom Effects · unpublished, 2026-12-14
+
+- Add server-side, independently timed custom effects for Rust modules and C# plugins, with cancellable application, periodic healing, per-instance state and generation-checked cleanup. Managed ABI 21 requires rebuilding SDK and host together.
+- Exercise real custom-item use, ticking, cancellation, reload, restart and unload via the gameplay fixtures. No client schema extension.
 
 ## Alpha 5 December beta sync — unpublished
 

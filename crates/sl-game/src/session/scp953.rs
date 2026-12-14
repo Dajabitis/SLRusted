@@ -598,7 +598,15 @@ impl Session {
             }
             Action::DropSelfInventory => {
                 if let Some(position) = self.roles.get(&owner).map(|s| s.position) {
-                    self.drop_items_at(owner, position, players, world, server, now);
+                    self.drop_items_at(
+                        owner,
+                        position,
+                        players,
+                        world,
+                        server,
+                        now,
+                        crate::inventory::item_event::DROP_OTHER,
+                    );
                 }
                 Vec::new()
             }
@@ -690,7 +698,15 @@ impl Session {
             let nick = self.nicknames.get(&victim).cloned().unwrap_or_default();
             (state.position, state.role, team, nick, state.unit_name_id)
         };
-        let dropped = self.drop_items_at(victim, vpos, players, world, server, now);
+        let dropped = self.drop_items_at(
+            victim,
+            vpos,
+            players,
+            world,
+            server,
+            now,
+            crate::inventory::item_event::DROP_DEATH,
+        );
         self.effects.enable_until_disabled(
             victim,
             Effect::Grappled,

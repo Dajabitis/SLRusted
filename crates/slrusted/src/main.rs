@@ -3896,6 +3896,34 @@ fn run() -> Result<(), Box<dyn Error>> {
                         if let Some(feedback) = &feedback {
                             session.on_keycard_permission_used(conn, feedback);
                         }
+                        // Plugin notification: only when the door actually toggled.
+                        if let Some(after) = doors.interaction_target_state(&world, &call.payload)
+                            && target_open != Some(after)
+                            && call.payload.len() >= 5
+                            && driver
+                                .mirror
+                                .plugin_events()
+                                .has_handlers::<sl_plugin_api::DoorInteracted>()
+                        {
+                            let door_net_id = u32::from_le_bytes([
+                                call.payload[0],
+                                call.payload[1],
+                                call.payload[2],
+                                call.payload[3],
+                            ]);
+                            let handle = players.get(conn);
+                            driver.mirror.plugin_events().dispatch(
+                                &mut sl_plugin_api::DoorInteracted {
+                                    connection_id: conn,
+                                    net_id: handle.map_or(0, |h| h.net_id),
+                                    player_id: handle.map_or(0, |h| h.player_id),
+                                    player_incarnation: session.plugin_player_incarnation(conn),
+                                    door_net_id,
+                                    collider_id: i32::from(call.payload[4]),
+                                    opened: after,
+                                },
+                            );
+                        }
                         log(format!("connection {conn}: door interaction {result:?}"));
                     }
                 }
@@ -4206,12 +4234,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                 drop(_profile_round_build);
                 metrics.round_restarts.inc();
                 next.session.carry_role_history(&mut session);
+                next.session.carry_custom_item_types(&mut session);
+                next.session.carry_custom_effect_types(&mut session);
                 next.session.carry_resource_lifecycle(&session);
                 next.session.note_round_restarted();
+                next.session.queue_round_restarted();
                 // RoundSummary.RoundLock and RoundStart.LobbyLock are static: they outlive
                 // the round.
                 next.session.set_round_locked(session.round_locked());
                 next.session.round.lobby_lock = session.round.lobby_lock;
+                session.drain_pending_events(&mut driver.mirror, &players);
                 RoundScene {
                     players,
                     session,
@@ -4676,9 +4708,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             session.note_shutdown();
             return Ok(());
         }
-        if std::mem::take(&mut requests.restart_round) && restart_at.is_none() {
+        if std::mem::take(&mut requests.restart_round)
+            && restart_at.is_none()
+            && session.queue_round_restart_requested(false)
+        {
             restart_by_admin = true;
-            session.note_round_restart_requested();
         }
         if last_logs_flush.elapsed() >= SERVER_LOGS_FLUSH_INTERVAL {
             last_logs_flush = Instant::now();
@@ -4695,9 +4729,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        if (session.take_restart_request() || std::mem::take(&mut restart_by_admin))
-            && restart_at.is_none()
-        {
+        let auto_restart = session.take_restart_request();
+        let admin_restart = std::mem::take(&mut restart_by_admin);
+        if (auto_restart || admin_restart) && restart_at.is_none() {
             // RoundRestart.ChangeLevel: StopNextRound decides whether the server restarts or
             // quits instead of loading a new round.
             if server_info.next_round != NextRoundAction::DoNothing {

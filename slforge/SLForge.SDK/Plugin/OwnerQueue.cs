@@ -10,6 +10,19 @@ internal sealed class OwnerQueue
     bool stopped;
     internal bool HasPending { get { lock(gate) return !stopped && pending.Count!=0; } }
 
+    // Internal lifecycle notifications have no external awaiter. Keep the same
+    // capacity, ordering, unload and error reporting without a Task per callback.
+    internal void Post(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (gate)
+        {
+            if (stopped) throw new InvalidOperationException("SLForge owner queue stopped");
+            if (pending.Count >= Capacity) throw new InvalidOperationException("SLForge owner queue is full");
+            pending.Enqueue(new(action, default, null));
+        }
+    }
+
     internal Task Enqueue(Action action,CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(action);
@@ -40,11 +53,11 @@ internal sealed class OwnerQueue
             }
             if(work.Cancellation.IsCancellationRequested)
             {
-                work.Completion.TrySetCanceled(work.Cancellation);
+                work.Completion?.TrySetCanceled(work.Cancellation);
                 continue;
             }
-            try { work.Action(); work.Completion.TrySetResult(); }
-            catch(Exception ex) { error = ex; work.Completion.TrySetException(ex); }
+            try { work.Action(); work.Completion?.TrySetResult(); }
+            catch(Exception ex) { error = ex; work.Completion?.TrySetException(ex); }
             return true;
         }
     }
@@ -57,8 +70,8 @@ internal sealed class OwnerQueue
         lock(gate)
         {
             stopped=true;
-            while(pending.TryDequeue(out var work)) work.Completion.TrySetCanceled();
+            while(pending.TryDequeue(out var work)) work.Completion?.TrySetCanceled();
         }
     }
-    sealed record Work(Action Action,CancellationToken Cancellation,TaskCompletionSource Completion);
+    readonly record struct Work(Action Action, CancellationToken Cancellation, TaskCompletionSource? Completion);
 }

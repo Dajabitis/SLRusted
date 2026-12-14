@@ -143,6 +143,18 @@ impl Session {
                     .filter(|projectile| projectile.serial == serial)
                     .map(|projectile| projectile.net_id)
                 {
+                    if conn >= 0 {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::ThrowableThrown {
+                                conn,
+                                serial: u32::from(serial),
+                                item_type: item,
+                                projectile_net_id: id,
+                                full: matches!(request, Request::Full(_)),
+                                cooked,
+                            },
+                        );
+                    }
                     self.trace_spawn(
                         conn,
                         id,
@@ -233,6 +245,18 @@ impl Session {
             .filter(|projectile| projectile.serial == serial)
             .map(|projectile| projectile.net_id)
         {
+            if conn >= 0 {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::ThrowableThrown {
+                        conn,
+                        serial: u32::from(serial),
+                        item_type: item,
+                        projectile_net_id: id,
+                        full: false,
+                        cooked: false,
+                    },
+                );
+            }
             self.trace_spawn(
                 conn,
                 id,
@@ -390,6 +414,14 @@ impl Session {
             .get(projectile.owner)
             .filter(|p| p.net_id == projectile.attacker.net_id)
             .map(|_| projectile.owner);
+        if matches!(config.blast, Blast::He(_) | Blast::Flash(_)) {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                    attacker: attacker.filter(|c| *c >= 0),
+                    position: projectile.position,
+                },
+            );
+        }
         if let Blast::He(he) = &config.blast {
             self.explode_blast_prepared(
                 he,
@@ -511,6 +543,11 @@ impl Session {
             let weight = self.searches.template(trigger.item).and_then(|(_, w)| *w);
             self.searches.remove_tracked(trigger.net_id);
             world.destroy(server, trigger.net_id, now);
+            // The pickup instance ends here (consumed into the projectile):
+            // clear per-serial item state like every other destroy funnel.
+            if let Some(inv) = &mut self.inventories {
+                inv.destroy_item_state(trigger.serial);
+            }
             self.grenades.spawn(
                 // `Footprint` without a hub: no player owns the triggered projectile.
                 attacker.unwrap_or(-1),
@@ -577,8 +614,14 @@ impl Session {
         preparation: Option<&mut dyn GameplayPreparation>,
     ) {
         self.explode_rigidbodies(he, center, preparation);
-        self.searches
-            .explode_jars(he, center, world, server, self.physics.as_ref(), now);
+        let destroyed_jars =
+            self.searches
+                .explode_jars(he, center, world, server, self.physics.as_ref(), now);
+        if let Some(inv) = &mut self.inventories {
+            for serial in destroyed_jars {
+                inv.destroy_item_state(serial);
+            }
+        }
         self.explode_destructibles(
             he,
             is_scp(attacker_role.role),

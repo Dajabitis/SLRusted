@@ -440,6 +440,10 @@ impl State {
         // not ported, so the remaining tickets are dropped and the state marked.
         if self.firing != firing_state::NONE {
             self.reload_required = true;
+            out.push(Effect::ReloadPhase {
+                phase: 0,
+                unloading: false,
+            });
             out.push(tmpl.require_reload_rpc(true));
         }
         self.firing = firing_state::NONE;
@@ -715,6 +719,10 @@ impl State {
                 } else {
                     // `EndShootingAnimation`: reload required.
                     self.reload_required = true;
+                    out.push(Effect::ReloadPhase {
+                        phase: 0,
+                        unloading: false,
+                    });
                     out.push(tmpl.require_reload_rpc(true));
                 }
                 self.firing = firing_state::NONE;
@@ -726,6 +734,10 @@ impl State {
             if self.reload_elapsed >= tmpl.reload_finish {
                 self.reload_required = false;
                 self.reload_elapsed = 0.0;
+                out.push(Effect::ReloadPhase {
+                    phase: 1,
+                    unloading: false,
+                });
                 out.push(tmpl.require_reload_rpc(false));
             }
         }
@@ -759,7 +771,14 @@ impl State {
         out: &mut Vec<Effect>,
     ) {
         self.magazine = tmpl.ammo_max(table, code) + 1;
+        if self.reload_required {
+            out.push(Effect::ReloadPhase {
+                phase: 1,
+                unloading: false,
+            });
+        }
         self.reload_required = false;
+        self.reload_elapsed = 0.0;
         out.push(tmpl.magazine_sync(serial, self.magazine));
         out.push(tmpl.require_reload_rpc(false));
     }

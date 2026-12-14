@@ -15,6 +15,7 @@ using SLForge.SDK.World;
 internal static unsafe partial class Program
 {
     static int lastRole, lastFlags;
+    static int medkitsGiven;
     static string? lastBroadcastText;
     static int lastBroadcastDuration;
     static uint lastBroadcastFlags;
@@ -26,15 +27,20 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNative) == 32 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 75 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
-              sizeof(ToyStateNative) == 48 && sizeof(WarheadStateNative) == 24 &&
+              sizeof(ToyStateNative) == 48 && sizeof(WarheadStateNative) == 32 &&
               sizeof(CombatStatsNative) == 16, "gameplay data layouts");
         Check(!SlForgeGame.HasGameplayApiV1, "legacy host capability");
         Expect<NotSupportedException>(() => _ = Round.State);
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
+        SetGameplayTable();
+        CheckGameplayApi();
+    }
+
+    static void SetGameplayTable() =>
         SlForgeGame.SetGameplayApi(new GameplayApiNative
         {
             SetRole = &GRole, AddHealth = &GHeal, Kill = &GKill, GiveItem = &GGive,
@@ -47,8 +53,32 @@ internal static unsafe partial class Program
             Broadcast = &GBroadcast, TargetBroadcast = &GBroadcastTarget,
             Damage = &GDamage, Raycast = &GRaycast,
             Hitboxes = &GHitboxes, CenterOfMass = &GCenterOfMass, RaycastPlayers = &GRaycastPlayers,
+            WarheadStart = &GSimple0, WarheadCancel = &GSimple0, WarheadForceTime = &GWarheadForce,
+            WarheadSetLocked = &GSimpleFlag, WarheadSetEnabled = &GSimpleFlag,
+            ElevatorSend = &GElevatorSend, ElevatorSetLock = &GElevatorLock,
+            CassieEnqueue = &GCassieEnqueue, CassieClear = &GCassieClear, CassiePending = &GCassiePending,
+            RoundCancelEnding = &GSimple0, IntercomSetState = &GIntercomState,
+            EngageAllGenerators = &GSimple0,
+            PlayerSetScale = &GScaleSet, PlayerSetGravity = &GGravitySet,
+            PlayerSetAdminFlag = &GAdminFlag, PlayerMuteFlags = &GMuteRead, PlayerSetMuteFlags = &GMuteWrite,
+            PlayerDisarm = &GSimple, PlayerRelease = &GSimple, DropItem = &GDrop,
+            PlayerScale = &GScaleRead, PlayerGravity = &GGravityRead,
+            PlayerAdminFlags = &GAdminRead, IntercomState = &GIntercomRead,
+            CustomItemRegister = &GCustomRegister, CustomItemUnregisterOwner = &GCustomUnregisterOwner,
+            CustomItemSpawnPlayer = &GCustomSpawnPlayer, CustomItemSpawnWorld = &GCustomSpawnWorld,
+            CustomItemSetState = &GCustomSetState, CustomItemGetState = &GCustomGetState,
+            CustomItemDestroy = &GCustomDestroy, CustomItemTypeOf = &GCustomTypeOf,
+            CustomItemUnregisterType = &GCustomUnregisterType,
+            CustomEffectRegister = &GEffectRegister, CustomEffectUnregisterOwner = &GEffectUnregisterOwner,
+            CustomEffectUnregisterType = &GEffectUnregisterType, CustomEffectApply = &GEffectApply,
+            CustomEffectRemove = &GEffectRemove, CustomEffectInfo = &GEffectInfo,
+            CustomEffectSetState = &GEffectState, CustomEffectUpdateParams = &GEffectUpdate, CustomEffectList = &GEffectList,
         });
+
+    static void CheckGameplayApi()
+    {
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
+        PublicWorldTests();
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         var p = Player.GetByConnectionId(ConnectionId);
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
@@ -100,7 +130,72 @@ internal static unsafe partial class Program
         Check(!Round.State.IsLocked && Round.State.ElapsedSeconds == null, "round nullable elapsed");
         Check(Round.TrySetLocked(true) && Round.State.IsLocked && Round.TryForceStart(), "round operations");
         Check(Respawn.Waves.Single().Tokens == 3 && Respawn.TryRequestWave(WaveType.Ntf), "wave observation and request");
-        Check(AdminToys.List.Single().Scale.X == 2 && Warhead.TryRead(out var warhead) && warhead.IsEnabled, "toy and warhead observation");
+        Check(AdminToys.List.Single().Scale.X == 2 && Warhead.TryRead(out var warhead) && warhead.IsEnabled && warhead.IsLocked, "toy and warhead observation");
+        Check(Warhead.TryStart() && Warhead.TryCancel() && Warhead.TryForceTime(5f) && Warhead.TrySetLocked(true) && Warhead.TrySetEnabled(false), "warhead operations delegate");
+        Expect<ArgumentOutOfRangeException>(() => Warhead.TryForceTime(float.NaN));
+        Check(Elevator.TrySend(ElevatorGroup.LczA01, 1) && lastElevatorGroup == 2 && lastElevatorLevel == 1, "elevator send arguments");
+        Expect<ArgumentOutOfRangeException>(() => Elevator.TrySend((ElevatorGroup)99, 0));
+        Check(Elevator.TrySetDynamicLock(ElevatorGroup.GateA01, true) && lastElevatorLock == 1, "elevator lock arguments");
+        Check(Cassie.TryEnqueue("HELLO") && lastCassieText == "HELLO" && Cassie.TryGetPendingCount(out var cassiePending) && cassiePending == 1 && Cassie.TryClear() && Cassie.TryGetPendingCount(out var cassieCleared) && cassieCleared == 0, "cassie queue round trip");
+        Expect<ArgumentOutOfRangeException>(() => Cassie.TryEnqueue("X", true, true, float.NaN));
+        Expect<ArgumentException>(() => Cassie.TryEnqueue("   "));
+        Check(Round.TryCancelEnding(), "round cancel ending delegates");
+        Check(Intercom.TrySetState(IntercomState.Cooldown) && lastIntercomState == 3, "intercom state delegates");
+        Check(Facility.TryEngageAllGenerators(), "engage all generators delegates");
+        Check(p.Movement.TrySetScale(new(2, 3, 4)) && lastVec3 == (2f, 3f, 4f), "scale delegates");
+        Expect<ArgumentOutOfRangeException>(() => p.Movement.TrySetScale(default));
+        Check(p.Movement.TrySetGravity(new(0, -9.8f, 0)) && lastVec3 == (0f, -9.8f, 0f), "gravity delegates");
+        Check(p.TrySetAdminFlag(AdminFlag.GodMode, true) && lastAdminFlag == 2u && lastAdminOn == 1, "admin flag delegates");
+        Expect<ArgumentOutOfRangeException>(() => p.TrySetAdminFlag(AdminFlag.GodMode | AdminFlag.BypassMode, true));
+        Check(p.TrySetMuteFlags(VoiceMuteFlags.GlobalRegular) && p.TryGetMuteFlags(out var muteFlags) && muteFlags == VoiceMuteFlags.GlobalRegular, "mute flags round trip");
+        Check(p.TryDisarm() && p.TryRelease(), "disarm/release delegate");
+        Check(p.Inventory.TryDrop(42) && lastDropSerial == 42u, "drop item delegates");
+        Check(p.Movement.TryGetScale(out var readScale) && readScale == new System.Numerics.Vector3(2, 3, 4), "scale read delegates");
+        Check(p.Movement.TryGetGravity(out var readGravity) && readGravity == new System.Numerics.Vector3(0, -9.8f, 0), "gravity read delegates");
+        Check(p.TryGetAdminFlags(out var adminFlags) && adminFlags == AdminFlag.GodMode, "admin flags read delegates");
+        Check(Intercom.TryGetState(out var intercomState) && intercomState == IntercomState.Cooldown, "intercom state read delegates");
+        Check(p.Movement.Scale == new System.Numerics.Vector3(2, 3, 4), "scale property reads through");
+        Check(p.Movement.Gravity == new System.Numerics.Vector3(0, -9.8f, 0), "gravity property reads through");
+        var customProbe = new CountingPlugin { Id = "fixture" };
+        var registration = customProbe.CustomItems.Register("fixture:tonic", ItemTypeId.Medkit);
+        Check(registration.Generation == 1, "custom item registration delegates");
+        Check(CustomItems.TrySpawnToPlayer(p, "fixture:tonic", out var customInstance)
+            && customInstance.Serial == 42 && customInstance.Generation == 7 && customInstance.Exists,
+            "custom item spawn delegates");
+        Check(customInstance.TrySetState("charged:1") && customInstance.TryGetState(out var customState) && customState == "charged:1",
+            "custom item state round trip");
+        var staleInstance = new CustomItemInstance(customInstance.Serial, customInstance.Generation + 1, "fixture:tonic");
+        Check(!staleInstance.TryGetState(out _) && !staleInstance.TrySetState("x") && !staleInstance.Exists,
+            "stale custom item handle rejected");
+        Check(CustomItems.TryGetTypeId(customInstance.Serial, out var observedType) && observedType == "fixture:tonic",
+            "custom item type observation");
+        Check(customInstance.TryDestroy() && !customInstance.Exists, "custom item destroy delegates");
+        Expect<InvalidOperationException>(() => customProbe.CustomItems.Register("fixture:tonic", ItemTypeId.Medkit));
+        // (duplicate registration by the same plugin is rejected locally before the host call)
+        registration.Dispose();
+        // ExtensionTests reset the player table; effect handles must capture a live incarnation.
+        SlForgeGame.SetPlayerApi(PlayerTable());
+        var regen = customProbe.CustomEffects.Register("fx:regen", 0.5f);
+        Check(regen.Generation == 8, "custom effect registration generation");
+        Expect<InvalidOperationException>(() => customProbe.CustomEffects.Register("fx:regen", 0.5f));
+        Expect<ArgumentOutOfRangeException>(() => customProbe.CustomEffects.Register("fx:bad", float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => CustomEffects.Apply(p, "fx:regen", 1, 3601, 1));
+        Expect<ArgumentException>(() => CustomEffects.Apply(p, "fx:regen", 1, 1, 1, "x\0y"));
+        var fx = customProbe.CustomEffects.Apply(p, "fx:regen", 2, 3, 4, "a");
+        Check(fx.Generation == 9 && fx.ReadSnapshot() == new CustomEffectSnapshot("fx:regen", 2, 3, 4, "a"),
+            "effect fields from ABI");
+        Check(CustomEffects.GetInstances(p, "fx:regen").Single() == fx, "stack list");
+        Check(fx.TrySetState("regen:✓") && fx.TryGetState(out var fxState) && fxState == "regen:✓",
+            "effect state UTF8 round trip");
+        Check(fx.TryUpdateParams(1, 4, 2) && fx.TryExtend(1) && fx.ReadSnapshot().RemainingSeconds == 5,
+            "refresh and extend");
+        Check(fx.TryRemove() && !fx.Exists && !fx.TryRemove(), "removed generation rejected");
+        Check(regen.Unregister() && !regen.Unregister(), "generation-bound type unregister");
+        PublicPlayerTests(p);
+        PublicContentTests(p);
+        var oldEffects = customProbe.CustomEffects;
+        customProbe.ClearCustomEffectRegistrations();
+        Expect<ObjectDisposedException>(() => oldEffects.Apply(p, "fx:regen", 1, 1, 1));
         Check(Broadcasts.TrySend("hello all", 2.5f) && lastBroadcastText == "hello all" && lastBroadcastDuration == 3 && lastBroadcastFlags == 0, "broadcast to all with ceiling duration");
         Broadcasts.Send("again", 1f, BroadcastFlags.Truncated);
         Check(lastBroadcastFlags == 1, "broadcast flags pass through");
@@ -129,6 +224,10 @@ internal static unsafe partial class Program
             "gameplay foreign thread rejected before ABI");
         playerGeneration++;
         Check(!p.TrySetRole(RoleTypeId.ClassD) && !p.TryKill(), "stale player mutation rejected");
+        Check(!p.Movement.TryGetScale(out _) && !p.Movement.TryGetGravity(out _) && !p.TryGetAdminFlags(out _),
+            "stale readbacks rejected");
+        Expect<GameEntityUnavailableException>(() => _ = p.Movement.Scale);
+        Expect<GameEntityUnavailableException>(() => _ = p.Movement.Gravity);
         Check(Player.GetByConnectionId(ConnectionId).TryKill(), "current player kill delegate");
         SlForgeGame.SetApi(CreateTable());
         Check(!SlForgeGame.HasGameplayApiV1, "base reconfiguration clears gameplay extension");
@@ -144,7 +243,7 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GKill(IntPtr c, EntityHandle h) => GPlayer(h);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GGive(IntPtr c, EntityHandle h, int item, uint amount, uint* serial) { int s = GPlayer(h); if (s != 0) return s; if (item == 29 && amount > 0) { *serial = 0; return 0; } if (item == 14 && amount == 0) { *serial = 99; return 0; } return 2; }
+    static int GGive(IntPtr c, EntityHandle h, int item, uint amount, uint* serial) { int s = GPlayer(h); if (s != 0) return s; if (item == 29 && amount > 0) { *serial = 0; return 0; } if (item == 14 && amount == 0) { medkitsGiven++; *serial = 99; return 0; } return 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GSelect(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); return s != 0 ? s : serial == 99 ? 0 : 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -185,13 +284,184 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GToys(IntPtr c, ToyStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new ToyStateNative { Handle = new(100, 10), ScaleX = 2 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GWarhead(IntPtr c, WarheadStateNative* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1 }; return s; }
+    static int GWarhead(IntPtr c, WarheadStateNative* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1, Locked = 1 }; return s; }
+    static int lastElevatorGroup, lastElevatorLock;
+    static uint lastElevatorLevel, lastAdminFlag, lastDropSerial;
+    static int lastAdminOn, lastIntercomState, cassieCount;
+    static string? lastCassieText;
+    static float lastVecX, lastVecY, lastVecZ;
+    static (float, float, float) lastVec3 => (lastVecX, lastVecY, lastVecZ);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSimple0(IntPtr c) => Status();
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWarheadForce(IntPtr c, float s) => Status();
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSimpleFlag(IntPtr c, int v) => Status();
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GElevatorSend(IntPtr c, int group, uint level) { int s = Status(); if (s == 0) { lastElevatorGroup = group; lastElevatorLevel = level; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GElevatorLock(IntPtr c, int group, int locked) { int s = Status(); if (s == 0) lastElevatorLock = locked; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCassieEnqueue(IntPtr c, byte* p, int len, int bg, int mode, float pr) { int s = Status(); if (s == 0) { lastCassieText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); cassieCount++; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCassieClear(IntPtr c) { int s = Status(); if (s == 0) cassieCount = 0; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCassiePending(IntPtr c, int* o) { int s = Status(); if (s == 0) *o = cassieCount; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GIntercomState(IntPtr c, int state) { int s = Status(); if (s == 0) lastIntercomState = state; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GVec3(IntPtr c, EntityHandle h, float x, float y, float z) { int s = GPlayer(h); if (s == 0) { lastVecX = x; lastVecY = y; lastVecZ = z; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GAdminFlag(IntPtr c, EntityHandle h, uint flag, int on) { int s = GPlayer(h); if (s == 0) { lastAdminFlag = flag; lastAdminOn = on; } return s; }
+    static int muteValue;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GMuteRead(IntPtr c, EntityHandle h, int* o) { int s = GPlayer(h); if (s == 0) *o = muteValue; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GMuteWrite(IntPtr c, EntityHandle h, int flags) { int s = GPlayer(h); if (s == 0) muteValue = flags; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDrop(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); if (s == 0) lastDropSerial = serial; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GScaleRead(IntPtr c, EntityHandle h, float* x, float* y, float* z) { int s = GPlayer(h); if (s == 0) { *x = scaleX; *y = scaleY; *z = scaleZ; } return s; }
+    static float scaleX, scaleY, scaleZ, gravityX, gravityY, gravityZ;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GScaleSet(IntPtr c, EntityHandle h, float x, float y, float z) { int s = GPlayer(h); if (s == 0) { scaleX = x; scaleY = y; scaleZ = z; lastVecX = x; lastVecY = y; lastVecZ = z; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGravitySet(IntPtr c, EntityHandle h, float x, float y, float z) { int s = GPlayer(h); if (s == 0) { gravityX = x; gravityY = y; gravityZ = z; lastVecX = x; lastVecY = y; lastVecZ = z; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGravityRead(IntPtr c, EntityHandle h, float* x, float* y, float* z) { int s = GPlayer(h); if (s == 0) { *x = gravityX; *y = gravityY; *z = gravityZ; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GAdminRead(IntPtr c, EntityHandle h, int* o) { int s = GPlayer(h); if (s == 0) *o = (int)lastAdminFlag; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GIntercomRead(IntPtr c, int* o) { int s = Status(); if (s == 0) *o = lastIntercomState; return s; }
+    static readonly System.Collections.Generic.Dictionary<(ushort, ulong), string> customStates = new();
+    static readonly System.Collections.Generic.HashSet<string> customTypes = new();
+    static int WriteCustomText(string value, byte* o, int cap, int* written)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+        *written = bytes.Length;
+        int take = Math.Min(bytes.Length, cap);
+        for (int i = 0; i < take; i++) o[i] = bytes[i];
+        return 0;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomRegister(IntPtr c, byte* id, int idLen, int appearance, byte* owner, int ownerLen, ulong* generation)
+    {
+        int s = Status(); if (s == 0) { var t = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(id, idLen)); if (!customTypes.Add(t)) return 2; *generation = 1; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomUnregisterOwner(IntPtr c, byte* owner, int ownerLen, int* destroyed) { *destroyed = 0; customTypes.Clear(); customStates.Clear(); return Status(); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomUnregisterType(IntPtr c, byte* type, int typeLen, ulong generation, int* destroyed)
+    {
+        *destroyed = 0;
+        var status = Status();
+        if (status != 0) return status;
+        return generation == 1 && customTypes.Remove(System.Text.Encoding.UTF8.GetString(
+            new ReadOnlySpan<byte>(type, typeLen))) ? 0 : 2;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomSpawnPlayer(IntPtr c, EntityHandle h, byte* type, int typeLen, uint* serial, ulong* generation)
+    {
+        int s = GPlayer(h); if (s == 0) { *serial = 42; *generation = 7; customStates[(42, 7)] = ""; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomSpawnWorld(IntPtr c, byte* type, int typeLen, float x, float y, float z, float qx, float qy, float qz, float qw, uint* serial, ulong* generation)
+    {
+        int s = Status(); if (s == 0) { *serial = 43; *generation = 8; customStates[(43, 8)] = ""; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomSetState(IntPtr c, uint serial, ulong generation, byte* text, int len)
+    {
+        int s = Status(); if (s == 0 && customStates.ContainsKey(((ushort)serial, generation)))
+            customStates[((ushort)serial, generation)] = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(text, len));
+        else if (s == 0) return 2;
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomGetState(IntPtr c, uint serial, ulong generation, byte* o, int cap, int* written)
+    {
+        int s = Status(); if (s == 0 && customStates.TryGetValue(((ushort)serial, generation), out var state)) return WriteCustomText(state, o, cap, written);
+        return s == 0 ? 2 : s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomDestroy(IntPtr c, uint serial, ulong generation)
+    {
+        int s = Status(); if (s == 0 && customStates.Remove(((ushort)serial, generation))) return 0;
+        return s == 0 ? 2 : s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomTypeOf(IntPtr c, uint serial, ulong generation, byte* o, int cap, int* written)
+    {
+        int s = Status();
+        if (s == 0 && (generation == 0 ? customStates.Keys.Any(k => k.Item1 == serial) : customStates.ContainsKey(((ushort)serial, generation))))
+            return WriteCustomText("fixture:tonic", o, cap, written);
+        return s == 0 ? 2 : s;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCombat(IntPtr c, EntityHandle h, CombatStatsNative* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GBroadcast(IntPtr c, byte* p, int len, int duration, uint flags) { int s = Status(); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GBroadcastTarget(IntPtr c, EntityHandle h, byte* p, int len, int duration, uint flags) { int s = GPlayer(h); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
+    static CustomEffectSnapshot? mockEffect;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectRegister(IntPtr c, byte* id, int n, byte* owner, int m, float interval, ulong* generation)
+    { *generation = 8; return Status(); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectUnregisterOwner(IntPtr c, byte* id, int n, int* removed)
+    { *removed = 0; return Status(); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectUnregisterType(IntPtr c, byte* id, int n, ulong generation, int* removed)
+    { *removed = 0; return generation == 8 ? Status() : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectApply(IntPtr c, EntityHandle h, byte* id, int n, float intensity, float duration,
+        float heal, byte* state, int len, ulong* generation)
+    {
+        *generation = 9;
+        mockEffect = new(System.Text.Encoding.UTF8.GetString(id, n), intensity, duration, heal,
+            System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(state, len)));
+        return GPlayer(h);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectRemove(IntPtr c, EntityHandle h, ulong incarnation, ulong generation)
+    {
+        if (generation != 9 || mockEffect is null) return 2;
+        mockEffect = null;
+        return GPlayer(h);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectInfo(IntPtr c, EntityHandle h, ulong incarnation, ulong generation, float* intensity,
+        float* remaining, float* heal, byte* state, int cap, int* written)
+    {
+        if (generation != 9 || mockEffect is not { } fx) return 2;
+        *intensity = fx.Intensity;
+        *remaining = fx.RemainingSeconds;
+        *heal = fx.HealPerSecond;
+        return WriteCustomText(fx.State, state, cap, written);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectState(IntPtr c, EntityHandle h, ulong incarnation, ulong generation, byte* state, int n)
+    {
+        if (generation != 9 || mockEffect is not { } fx) return 2;
+        mockEffect = fx with { State = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(state, n)) };
+        return GPlayer(h);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectUpdate(IntPtr c, EntityHandle h, ulong incarnation, ulong generation,
+        float intensity, float duration, float heal)
+    {
+        if (generation != 9 || mockEffect is not { } fx) return 2;
+        mockEffect = fx with { Intensity = intensity, RemainingSeconds = duration, HealPerSecond = heal };
+        return GPlayer(h);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectList(IntPtr c, EntityHandle h, ulong incarnation, byte* type, int len,
+        ulong* output, int cap, int* count) =>
+        Copy(mockEffect is null ? Array.Empty<ulong>() : new ulong[] { 9 }, output, cap, count);
+
     static float lastDamageAmount;
     static int lastDamageTranslation;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

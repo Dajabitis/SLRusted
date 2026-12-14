@@ -302,6 +302,10 @@ pub struct Instance {
     pub backtrack: Option<HidBacktrack>,
     pub backtrack_at: f64,
     last_update: Option<f64>,
+    /// Wind-down readiness captured by `on_holstered` (which sets the phase
+    /// directly, bypassing `update`'s transition detection); emitted as the
+    /// next `update`'s WindDown event.
+    wind_down_pending: Option<f32>,
 }
 
 impl Default for Instance {
@@ -324,6 +328,7 @@ impl Default for Instance {
             backtrack: None,
             backtrack_at: 0.0,
             last_update: None,
+            wind_down_pending: None,
         }
     }
 }
@@ -608,7 +613,8 @@ impl MicroHids {
             inst.equipped = false;
             inst.input = 0;
             // The cycle winds down without an owner (`UpdatePhase` with `_hasOwner` false).
-            if inst.phase != phase::STANDBY {
+            if inst.phase != phase::STANDBY && inst.phase != phase::WINDING_DOWN {
+                inst.wind_down_pending = Some(inst.windup);
                 inst.phase = phase::WINDING_DOWN;
             }
         }
@@ -686,6 +692,9 @@ impl MicroHids {
         };
         let params = mode_params(inst.mode);
         let previous_phase = inst.phase;
+        if let Some(readiness) = inst.wind_down_pending.take() {
+            events.push(HidEvent::WindDown { serial, readiness });
+        }
         match inst.phase {
             phase::STANDBY => {
                 inst.idle_timer += dt;

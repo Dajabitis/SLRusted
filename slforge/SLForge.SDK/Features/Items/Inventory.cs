@@ -93,7 +93,7 @@ public readonly struct Item : IEquatable<Item>
 }
 
 /// <summary>Handle-backed view of one player's inventory.</summary>
-public readonly struct Inventory : IEquatable<Inventory>
+public readonly partial struct Inventory : IEquatable<Inventory>
 {
     readonly Player? carriedOwner;
     public EntityHandle Handle { get; }
@@ -204,7 +204,10 @@ public readonly struct Inventory : IEquatable<Inventory>
     /// <summary>Gives one non-ammo item via the native admin grant path.</summary>
     public bool TryGive(ItemTypeId type, out ushort serial) => SlForgeGame.GiveItem(Handle, type, 0, out serial);
 
-    /// <summary>Gives one item and returns its serial; throws when rejected.</summary>
+    /// <summary>Gives a non-ammo item and returns its live handle. Rejection throws.</summary>
+    public Item Add(ItemTypeId type) => Give(type);
+
+    /// <summary>Gives one item and returns its handle; throws when rejected.</summary>
     public Item Give(ItemTypeId type)
     {
         if (!TryGive(type, out var serial))
@@ -262,6 +265,15 @@ public readonly struct Inventory : IEquatable<Inventory>
     {
         if (!TryRemoveFirst(type))
             throw new GameEntityUnavailableException($"Player does not hold an item of type {(int)type} to remove");
+    }
+
+    /// <summary>Drops a carried item by serial through the client drop path (jar/primed side effects included).</summary>
+    public bool TryDrop(ushort serial) => SlForgeGame.PlayerDropItem(Handle, serial);
+
+    public void Drop(ushort serial)
+    {
+        if (!TryDrop(serial))
+            throw new GameEntityUnavailableException($"Item serial {serial} cannot be dropped for this player");
     }
 
     public bool TryClear() => SlForgeGame.Strip(Handle);

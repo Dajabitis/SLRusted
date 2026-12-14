@@ -409,6 +409,7 @@ impl Session {
                     server,
                     now,
                     &self.waypoints,
+                    crate::inventory::item_event::DROP_CAPACITY,
                 );
             }
         }
@@ -433,9 +434,15 @@ impl Session {
         use crate::scp2536::SpecialGift::*;
         match gift {
             HealthBoost => {
-                let health = self.health.get_mut(&conn)?;
-                health.health = (health.health + health.max_health * 0.15).min(health.max_health);
+                let gain = {
+                    let health = self.health.get_mut(&conn)?;
+                    let before = health.health;
+                    health.health =
+                        (health.health + health.max_health * 0.15).min(health.max_health);
+                    (before, health.health)
+                };
                 self.send_health(conn, players, server, now);
+                self.dispatch_player_healed(conn, gain.0, gain.1, players, server);
             }
             HumeShieldRefresh => {
                 self.effects.enable(

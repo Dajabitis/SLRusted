@@ -219,6 +219,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        drop_reason: i32,
     ) {
         let Some(role) = self.roles.get(&conn) else {
             return;
@@ -239,6 +240,7 @@ impl Session {
             server,
             now,
             &self.waypoints,
+            drop_reason,
         );
     }
 

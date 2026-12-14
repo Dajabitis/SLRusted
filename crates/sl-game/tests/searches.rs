@@ -352,11 +352,27 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
     let snapshot = inv.firearms.new_player_sync();
     let codes = inv.firearms.codes();
     assert_eq!(
-        inv.release_item(2, gun, &players, &mut world, &mut server, 6.0),
+        inv.release_item(
+            2,
+            gun,
+            &players,
+            &mut world,
+            &mut server,
+            6.0,
+            sl_game::inventory::item_event::DROP_OTHER
+        ),
         None
     );
     assert_eq!(
-        inv.release_item(1, gun, &players, &mut world, &mut server, 6.0),
+        inv.release_item(
+            1,
+            gun,
+            &players,
+            &mut world,
+            &mut server,
+            6.0,
+            sl_game::inventory::item_event::DROP_OTHER
+        ),
         Some(23)
     );
     let gun_asset = raw["items"]
@@ -434,7 +450,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
 
     // Native ScpItemPickupObjective blacklists an item serial for the round after one pickup.
     for (serial, _) in inv.items(1) {
-        inv.release_item(1, serial, &players, &mut world, &mut server, 8.0);
+        inv.release_item(
+            1,
+            serial,
+            &players,
+            &mut world,
+            &mut server,
+            8.0,
+            sl_game::inventory::item_event::DROP_OTHER,
+        );
     }
     let scp_serial = inv.next_serial();
     let scp_pickup = SpawnedPickup {
@@ -491,6 +515,7 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
             &mut server,
             10.0,
             &sl_game::waypoints::Waypoints::default(),
+            sl_game::inventory::item_event::DROP_OTHER,
         )
         .unwrap();
     assert!(searches.on_message(

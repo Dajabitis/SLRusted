@@ -546,6 +546,15 @@ impl State {
                 .after_decock
                 .is_some_and(|kind| matches!(kind, JobKind::Reload | JobKind::Unload));
         if reload_pending {
+            let unloading = self
+                .job
+                .as_ref()
+                .is_some_and(|job| job.kind == JobKind::Unload)
+                || self.after_decock == Some(JobKind::Unload);
+            out.push(Effect::ReloadPhase {
+                phase: 2,
+                unloading,
+            });
             out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
         }
         self.job = None;
@@ -707,6 +716,10 @@ impl State {
                 return Ok(true);
             }
             out.push(tmpl.reloader_rpc(header, To::All));
+            out.push(Effect::ReloadPhase {
+                phase: 0,
+                unloading: !reload,
+            });
             // `DecockAndPlayAnim`: a cocked hammer decock-chains into the reload clip.
             let kind = if reload {
                 JobKind::Reload
@@ -856,6 +869,10 @@ impl State {
                         let kind = job.kind;
                         self.job = None;
                         if matches!(kind, JobKind::Reload | JobKind::Unload) {
+                            out.push(Effect::ReloadPhase {
+                                phase: 1,
+                                unloading: kind == JobKind::Unload,
+                            });
                             out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
                         }
                         continue;
@@ -911,6 +928,10 @@ impl State {
                 self.job = None;
                 match kind {
                     JobKind::Reload | JobKind::Unload => {
+                        out.push(Effect::ReloadPhase {
+                            phase: 1,
+                            unloading: kind == JobKind::Unload,
+                        });
                         out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
                     }
                     JobKind::Decock => {
@@ -1049,6 +1070,7 @@ impl State {
                 to: To::All,
                 payload: w.into_bytes(),
             });
+            out.push(Effect::DryFired);
             if let (Some(audio), Some(index)) = (&tmpl.audio, tmpl.dry_fire_clip) {
                 out.push(audio.clip(index, false, 1.0));
             }

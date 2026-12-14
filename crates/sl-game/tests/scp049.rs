@@ -684,6 +684,53 @@ fn revive_block_prevents_a_second_revival() {
     );
 }
 
+#[test]
+fn disconnect_drop_publishes_item_once_before_cleanup() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 2, 0.0, 0);
+    f.update(1.0);
+    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    f.session.set_inventories(Inventories::new(
+        ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap(),
+    ));
+    let serial = f
+        .session
+        .plugin_give_item(
+            2,
+            item::MEDKIT,
+            0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            1.1,
+        )
+        .expect("give medkit");
+    let drops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = drops.clone();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ItemDropped>(move |e| seen.lock().unwrap().push(e.serial))
+        .unwrap();
+    assert!(
+        f.session
+            .on_disconnect_kill(2, &f.players, &mut f.world, &mut f.server, 2.0)
+    );
+    f.session
+        .on_disconnected(2, Some(f.players.get(2).unwrap().net_id));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 2, 2.0);
+    f.update(2.1);
+    assert_eq!(
+        drops
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&id| id == u32::from(serial))
+            .count(),
+        1
+    );
+}
+
 /// `disconnect_drop` (default true): an alive player who disconnects dies first
 /// (ragdoll included); with the setting off they simply vanish.
 #[test]

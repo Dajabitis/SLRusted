@@ -38,6 +38,36 @@ public sealed class RoundTrip : Plugin
         player.SetHealth(73);
         if (player.Health != 73 || player.ReadState().Health != 73)
             throw new InvalidOperationException("Inconsistent health after owner command");
+        if (!Cassie.TryGetPendingCount(out var pendingBefore) ||
+            !Cassie.TryEnqueue("HELLO FROM ROUNDTRIP") ||
+            !Cassie.TryGetPendingCount(out var pendingAfter) || pendingAfter != pendingBefore + 1 ||
+            !Cassie.TryClear() || !Cassie.TryGetPendingCount(out var pendingCleared) || pendingCleared != 0)
+            throw new InvalidOperationException("Cassie queue round trip mismatch");
+        if (!player.Movement.TrySetScale(new(2, 3, 4)) ||
+            !player.Movement.TryGetScale(out var readScale) || readScale != new System.Numerics.Vector3(2, 3, 4) ||
+            !player.Movement.TrySetScale(new(1, 1, 1)) ||
+            !player.TrySetAdminFlag(AdminFlag.GodMode, true) ||
+            !player.TryGetAdminFlags(out var adminFlags) || !adminFlags.HasFlag(AdminFlag.GodMode) ||
+            !player.TrySetAdminFlag(AdminFlag.GodMode, false) ||
+            !player.TrySetMuteFlags(VoiceMuteFlags.GlobalRegular) ||
+            !player.TryGetMuteFlags(out var muteFlags) || muteFlags != VoiceMuteFlags.GlobalRegular ||
+            !player.TrySetMuteFlags(VoiceMuteFlags.None))
+            throw new InvalidOperationException("Readback round trip mismatch");
+        if (Warhead.TryRead(out var warhead))
+        {
+            bool originalLocked = warhead.IsLocked;
+            if (!Warhead.TrySetLocked(!originalLocked) ||
+                !Warhead.TryRead(out var flipped) || flipped.IsLocked != !originalLocked ||
+                !Warhead.TrySetLocked(originalLocked))
+                throw new InvalidOperationException("Warhead lock flip mismatch");
+        }
+        if (Intercom.TryGetState(out var intercomBefore))
+        {
+            if (!Intercom.TrySetState(IntercomState.Cooldown) ||
+                !Intercom.TryGetState(out var intercomAfter) || intercomAfter != IntercomState.Cooldown ||
+                !Intercom.TrySetState(intercomBefore))
+                throw new InvalidOperationException("Intercom state round trip mismatch");
+        }
         Directory.CreateDirectory(DataDirectory!);
         File.AppendAllText(Path.Combine(DataDirectory!, "verified"), "verified");
     }

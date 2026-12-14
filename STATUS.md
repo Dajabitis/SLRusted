@@ -22,6 +22,128 @@
 Сценарий `tools/sl-bot/scenarios/multiplayer-acceptance.toml` (seed 424242, offline loopback, 120 TPS, отдельный временный AppData, 5 подключений): детерминированные роли forceclass (Guard/ClassD×2) → подбор с пола → стрельба FSP-9 с реальным уроном, опустошение магазина в небо, перезарядка в игре → смерть жертвы, ragdoll/дроп SCP-500 → подбор пикером → поздний наблюдатель → переподключение пикера → рестарт раунда с активными игроками → второй раунд тем же процессом. Проверяются здоровье (lt/gt/eq), роли, владение (inventory), уникальность клиентов, отсутствие дублей/устаревших объектов после рестарта, seed. **Три последовательных PASS** (run12/13/14, по 92/92 шага, ~63 с каждый) + cargo-тест `multiplayer_acceptance_scenario_passes` зелёный. Тик (гистограмма game_tick, бюджет 8.33 мс): p50 2.9–4.1 мс, p95 5.79 мс, p99 5.79 мс; пропущено 7–9 дедлайнов из ~7000 сэмплов. Отчёты: `target/slbot-acceptance/run{12,13,14}/multiplayer-acceptance.json` (SHA-256 `AC71CF75…`, `24F45002…`, `CD65091E…`), логи там же в `logs/`. Production-код не менялся (бинарник рабочей копии `target/release/slrusted.exe` SHA-256 `5D1BAC85…`, код `67c937a3`); приёмка оригинальным клиентом по-прежнему требуется отдельно.
 
 Найденные и исправленные дефекты bot-harness (все в `tools/sl-bot`, регрессии падали до фиксов на тех же шагах): хэш сигнатуры `TargetRefreshItems` без `.Identifiers` (инвентарь бота всегда пуст); decode RoleSyncInfo без spawn-flags владельца и полей zombie/flamingo (свои позиции ботов читались как NONE); неизвестный EssenceStat sync id 6 в decode_stat; гонка `wait_restarted` для ботов, успевших рестартнуть раньше своего шага; health/inventory assert-ы ждали наличия ключа, а не значения. Добавлены глаголы `shoot`/`reload`/`tp_to_bot`/`tp_to_bot_facing`/`tp_to_door_point` и метрики p50/p95/p99 + пропущенные дедлайны в JSON-отчёт сценария (`[server] tickrate/metrics`). Известное ограничение harness: бот видит 104 waypoint-якоря из 127 серверных, поэтому позиции для прицеливания берутся из spawn-трансляций и команд телепорта, а не из таблицы бота.
+## SLForge: стабилизация SDK, 14 декабря 2026
+
+Код `46860882`, ABI 22. [Замеры и методика](docs/SLFORGE-DAMAGE-MEASUREMENTS.md)
+и [план типизированных обёрток](docs/SLFORGE-NATIVE-WRAPPER-PLAN.md).
+Старые +19% относились к сравнению двух обработчиков в одном debug-процессе.
+После исправления деление урона пополам в Release: raw 16,31 нс, SDK 15,93 нс,
+диапазоны перекрываются. В debug осталось +15,2% за защищённый путь.
+Для одного подписчика в тесте +1 реальный мост с SDK: 576,11 → 351,33 нс;
+прогретые выделения Rust 46 → 0 Б, managed 192 → 168 Б. Самостоятельный
+C# fresh и контроль Session с одним слушателем не ускорились.
+439 проверок SDK, 55 целевых тестов Rust, 6+6 сценариев, ABI, fmt и Clippy
+прошли. Ни генератор новых модулей, ни их загрузчик, ни перенос контента
+не запускались. Это не тест TPS, клиента или публичного сервера.
+
+## SLForge: публичный SDK · 14 декабря 2026 · feature/slforge-events-expansion
+
+База `f9b19464`. [Первые шаги](slforge/README.md) · [Миграция и контракт](docs/SLFORGE.md)
+· [C#](slforge/tests/FixturePlugin) · [Rust](crates/sl-game/tests/slforge_sdk/plugins.rs).
+Managed ABI **22**, манифест `apiVersion: 1`. Для перехода пересоберите сервер, хост,
+SDK и плагины вместе. Форма данных изменилась, число событий (77) и слотов Gameplay (75)
+не увеличилось.
+
+**Что проверено.** Сборка HelloPlugin Release без ошибок и предупреждений,
+437 проверок SDK. 35 отдельных тестов Rust: 11 в `custom_items`, 7 для моста,
+1 для старого интерфейса, 8 в API плагинов, 3 для предметов, 1 для эффектов,
+1 для структуры Gameplay и 3 прогона с настоящим CoreCLR (`managed_gameplay`,
+`managed_custom_items`, `managed_public_api`). Шесть сценариев проверены обоими
+способами: [управляемые плагины](slforge/tests/run-public-api.ps1) в серверном ядре
+и [статические плагины Rust](crates/sl-game/tests/custom_items.rs). Отдельный
+микротест не входит в эти 35. Прошли `--game-tables-check`, `cargo fmt --all -- --check`
+и строгий Clippy по всем целям пакетов `sl-game`, `sl-plugin-api`, `slforge-modules`,
+`slforge-inprocess` и `slrusted`.
+
+**Что изменилось для автора.** При входе не нужно разрешать ID вручную:
+`Events.Player.Joined` доставляет актуального игрока в безопасной фазе.
+`Events.Player.Hurting` изменяет решение синхронно по снимку. За выдачу
+предметов, потребление и таймеры отвечает общий игровой мир. При использовании
+инъектора состояние захватывается до удаления. Эффекту достаточно интервала
+и пользовательских обработчиков без обязательной регенерации. Rust-модули
+подключаются статически; их хост явно вызывает `drain` после игровой операции.
+Выгружайте плагины при наличии активного контекста мира.
+
+Вход и изменение урона в одном плагине C# ([обе версии](slforge/tests/SLForge.SDK.Tests/PublicApiBench.cs)):
+
+До:
+```csharp
+Events.PlayerJoined(ev =>
+{
+    var id = ev.IncarnationIdentity;
+    if (!id.IsComplete) return;
+    TryPostToOwner(() =>
+    {
+        if (!id.TryResolve(out var player)) return;
+        player.SendBroadcast("Welcome!", 5);
+        if (player.IsAlive) player.Inventory.Give(ItemTypeId.Medkit);
+    });
+});
+Events.BeforeDamage(ev =>
+{
+    if (ev.Damage > 0) ev.SetDamage(ev.Damage * 0.5);
+});
+```
+
+Теперь:
+```csharp
+Events.Player.Joined(ev =>
+{
+    ev.Player.Broadcast("Welcome!", 5);
+    if (ev.Player.IsAlive) ev.Player.Inventory.Add(ItemTypeId.Medkit);
+});
+Events.Player.Hurting(ev =>
+{
+    if (ev.Damage > 0) ev.Damage *= 0.5;
+});
+```
+
+В Rust [проверка здоровья](crates/sl-game/tests/custom_items/bench.rs) вместо ручного
+сопоставления сессии, подключения и персонажа сводится к `player.health(game).ok()`,
+если вызывающему достаточно `Option`. Для диагностики сохраняйте исходный `Result`.
+
+**Сравнение.** [Скрипт](slforge/tests/measure-public-api.ps1) без параметров считает
+непустые строки без комментариев, включая скобки, в помеченных парах исходников.
+C# (вход и урон): 15 → 9 строк, 4 → 2 явных `if`, ручной поиск игрока и
+постановка в очередь по 1 → 0. Rust: обработчик урона 16 → 12 строк,
+проверяемое чтение здоровья 9 → 3 строк, ручные проверки идентичности 2 → 0.
+Эти числа описывают исходники, не количество вызовов во время игры. Проверки
+не исчезли: их выполняет SDK. В коде плагина остались правила игры вместо
+вложенной лямбды со сверкой идентификаторов.
+
+С `-Execute` старый и новый интерфейсы сопоставлены **в одной сборке**,
+не между двумя бинарниками. После 10 000 прогревочных повторов порядок пары
+чередуется. Ниже медиана 7 серий (в скобках минимум и максимум)
+и выделенные байты на операцию в текущем потоке.
+C# Release: `GC.GetAllocatedBytesForCurrentThread` и заглушки SDK, не задержка
+реального перехода Rust↔CLR. В обоих вариантах на вход приходится шесть вызовов
+заглушек, на урон — ноль. Rust: профиль `test`, без `--release`, событие отправлено по реальной шине
+вручную; отдельный проход считает успешные запросы памяти, при `realloc` учитывает
+весь новый размер. Языки между собой не сравнивать.
+
+| Операция | Повторов в серии | нс: раньше → теперь | Б: раньше → теперь |
+|---|---:|---:|---:|
+| C# урон | 100 000 | 131,76 (126,06–162,47) → 137,75 (28,13–193,00) | 0 → 0 |
+| C# вход с обработкой очереди | 20 000 | 889,75 (749,41–1 025,29) → 757,84 (739,72–926,09) | 360 → 280 |
+| Rust урон | 100 000 | 227,00 (224,64–236,48) → 270,10 (265,73–275,15) | 0 → 0 |
+| Rust чтение здоровья | 100 000 | 492,24 (485,83–499,47) → 493,71 (489,76–501,15) | 0 → 0 |
+
+На входе C# выделено на 80 Б меньше. Устойчивое ускорение не установлено:
+в предыдущем прогоне медианы входа были 758,89 → 770,28 нс. В этой серии Rust
+тратил на диспетчеризацию урона дополнительно 43,10 нс, без выделений памяти. Это микроизмерения, не замер TPS или задержки клиента.
+Полный workspace, Linux, релиз и приёмку оригинальным клиентом этим не подтверждаем.
+
+## SLForge Custom Effects · 14 декабря 2026 · feature/slforge-events-expansion
+
+На базе `18625870` реализован единый серверный реестр эффектов Rust/C#.
+Повторное применение добавляет независимый экземпляр; обновление и
+продление сохраняют состояние и ритм таймера. Смена роли, смерть,
+переподключение, смена раунда и выгрузка плагина гасят старые экземпляры.
+Новые клиентские ID не передаются. [Контракт и примеры](docs/SLFORGE.md#53-custom-effects-implemented-server-extension-2026-12-14).
+
+- Managed ABI 21, 75 слотов GameplayApiV1, 77 типизированных событий; маска интереса u64 заполнена. Проверка сгенерированных таблиц прошла.
+- Windows x64, .NET 8 nethost, локальные данные, строгие фикстуры: `slforge/tests/run-gameplay.ps1` 2/2 (включая реальный Custom Item → регенерация, запрет вложенного доступа, reload/restart/unload), `sl-game --test custom_items` 4/4, `slforge-inprocess` production 7/7 + явная проверка отказа legacy ABI 1/1, `sl-plugin-api --lib` 8/8, регистрация и layout по 1/1. Итого 24 целевые проверки без пропусков. SDK: 375 утверждений на имитации ABI.
+- `cargo fmt --all -- --check` и Clippy `--all-targets -- -D warnings` для sl-game, sl-plugin-api, slforge-inprocess, slrusted прошли. Один существующий Cargo target, 2 задания. Полный workspace, Linux, игровой клиент и релизная сборка в этот прогон не входят.
 
 ## Alpha 5 · телефон и диалоги · 14 декабря 2026
 
@@ -150,3 +272,17 @@ Alpha 3: movement 9/9, SCP-127 и проверенные automatic weapons/Logic
 Содержимое RAR осмотрено локально: дерево, манифесты, ключевые исходники, схемы, документация и ссылки из кода. Полный semantic review каждой функции не проводился. В RAR отсутствует `fuzz`, хотя Cargo workspace его требует; `.git` — указатель на внешний Windows worktree, не репозиторий. Приватные данные и build artifacts нельзя считать релизным пакетом. Изменения документации не исправляют gameplay и не закрывают Phase 2. Никаких новых тестов/сборок не заявляется.
 
 Дальше: [PLAN](PLAN.md), [owner QA](CLIENT_QA_REQUIRED.md). Историю и оригинальные отчёты см. [History](docs/HISTORY.md).
+
+## История до Custom Effects: SLForge events expansion — ночная сессия, ветка feature/slforge-events-expansion (HEAD 6cd9e04f + Stage 4 d0057a30)
+
+База: merge codex/alpha5-ds-sync (4fa4bf6) поверх integration e409714. Все коммиты локальные, без push.
+
+- Событий typed: **73** (было 34). Добавлены семейства: генераторы (Started/Engaged/Unlocked/DoorToggled/ActivationStopped), дезактивация (PhaseChanged), TeslaShocked, escape/teleport, pocket (Captured/Escaped/Failed), intercom, SCP-914 (Activated/KnobChanged/CycleCompleted), ThrowableThrown, WarheadCancelled/LeverToggled/PanelUnlocked, inventory (PickedUp/Dropped/Selected/Removed/Use*), firearms (Shot/Attachment/Reload*), двери/лифты/шкафы, раунд/волны/вархед, handcuffs (с причиной снятия), CassieAnnouncementQueued, SpectatingTargetChanged, RadioToggled, voice (ChannelChanged/StartedTransmitting), MuteFlagsChanged, RoundRestartRequested/Restarted, GrenadeExploded, Jailbird (Attacked/Exploded), DryFired, MicroHid (Exploded/WindDown).
+- Стабильный реестр `EventKind` 1..73 (Rust + C# зеркало, append-only) для будущих Compatibility-инструментов. Interest-маска расширена до u64 (60 бит занято), ABI managed 20.
+- Custom Items (цикл 17:10 №1): единый серверный реестр в Session (тип/владелец/поколение, инстанс = serial + process-unique generation, состояние переживает transfer/death, cleanup через destroy_item_state, unload/reload/restart отклоняют stale handles); C# фасад + Rust Session API, два тестовых плагина через игровую логику (Rust probe-модуль и managed CustomItemsFixture round-trip).
+- GameplayApiV1: 66 слотов (+4 readback: warhead IsLocked в снапшоте, scale/gravity/admin-flags/intercom-state геттеры) (+21: warhead ops, elevator send/lock, cassie enqueue/clear/pending, round cancel-ending, intercom state, engage-all-generators, scale/gravity, admin flags, mute flags, disarm/release, drop-by-serial).
+- Консоль: `slforge list/info/status/costs/load/enable/reload/unload/disable/drain` (текстовые managed-запросы HostCommandText, ABI 16; текущий managed ABI — 19).
+- NativePatch: дизайн на базе существующего PatchRegistry зафиксирован в docs/SLFORGE.md §8.2.1 (managed extension points, без переписывания кода; реализация не начиналась).
+- Проверка: каждая группа — целевые тесты + 10 независимых ревьюеров + re-review фиксов. Полный strict workspace на финальном SHA 36bf30d0: 2357 passed / 5 failed / 5 ignored (один suite в прогоне дал stale-бинарь второго агента из общего target — `strict_release_workspace_fixtures`; изолированный повтор с пересборкой зелёный, 5/5). Пять падений — предсуществующие проблемы данных ds-sync, подтверждено на базовой точке 4fa4bf6: effects schema count и oracle layouts чинятся alpha5sync-данными; rappelling/only_primary требуют регенерированных identities с deployment (нет в локальных снапшотах); guard loadout timing падает и на базе. Ночных регрессий в этих тестах нет.
+- Bench (SLFORGE_BENCH=1, SDK channel): 0/1/10/100 подписчиков ≈ 30/61/317/973 нс/событие best-rep, 0 аллокаций; staged 1/10 ≈ 107/376 нс. p50/p95/p99 печатаются (квантование таймера 100 нс).
+- Не сделано (осознанно): RA-поверхность slforge-команд (только серверная консоль/LocalAdmin stdin), регистрация custom roles (Custom Items и Custom Effects см. выше), NativePatch реализация, Transpiler/Compatibility конвертер, session-level тесты recording-сайтов для части событий (покрыты fixture round-trip + SDK dispatch + prune/unit тесты).

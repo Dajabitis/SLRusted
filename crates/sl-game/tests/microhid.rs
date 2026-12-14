@@ -171,6 +171,45 @@ fn microhid_holster_blocked_mid_cycle() {
 }
 
 #[test]
+fn microhid_holster_mid_cycle_reports_wind_down_once() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let input_sync = inv.microhids.template.as_ref().unwrap().input_sync;
+    inv.microhids
+        .on_command(serial, &[input_sync, input::PRIMARY], 0.0)
+        .unwrap();
+    let mut t = 0.0;
+    while t < 2.0 {
+        inv.microhids.update(serial, 0.05, t);
+        t += 0.05;
+    }
+    assert_eq!(inv.microhids.get(serial).unwrap().phase, phase::WINDING_UP);
+    let readiness_at_holster = inv.microhids.get(serial).unwrap().windup;
+    // Holstering (drop/select paths) forces WINDING_DOWN outside `update`'s
+    // transition detection; the next update must still report WindDown once.
+    inv.microhids.on_holstered(serial);
+    let mut downs = Vec::new();
+    let mut t2 = t;
+    while t2 < t + 4.0 {
+        let (_, events) = inv.microhids.update(serial, 0.05, t2);
+        downs.extend(events.into_iter().filter_map(|e| match e {
+            HidEvent::WindDown { readiness, .. } => Some(readiness),
+            _ => None,
+        }));
+        t2 += 0.05;
+    }
+    assert_eq!(downs.len(), 1, "one wind-down notification after holster");
+    assert_eq!(
+        downs[0], readiness_at_holster,
+        "readiness is the wind-up progress at holster time"
+    );
+}
+
+#[test]
 fn microhid_scp914_state_syncs() {
     let Some(mut inv) = inventories() else {
         return;

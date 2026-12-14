@@ -188,6 +188,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
             &mut server,
             now,
             &sl_game::waypoints::Waypoints::default(),
+            sl_game::inventory::item_event::DROP_OTHER,
         )
         .unwrap();
     let heavy = inv.next_serial();
@@ -244,6 +245,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
                 &mut server,
                 now + 1.1,
                 &sl_game::waypoints::Waypoints::default(),
+                sl_game::inventory::item_event::DROP_OTHER,
             )
             .unwrap();
     }
@@ -327,6 +329,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
             &mut server,
             now + 4.0,
             &sl_game::waypoints::Waypoints::default(),
+            sl_game::inventory::item_event::DROP_OTHER,
         )
         .unwrap();
     searches.update(

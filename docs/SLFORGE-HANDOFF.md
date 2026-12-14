@@ -1,6 +1,35 @@
-# Передача SLForge следующему агенту · 12 декабря 2026
+# SLForge · передача от 14 декабря 2026
 
-## Начни здесь
+## Публичный SDK: текущая ветка
+
+Рабочий каталог `D:\SLRusted-events-expansion`, ветка
+`feature/slforge-events-expansion`, база до смены интерфейса `f9b19464`.
+Текущий HEAD проверяйте через `git rev-parse HEAD`. [Первый плагин](../slforge/README.md),
+[контракт и миграция](SLFORGE.md), [проверенные результаты](../STATUS.md).
+Старые каталоги, ABI и команды из заметок ниже не являются текущей инструкцией.
+
+- Собирайте сервер, хост, SDK и плагины из одного среза. Managed ABI **22**,
+  манифест **1**, 75 слотов Gameplay, 77 событий. Проверка поколения добавлена
+  в `custom_item_unregister_type`. Фингерпринт таблиц `fnv1a64:7e64d02e966f7de4`
+  не заменяет проверку версий и ручных структур.
+- `Events.Player.Joined` доставляется при безопасной обработке очереди; в лобби
+  приветствовать можно, выдавать предмет стоит только живому игроку.
+  `Events.Player.Hurting` синхронно принимает решение по снимку. При включённом
+  God Mode игровой код возвращается **до** этого обработчика.
+- Снимайте активные плагины в контексте владельца, пока доступна игровая сессия.
+  Не приравнивайте уничтожение процесса или выгрузку CLR без контекста игры
+  к проверенной очистке активного мира. Rust-модули подключаются статически.
+- Используйте только `D:\SLRusted-build-cache\target` и `--jobs 2`, без параллельных
+  тяжёлых сборок. Windows: существующие зависимости .NET 8, локальные данные
+  15.0 и настоящий `nethost.dll`. См. [проверки](SLFORGE.md#проверка-публичного-sdk).
+  Проверка SDK с имитированными вызовами и прогон через серверное ядро дают
+  разные гарантии. Ни то ни другое не подтверждает приёмку клиентом.
+
+## Архивный срез от 12 декабря 2026
+
+Ниже сохранён контекст прежней ветки, а не указание переключиться на неё.
+
+### Прежний стартовый каталог
 
 Работай в **D:\SLRusted-alpha3**, ветка **codex/slforge-plugin-api**; базовый HEAD для отсчёта — `d99c2e7`, текущий уточняй `git rev-parse HEAD` (после checkpoint — несколько локальных коммитов, см. «Что реально проверено»). Цель ветки — SCP:SL 15.0.0 Public Beta / Alpha 5. В D:\SLRusted-new-main другой checkout.
 
@@ -35,7 +64,7 @@ Get-PSDrive C,D
 
 | Где | Что смотреть |
 |---|---|
-| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 19 структур и 54 функции в PlayerApiV1 (7), GameplayApiV1 (32, включая broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
+| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 19 структур и 97 функций в PlayerApiV1 (7), GameplayApiV1 (75, включая Custom Effects и broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
 | crates/slforge-modules/src/bin/slforge-export.rs | Режим --game-tables создаёт slforge/SLForge.SDK/GameTables.g.cs. Не редактируй результат вручную. Тест managed_game_tables_match_host сверяет текст генерации. Базовые вызовы, часть событий и enum ещё описаны вручную. |
 | crates/slrusted/src/slforge.rs, crates/slrusted/src/slforge/gameplay.rs, crates/slrusted/src/slforge/world_api.rs, main.rs | Runtime, выдача и очистка контекста в command_with_game_api, проверки handles, Rust-операции и обработка очереди. Живой доступ только в разрешённой фазе. |
 | crates/sl-game/src/session.rs, session/admin.rs, admin_toys.rs, pickups.rs, crates/sl-net/src/world.rs | Изменения v4 в игровых операциях и адресной репликации. Отдельно проверить очистку объектов и поведение без плагинов. |
@@ -57,6 +86,7 @@ Get-PSDrive C,D
 - **Ловушка окружения:** target — symlink на `C:\Users\Finor\SLRusted-alpha2-validation\target`. После распаковки zip mtime старых файлов вводили cargo в заблуждение (stale rlib без plugin_* методов). Лечение: обновить mtime у изменённых .rs (или `cargo clean -p <pkg>`; в этот раз clean снёс ~55 GiB кэша — место на C: освободилось, общий кэш второго агента придётся пересобирать). Не запускать два cargo параллельно.
 - Локальные журналы в %TEMP% (slforge-*.log, rt-*.log). Не включать в коммит. Клиент и Central Server не запускались.
 
+- **Раунд расширения событий (feature/slforge-events-expansion от e409714):** typed Connection события, полное покрытие PlayerHealed, ItemPickedUp/Dropped/Selected/Removed + ItemUse lifecycle, ShotFired/AttachmentChanged/Reload lifecycle всех механизмов, Door/Elevator/Locker, RoundStarted/Ended/WaveSpawned/WarheadStarted/Detonated, AbilityUsed для всех SCP. MANAGED_ABI_VERSION поднят до 10 (NativeDamage victim fields, NativeRoleChanged reason, NativeItemEvent/ItemUse/ShotFired/AttachmentChanged/ReloadEvent/WorldEvent/RoundEvent/AbilityUsed). **Проверено:** strict workspace **2347 passed / 0 failed / 5 ignored** (incl. sl-bot), round-trip PASS, SDK 270 assertions, listener-гейты interest bits расширены до 21 события. Осталось: cancellable Before* для pickup/door/use/shot, AdminToy/Landline/Generator/Tesla/decontamination события, per-ability payload, PlayerHealed для прямых stat-записей прочих обработчиков.
 ## Ближайшие шаги в порядке выполнения
 
 1. **Команды: help и динамические права.** Permission-гейт уже подключён (builtin-имена, fail-closed). Осталось: записи плагин-команд в help/дамп команд и подключение `register_permission` для кастомных имён (аллокатор ужесточён, но не подключён к resolver'у).
@@ -92,3 +122,12 @@ cargo test --locked --workspace --jobs 2
 run-inprocess.ps1 включает дополнительный release-бенчмарк. run-gameplay.ps1 сам включает строгий режим для выделенного сценария. Для полного строгого прогона отдельно настрой остальные fixtures по docs/OPERATIONS.md. Не ослабляй проверки для получения PASS.
 
 Не запускай клиент. Не останавливай процессы без согласования. Не меняй main и теги, не делай push без разрешения. При подготовке коммита проверь каждый новый файл, включая сгенерированные привязки и тесты. Не добавляй data/, архивы, игровые DLL, декомпиляты, ключи и результаты локальных запусков.
+
+## Архив: SLForge на f9b19464 (Custom Effects поверх 18625870, до ABI 22)
+
+- 77 типизированных событий: ID 74–77 занимают последние четыре бита маски u64. Для следующего события нужен второй блок с версионированием, а не переиспользование существующих битов.
+- Managed ABI **21**, GameplayApiV1 **75** слотов, fingerprint `fnv1a64:25dfe5b38367c677`. Пересобрать SDK и хост вместе.
+- Custom Effects: [контракт и примеры Rust и C#](SLFORGE.md#53-custom-effects-implemented-server-extension-2026-12-14). Одна регистрация типа переживает перезапуск раунда, но живые экземпляры и таймеры не переносятся. Проверка реального использования предмета и регенерации: `sl-game --test custom_items` и `slforge/tests/run-gameplay.ps1`.
+- Консоль: `slforge list | info <id> | status | costs | load <dir> | enable <dir> | disable <id> | reload <id> | unload <id> | drain` (enable/disable — алиасы без персистентности).
+- Известные предсуществующие падения strict workspace (не ночные регрессии, подтверждено на 4fa4bf6): effects schema count 78≠77 и oracle layouts — лечатся alpha5sync-данными; ntf_flight оба теста — нет deployment-настроек в локальных identities.json (нужна регенерация данных владельцем); guard loadout timing (348.94 vs 349.0) — ds-sync timing.
+- Воспроизведение gate: `cargo fmt --all -- --check`, workspace clippy `-D warnings`, strict workspace (env см. выше в файле), `dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests` (375 assertions), `slforge/tests/run-gameplay.ps1 -Nethost <dotnet packs path>`, bench `SLFORGE_BENCH=1 dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests`.

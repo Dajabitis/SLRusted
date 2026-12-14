@@ -33,6 +33,7 @@ sl-profiling = { workspace = true, optional = true }
 base64 = { workspace = true }
 sl-world = { path = "../sl-world" }
 slforge-inprocess = { path = "../slforge-inprocess" }
+slforge-modules = { path = "../slforge-modules" }
 
 [features]
 physics-profiler = ["sl-physics/physics-profiler"]

@@ -2520,6 +2520,7 @@ dependencies = [
  "sl-proto",
  "sl-world",
  "slforge-inprocess",
+ "slforge-modules",
  "thiserror",
  "unicode-general-category",
 ]

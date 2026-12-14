@@ -12,6 +12,8 @@ public static class Round
     public static bool TrySetLocked(bool locked) => SlForgeGame.SetRoundLocked(locked);
     /// <summary>Requests native ForceRoundStart, not an immediate synchronous round spawn.</summary>
     public static bool TryForceStart() => SlForgeGame.ForceStart();
+    /// <summary>Cancels a pending round ending. False when no ending is pending.</summary>
+    public static bool TryCancelEnding() => SlForgeGame.RoundCancelEnding();
 }
 
 public enum WaveType { Ntf = 0, Chaos = 1, NtfMini = 2, ChaosMini = 3 }

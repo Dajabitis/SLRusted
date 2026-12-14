@@ -198,7 +198,7 @@ impl Searches {
         server: &mut MirrorServer,
         physics: Option<&sl_physics::PhysicsWorld>,
         now: f64,
-    ) {
+    ) -> Vec<u16> {
         let mut destroyed = Vec::new();
         for (&id, jar) in &mut self.jars {
             let Some(object) = world.get(id) else {
@@ -224,7 +224,11 @@ impl Searches {
                 destroyed.push(id);
             }
         }
+        let mut destroyed_serials = Vec::new();
         for id in destroyed {
+            if let Some(serial) = self.pickup_serial(id) {
+                destroyed_serials.push(serial);
+            }
             let searchers: Vec<_> = self
                 .active
                 .iter()
@@ -235,5 +239,6 @@ impl Searches {
             }
             self.hide_jar(id, State::Destroyed, world);
         }
+        destroyed_serials
     }
 }

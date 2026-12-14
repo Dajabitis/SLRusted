@@ -949,6 +949,74 @@ pub struct Outgoing {
     pub effect: Effect,
 }
 
+/// Plugin-facing inventory event kinds recorded in `Inventories` and drained
+/// by `Session` (which owns player incarnation identity).
+pub mod item_event {
+    pub const SOURCE_SEARCH: i32 = 0;
+    pub const SOURCE_LOCKER: i32 = 1;
+    pub const SOURCE_SCP914: i32 = 2;
+    pub const SOURCE_ESCAPE_RECLAIM: i32 = 3;
+    pub const DROP_VOLUNTARY: i32 = 0;
+    pub const DROP_THROWN: i32 = 1;
+    pub const DROP_DEATH: i32 = 2;
+    pub const DROP_DISARMED: i32 = 3;
+    pub const DROP_ADMIN_DISARM: i32 = 4;
+    pub const DROP_ROLE_CHANGE: i32 = 5;
+    pub const DROP_ARMOR_SWAP: i32 = 6;
+    pub const DROP_CAPACITY: i32 = 7;
+    pub const DROP_SCP914: i32 = 8;
+    pub const DROP_OTHER: i32 = 9;
+    pub const REMOVED_CONSUMED: i32 = 0;
+    pub const REMOVED_ADMIN: i32 = 1;
+    pub const REMOVED_STRIP: i32 = 2;
+    pub const REMOVED_LOADOUT_RESET: i32 = 3;
+    pub const REMOVED_CUSTOM_DESTROY: i32 = 4;
+}
+
+pub(crate) enum PendingItemEvent {
+    PickedUp {
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        pickup_net_id: u32,
+        from_locker: bool,
+        source: i32,
+    },
+    Dropped {
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        pickup_net_id: u32,
+        reason: i32,
+    },
+    Selected {
+        conn: ConnectionId,
+        previous_serial: u16,
+        previous_type: i32,
+        serial: u16,
+        item_type: i32,
+    },
+    Removed {
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        cause: i32,
+    },
+    AttachmentChanged {
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        old_code: u32,
+        new_code: u32,
+    },
+    RadioToggled {
+        conn: ConnectionId,
+        serial: u16,
+        enabled: bool,
+        range: i32,
+    },
+}
+
 pub struct Inventories {
     data: ItemData,
     serial: u16,
@@ -958,6 +1026,8 @@ pub struct Inventories {
     pub jailbirds: Jailbirds,
     pub marshmallows: Marshmallows,
     pub scp1509s: Scp1509s,
+    /// Custom item definitions and instances (see `crate::custom_items`).
+    pub custom_items: crate::custom_items::CustomItems,
     /// `AttachmentsServerHandler.PlayerPreferences`: attachment codes by weapon.
     preferences: HashMap<ConnectionId, HashMap<i32, u32>>,
     /// Firearm effects waiting to be sent.
@@ -1007,6 +1077,20 @@ pub struct Inventories {
     card_owners: HashMap<ConnectionId, String>,
     /// `RoleTypeId` per player, for the `NametagDetail._roleBasedPrefixes` lookup.
     card_roles: HashMap<ConnectionId, i8>,
+    /// Inventory changes awaiting Session dispatch to plugins.
+    pub(crate) pending_item_events: Vec<PendingItemEvent>,
+    /// Item-use lifecycle records awaiting Session dispatch (phase: 0 started,
+    /// 1 activated, 2 completed, 3 cancelled).
+    pub(crate) pending_item_uses: Vec<PendingItemUse>,
+}
+
+pub(crate) struct PendingItemUse {
+    pub phase: i32,
+    pub incarnation: u64,
+    pub custom: Option<Box<sl_plugin_api::ConsumedCustomItem>>,
+    pub conn: ConnectionId,
+    pub serial: u16,
+    pub item_type: i32,
 }
 
 /// The configured inventory limits (`InventoryLimits.GetCategoryLimit`/`GetAmmoLimit` read
@@ -1050,6 +1134,7 @@ impl Inventories {
             jailbirds,
             marshmallows,
             scp1509s,
+            custom_items: crate::custom_items::CustomItems::default(),
             preferences: HashMap::new(),
             outbox: Vec::new(),
             last_now: 0.0,
@@ -1079,6 +1164,8 @@ impl Inventories {
             tape_requests: Vec::new(),
             card_owners: HashMap::new(),
             card_roles: HashMap::new(),
+            pending_item_events: Vec::new(),
+            pending_item_uses: Vec::new(),
         }
     }
 
@@ -1231,6 +1318,7 @@ impl Inventories {
         if self.current(conn).is_none_or(|(held, _)| held != serial) {
             return false;
         }
+        let old_code = self.firearms.get(serial).map_or(0, |f| f.code);
         let mut effects = Vec::new();
         let Some(inv) = self.players.get_mut(&conn) else {
             return false;
@@ -1241,6 +1329,16 @@ impl Inventories {
         else {
             return false;
         };
+        if code != old_code {
+            self.pending_item_events
+                .push(PendingItemEvent::AttachmentChanged {
+                    conn,
+                    serial,
+                    item_type,
+                    old_code,
+                    new_code: code,
+                });
+        }
         self.preferences
             .entry(conn)
             .or_default()
@@ -1484,6 +1582,7 @@ impl Inventories {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        let consumed_type = self.item_by_serial(conn, serial);
         self.destroy_item_state(serial);
         if self.current(conn).is_some_and(|(s, _)| s == serial) {
             self.set_current(conn, 0, -1, players, world);
@@ -1492,6 +1591,14 @@ impl Inventories {
             p.remove_item(serial);
         }
         self.send(conn, players, world, server, now);
+        if let Some(item_type) = consumed_type {
+            self.pending_item_events.push(PendingItemEvent::Removed {
+                conn,
+                serial,
+                item_type,
+                cause: item_event::REMOVED_CONSUMED,
+            });
+        }
     }
 
     /// `Inventory.TryGetBodyArmor`: helmet and vest efficacy of the armor carried.
@@ -1764,7 +1871,47 @@ impl Inventories {
         now: f64,
     ) -> bool {
         self.collect_pickup(
-            conn, serial, item_type, false, false, players, world, server, now,
+            conn,
+            serial,
+            item_type,
+            false,
+            false,
+            players,
+            world,
+            server,
+            now,
+            0,
+            item_event::SOURCE_SEARCH,
+        )
+    }
+
+    /// Collect with tracked pickup identity for the `ItemPickedUp` event.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn collect_tracked(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        from_locker: bool,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+        pickup_net_id: u32,
+        source: i32,
+    ) -> bool {
+        self.collect_pickup(
+            conn,
+            serial,
+            item_type,
+            false,
+            from_locker,
+            players,
+            world,
+            server,
+            now,
+            pickup_net_id,
+            source,
         )
     }
 
@@ -1781,7 +1928,17 @@ impl Inventories {
         now: f64,
     ) -> bool {
         let collected = self.collect_pickup(
-            conn, serial, item_type, false, true, players, world, server, now,
+            conn,
+            serial,
+            item_type,
+            false,
+            true,
+            players,
+            world,
+            server,
+            now,
+            0,
+            item_event::SOURCE_LOCKER,
         );
         if collected && item_type == item::GUN_SCP127 {
             // ServerOnPickedUp selects the locker gun before the manager's OnAdded RPC.
@@ -1791,6 +1948,45 @@ impl Inventories {
             self.push_effects(conn, serial, item_type, effects);
         }
         collected
+    }
+
+    /// Fills the pickup net ID into the most recent queued collect/drop entry.
+    pub(crate) fn patch_pickup_net_id(&mut self, conn: ConnectionId, serial: u16, net_id: u32) {
+        if let Some(slot) =
+            self.pending_item_events
+                .iter_mut()
+                .rev()
+                .find_map(|entry| match entry {
+                    PendingItemEvent::PickedUp {
+                        conn: c,
+                        serial: s,
+                        pickup_net_id,
+                        ..
+                    } if *c == conn && *s == serial => Some(pickup_net_id),
+                    _ => None,
+                })
+        {
+            *slot = net_id;
+        }
+    }
+
+    pub(crate) fn patch_drop_net_id(&mut self, conn: ConnectionId, serial: u16, net_id: u32) {
+        if let Some(slot) =
+            self.pending_item_events
+                .iter_mut()
+                .rev()
+                .find_map(|entry| match entry {
+                    PendingItemEvent::Dropped {
+                        conn: c,
+                        serial: s,
+                        pickup_net_id,
+                        ..
+                    } if *c == conn && *s == serial => Some(pickup_net_id),
+                    _ => None,
+                })
+        {
+            *slot = net_id;
+        }
     }
 
     /// `Scp914ItemProcessor.UpgradeInventoryItem` validates the pickup, then adds the item
@@ -1807,7 +2003,17 @@ impl Inventories {
         now: f64,
     ) -> bool {
         self.collect_pickup(
-            conn, serial, item_type, true, false, players, world, server, now,
+            conn,
+            serial,
+            item_type,
+            true,
+            false,
+            players,
+            world,
+            server,
+            now,
+            0,
+            item_event::SOURCE_SCP914,
         )
     }
 
@@ -1823,6 +2029,8 @@ impl Inventories {
         world: &World,
         server: &mut MirrorServer,
         now: f64,
+        pickup_net_id: u32,
+        source: i32,
     ) -> bool {
         if serial == 0
             || players.get(conn).is_none()
@@ -1873,6 +2081,14 @@ impl Inventories {
         let effects = self.firearms.resync(serial);
         self.push_effects(conn, serial, item_type, effects);
         self.send(conn, players, world, server, now);
+        self.pending_item_events.push(PendingItemEvent::PickedUp {
+            conn,
+            serial,
+            item_type,
+            pickup_net_id,
+            from_locker,
+            source,
+        });
         true
     }
 
@@ -1951,6 +2167,8 @@ impl Inventories {
         world: &World,
         server: &mut MirrorServer,
         now: f64,
+        pickup_net_id: u32,
+        source: i32,
     ) -> bool {
         let count = self.candy_room(conn).min(stored.len());
         if count == 0 {
@@ -1958,7 +2176,21 @@ impl Inventories {
         }
         let bag = match self.candy_bag(conn) {
             Some(bag) => bag,
-            None if self.collect(conn, serial, item::SCP330, players, world, server, now) => serial,
+            None if self.collect_tracked(
+                conn,
+                serial,
+                item::SCP330,
+                false,
+                players,
+                world,
+                server,
+                now,
+                pickup_net_id,
+                source,
+            ) =>
+            {
+                serial
+            }
             None => return false,
         };
         self.candy_bags
@@ -2126,7 +2358,17 @@ impl Inventories {
             len => len,
         };
         if let Some(state) = self.radios.get_mut(&serial) {
+            let before = (state.enabled, state.range);
             state.command(*command, count);
+            if conn >= 0 && (state.enabled, state.range) != before {
+                self.pending_item_events
+                    .push(PendingItemEvent::RadioToggled {
+                        conn,
+                        serial,
+                        enabled: state.enabled,
+                        range: i32::from(state.range),
+                    });
+            }
         }
         true
     }
@@ -2478,6 +2720,7 @@ impl Inventories {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        drop_reason: i32,
     ) -> Option<i32> {
         if self.use_locks.contains_key(&serial) || !self.allow_holster(serial) {
             return None;
@@ -2513,6 +2756,13 @@ impl Inventories {
         // Firearms, Micro-HIDs, Jailbirds, Marshmallows and SCP-1509 stay in their
         // serial-indexed registries while on the ground.
         self.send(conn, players, world, server, now);
+        self.pending_item_events.push(PendingItemEvent::Dropped {
+            conn,
+            serial,
+            item_type,
+            pickup_net_id: 0,
+            reason: drop_reason,
+        });
         Some(item_type)
     }
 
@@ -2562,6 +2812,7 @@ impl Inventories {
     }
 
     pub(crate) fn destroy_item_state(&mut self, serial: u16) {
+        self.custom_items.on_item_destroyed(serial);
         self.card_inspections.remove(&serial);
         self.single_use.remove(&serial);
         self.firearms.on_removed(serial);
@@ -2859,6 +3110,7 @@ impl Inventories {
                 self.update_owner.entry(*serial).or_insert(conn);
             }
         }
+        let mut drained_radios: Vec<(ConnectionId, u16, u8)> = Vec::new();
         for (&serial, radio) in &mut self.radios {
             if !radio.enabled {
                 continue;
@@ -2875,7 +3127,21 @@ impl Inventories {
             .max(0.0);
             if radio.battery == 0.0 {
                 radio.enabled = false;
+                if let Some(owner) = owner
+                    && owner >= 0
+                {
+                    drained_radios.push((owner, serial, radio.range));
+                }
             }
+        }
+        for (conn, serial, range) in drained_radios {
+            self.pending_item_events
+                .push(PendingItemEvent::RadioToggled {
+                    conn,
+                    serial,
+                    enabled: false,
+                    range: i32::from(range),
+                });
         }
         self.last_now = now;
         for (&conn, p) in &mut self.players {
@@ -2936,10 +3202,17 @@ impl Inventories {
 
     /// `ItemSerialGenerator.GenerateNext`.
     pub fn next_serial(&mut self) -> u16 {
-        if self.serial > 65000 {
-            self.serial = 0;
+        // Skip serials still owned by live custom instances: after wrap, a
+        // reused serial must never alias a live custom handle.
+        for _ in 0..66000 {
+            if self.serial > 65000 {
+                self.serial = 0;
+            }
+            self.serial += 1;
+            if self.custom_items.type_id_of(self.serial).is_none() {
+                return self.serial;
+            }
         }
-        self.serial += 1;
         self.serial
     }
 
@@ -3023,6 +3296,17 @@ impl Inventories {
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
         self.outbox.retain(|o| o.owner != conn);
+        // Drop queued plugin events for the departed connection so a later
+        // drain cannot attribute them to a reused connection ID.
+        self.pending_item_events.retain(|event| match event {
+            PendingItemEvent::PickedUp { conn: c, .. }
+            | PendingItemEvent::Dropped { conn: c, .. }
+            | PendingItemEvent::Selected { conn: c, .. }
+            | PendingItemEvent::Removed { conn: c, .. }
+            | PendingItemEvent::AttachmentChanged { conn: c, .. }
+            | PendingItemEvent::RadioToggled { conn: c, .. } => *c != conn,
+        });
+        self.pending_item_uses.retain(|event| event.conn != conn);
         if let Some(p) = self.players.remove(&conn) {
             for (s, t) in p.items {
                 if s == p.current {
@@ -3201,12 +3485,32 @@ impl Inventories {
         } else {
             PlayerInventory::default()
         };
+        let discarded_current = old
+            .items
+            .iter()
+            .find(|(s, _)| *s == old.current)
+            .map(|(s, t)| (*s, *t));
         for (s, t) in old.items {
             if s == old.current {
                 let effects = self.holster_effects(conn, s, t);
                 self.push_effects(conn, s, t, effects);
             }
             self.destroy_item_state(s);
+            self.pending_item_events.push(PendingItemEvent::Removed {
+                conn,
+                serial: s,
+                item_type: t,
+                cause: item_event::REMOVED_LOADOUT_RESET,
+            });
+        }
+        if let Some((previous_serial, previous_type)) = discarded_current {
+            self.pending_item_events.push(PendingItemEvent::Selected {
+                conn,
+                previous_serial,
+                previous_type,
+                serial: 0,
+                item_type: -1,
+            });
         }
         // Ammo first: starting firearms load their magazine from it. A full reset creates a
         // fresh dictionary; a non-reset grant keeps the existing entries and their free slots.
@@ -3287,6 +3591,48 @@ impl Inventories {
             p.remove_item(serial);
         }
         self.dirty_capacity.insert(conn);
+        self.pending_item_events.push(PendingItemEvent::Removed {
+            conn,
+            serial,
+            item_type,
+            cause: item_event::REMOVED_ADMIN,
+        });
+        true
+    }
+
+    /// Removes one held item by serial (`ServerRemoveItem` funnel). Used by
+    /// custom-item destruction; the removal reason distinguishes it from
+    /// admin removal in plugin events.
+    pub fn remove_item_by_serial(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(item_type) = self.item_by_serial(conn, serial) else {
+            return false;
+        };
+        let current = self.current(conn).map(|(s, _)| s);
+        let effects = self.holster_effects(conn, serial, item_type);
+        self.push_effects(conn, serial, item_type, effects);
+        self.destroy_item_state(serial);
+        if current == Some(serial) {
+            self.set_current(conn, 0, -1, players, world);
+        }
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.remove_item(serial);
+        }
+        self.dirty_capacity.insert(conn);
+        self.send(conn, players, world, server, now);
+        self.pending_item_events.push(PendingItemEvent::Removed {
+            conn,
+            serial,
+            item_type,
+            cause: item_event::REMOVED_CUSTOM_DESTROY,
+        });
         true
     }
 
@@ -3306,6 +3652,12 @@ impl Inventories {
             let effects = self.holster_effects(conn, *serial, *item_type);
             self.push_effects(conn, *serial, *item_type, effects);
             self.destroy_item_state(*serial);
+            self.pending_item_events.push(PendingItemEvent::Removed {
+                conn,
+                serial: *serial,
+                item_type: *item_type,
+                cause: item_event::REMOVED_STRIP,
+            });
         }
         if old.current != 0 {
             self.set_current(conn, 0, -1, players, world);
@@ -3530,7 +3882,7 @@ impl Inventories {
             let effects = self.holster_effects(conn, s, t);
             self.push_effects(conn, s, t, effects);
         }
-        match next {
+        let result = match next {
             None => {
                 self.set_current(conn, 0, -1, players, world);
                 Some((0, -1))
@@ -3546,7 +3898,17 @@ impl Inventories {
                 self.push_effects(conn, s, t, effects);
                 Some((s, t))
             }
+        };
+        if let Some((serial, item_type)) = result {
+            self.pending_item_events.push(PendingItemEvent::Selected {
+                conn,
+                previous_serial: previous.map_or(0, |(s, _)| s),
+                previous_type: previous.map_or(-1, |(_, t)| t),
+                serial,
+                item_type,
+            });
         }
+        result
     }
 }
 

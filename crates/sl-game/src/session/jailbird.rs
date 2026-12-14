@@ -23,6 +23,9 @@ struct SwingOutcome {
     hit_player: bool,
     /// Damage dealt by ordinary melee swings (charge damage does not count towards wear).
     melee_dealt: f32,
+    /// Player-hit/damage for the plugin event (both branches; windows excluded).
+    event_hit_player: bool,
+    event_damage: f32,
 }
 
 impl Session {
@@ -95,6 +98,17 @@ impl Session {
             &mut effects,
         );
         inv.push_effects(owner, serial, crate::inventory::item::JAILBIRD, effects);
+        if owner >= 0 {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::JailbirdAttacked {
+                    conn: owner,
+                    serial,
+                    charged: charge,
+                    hit_player: outcome.event_hit_player,
+                    damage: outcome.event_damage,
+                },
+            );
+        }
         if outcome.hit_player {
             // `Hitmarker.SendHitmarkerDirectly(owner, 1f)`.
             let mut w = NetworkWriter::new();
@@ -134,6 +148,8 @@ impl Session {
         let mut result = SwingOutcome {
             hit_player: false,
             melee_dealt: 0.0,
+            event_hit_player: false,
+            event_damage: 0.0,
         };
         let Some(state) = self.roles.get(&owner).copied().filter(|r| r.is_alive()) else {
             return result;
@@ -249,6 +265,8 @@ impl Session {
                 continue;
             }
             result.hit_player = true;
+            result.event_hit_player = true;
+            result.event_damage += applied;
             if charge {
                 // `ApplyDamage`: a charge hit flashes and concusses (addDuration).
                 // `JailbirdItem.ApplyDamage`: both effects use addDuration: true.
@@ -332,6 +350,21 @@ impl Session {
         let Some(attacker) = self.attacker(owner, players) else {
             return logs;
         };
+        let will_explode = matches!(
+            self.grenades
+                .configs
+                .get(&crate::inventory::item::GRENADE_HE)
+                .map(|config| &config.blast),
+            Some(crate::grenades::Blast::He(_))
+        );
+        if owner >= 0 && will_explode {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::JailbirdExploded {
+                    conn: owner,
+                    serial,
+                },
+            );
+        }
         self.explode_consumable(
             position,
             crate::damage::explosion_type::JAILBIRD,

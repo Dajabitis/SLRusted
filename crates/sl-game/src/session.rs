@@ -273,6 +273,7 @@ enum PickupSpawnState {
 
 pub mod admin;
 pub mod cola;
+mod custom_effects;
 mod deadman;
 mod decontamination;
 mod deployment;
@@ -618,6 +619,24 @@ pub struct Session {
     scp_shield_overflow_bonus: f32,
     /// Players whose stats changed role this frame (sent on the next update).
     pending_stats: Vec<ConnectionId>,
+    /// World interaction records awaiting plugin dispatch at the next drain.
+    pub(crate) pending_world_events: Vec<admin::PendingWorldEvent>,
+    /// Reentrancy guard for drain_world_events (nested drains defer to the outer loop).
+    draining_world_events: bool,
+    /// Reentrancy guard for drain_item_events (same contract).
+    draining_item_events: bool,
+    /// Bumped by cassie_clear so in-flight queued events from before the clear are dropped at drain.
+    cassie_generation: u64,
+    /// Connection that started the current SCP-914 cycle (for Scp914CycleCompleted).
+    scp914_activator: Option<ConnectionId>,
+    /// Last accepted voice frame time per connection (VoiceStartedTransmitting edge).
+    voice_last_accepted: std::collections::HashMap<ConnectionId, f64>,
+    /// Server-only custom effect types/instances (see `crate::custom_effects`).
+    pub(crate) custom_effects: crate::custom_effects::CustomEffects,
+    /// RoundRestartRequested already queued/dispatched for this session (dedup guard).
+    restart_request_queued: bool,
+    /// RoundEnded already dispatched for this round (re-armed by start_round).
+    round_ended_dispatched: bool,
     /// The movement of every player with a first person role.
     pub(crate) fpc: HashMap<ConnectionId, FpcState>,
     /// The server side of each first person player's movement module.
@@ -963,6 +982,15 @@ impl Session {
             scps_overflowing: false,
             scp_shield_overflow_bonus: 0.0,
             pending_stats: Vec::new(),
+            pending_world_events: Vec::new(),
+            draining_world_events: false,
+            draining_item_events: false,
+            cassie_generation: 0,
+            scp914_activator: None,
+            voice_last_accepted: std::collections::HashMap::new(),
+            custom_effects: crate::custom_effects::CustomEffects::default(),
+            restart_request_queued: false,
+            round_ended_dispatched: false,
             fpc: HashMap::new(),
             motors: HashMap::new(),
             motor_trace_last: HashMap::new(),
@@ -1226,6 +1254,32 @@ impl Session {
     /// Marks a successfully rebuilt world. Must be called by the integrator
     /// after the replacement `Session` is ready, before any prepared work is
     /// accepted for the new round.
+    /// Queues the RoundRestartRequested plugin event exactly once per session
+    /// (auto and administrative requests dedupe), after the lifecycle note.
+    /// Returns true when this call queued the event.
+    pub fn queue_round_restart_requested(&mut self, automatic: bool) -> bool {
+        if self.restart_request_queued || !self.note_round_restart_requested() {
+            return false;
+        }
+        self.restart_request_queued = true;
+        self.pending_world_events
+            .push(admin::PendingWorldEvent::RoundRestartRequested { automatic });
+        true
+    }
+
+    /// Flushes pending plugin events (used before this session is replaced at
+    /// round restart so queued events are not lost with the old session).
+    pub fn drain_pending_events(&mut self, server: &mut MirrorServer, players: &Players) {
+        self.drain_effect_changes(server, players);
+    }
+
+    /// Queues the RoundRestarted plugin event on the replacement session; it is
+    /// delivered by that session's first drain (after scene installation).
+    pub fn queue_round_restarted(&mut self) {
+        self.pending_world_events
+            .push(admin::PendingWorldEvent::RoundRestarted);
+    }
+
     pub fn note_round_restarted(&mut self) -> bool {
         self.lifecycle
             .record(crate::resources::LifecycleEvent::RoundRestarted)
@@ -2249,7 +2303,7 @@ impl Session {
                 state.position
             );
         }
-        self.elevators.interact(
+        let accepted = self.elevators.interact(
             &self.schema,
             world,
             doors,
@@ -2258,7 +2312,17 @@ impl Session {
             collider_id,
             now,
             trace,
-        )
+        );
+        if accepted {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::ElevatorUsed {
+                    conn,
+                    net_id,
+                    collider_id: collider_id.map_or(-1, i32::from),
+                },
+            );
+        }
+        accepted
     }
 
     /// The frame update of the map's moving parts: elevator chambers, and SCP-173's gate opening
@@ -2324,6 +2388,7 @@ impl Session {
         {
             return false;
         }
+        let from = self.roles.get(&conn).map_or(position, |r| r.position);
         // `ChaosCarRole.ServerOverridePosition`: the car has no FPC motor; the
         // override rides its position-receiver subroutine to the owner only.
         if self
@@ -2358,6 +2423,19 @@ impl Session {
             msg.write(&mut w);
             let packed = pack(self.network.subroutine_id, w.as_bytes());
             server.send_packed(conn, &packed, sl_net::server::RELIABLE, now);
+            if conn >= 0
+                && from.iter().all(|v| v.is_finite())
+                && server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::PlayerTeleported>()
+            {
+                self.pending_world_events
+                    .push(admin::PendingWorldEvent::PlayerTeleported {
+                        conn,
+                        from,
+                        to: position,
+                    });
+            }
             return true;
         }
         if !self.fpc.contains_key(&conn) {
@@ -2401,6 +2479,19 @@ impl Session {
         }
         self.record_position(conn, position, now);
         self.send_position_override(conn, relative, server, now);
+        if conn >= 0
+            && from.iter().all(|v| v.is_finite())
+            && server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::PlayerTeleported>()
+        {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::PlayerTeleported {
+                    conn,
+                    from,
+                    to: position,
+                });
+        }
         true
     }
 
@@ -2777,6 +2868,7 @@ impl Session {
     pub fn on_player_added(&mut self, conn: ConnectionId) {
         // Connection ids are reused by LiteNetLib's free list; a fresh incarnation
         // prevents prepared work from the previous owner being applied here.
+        self.clear_custom_effects_on_disconnect(conn);
         self.player_meta.touch(conn);
         self.on_landline_player_added(conn);
         self.roles.insert(conn, PlayerRole::default());
@@ -2933,7 +3025,12 @@ impl Session {
         }
         let handler =
             DamageHandler::universal(crate::damage::KILL, crate::damage::translation::UNKNOWN);
-        self.kill(conn, &handler, players, world, server, now)
+        let killed = self.kill(conn, &handler, players, world, server, now);
+        if killed {
+            // Inventories::on_disconnected discards pending events for this connection.
+            self.drain_item_events(server, players);
+        }
+        killed
     }
 
     /// `ReferenceHub.AllHubs` in insertion order, excluding the dedicated host.
@@ -2984,6 +3081,23 @@ impl Session {
             .spectating
             .set_target(conn, observer_role, net_id, target_allowed)
             .unwrap_or(false);
+        if accepted && previous != Some(net_id) && conn >= 0 {
+            let previous_target = previous.and_then(|previous_net_id| {
+                self.order.iter().copied().find(|&candidate| {
+                    players
+                        .get(candidate)
+                        .is_some_and(|handle| handle.net_id == previous_net_id)
+                })
+            });
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::SpectatingTargetChanged {
+                    observer: conn,
+                    previous_net_id: previous.unwrap_or(0),
+                    new_net_id: net_id,
+                    target: target_conn.filter(|c| *c >= 0),
+                    previous_target: previous_target.filter(|c| *c >= 0),
+                });
+        }
         if accepted
             && previous != Some(net_id)
             && let Some(target_conn) = target_conn
@@ -3097,6 +3211,18 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Result<u32, String> {
+        self.place_pickup_with_serial(pickup, state, world, server, now)
+            .map(|(net_id, _)| net_id)
+    }
+
+    fn place_pickup_with_serial(
+        &mut self,
+        pickup: &sl_mapgen::pickups::SpawnedPickup,
+        state: PickupSpawnState,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<(u32, u16), String> {
         let (template, _) = self
             .searches
             .template(pickup.item_type)
@@ -3162,7 +3288,7 @@ impl Session {
         ) {
             self.searches.mark_from_locker(net_id);
         }
-        Ok(net_id)
+        Ok((net_id, serial))
     }
 
     pub fn lockers(&self) -> &Lockers {
@@ -3208,11 +3334,21 @@ impl Session {
         }
         if let LockerInteraction::Toggled {
             chamber,
+            open,
             unlock,
             spawn,
             ..
         } = &result
         {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::LockerToggled {
+                    conn,
+                    locker_net_id: net_id,
+                    chamber: *chamber as u32,
+                    collider_id: i32::from(collider_id),
+                    opened: *open,
+                },
+            );
             for &pickup in unlock {
                 self.searches.set_locked(world, pickup, false);
             }
@@ -3390,7 +3526,16 @@ impl Session {
             .and_then(|inv| inv.item_by_serial(conn, serial))
             .is_some_and(crate::scp244::is_jar)
         {
-            self.drop_jar(conn, serial, false, players, world, server, now);
+            self.drop_jar(
+                conn,
+                serial,
+                false,
+                players,
+                world,
+                server,
+                now,
+                crate::inventory::item_event::DROP_VOLUNTARY,
+            );
             return true;
         }
         if self
@@ -3426,6 +3571,11 @@ impl Session {
                 server,
                 now,
                 &self.waypoints,
+                if try_throw {
+                    crate::inventory::item_event::DROP_THROWN
+                } else {
+                    crate::inventory::item_event::DROP_VOLUNTARY
+                },
             )
         };
         if let (Some(id), Some(motion)) = (id, motion) {
@@ -3730,7 +3880,7 @@ impl Session {
         // `StandardDistanceVerification`'s `_cancel268`.
         self.effects
             .disable(conn, crate::effects::Effect::Invisible, players, world);
-        Some(self.admin_toys.interact(
+        let result = self.admin_toys.interact(
             conn,
             net_id,
             collider_id,
@@ -3740,7 +3890,25 @@ impl Session {
             self.physics.as_mut(),
             server,
             now,
-        ))
+        );
+        let destroyed = match result {
+            crate::admin_toys::Interact::Handled => Some(false),
+            crate::admin_toys::Interact::Destroyed => Some(true),
+            crate::admin_toys::Interact::NoCollider => None,
+        };
+        if let Some(destroyed) = destroyed
+            && conn >= 0
+        {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::AdminToyInteracted {
+                    conn,
+                    toy_net_id: net_id,
+                    collider_id: i32::from(collider_id),
+                    permitted,
+                    destroyed,
+                });
+        }
+        Some(result)
     }
 
     /// `NetworkServer.Destroy` of a toy; the toy's `CommandName`.
@@ -4249,6 +4417,9 @@ impl Session {
         {
             return true;
         }
+        // Capture before the rate-limit refresh so resumption after an idle
+        // gap is a genuine edge (previous expires), not a stored-channel echo.
+        let previous_channel = self.voice.current_channel(conn, now);
         // VoiceTransceiver.ServerReceiveMessage: the rate limit runs before the channel and
         // mute checks.
         if !self.voice.check_rate_limit(conn, now) || self.is_muted(conn) {
@@ -4277,6 +4448,20 @@ impl Session {
             sent
         };
         self.voice.set_channel(conn, sent, now);
+        if conn >= 0 && previous_channel != Some(sent) {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::VoiceChannelChanged {
+                    conn,
+                    channel: sent as i32,
+                });
+        }
+        if conn >= 0 {
+            let last_accepted = self.voice_last_accepted.insert(conn, now);
+            if last_accepted.is_none_or(|previous| now - previous > 0.1) {
+                self.pending_world_events
+                    .push(admin::PendingWorldEvent::VoiceStartedTransmitting { conn });
+            }
+        }
         let summary = self.summary.as_ref().is_some_and(|s| s.end.showing());
         let round_started = self.round_started();
         // Intercom.CheckPerms(speaker) is the same for every listener.
@@ -4456,6 +4641,7 @@ impl Session {
             return match self.scp1576.request(conn, payload, held, now) {
                 Ok(None) => true,
                 Ok(Some(crate::scp1576::Request::Start(serial))) => {
+                    self.dispatch_item_use_started(conn, serial, crate::inventory::item::SCP1576);
                     self.broadcast_use(serial, true, server, now);
                     true
                 }
@@ -4475,10 +4661,12 @@ impl Session {
             return match self.scp268.request(conn, payload, held, now) {
                 Ok(None) => true,
                 Ok(Some(crate::scp268::Request::Start(serial))) => {
+                    self.dispatch_item_use_started(conn, serial, crate::inventory::item::SCP268);
                     self.broadcast_use(serial, true, server, now);
                     true
                 }
                 Ok(Some(crate::scp268::Request::Cancel(serial))) => {
+                    self.dispatch_item_use_cancelled(conn, serial, crate::inventory::item::SCP268);
                     self.broadcast_use(serial, false, server, now);
                     true
                 }
@@ -4516,6 +4704,17 @@ impl Session {
         if let Some((serial, start)) = transition {
             if let Some(inv) = &mut self.inventories {
                 inv.use_lock(serial, start.then_some(false));
+            }
+            if let Some(item_type) = self
+                .inventories
+                .as_ref()
+                .and_then(|inv| inv.item_by_serial(conn, serial))
+            {
+                if start {
+                    self.dispatch_item_use_started(conn, serial, item_type);
+                } else {
+                    self.dispatch_item_use_cancelled(conn, serial, item_type);
+                }
             }
             self.broadcast_use(serial, start, server, now);
         }
@@ -4605,6 +4804,7 @@ impl Session {
                     } else if item == crate::inventory::item::SCP021J {
                         self.on_scp021_j(c, players, world, server, now);
                     }
+                    self.dispatch_item_use_activated(c, s, item);
                     let (instant, ahp) = self
                         .medicines
                         .configs
@@ -4620,34 +4820,59 @@ impl Session {
                 }
                 Event::Heal(c, hp) => Some((c, hp)),
                 Event::Consume(c, s) => {
-                    if self
+                    let consumed_type = self
                         .inventories
                         .as_ref()
-                        .and_then(|inv| inv.item_by_serial(c, s))
-                        .is_some_and(crate::scp244::is_jar)
-                    {
+                        .and_then(|inv| inv.item_by_serial(c, s));
+                    // Queue while the custom serial still resolves. Delivery remains
+                    // after native consumption, alongside the other pending events.
+                    if let Some(item_type) = consumed_type {
+                        self.dispatch_item_use_completed(c, s, item_type);
+                    }
+                    if consumed_type.is_some_and(crate::scp244::is_jar) {
                         if let Some(inv) = self.inventories.as_mut() {
                             inv.use_lock(s, None);
                         }
-                        self.drop_jar(c, s, true, players, world, server, now);
+                        self.drop_jar(
+                            c,
+                            s,
+                            true,
+                            players,
+                            world,
+                            server,
+                            now,
+                            crate::inventory::item_event::DROP_OTHER,
+                        );
                     } else if let Some(inv) = &mut self.inventories {
                         inv.consume(c, s, players, world, server, now);
                     }
                     None
                 }
-                Event::Cancel(_, s) => {
+                Event::Cancel(c, s) => {
+                    let cancelled_type = self
+                        .inventories
+                        .as_ref()
+                        .and_then(|inv| inv.item_by_serial(c, s));
                     if let Some(inv) = &mut self.inventories {
                         inv.use_lock(s, None);
+                    }
+                    if let Some(item_type) = cancelled_type {
+                        self.dispatch_item_use_cancelled(c, s, item_type);
                     }
                     self.broadcast_use(s, false, server, now);
                     None
                 }
             };
-            if let Some((c, hp)) = heal
-                && let Some(h) = self.health.get_mut(&c)
-            {
-                h.health = (h.health + hp).min(h.max_health);
-                self.send_health(c, players, server, now);
+            if let Some((c, hp)) = heal {
+                let gain = self.health.get_mut(&c).map(|h| {
+                    let before = h.health;
+                    h.health = (h.health + hp).min(h.max_health);
+                    (before, h.health)
+                });
+                if let Some((before, after)) = gain {
+                    self.send_health(c, players, server, now);
+                    self.dispatch_player_healed(c, before, after, players, server);
+                }
             }
         }
     }
@@ -4667,6 +4892,11 @@ impl Session {
         match event {
             crate::scp1576::Event::Transmitting(conn) => {
                 // `ServerOnUsingCompleted`: `Effect.ServerSetState(1, 32f)`.
+                if let Some((serial, item_type)) =
+                    self.inventories.as_ref().and_then(|inv| inv.current(conn))
+                {
+                    self.dispatch_item_use_completed(conn, serial, item_type);
+                }
                 self.effects.set_state(
                     conn,
                     Status::Scp1576,
@@ -4836,7 +5066,27 @@ impl Session {
 
     /// `CassieAnnouncement.AddToQueue`.
     pub fn cassie_enqueue(&mut self, announcement: crate::cassie::Announcement) {
-        self.cassie.enqueue(announcement);
+        let content = announcement.payload.content.clone().into_boxed_str();
+        let background = announcement.payload.background;
+        let subtitles_mode = match announcement.payload.subtitles {
+            crate::announcements::Subtitles::None => 0,
+            crate::announcements::Subtitles::Automatic => 1,
+            crate::announcements::Subtitles::Custom(_) => 2,
+            crate::announcements::Subtitles::Translation(_) => 3,
+        };
+        let priority = announcement.priority;
+        // Merged termination announcements (same line already queued) do not
+        // produce a second queued event.
+        if self.cassie.enqueue(announcement) {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::CassieAnnouncementQueued {
+                    content,
+                    background,
+                    subtitles_mode,
+                    priority,
+                    generation: self.cassie_generation,
+                });
+        }
     }
 
     /// The number of announcements waiting in `CassieAnnouncementDispatcher`'s queue.
@@ -4847,6 +5097,13 @@ impl Session {
     /// `CassieAnnouncementDispatcher.ClearAll`: the empty payload silences the clients; the
     /// caller broadcasts the returned packet to every ready connection.
     pub fn cassie_clear(&mut self) -> Vec<u8> {
+        self.cassie_generation = self.cassie_generation.wrapping_add(1);
+        self.pending_world_events.retain(|event| {
+            !matches!(
+                event,
+                admin::PendingWorldEvent::CassieAnnouncementQueued { .. }
+            )
+        });
         self.cassie.clear_all()
     }
 
@@ -5141,6 +5398,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.clear_custom_effects_on_disconnect(conn);
         if let Some(d) = &mut self.deployment {
             d.forget(conn);
         }
@@ -5157,6 +5415,22 @@ impl Session {
         if let Some(net_id) = net_id {
             self.spectating.on_disconnected(conn, net_id);
         }
+        let owned_victims: Vec<ConnectionId> = self
+            .disarming
+            .entries
+            .iter()
+            .filter(|entry| *entry.1 == conn && *entry.0 != conn)
+            .map(|entry| *entry.0)
+            .collect();
+        for target in owned_victims {
+            if target >= 0 {
+                self.pending_world_events
+                    .push(admin::PendingWorldEvent::PlayerHandcuffsRemoved {
+                        target,
+                        cause: sl_plugin_api::handcuffs_removed_cause::OWNER_DISCONNECTED,
+                    });
+            }
+        }
         self.disarming.forget(conn);
         self.searches.forget(conn);
         self.admin_toys.forget(conn);
@@ -5169,8 +5443,89 @@ impl Session {
             self.scp1344_synced.remove(&net_id);
         }
         self.medicines.reset(conn);
+        // A departed GeneratorEngaged/WarheadCancelled actor becomes unrecorded (the
+        // world event still happened); player-subject world events of the departed
+        // are dropped.
+        for event in &mut self.pending_world_events {
+            match event {
+                admin::PendingWorldEvent::GeneratorEngaged { actor, .. }
+                | admin::PendingWorldEvent::WarheadCancelled { actor }
+                | admin::PendingWorldEvent::PocketDimensionCaptured {
+                    attacker: actor, ..
+                }
+                | admin::PendingWorldEvent::PlayerHandcuffed {
+                    attacker: actor, ..
+                }
+                | admin::PendingWorldEvent::GrenadeExploded {
+                    attacker: actor, ..
+                }
+                | admin::PendingWorldEvent::Scp914CycleCompleted {
+                    activator: actor, ..
+                } if actor.is_some_and(|c| c == conn) => {
+                    *actor = None;
+                }
+                admin::PendingWorldEvent::SpectatingTargetChanged { target: actor, .. }
+                | admin::PendingWorldEvent::SpectatingTargetChanged {
+                    previous_target: actor,
+                    ..
+                } if actor.is_some_and(|c| c == conn) => {
+                    *actor = None;
+                }
+                _ => {}
+            }
+        }
+        self.pending_world_events.retain(|event| match event {
+            admin::PendingWorldEvent::ElevatorUsed { conn: c, .. }
+            | admin::PendingWorldEvent::LockerToggled { conn: c, .. }
+            | admin::PendingWorldEvent::DoorInteracted { conn: c, .. }
+            | admin::PendingWorldEvent::GeneratorStarted { conn: c, .. }
+            | admin::PendingWorldEvent::TeslaShocked { conn: c, .. }
+            | admin::PendingWorldEvent::PlayerEscaped { conn: c, .. }
+            | admin::PendingWorldEvent::PlayerTeleported { conn: c, .. }
+            | admin::PendingWorldEvent::AdminToyInteracted { conn: c, .. }
+            | admin::PendingWorldEvent::LandlineUsed { conn: c, .. }
+            | admin::PendingWorldEvent::PocketDimensionCaptured { victim: c, .. }
+            | admin::PendingWorldEvent::PocketDimensionEscaped { victim: c }
+            | admin::PendingWorldEvent::PocketDimensionFailed { victim: c, .. }
+            | admin::PendingWorldEvent::IntercomUsageStarted { conn: c }
+            | admin::PendingWorldEvent::Scp914Activated { conn: c, .. }
+            | admin::PendingWorldEvent::ThrowableThrown { conn: c, .. }
+            | admin::PendingWorldEvent::PlayerHandcuffed { target: c, .. }
+            | admin::PendingWorldEvent::PlayerHandcuffsRemoved { target: c, .. }
+            | admin::PendingWorldEvent::SpectatingTargetChanged { observer: c, .. }
+            | admin::PendingWorldEvent::WarheadLeverToggled { conn: c, .. }
+            | admin::PendingWorldEvent::GeneratorUnlocked { conn: c, .. }
+            | admin::PendingWorldEvent::GeneratorDoorToggled { conn: c, .. }
+            | admin::PendingWorldEvent::GeneratorActivationStopped { conn: c, .. }
+            | admin::PendingWorldEvent::VoiceChannelChanged { conn: c, .. }
+            | admin::PendingWorldEvent::MuteFlagsChanged { conn: c, .. }
+            | admin::PendingWorldEvent::Scp914KnobChanged { conn: c, .. }
+            | admin::PendingWorldEvent::JailbirdAttacked { conn: c, .. }
+            | admin::PendingWorldEvent::JailbirdExploded { conn: c, .. }
+            | admin::PendingWorldEvent::WarheadPanelUnlocked { conn: c, .. }
+            | admin::PendingWorldEvent::VoiceStartedTransmitting { conn: c }
+            | admin::PendingWorldEvent::MicroHidExploded { conn: c, .. }
+            | admin::PendingWorldEvent::MicroHidWindDown { conn: c, .. } => *c != conn,
+            admin::PendingWorldEvent::GeneratorEngaged { .. }
+            | admin::PendingWorldEvent::Scp914CycleCompleted { .. }
+            | admin::PendingWorldEvent::RoundRestartRequested { .. }
+            | admin::PendingWorldEvent::RoundRestarted
+            | admin::PendingWorldEvent::GrenadeExploded { .. }
+            | admin::PendingWorldEvent::CassieAnnouncementQueued { .. }
+            | admin::PendingWorldEvent::CustomEffectRemoved { .. }
+            | admin::PendingWorldEvent::WarheadCancelled { .. }
+            | admin::PendingWorldEvent::DecontaminationPhaseChanged { .. }
+            | admin::PendingWorldEvent::IntercomUsageEnded
+            | admin::PendingWorldEvent::WarheadStarted { .. }
+            | admin::PendingWorldEvent::WarheadDetonated => true,
+        });
         self.scp1576.reset(conn);
         self.scp268.reset(conn);
+        self.generators.clear_activator(conn);
+        if self.scp914_activator == Some(conn) {
+            self.scp914_activator = None;
+        }
+        self.voice_last_accepted.remove(&conn);
         self.effects.forget(conn);
         self.pocket_dimension.forget(conn);
         self.hume_shield.forget(conn);
@@ -5608,6 +5963,14 @@ impl Session {
                 // not happen (the scenario re-evaluates next tick).
                 continue;
             }
+            if conn >= 0 {
+                self.pending_world_events
+                    .push(admin::PendingWorldEvent::PlayerEscaped {
+                        conn,
+                        scenario: scenario as i32,
+                        new_role: i32::from(role),
+                    });
+            }
             if let Some(summary) = &mut self.summary {
                 match scenario {
                     Scenario::ClassD => summary.end.escaped_class_ds += 1,
@@ -5895,7 +6258,7 @@ impl Session {
             ) {
                 continue;
             }
-            if self.role(conn).is_some_and(|s| s.role == role) {
+            if self.role(conn).is_some_and(|s| s.is_alive()) {
                 committed += 1;
             }
         }
@@ -5924,6 +6287,17 @@ impl Session {
             self.cassie_enqueue(
                 crate::cassie::Announcement::new(payload, 0.0, 1.0).with_wave_faction(faction),
             );
+        }
+        if server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::WaveSpawned>()
+        {
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::WaveSpawned {
+                    wave: wave as u8 as i32,
+                    spawned: count as i32,
+                });
         }
         let remaining = ready_clients
             .iter()
@@ -6049,6 +6423,18 @@ impl Session {
             {
                 self.lifecycle
                     .record(crate::resources::LifecycleEvent::RoundEnded);
+                if !self.round_ended_dispatched
+                    && server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::RoundEnded>()
+                {
+                    self.round_ended_dispatched = true;
+                    server
+                        .plugin_events()
+                        .dispatch(&mut sl_plugin_api::RoundEnded {
+                            winner: winner as u8 as i32,
+                        });
+                }
                 log = Some(format!("round finished: {winner:?}"));
             }
         }
@@ -6058,7 +6444,7 @@ impl Session {
             Some(round_end::Action::Dim) => (round_end::DIM, Vec::new()),
             Some(round_end::Action::Restart) => {
                 self.restart_requested = true;
-                self.note_round_restart_requested();
+                self.queue_round_restart_requested(true);
                 return log;
             }
             None => return log,
@@ -6433,6 +6819,7 @@ impl Session {
         logs.extend(self.update_decontamination(players, world, server, now, simulation_now));
         self.update_effect_ticks(players, world, server, now, simulation_now);
         self.update_afk(simulation_now);
+        self.update_custom_effects(players, server, now, simulation_now);
         logs.extend(self.update_warhead(players, world, server, now));
         self.update_medicines(
             players,
@@ -6760,6 +7147,7 @@ impl Session {
         now: f64,
     ) -> Vec<Log> {
         let mut logs = vec!["the round has started".to_owned()];
+        self.round_ended_dispatched = false;
         self.started_at = Some(now);
         self.searches.reset_objectives();
         self.scp3114_initial_ragdolls_done = false;
@@ -6786,11 +7174,6 @@ impl Session {
                 world.send_rpc(server, call, true, RELIABLE, now);
             }
         }
-        // `CharacterClassManager.RoundStarted` plugins see the round after the
-        // host RPC above and before roles are assigned below.
-        server
-            .plugin_events()
-            .dispatch(&mut sl_plugin_api::RoundStarted { started_at: now });
         // RoleAssigner.OnRoundStarted, for players without a living role.
         let eligible: Vec<&(ConnectionId, String)> = ready_clients
             .iter()
@@ -6841,6 +7224,18 @@ impl Session {
             .dummies()
             .iter()
             .any(|conn| self.roles.get(conn).is_some_and(PlayerRole::is_alive));
+        if server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::RoundStarted>()
+        {
+            let players_spawned = ready_clients
+                .iter()
+                .filter(|(conn, _)| self.roles.get(conn).is_some_and(|state| state.is_alive()))
+                .count() as i32;
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::RoundStarted { players_spawned });
+        }
         logs
     }
 
@@ -7026,6 +7421,13 @@ impl Session {
         self.player_meta.touch(conn);
         self.facility.forget(conn);
         self.forget_dummy_keys(conn);
+        if self.is_disarmed(conn) && conn >= 0 {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::PlayerHandcuffsRemoved {
+                    target: conn,
+                    cause: sl_plugin_api::handcuffs_removed_cause::ROLE_CHANGED,
+                });
+        }
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.admin_toys.cancel(conn, world, server, now);
@@ -7044,6 +7446,7 @@ impl Session {
             d.forget(conn);
         }
         self.effects.reset(conn, players, world, keep);
+        self.clear_custom_effects_on_role_change(conn, server);
         self.pit_contacts.remove(&conn);
         self.pocket_dimension.forget(conn);
         self.rooms.forget(conn);
@@ -7362,6 +7765,7 @@ impl Session {
                     new_role: state.role,
                     spawn_flags,
                     player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
+                    change_reason: reason.to_owned(),
                 });
             return true;
         };
@@ -7402,7 +7806,15 @@ impl Session {
         }
         // InventoryItemProvider.RoleChanged: the new role's loadout.
         let dropped = if keep_escaped_items {
-            self.drop_items_at(conn, state.position, players, world, server, now)
+            self.drop_items_at(
+                conn,
+                state.position,
+                players,
+                world,
+                server,
+                now,
+                crate::inventory::item_event::DROP_ROLE_CHANGE,
+            )
         } else {
             Vec::new()
         };
@@ -7483,8 +7895,17 @@ impl Session {
                 .and_then(|room| self.rooms.room_name(room))
                 == Some(crate::zones::room_name::POCKET)
         {
+            let was_captive = self.pocket_dimension.is_captive(conn);
             self.pocket_dimension
                 .capture(conn, state.position, self.simulation_now);
+            if !was_captive && conn >= 0 {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::PocketDimensionCaptured {
+                        victim: conn,
+                        attacker: None,
+                    },
+                );
+            }
             self.rooms
                 .track(conn, state.position, self.physics.as_ref());
             self.effects.set_state(
@@ -7512,6 +7933,7 @@ impl Session {
                 new_role: state.role,
                 spawn_flags,
                 player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
+                change_reason: reason.to_owned(),
             });
         true
     }
@@ -7544,6 +7966,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        drop_reason: i32,
     ) -> Vec<u32> {
         self.release_primed_grenade(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
@@ -7590,6 +8013,7 @@ impl Session {
                     server,
                     now,
                     &self.waypoints,
+                    drop_reason,
                 )
             })
             .collect()
@@ -7656,6 +8080,35 @@ impl Session {
         // Both effects implement BlockedInteraction.All.
         if self.interactions_blocked(conn) {
             return Ok(Vec::new());
+        }
+        let ability_role = state.is_alive()
+            && (state.role == role::SCP_079
+                || state.role == role::SCP_106
+                || state.role == role::SCP_049
+                || state.role == role::SCP_049_2
+                || state.role == role::SCP_096
+                || state.role == role::SCP_939
+                || state.role == role::SCP_953
+                || state.role == role::SCP_3114
+                || state.role == crate::scp173::ROLE
+                || crate::roles::is_flamingo(state.role)
+                || state.role == role::DRIVABLE_CHAOS_CAR);
+        if ability_role
+            && server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::AbilityUsed>()
+        {
+            let handle = players.get(conn);
+            server
+                .plugin_events()
+                .dispatch(&mut sl_plugin_api::AbilityUsed {
+                    connection_id: conn,
+                    net_id: handle.map_or(0, |h| h.net_id),
+                    player_id: handle.map_or(0, |h| h.player_id),
+                    player_incarnation: self.plugin_player_incarnation(conn),
+                    role: i32::from(state.role),
+                    ability_index: i32::from(msg.index),
+                });
         }
         if state.role == crate::scp3114::ROLE {
             return self.on_scp3114_subroutine(
@@ -8207,15 +8660,14 @@ impl Session {
                 .unwrap_or_default();
             let translated = respawn::unit_name_for_cassie(&unit);
             let announcement = format!("CONTAINEDSUCCESSFULLY CONTAINMENTUNIT {translated}");
-            self.cassie
-                .enqueue(crate::cassie::Announcement::scp_termination(
-                    role,
-                    &announcement,
-                    vec![Part {
-                        kind: ty::CONTAIN_UNIT,
-                        data: vec![unit],
-                    }],
-                ));
+            self.cassie_enqueue(crate::cassie::Announcement::scp_termination(
+                role,
+                &announcement,
+                vec![Part {
+                    kind: ty::CONTAIN_UNIT,
+                    data: vec![unit],
+                }],
+            ));
             return;
         }
         if kill.has_cassie_attacker_handler()
@@ -8224,15 +8676,14 @@ impl Session {
         {
             let (number, spaced) = crate::roles::cassie_scp_number(attacker.role);
             let announcement = format!("TERMINATED BY SCP {spaced}");
-            self.cassie
-                .enqueue(crate::cassie::Announcement::scp_termination(
-                    role,
-                    &announcement,
-                    vec![Part {
-                        kind: ty::TERMINATED_BY_SCP,
-                        data: vec![number.to_owned()],
-                    }],
-                ));
+            self.cassie_enqueue(crate::cassie::Announcement::scp_termination(
+                role,
+                &announcement,
+                vec![Part {
+                    kind: ty::TERMINATED_BY_SCP,
+                    data: vec![number.to_owned()],
+                }],
+            ));
             return;
         }
         let Some((announcement, subtitles)) = (match &kill.kind {
@@ -8314,12 +8765,11 @@ impl Session {
         }) else {
             return;
         };
-        self.cassie
-            .enqueue(crate::cassie::Announcement::scp_termination(
-                role,
-                announcement,
-                subtitles,
-            ));
+        self.cassie_enqueue(crate::cassie::Announcement::scp_termination(
+            role,
+            announcement,
+            subtitles,
+        ));
     }
 
     /// `IDeathRagdollModifier` and `IDeathInventoryModifier` can suppress drops.
@@ -8493,7 +8943,15 @@ impl Session {
             }
         }
         if leave_drops {
-            self.drop_items_at(victim, state.position, players, world, server, now);
+            self.drop_items_at(
+                victim,
+                state.position,
+                players,
+                world,
+                server,
+                now,
+                crate::inventory::item_event::DROP_DEATH,
+            );
         }
         let mut screen = NetworkWriter::new();
         kill.write_death_screen(&mut screen, dead.velocity);
@@ -8718,7 +9176,11 @@ impl Session {
 
     /// `PlayerRolesUtils.GetTeam`: the dead for players without a living role.
     pub fn team_of(&self, conn: ConnectionId) -> i32 {
-        match self.roles.get(&conn) {
+        self.team_for_role(self.roles.get(&conn))
+    }
+
+    fn team_for_role(&self, role: Option<&PlayerRole>) -> i32 {
+        match role {
             Some(r) if r.is_alive() => self
                 .spawnpoints
                 .team(r.role as i32)
@@ -8834,6 +9296,7 @@ impl Session {
     pub fn set_player_identity(&mut self, conn: ConnectionId, user_id: Option<String>, ip: String) {
         // The detector footprint and any prepared identity-dependent work both
         // follow the newest identity for this connection id.
+        self.clear_custom_effects_on_disconnect(conn);
         self.player_meta.touch(conn);
         self.player_meta
             .player_identities
@@ -8866,7 +9329,8 @@ impl Session {
         now: f64,
     ) -> (Outcome, f32) {
         // PlayerStats.DealDamage: god mode takes nothing.
-        if self.has_admin_flag(victim, admin::admin_flag::GOD_MODE) {
+        let god_mode = self.has_admin_flag(victim, admin::admin_flag::GOD_MODE);
+        if god_mode {
             return (Outcome::Nothing, 0.0);
         }
         let Some(mut stats) = self.health.get(&victim).cloned() else {
@@ -8894,7 +9358,8 @@ impl Session {
                     ..
                 }
             );
-        let role = self.roles.get(&victim).map_or(-1, |r| r.role);
+        let victim_role = self.roles.get(&victim);
+        let role = victim_role.map_or(role::NONE, |r| r.role);
         // `AttackerDamageHandler.ProcessDamage`/`DisableSpawnProtect` and
         // `SpawnProtected.GetDamageModifier`: a protected player takes nothing from anybody
         // but themselves (`prevent_all` covers non-player sources), and a protected shooter
@@ -8964,6 +9429,11 @@ impl Session {
                 rainbow,
             );
         }
+        // Enemy calculation and the event use the same role snapshot. Avoid
+        // a second player lookup; without either consumer, skip the team map.
+        let mut cached_team = None;
+        let mut victim_team =
+            || *cached_team.get_or_insert_with(|| self.team_for_role(victim_role));
         let info = Victim {
             role,
             is_attacker: if grenade {
@@ -8980,9 +9450,9 @@ impl Session {
                 handler
                     .attacker_role()
                     .and_then(|r| self.spawnpoints.team(r as i32))
-                    .is_none_or(|t| is_enemy(t, self.team_of(victim)))
+                    .is_none_or(|t| is_enemy(t, victim_team()))
             } else {
-                attacker.is_none_or(|a| is_enemy(self.team_of(a), self.team_of(victim)))
+                attacker.is_none_or(|a| is_enemy(self.team_of(a), victim_team()))
             },
             role_armor: self.spawnpoints.stats(role as i32).and_then(|s| s.armor),
             body_armor: if is_scp(role) {
@@ -8995,30 +9465,36 @@ impl Session {
         // A single canonical hook; adapters must not apply the damage themselves.
         // Like the native Hurting event it runs before the damage-modifier
         // death saves below, so plugins can cancel hits those would stop.
-        let (kind_tag, translation) = handler.plugin_tag();
-        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
-            .with_kind(kind_tag, translation);
-        if let Some(attacker_conn) = attacker
-            && let Some(attacker_handle) = players.get(attacker_conn)
-        {
-            event = event.with_attacker_identity(
-                attacker_handle.net_id,
-                attacker_handle.player_id,
-                self.plugin_player_incarnation(attacker_conn),
-            );
+        let bus = server.plugin_events();
+        if bus.has_handlers::<sl_plugin_api::BeforeDamage>() {
+            let (kind_tag, translation) = handler.plugin_tag();
+            let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
+                .with_kind(kind_tag, translation)
+                // The public Role.IsScp predicate is team-based, unlike the physical
+                // body classifier above (which deliberately excludes SCP-079).
+                .with_victim_state(role, victim_team() == i32::from(team::SCPS), god_mode);
+            if let Some(attacker_conn) = attacker
+                && let Some(attacker_handle) = players.get(attacker_conn)
+            {
+                event = event.with_attacker_identity(
+                    attacker_handle.net_id,
+                    attacker_handle.player_id,
+                    self.plugin_player_incarnation(attacker_conn),
+                );
+            }
+            if let Some(victim_handle) = players.get(victim) {
+                event = event.with_victim_identity(
+                    victim_handle.net_id,
+                    victim_handle.player_id,
+                    self.plugin_player_incarnation(victim),
+                );
+            }
+            bus.dispatch(&mut event);
+            if sl_plugin_api::Cancellable::is_cancelled(&event) {
+                return (Outcome::Nothing, 0.0);
+            }
+            handler.damage = event.damage();
         }
-        if let Some(victim_handle) = players.get(victim) {
-            event = event.with_victim_identity(
-                victim_handle.net_id,
-                victim_handle.player_id,
-                self.plugin_player_incarnation(victim),
-            );
-        }
-        server.plugin_events().dispatch(&mut event);
-        if sl_plugin_api::Cancellable::is_cancelled(&event) {
-            return (Outcome::Nothing, 0.0);
-        }
-        handler.damage = event.damage();
         // `Scp1509Resurrected.GetDamageModifier`: a `StandardDamageHandler` with -1 damage is
         // always applied, everything else takes nothing during the 3 s window that starts
         // when the resurrection effect is enabled (not when it is later disabled).
@@ -10439,7 +10915,199 @@ mod view_yaw_tests {
             .pending_scp049_actions
             .push((conn, crate::scp049::Action::Hitmarker));
         session.scp079_pending_signal_loss.push((conn, 12.0));
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GeneratorStarted {
+                conn,
+                generator_net_id: 7,
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::TeslaShocked {
+                conn,
+                tesla_gate_net_id: 9,
+            });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GeneratorEngaged {
+                actor: Some(conn),
+                generator_net_id: 11,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GeneratorStarted {
+                conn: 8,
+                generator_net_id: 13,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::DecontaminationPhaseChanged {
+                phase_index: 1,
+                elapsed: 2.0,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::PlayerTeleported {
+                conn,
+                from: [0.0; 3],
+                to: [1.0; 3],
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::WarheadCancelled { actor: Some(conn) });
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::IntercomUsageEnded);
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::VoiceChannelChanged { conn, channel: 1 },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::MuteFlagsChanged { conn, flags: 4 });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::Scp914KnobChanged {
+                conn,
+                previous: 0,
+                current: 1,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::VoiceChannelChanged {
+                conn: 8,
+                channel: 2,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                attacker: Some(conn),
+                position: [0.0; 3],
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                attacker: Some(8),
+                position: [1.0; 3],
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::JailbirdAttacked {
+                conn,
+                serial: 9,
+                charged: false,
+                hit_player: false,
+                damage: 0.0,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::Scp914CycleCompleted {
+                activator: Some(conn),
+                setting: 3,
+                mode: 2,
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::JailbirdExploded { conn, serial: 9 });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::WarheadPanelUnlocked {
+                conn,
+                panel_net_id: 55,
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::VoiceStartedTransmitting { conn });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::JailbirdExploded {
+                conn: 8,
+                serial: 10,
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::MicroHidExploded { conn, serial: 11 });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::MicroHidWindDown {
+                conn,
+                serial: 11,
+                readiness: 0.5,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::MicroHidExploded {
+                conn: 8,
+                serial: 12,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::MicroHidWindDown {
+                conn: 8,
+                serial: 12,
+                readiness: 0.75,
+            },
+        );
         session.on_disconnected(conn, Some(707));
+        // Player-subject events of the departed are dropped; its GeneratorEngaged is
+        // retained with the actor unrecorded; other players' events stay.
+        assert_eq!(session.pending_world_events.len(), 12);
+        assert!(matches!(
+            session.pending_world_events[0],
+            crate::session::admin::PendingWorldEvent::GeneratorEngaged {
+                actor: None,
+                generator_net_id: 11
+            }
+        ));
+        assert!(matches!(
+            session.pending_world_events[1],
+            crate::session::admin::PendingWorldEvent::GeneratorStarted { conn: 8, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[3],
+            crate::session::admin::PendingWorldEvent::WarheadCancelled { actor: None }
+        ));
+        assert!(matches!(
+            session.pending_world_events[4],
+            crate::session::admin::PendingWorldEvent::IntercomUsageEnded
+        ));
+        assert!(matches!(
+            session.pending_world_events[5],
+            crate::session::admin::PendingWorldEvent::VoiceChannelChanged { conn: 8, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[6],
+            crate::session::admin::PendingWorldEvent::GrenadeExploded { attacker: None, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[7],
+            crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                attacker: Some(8),
+                ..
+            }
+        ));
+        assert!(matches!(
+            session.pending_world_events[8],
+            crate::session::admin::PendingWorldEvent::Scp914CycleCompleted {
+                activator: None,
+                setting: 3,
+                ..
+            }
+        ));
+        assert!(matches!(
+            session.pending_world_events[9],
+            crate::session::admin::PendingWorldEvent::JailbirdExploded { conn: 8, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[10],
+            crate::session::admin::PendingWorldEvent::MicroHidExploded { conn: 8, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[11],
+            crate::session::admin::PendingWorldEvent::MicroHidWindDown {
+                conn: 8,
+                readiness,
+                ..
+            } if readiness == 0.75
+        ));
         assert!(!session.motor_trace_last.contains_key(&conn));
         assert!(session.scp018_damaged.is_empty());
         assert!(
@@ -10598,6 +11266,7 @@ mod pry_gate_tests {
             .push(crate::doors::DoorOp::PryGate {
                 door: key,
                 role: crate::roles::role::SCP_096,
+                conn: None,
             });
         assert_eq!(session.pending_door_ops.len(), 1);
 

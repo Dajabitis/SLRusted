@@ -1,12 +1,65 @@
 # SLForge — единая спецификация API, событий и расширений SLRusted
 
-## Alpha 5 integration · managed ABI 3
+ABI 22: [раздельные замеры Rust, C# и полного моста](SLFORGE-DAMAGE-MEASUREMENTS.md).
+[Обёртки нативных модулей](SLFORGE-NATIVE-WRAPPER-PLAN.md) пока только в плане.
+
+## Публичный SDK: с чего начать
+
+Для первого плагина откройте [короткую инструкцию](../slforge/README.md) и
+[HelloPlugin](../slforge/examples/HelloPlugin/HelloPlugin.cs). В каталоге примера
+уже есть проект .NET 8 и `plugin.json`. Для Rust начните с
+[шести реализаций](../crates/sl-game/tests/slforge_sdk/plugins.rs) и
+[`sl_game::slforge_sdk`](../crates/sl-game/src/slforge_sdk.rs).
+Сценарии: приветствие, изменение и отмена урона, инъектор с индивидуальной
+дозой, периодическое кровотечение, команда с правами и взаимодействие с картой.
+[Текущие результаты](../STATUS.md) относятся к конкретному срезу, не к планам ниже.
+
+**Как перенести обычный плагин.** В EXILED и LabAPI вы подписывались на статические
+`Joined` и `Hurting`. В SLForge подписки принадлежат конкретному экземпляру
+плагина. Сохранять `IDisposable` нужно только для досрочной отписки. В
+`Plugin<TConfig>` используйте `OnPluginEnabled` после загрузки `settings.json`.
+Типизированный `Config` живёт до следующей активации. Если конфигурация не читается,
+загрузчик пишет ошибку и берёт значения по умолчанию. `SaveConfig()` сохраняет изменения явно.
+
+| Задача | Обычный C# | Что важно при переносе |
+|---|---|---|
+| Поприветствовать | `Events.Player.Joined(ev => ev.Player.Broadcast("Welcome!", 5))` | Сообщение, затем длительность в секундах, как в LabAPI, а не в обратном порядке, как в EXILED. Обработчик выполнится в ближайшей безопасной фазе сервера, если это всё ещё тот же игрок, а не новый участник в переиспользованном слоте. Готовность инвентаря не гарантируется. |
+| Изменить решение | `Events.Player.Hurting`, `ev.Damage`, `ev.IsAllowed = false` | Синхронно, до применения. `ev.Player` здесь **снимок**, а не объект для записи. Ошибка откатывает изменения этого обработчика; чужую отмену снять нельзя. Не масштабируйте `-1` (мгновенная смерть). При включённом God Mode сервер возвращается до события: такой запрос никогда не достигает `Hurting`. |
+| Найти игрока | `Player.Get(int)`, `Player.Find(text)`, `Player.TryGet`, `Player.List` | Число — ID игрока в Remote Admin. В строке приоритет у такого ID, затем у единственного точного имени, затем у однозначного префикса, без учёта регистра. `Get` требует результат, `Find` возвращает `null` при пустом вводе, отсутствии или неоднозначности. Это не `LabAPI.Get(userId)`. |
+| Обратиться ко всем | `Server.Broadcast(text, 5)` или `Server.TryBroadcast(text, 5)` | `Server.Players` и `Player.List` дают снимок с хостом и ещё не готовыми игроками, без dummy. `Server.PlayerCount` запрашивает только число, не создавая список. Это не число авторизованных или живых игроков. |
+| Изменить состояние | `player.Heal(25)`, `player.Damage(10)`, `player.Inventory.Add(ItemTypeId.Medkit)` | Прямое присваивание `player.Health` не заменяет лечение или урон. Результат `Damage` означает смерть, а не успешность вызова. |
+| Работать с картой | `Map.Doors`, `Map.Rooms`, `Map.Pickups`, `door.TryGetRoom` | Снимки, а не живые словари. Читайте один раз за обход. У двери одна необязательная привязка, не список всех смежных комнат. `room.TryGetDoors` различает устаревшую комнату и пустой список. |
+| Выдать команду | `Commands.RegisterAdmin`, `AdminPermission.Broadcasting`, `ctx.Args` | Права проверяет хост до вызова. `TryPostToOwner` подтверждает только принятие работы в очередь. «В очереди» не означает «доставлено». |
+
+**Три уровня, одна игра.** Для повседневных задач достаточно публичных классов и
+обработчиков из примеров. Более сложные сценарии используют снимки, сервисы и
+планирование (§7). В фоновую задачу переносите значения, не живой мир. Учитывайте
+`LifetimeToken`; для применения результата вернитесь через `RunOnServerAsync`,
+проверьте, что адресат актуален. Не ждите эту задачу синхронно на игровом потоке.
+Для очистки ресурсов в работающем мире явно выгрузите плагин в безопасной фазе,
+пока игровая сессия существует. Завершение процесса не равно вызову обработчиков
+очистки, а после выгрузки отложенные действия плагина не выполняются.
+Старые подписки `Events.PlayerJoined` и `Events.BeforeDamage` доступны, но это
+не повод регистрировать один эффект дважды. Таблицы, указатели и проверка поколений
+остаются на стороне хоста (§10). Доверенный код плагина не изолирован песочницей.
+
+**Rust.** Модуль реализует `Plugin::register`: `cx.on_joined` передаёт
+`&mut Game` и типизированного игрока, `cx.on_hurting` даёт ограниченное решение.
+Для поиска используйте `game.player(id)` или `game.player_named(name)` (единственное
+точное имя, ASCII без учёта регистра, без поиска по префиксу). Отсутствие — `Option`,
+ошибка операции — `Result`. [Интеграционный пример](../crates/sl-game/tests/custom_items.rs)
+показывает подключение: владелец создаёт `Plugins`, загружает статически связанные модули,
+вызывает `drain` после завершения игровой операции и снимает регистрации до уничтожения
+сессии. Это явное подключение в хосте, не автоматический поиск Rust DLL и не фоновый
+опрос каждого тика.
+
+## Alpha 5 integration · managed ABI 22
 
 Rebuild SDK, host and plugins from this checkout. `HostAbiContract` calls the loaded SDK before `StartHost`. The SDK verifies record and table offsets, including the seven base slots. Rust checks the required number of ordered names and signatures against the compiled declarations for each extension. A larger native table may have a trailing extension. Missing negotiation, invalid sizes and same-size permutations fail before dispatch. The global fingerprint remains diagnostic. Hosts predating this handshake require a rebuild even if they report version 3.
 
 `Hitboxes` exports the static pose with current scale and role offsets. `CenterOfMass` returns the player capsule center. `RaycastPlayers` uses current animation matrices when available. `PlayerHealed` covers the central health setter, while direct stat writes may bypass it. A failed lifetime callback cannot interrupt generation cleanup. Explicit private-visual destruction and recipient departure clear tracked entries.
 
-**Редакция:** 2026-12-12, v2 (сверка 15.0 DLL; C# + Rust; live plugin lifecycle) · **Целевая игра:** SCP:SL 15.0 / Alpha 5 · **Состояние:** частично реализовано на ветке `codex/slforge-plugin-api` по прямому поручению владельца (managed host, negotiated Player/Gameplay/World API, typed events, plugin commands с permission-гейтом, hot reload); §§3–9 ниже — целевой контракт, где прямо не помечено EXISTS. Gate §9 относится к ещё не начатым этапам.
+**Исходная редакция (исторический срез, уточнения выше и в §§ 5, 10):** 2026-12-12, v2 (сверка 15.0 DLL; C# + Rust; live plugin lifecycle) · **Целевая игра:** SCP:SL 15.0 / Alpha 5 · **Состояние:** частично реализовано на ветке `codex/slforge-plugin-api` по прямому поручению владельца (managed host, negotiated Player/Gameplay/World API, typed events, plugin commands с permission-гейтом, hot reload); §§3–9 ниже — целевой контракт, где прямо не помечено EXISTS. Gate §9 относится к ещё не начатым этапам.
 
 **Решение владельца:** сохраняем Rust-ядро и существующий SLForge. C# и Rust — два полноценных языка плагинов. C# — удобный путь для обычного моддинга; Rust — полноценный публичный SDK и путь к производительным нативным расширениям, включая будущие динамические плагины. Типизированный API, события, правила и адресная репликация должны покрывать обычные и продвинутые задачи без необходимости модифицировать ядро или ставить Harmony-патчи. Горячая установка и замена обоих видов плагинов во время раунда — целевой контракт; физическая выгрузка кода имеет отдельные ограничения (§7.1). Горячая загрузка и выгрузка, удобная документация, ограниченная по нагрузке фоновая работа и предсказуемая совместимость являются обязательными свойствами будущего SDK. Новые моддинговые работы начинаются только после закрытия Phase 2 и отдельной команды владельца. Текущий статус миграции ведётся в [STATUS](../STATUS.md), порядок общих работ — [PLAN](../PLAN.md), критерии клиентской приёмки — [CLIENT_QA_REQUIRED](../CLIENT_QA_REQUIRED.md).
 
@@ -14,8 +67,8 @@ Rebuild SDK, host and plugins from this checkout. `HostAbiContract` calls the lo
 
 ## Alpha 5 overnight parity · interest mask 512 and RoundStarted (2026-12-14, EXISTS in this checkout)
 
-- **Interest mask scaled to 512 events.** The managed host now reports event interest through an optional additive export, `SetEventInterestSink512` (eight `u64` words). Bit assignment is stable: word 0 bits 0/1 mirror the legacy u32 mask (`INTEREST_DAMAGE`, `INTEREST_BEFORE_ROLE`); later events take the next free bits in order (bit 2 is `RoundStarted`). The Rust host prefers the 512 sink and falls back to the legacy u32 sink on older hosts, where bits at or above 32 simply never report interest. The subscriber check stays one relaxed atomic load of a single word (`Host::has_interest`), so an event with no subscribers never crosses into the CLR. ABI version stays 3; the export is additive like the cost sink. Known merge risk: the parallel SLForge events-expansion branch assigns its own event IDs — reconcile the bit table before integrating.
-- **New typed event `RoundStarted`**, end to end: Rust bus event dispatched from `Session::start_round` (simulation start time), managed virtual `HostRoundStarted`, SDK `IPluginEvents.RoundStarted` + legacy `Plugin.OnRoundStarted(RoundStartedEvent)`, gated by interest bit 2. Covered by Rust interest-sink/layout unit tests, the SDK test suite (262 assertions), and the `RoundHooksPlugin` example (typed + legacy handlers, death counter, lifetime-bound periodic work, permission-free command); the session dispatch point itself is covered only by code trace, not yet by a dedicated session test.
+- The optional SetEventInterestSink512 export publishes eight 64-bit words. Word zero keeps the ABI 22 family gates and the other words are reserved. Hosts without that export use the ABI 22 u64 sink. Dispatch checks one atomic word.
+- RoundStarted (event 29, interest bit 16) fires once after role assignment. Both the typed subscription and the virtual handler receive PlayersSpawned. The earlier gameplay prototype used a timestamp before assignment and reused bit 2, which ABI 22 assigns to PlayerDied. Rebuild RoundHooksPlugin and migrate timestamp consumers before loading.
 - **Measured dispatch cost** (SDK channel only, Release, this machine, `SLFORGE_BENCH=1`): plain dispatch 34 ns/event with 0 subscribers, 61 ns with 1, 339 ns with 10, 1022 ns with 100; staged `BeforeDamage` dispatch 111 ns (1) / 515 ns (10); zero managed allocation per event in all rows. The Rust→C# `ffi-bench` round-trip (same machine, Release, 10^6 iterations, canonical `run-inprocess.ps1` against the production build with the real `nethost.dll` from the `Microsoft.NETCore.App.Host.win-x64` pack): Rust→Rust identity 0.83 ns/call, Rust→C# identity 4.20 ns/call, Rust→C#→Rust probe 14.2 ns/call, C#→C# identity 1.32 ns/call, C#→Rust callback 9.1 ns/call; zero managed allocation on the benchmarked C# thread. (An earlier `GetProcAddress failed` was an operator error: `hostfxr.dll` passed where `nethost.dll` belongs — libloading cannot find the `get_hostfxr_path` export in hostfxr.dll.)
 - **PatchRegistry next steps (design, not implemented patching).** `PatchRegistry` (`crates/slforge-inprocess/src/resources.rs`) already orders declarations by `(order, id)`, validates epoch freshness, rejects conflicts, and activates only at owner-thread boundaries. The path forward without touching the owner thread or the ABI: (1) `NativePatch` declarations stay data-only (target identity, order, epoch, resources) until a verified patch backend exists — activation remains a no-op that logs; (2) `NativeTranspiler` declarations join the same registry with an IL-transform descriptor validated at load (size/order/conflict rules already in `PatchDeclaration`); (3) generated C# wrappers for Rust modules should be produced from the same GameTables codegen that already emits `GameTables.g.cs`, treating each native table slot as an append-only, name-checked export — no reflection over Rust internals. None of this may change PluginManager lifecycle semantics or the negotiated tables' prefix ordering (`sdk_table_prefix_is_ordered_and_append_only`).
 - **Compatibility research (no converter started).** Appendix A–D already enumerate LabAPI/EXILED event and API surfaces for 14.2.x and 15.0. The mapping question for a future `SLForge.Compatibility` layer is mechanical: most EXILED/LabAPI events correspond one-to-one to existing `Session` dispatch points (damage, role change, death, heal, effects, connection), so an adapter would be a table of (framework event → SLForge typed event + argument mapping), not a reimplementation. Harmony patches found in EXILED/LabAPI assemblies cannot be carried over mechanically — each targets a vanilla method that SLRusted already reimplemented in Rust; those need per-method manual mapping to dispatch points, and some (client-only or Unity-lifecycle hooks) have no server equivalent at all. Recommendation: build the adapter only after the typed-event surface covers the RP-developer checklist in §5, and generate its mapping table from the appendix registries rather than by reflecting over framework DLLs at runtime.
@@ -63,9 +116,9 @@ SLRusted-alpha3-documentation-cleaned.zip  03ea8edcf093be387e40cb3ffd1f890e909c1
 | In-process CLR | EXISTS. .NET 8, hostfxr/nethost, C ABI; host optional, default off, не IPC и не sandbox | `crates/slforge-inprocess/src/production.rs`, `slforge/SLForge.InProcess/EntryPoint.cs` |
 | Контракты и генератор | EXISTS. `Contract`, `Method`, `Parameter`, `Dto`, `EnumType`, `Event`, `GameApp`; SDK генерируется для зарегистрированных сервисов | `crates/slforge-modules/src/lib.rs`, `src/abi.rs`, `src/bin/slforge-export.rs` |
 | Rust EventBus | EXISTS. `subscribe`, `subscribe_with_priority`, `subscribe_scoped`, `new_group`, `unsubscribe_group`, `dispatch`; scoped Weak lifetime, group cleanup, priority/registration order | `crates/sl-plugin-api/src/lib.rs` |
-| Реальные события | EXISTS: ConnectionOpening/Opened/Closed, PlayerAdded/Joined/Leaving (с incarnation), BeforeDamage (sentinel-safe, victim+attacker identity), BeforeRoleChange (отменяемая, кроме death→Spectator), RoleChangeCompleted, PlayerDied (единая точка kill_with_drops, до Completed), PlayerHealed (центральный set_health; прямые записи части SCP/item-обработчиков обходят), EffectStateChanged (очередь effects store: enable/set/disable/expiry/reset/medicine; Hypothermia — через store), PluginCommandAttempt. Typed `IPluginEvents` есть у всех, кроме Connection* (только virtuals) | `sl-net`, `slrusted/src/main.rs`, `sl-game/src/session.rs`, `session/admin.rs`, `effects.rs`, `slforge/SLForge.SDK/Plugin/Plugin.cs`, `Events/` |
+| Реальные события | EXISTS: ConnectionOpening (typed, staged/cancellable), ConnectionOpened/Closed (typed), PlayerAdded/Joined/Leaving, BeforeDamage, BeforeRoleChange, RoleChangeCompleted (+change_reason), PlayerDied, PlayerHealed (центральный set_health + прямые heal-записи SCP/item путей), EffectStateChanged (очередь store), ItemPickedUp/ItemDropped/ItemSelected/ItemRemoved, ItemUseStarted/Activated/Completed/Cancelled, ShotFired, AttachmentChanged, ReloadStarted/Completed/Cancelled, DoorInteracted, ElevatorUsed, LockerToggled, RoundStarted/RoundEnded, WaveSpawned, WarheadStarted/WarheadDetonated, AbilityUsed (все SCP-роли через единый диспетчер сабрутин). Все — typed `IPluginEvents` + legacy virtuals, interest-gated без лишних CLR-crossing. Осталось расширить: cancellable Before* для pickup/door/use, reload-детали по механизмам учтены частями, AdminToy/Landline/Generator/Tesla события, per-ability payload сверх индекса | `sl-plugin-api/src/lib.rs`, `sl-game/src/session.rs`, `session/admin.rs`, `effects.rs`, `inventory.rs`, `pickups.rs`, `firearms/*`, `session/firearms.rs`, `slrusted/src/main.rs`, `Events/` |
 | C# dispatch | EXISTS. Единый `EventChannel<T>`: copy-on-write отсортированные снапшоты (перестройка только при смене подписок), dispatch без блокировки и аллокаций в канале, lease на запись (хендлер не стартует после Dispose/Clear ни с одного потока), гард вложенного dispatch. Staged: per-handler capture/validate/restore — бросающий или невалидный хендлер откатывается частично, Cancel липкий и коммитится даже при невалидных полях шага; virtual — аналогично. Бенч канала (1/10/100 подписчиков): ~58/330/965 ns, 0 B/event (SLFORGE_BENCH=1) | `slforge/SLForge.SDK/Events/PluginEvents.cs`, `slforge/SLForge.InProcess/PluginManager.cs` |
-| Game API | EXISTS: база ABI 2 (`EntityHandle`, TryGetPlayer, TryGetObject, Health/SetHealth, Exists) + negotiated расширения PlayerApiV1 (7), GameplayApiV1 (32, включая broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15) — version+size handshake; расширения принимают append-only таблицы большего размера (копируется известный префикс), база — только точно свой размер. 19 ABI-записей / 96 полей генерируются из Rust-источников с автоматической проверкой размеров, alignment и оффсетов каждого поля (`VerifyGeneratedLayout`), плюс манифест+fingerprint контракта (диагностика). Контекст owner-thread только в owner-командах, не в event-dispatch | `slforge/SLForge.SDK/Native/Game.cs`, `crates/slforge-modules/src/bin/slforge-export.rs`, `crates/slrusted/src/slforge.rs`, `slforge/gameplay.rs`, `slforge/world_api.rs` |
+| Game API | EXISTS: база ABI 2 (`EntityHandle`, TryGetPlayer, TryGetObject, Health/SetHealth, Exists) + negotiated расширения PlayerApiV1 (7), GameplayApiV1 (75, включая Custom Effects и broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15) — version+size handshake; расширения принимают append-only таблицы большего размера (копируется известный префикс), база — только точно свой размер. 19 ABI-записей / 97 полей генерируются из Rust-источников с автоматической проверкой размеров, alignment и оффсетов каждого поля (`VerifyGeneratedLayout`), плюс манифест+fingerprint контракта (диагностика). Контекст owner-thread только в owner-командах, не в event-dispatch | `slforge/SLForge.SDK/Native/Game.cs`, `crates/slforge-modules/src/bin/slforge-export.rs`, `crates/slrusted/src/slforge.rs`, `slforge/gameplay.rs`, `slforge/world_api.rs` |
 | Контекст и идентичность | EXISTS: токены, проверка thread/reentry, generation/epoch, `AccessDeclaration`, command graph permit | `slrusted/src/slforge.rs:30–60,146–369`; тесты с 1310 |
 | Hot load/unload/reload | EXISTS. `PluginManager.Load/Unload/Reload`, collectible ALC; reload: shadow-copy + Prepare кандидата при живом старом, затем UnloadCore→Activate; при провале активации — свежая активация старого кода (состояние не откатывается); при активных dependents unload отклоняется | `PluginManager.cs`; console Runtime.command |
 | Пакеты, конфигурации, модули | EXISTS. `plugin.json`, scoped folders, dependency order, shared contracts, `LoadOrCreateConfig<T>`, Rust/managed services | `PluginManager.cs`, `SLForge.SDK/Plugin.cs`, `SLForge.SDK/Services.cs`, `sl-config` |
@@ -108,6 +161,19 @@ SLForge SDK (.NET 8, handles / DTOs / commands / scoped resources)
 Объём: LabAPI 343 событийных объявления в 14.1.3 → 377 в 14.2.8 (+34 без исчезновения ключей по этому проходу) → 417 полей `LabEvent` в 15.0 (44 новых ключа, 4 исчезнувших); EXILED 292 найденных статических Event-свойства, 320 файлов патчей Events/Generic/Fixes плюс отдельный CustomItems patch. Не складывать 417+292 как требуемое число событий: есть перекрытие, несовместимые фазы, внутренние события, client-only случаи и механики, которым лучше правило, свойство или команда.
 
 ### 1.3. Что изменилось в LabAPI 15.0 — фактическая сверка бинарников
+
+**Обновление 14.12.2026.** Нижеследующий индекс D относится к архиву Public Beta Early,
+а не к установленной сейчас паре DLL. Установленный `Northwood.SCPSL.dll` (SHA-256
+`0A27E90CC12C3C1545EB43E5EAAA4FEA746791BB412C89290EBC88587247F3AA`) ссылается на
+`LabApi.dll` **2.0.0.0** (`BB45433C498060DBECD3DD7C3E4BDB5E710D815E05381CCF7B13F11991DB407A`).
+Точечно проверены метаданные: статические поля `PlayerEvents.Joined/Hurting/UsedItem`,
+`PlayerHurtingEventArgs.Player/Attacker/IsAllowed`, `Map.Rooms/Doors/Pickups`,
+`StandardDamageHandler.KillValue = -1f` и `StatusEffectBase.ServerSetState(intensity, duration, addDuration)`.
+Это сверка имён и константы, не полный повтор IL-индекса и не утверждение о порядке
+диспетчеризации. В локальных 14.1.3 и 14.2.8 это ещё CLR-события
+(`Events/Handlers/PlayerEvents.cs`). У EXILED `HurtingEventArgs.Amount` и `IsAllowed`
+подсказывают форму простого решения, но `CustomItem.TrackedSerials` разработчику
+SLForge вести не нужно: принадлежность экземпляра проверяет сервер.
 
 В предоставленной сборке `LabApi.dll` AssemblyVersion **1.2.0.0**. Метаданные `Northwood.SCPSL.dll` ссылаются именно на неё. В 15 группах `LabApi.Events.Handlers` обнаружено 417 публичных статических полей `LabEvent`/`LabEvent<T>`, а не прежних CLR `event`. Тип `LabEvent` наследуется от `System.Object`, а `LabEvent<T>` — от `LabEvent`; метаданные подтверждают `Add`, `Remove`, `Invoke`, `op_Addition`, `op_Subtraction`, `GetPriority` и `GetSortedHandlers` (последние два в базовом типе). Это свидетельство новой структуры подписок; точный порядок приоритетов, exception policy, allocation/caching semantics и допустимые сигнатуры нужно проверять по телам методов. Не переносить 14.2.8 EventManager как готовую семантику нового SDK.
 
@@ -185,7 +251,7 @@ Generic и Fixes не автоматически нужны как событи�
 
 ## 3. Публичный API: форма, доступ и правила
 
-Частично EXISTS (SDK в `slforge/SLForge.SDK/`, namespace по папкам): `Player.Role/Inventory/Effects/Movement/Stats`, `TryHeal/TryKill`, Inventory Give/Select/Remove/Clear/GiveAmmo, `Role.TrySet(RoleSpawnFlags)`, Effects TrySet/Disable/Clear, Pickup Spawn/Destroy, Firearm read + `TrySetAttachments`, Door/Room/Round/Warhead/AdminToys, `Broadcasts.TrySend`/`Player.SendBroadcast`, ограниченный `ClientWorld.TrySpawnPrimitive`. DESIGN остаются: ApplyDamage/SetShield/SetStamina, item Drop/Move, firearm reload-actions, ability activation, SSS settings, Hint/Subtitle/CASSIE, SetNickname/SetScale/SetGravity, Rules/Jobs-фасады (§3.1). Внутренние Rust paths — кандидаты с проверенными символами для основных операций; не менять их имена без необходимости.
+Частично EXISTS (SDK в `slforge/SLForge.SDK/`, namespace по папкам): `Player.Role/Inventory/Effects/Movement/Stats`, `Heal/Damage/TryHeal/TryKill`, Inventory Add/Give/Select/Remove/Clear/GiveAmmo, `Role.TrySet(RoleSpawnFlags)`, Effects TrySet/Disable/Clear, Pickup Spawn/Destroy, Firearm read + `TrySetAttachments`, Door/Room/Round/Warhead/AdminToys, `Broadcasts.TrySend`/`Player.SendBroadcast`, ограниченный `ClientWorld.TrySpawnPrimitive`. DESIGN остаются: ApplyDamage/SetShield/SetStamina, item Drop/Move, firearm reload-actions, ability activation, SSS settings, Hint/Subtitle/CASSIE, SetNickname/SetScale/SetGravity, Rules/Jobs-фасады (§3.1). Внутренние Rust paths — кандидаты с проверенными символами для основных операций; не менять их имена без необходимости.
 
 ### 3.1. Слои и ergonomics
 
@@ -194,11 +260,11 @@ Generic и Fixes не автоматически нужны как событи�
 | Lifecycle | `Plugin`, `PluginContext`, `Subscriptions`, `Lifetime`, `Logger`, `Services` | существующий Plugin/Context расширить, не ломать текущий host ABI 2 и plugin manifest API 1 |
 | Query | `Players.Get/TryGet/All`, `Player.ReadSnapshot`, `World.Query`, `Rooms.All` | cheap scalar допустим на owner context, коллекции snapshot/батч, не выдавать live dictionaries |
 | Commands | `Player.Teleport`, `SetRole`, `GiveItem`, `ApplyEffect`, `Damage`, `Door.SetOpen`, `Pickup.Destroy` | authoritative command через владельца подсистемы, с reason/result, без ручной записи сырых таблиц |
-| Events | `Events.RoleChanged/PlayerAdded/PlayerJoined/PlayerLeaving(handler, priority)` (именованные методы, не generic Subscribe); async-подписок нет — deferred owner work через `RunOnServerAsync` | одна canonical source, привязка к plugin generation; typed идут перед legacy virtual |
+| Events | `Events.Player.Joined` (отложенная доставка), `Events.Player.Hurting` (синхронно), низкоуровневые `Events.RoleChanged/PlayerAdded/PlayerJoined/PlayerLeaving` (явный переход через `RunOnServerAsync` для живого мира) | одна canonical source, привязка к plugin generation; typed идут перед legacy virtual |
 | Rules | `Context.Rules.Register<T>(rule, priority)` | явная композиция или exclusive provider; deterministic fallback |
 | Visual | `Player.ClientWorld`, `Visuals.For(audience)`, `SyncOverrides`, `Rpc.Send` | schema-driven safe allowlist, адресная репликация, не авторитетное изменение |
 | Workers | Managed-эквивалент: `Plugin.RunOnServerAsync/TryPostToOwner/RunEvery/RunOnce` + `LifetimeToken` (очередь 64, drain ≤8/0.5ms); Rust `CommandQueue` bridge не подключён | immutable snapshots, bounded resources, owner-thread application |
-| Custom | `Commands.Register(name, handler, permission)` — EXISTS (permission-гейт host-side, поверхности: RA/server console/client console/Query); `CustomItems/CustomRoles/Settings.Register` — DESIGN | стабильные scoped IDs; teardown/round lifecycle; stock client совместимость ограничена |
+| Custom | `Commands.Register(name, handler, permission)` — EXISTS (permission-гейт host-side, поверхности: RA/server console/client console/Query); `Plugin.CustomItems.Register(id, appearance)` — EXISTS (единый серверный реестр в Session: тип + владелец + поколение, инстанс = native serial + process-unique generation, состояние переживает drop/pickup/locker/914/death-drops, destroy идёт через штатные removal-funnel'ы, unload/reload владельца уничтожает инстансы, handles старого поколения отклоняются; C#-фасад `CustomItems`/`CustomItemInstance`/`CustomItemType`, Rust — Session API + probe-модуль в тестах); `CustomRoles/Settings.Register` — DESIGN | стабильные scoped IDs; teardown/round lifecycle; stock client совместимость ограничена (appearance — ванильный ItemType) |
 
 ### 3.2. Обязательная карта классов, свойств и методов (первые релизы SDK)
 
@@ -208,7 +274,7 @@ Generic и Fixes не автоматически нужны как событи�
 | Stats/Damage | Health, MaxHealth, HumeShield, ArtificialHealth, Stamina, LastDamage | Heal, SetHealth (explicit semantics), ApplyDamage, Kill, SetShield, SetStamina | PARTIAL health get/set; `damage.rs`, `stats.rs`, `hume_shield.rs`, Session |
 | Inventory | Items, CurrentItem, Ammo, Capacity, item serial + incarnation, slot, custody | Give/Remove/Select/Drop, SetAmmo, Clear, Move/Transfer | DESIGN C#; `inventory.rs`, `pickups.rs`, Session |
 | Item/Pickup | ItemType, Serial, Owner, Quantity, Weight, Position/Rotation/Velocity, IsLocked | Spawn, Destroy, Transfer, SetLocked, SetTransform/Impulse (authoritative) | DESIGN; lifecycle handle generation, serial reuse, `Pickups`, `Inventories` |
-| Firearm | Magazine/Chamber, AmmoType, FireMode, Attachments, ADS, ReloadState, firearm template | Reload/Unload/CancelReload, SetAmmo, SetAttachments, allowed ammo/recoil/rate rules | DESIGN; `firearms/*`, `inventory.rs`, `session/firearms.rs`, `session/hitreg.rs` |
+| Firearm | `firearms/mod.rs::on_command_with_context`, `update_with_context_into`; `automatic.rs`, `shotgun.rs`, `revolver.rs`, `disruptor.rs`; `session/firearms.rs::process_firearms`, `session/hitreg.rs::fire` | EXISTS (after-only): ShotFired на Effect::Shot воронке (до hitreg), AttachmentChanged в on_workstation_attachment_change (покрывает workstation и admin force), ReloadStarted/Completed/Cancelled через Effect::ReloadPhase из всех четырёх механизмов в их реальных точках перехода (включая shotgun STOP-cancel без double-complete). Cancellable before-shot/reload — TODO. |
 | Effects | EffectId, Intensity, Remaining, Infinite, Source | Apply/Update/Remove, query effect states | DESIGN; `effects.rs`, Session; policy for expiry/refresh |
 | Roles/Abilities | Native role type/flags, effective role, resources, cooldowns, targeted entity | SetRole with flags, ability policy/activation, set supported resource; fake appearance distinct | DESIGN; `roles.rs`, `session.rs`, `scp*.rs` |
 | Map/Room | Handle, Zone, RoomName, Transform, local/world conversions, connected rooms | SetLights/Color, query point, safe spawn anchors | DESIGN; `map.rs`, `session/facility.rs`, `waypoints.rs`, `sl-mapgen`, `sl-world` |
@@ -278,20 +344,20 @@ Names here are proposed; `*` means pair Before/After where operation allows mean
 | Family / phase | Existing Rust anchor | Contract and critical acceptance |
 |---|---|---|
 | Connection / Authentication / Ready | `sl-net/src/server.rs` existing plugin bus; `slrusted/main.rs` PlayerAdded/Joined/Leaving (3024,3360,3702,3808 in snapshot); `sl-auth` | Preserve existing 3 connection + 3 player events; separate PreAuth observation, auth outcome, Ready, spawn and disconnect. Only local policy cancellation, no auth bypass; correct retries and scene reload. |
-| Damage and heal | `Session::deal_damage` (7767), existing BeforeDamage at 7939, `damage::apply_damage`, `stats.rs`, `kill/kill_with_drops` (7114/7265) | OriginalDamage, adjusted Damage, kind, source, target, resolved health/shield. Preserve existing protection/prismatic/anti207 branches; sentinel not normal negative damage. Separate direct Kill and non-damage HP edits. For new DeathPre define valid state if prevented; no claim atomic for old LabAPI Dying. |
+| Damage and heal | `Session::deal_damage` (7767), existing BeforeDamage at 7939, `damage::apply_damage`, `stats.rs`, `kill/kill_with_drops` (7114/7265) | EXISTS: BeforeDamage (sentinel-safe, victim+attacker incarnation identity, staged rollback, липкий Cancel) до death-saves; PlayerDied — единая точка kill_with_drops (все kill-пути, до RoleChangeCompleted); PlayerHealed — set_health + прямые heal-записи лекарств/конфет/cola/049-2/1507/marshmallow/gift/deadman (прямые stat-записи прочих SCP-обработчиков всё ещё обходят). |
 | Role/spawn | `Session::set_role_with_flags_and_context`, `change_role`, `change_role_inner` (6068,6097,6124), `send_role_pack` | NewRole/Reason/SpawnFlags, position override only separate validated hook. Cancel before clear inventory/old-role teardown. Forced role/death/round transitions documented; SCP953 registry and ChaosCar role constraints. |
-| Search / pickup | `Pickups::start_search`, `update`, `cancel`; `Inventories::collect/collect_from_locker/collect_pickup` | BeforeSearch duration, AfterSearch start/outcome, BeforePickupTransfer, AfterTransfer. Native busy/Promise/Invalidate and objective accounting; two clients race, inventory full, cancellation, round reset. |
-| Drop / select / use | `Session::on_drop/on_drop_ammo/on_select_item`, `Inventories::consume`, item/medicine modules | Voluntary vs forced reasons, selected state, use start/complete/cancel; before side effects. Exact ammo/serial custody, re-equip/resync. Death-drop semantics distinct. |
+| Search / pickup | `Pickups::start_search`, `update`, `cancel`; `Inventories::collect/collect_from_locker/collect_pickup` | EXISTS (after-only): ItemPickedUp из collect_pickup (source: search/locker/914/escape-reclaim, pickup_net_id), очередь в Inventories с drain в Session. Cancellable BeforePickup — TODO (armor-swap ветка роняет старую броню до collect). |
+| Drop / select / use | `Session::on_drop/on_drop_ammo/on_select_item`, `Inventories::consume`, item/medicine modules | EXISTS (after-only): ItemDropped (reason проброшен через всю цепочку: voluntary/thrown/death/disarmed/admin/role-change/armor-swap/capacity/914), ItemSelected (previous/new), ItemRemoved (consumed/admin/strip), ItemUseStarted/Activated/Completed/Cancelled для лекарств, SCP-330, SCP-268, SCP-1576. |
 | Firearm | `firearms/mod.rs::on_command_with_context`, `update_with_context_into`; `automatic.rs`, `shotgun.rs`, `revolver.rs`, `disruptor.rs`; `session/firearms.rs::process_firearms`, `session/hitreg.rs::fire` | Decision before ammo/cooldown/shot commit in each mechanism, once per accepted shot; DryFire, ReloadStart/Progress/Complete/Cancel, Attachments. Hit/Damage use separate pipeline. Cancel packet corrections/no ammo decrement/animation stuck. Burst and repeated input, 127, 14/16 shell, client regression. |
 | Grenade & projectiles | `session/grenade_actions.rs::on_throwable`, `release_primed_grenade`, `explode_grenade`, `explode_blast_prepared` | Start/throw/detonate before and immutable result; distinguish destroy/no explode and chain. Do not invoke arbitrary callback from physics worker. |
 | Effects | `effects.rs::enable/change_state/set_state/disable/advance/reset/use_medicine` (все записи интенсивности идут через pending_changes очередь), `Session::enable_effect/update_effect_ticks`, drain в конце update и на entry points | EXISTS (after-only): EffectStateChanged ровно один раз на фактическое изменение интенсивности из любого пути (admin/plugin/SCP/item/expiry/role reset/medicine), без дублей и без событий по тику без изменения; forced Hypothermia зеркалится в store и идёт тем же путём. BeforeEffectChange с source/duration и cancellable-семантика — TODO. Disconnect очищает очередь; drain пропускает ушедшие соединения. |
 | Movement | `session/movement.rs::update_movement_with_preparation/update_motor`, `Session::teleport`, `set_scale/set_gravity`, `motor.rs` | Teleport/scale/gravity and mode transition decisions; ordinary movement sampling opt-in, not blanket mutable hook in solver. Inputs finite/physics safe. |
-| Door and map | `Doors::interact_with_feedback/interact`, `set_open`, `change_lock`, `apply_damage`, `repair`; `session/facility.rs::flush_door_ops_with` | Differentiate interaction policy (allow/open) and state changes; regular/RA/079/warhead paths. Resolve access without weakening hard security. Paired events on real transition, no duplicate animator events. |
-| Locker / elevator | `Session::locker_interact/elevator_interact_with_collider`, `elevators.rs::interact/set_destination/update`, `lockers.rs` | Access + transition/cabin/arrival/passenger outcome, not every pose tick. Cancel before state mutation, locks and map movement; original client collision/late join. |
-| Round / waves | `Session::start_round`, `spawn_wave_now`, `force_spawn_wave`, `update_round_end`, `cancel_round_ending`; `respawn.rs` | Role selection/loadout provider, wave selection/units, explicit RoundEnding allowed only in safe phase, no half-ended state. Map/round epochs; one event per lifecycle. |
-| Warhead / decontam / Tesla / generators | `session/warhead.rs::interact_warhead/update_warhead`, `session/decontamination.rs`, `session/tesla.rs`, `generators.rs` | Interact/arm/start/stop/detonate, phase change, activation/deactivation; lifecycle timers and cascade side effects. Timed terminal operations may be read-only if cancellation unsafe. |
+| Door and map | `Doors::interact_with_feedback/interact`, `set_open`, `change_lock`, `apply_damage`, `repair`; `session/facility.rs::flush_door_ops_with` | EXISTS (after-only): DoorInteracted диспатчится в main tick только при фактическом переключении двери (opened=новое состояние); SCP-079 door ops идут мимо (отдельный путь, TODO). |
+| Locker / elevator | `Session::locker_interact/elevator_interact_with_collider`, `elevators.rs::interact/set_destination/update`, `lockers.rs` | EXISTS (after-only): ElevatorUsed при принятом interact, LockerToggled с chamber/opened из LockerInteraction::Toggled; записи через Session pending queue с drain на update/entry points. |
+| Round / waves | `Session::start_round`, `spawn_wave_now`, `force_spawn_wave`, `update_round_end`, `cancel_round_ending`; `respawn.rs` | EXISTS (after-only): RoundStarted после назначения ролей (players_spawned), WaveSpawned с committed count в конце spawn_wave_now, RoundEnded в точке lifecycle commit (winner wire value). Отмена escape-роли гейтит награды (committed bool). |
+| Warhead / decontam / Tesla / generators | `session/warhead.rs::interact_warhead/update_warhead`, `session/decontamination.rs`, `session/tesla.rs`, `generators.rs` | EXISTS (after-only): WarheadStarted (panel/admin/prepared старты через pending queue) и WarheadDetonated (Detonate arm). Decontamination/generator/tesla события — TODO. |
 | SCP914 | `session/scp914.rs::interact_scp914/update_scp914/set_scp914_recipes`, `scp914.rs` | ChangingKnob, activation, refining player/item/pickup, validated replacement recipe; serial/custody and deterministic RNG, cancel before consuming input. |
-| SCP abilities (all roles) | owning `scp*.rs`/`session/scp*.rs` plus canonical damage/effect/role | Specific AbilityStart/Resolved, target selection, resource/cooldown change, per-role rules; never fake role-changing packet to bypass authority. |
+| SCP abilities (all roles) | owning `scp*.rs`/`session/scp*.rs` plus canonical damage/effect/role | EXISTS (after-only): AbilityUsed на едином входе on_subroutine_with_doors для всех ролей (включая 079/3114/flamingo ранние ветки) с role+subroutine index; детали эффектов способностей — через damage/effects/role воронки. Typed per-ability payload — TODO по мере надобности. |
 | 15.0 SCP953 | `session/scp953.rs::on_scp953_subroutine/run_scp953_action/scp953_grapple_init/scp953_send_fate/send_scp953_late_join` | DESIGN slash/pounce/bewitch/essence/foxhunt/disguise/grapple; terminal notification snapshot (not mutation of pose). Gate: Phase2 Abandoned lifecycle verified before exporting. |
 | 15.0 ChaosCar | `chaoscar.rs::validate_frame`, `Session::on_chaoscar_subroutine` (6791), existing role relay and session dispatch | DESIGN enter/exit/driver/passenger and state outcome; vehicle poses sampled. Verify original client's actual role/render and ownership; no arbitrary physics override. |
 | SSS / Toys | `session/sss.rs::sss_on_response/sss_on_status/sss_activate`, `Session::spawn_admin_toy/interact_admin_toy` | Scoped setting IDs, verified value/range/recipient, InteractingToy, action result; teardown settings/toys and reject stale responses. |
@@ -324,13 +390,123 @@ For SCP per-role planning: 049 attack/resurrect/sense; 0492 attack/consume; 079 
 
 Single-writer rules (role assignment, recipe provider) use an explicit exclusive provider per scope or reject conflict; composable rules (damage multipliers, allowed limits) declare deterministic priority order, input/output validity, baseline/short-circuit. Do not select different provider by hash-map iteration. For RNG-sensitive rules generate inputs at same phase as baseline or separate deterministic stream; missing/no-op rules cannot consume random draws. Rules must be cheap; heavy inference/generation uses cached immutable plans prepared beforehand, not synchronous I/O in owner-thread.
 
-### 5.2. Custom items and roles (DESIGN, после стабильного Game API)
+### 5.2. Custom Items (EXISTS) и Custom Roles (DESIGN)
+
+Рабочий пример: [инъектор](../slforge/tests/FixturePlugin/MedicalInjector.cs) и
+[его Rust-вариант](../crates/sl-game/tests/slforge_sdk/plugins.rs). В C# наследуйте
+`CustomItem`, задайте постоянные `Id` и `Appearance`, необязательное имя `Name`.
+В `OnEnabled` запланируйте регистрацию `OnServerReady(() => CustomItems.Register<MedicalInjector>())`.
+Выдавайте в безопасной фазе: `player.Inventory.Add<MedicalInjector>("dose:7")`.
+Состояние относится к данному предмету, а не к общему объекту определения. В
+`OnUsed(ItemUsedEvent ev)` читайте `ev.State`: это копия при использовании, даже если
+к моменту обработки предмет уже израсходован. Поиск по старому серийному номеру не нужен.
+Другой плагин может подписаться через `OnItemUsed<MedicalInjector>`. В примере эффект
+реагирует на использованный тип, а не на успешный разбор конкретной дозы.
+В Rust используйте `cx.custom_item::<T>()`, `cx.on_item_used::<T>(...)` для наблюдения,
+`player.inventory().add_custom::<T>(game)`
+и `item.set_state(game, value)`. В обоих случаях регистрация и состояние принадлежат
+серверу; внешний вид остаётся штатным. Дальнейшие цели для ролей и совместимости ниже
+не являются перечнем уже поддержанных функций.
 
 EXILED имеет отдельные `Exiled.CustomItems/API` и `Exiled.CustomRoles/API`; это надстройки над обычным API, а не повод создавать второй сервер. Реестр custom definitions keyed by stable plugin ID + local key/version; native item/role remains actual client-visible type. For custom item, separate definition and instance identity (native serial + incarnation); preserve state on drop/pickup/locker/914, transfer inventory on death, removal/reconnect, no alias when serial wraps. Metadata may persist by explicit plugin-owned versioned storage, never by stale handle. Hooks register use/shot/effect/custody policies and lifecycle events. Base item selection must match actual supported prefab; cannot invent client item enum/model. Existing confirmed 14.x keycard icon experiment is a capability to revalidate, not proof of arbitrary images/first-person model swapping in 15.0.
 
 Custom role is a server-side logical role attached to valid native role; define base type, allowed team/faction semantics, loadout, stats, ability rules, respawn/score participation, death cleanup and client visibility policy. A custom role need not require changing network role ID. Fake appearances do not change authoritative collision, team, health, role action permissions or damage. For client UI/protocol limits prefer supported base-role appearance and existing messages, or clearly mark client mod required. Do not introduce unknown client roles or illegal network values. A plugin unload needs a deterministic disposition of its instances: remove temporary items/roles, convert to documented vanilla base or owner-approved handover. Never leave custom role referencing dead callback. Round lifecycle resets instance state; durable configuration stays.
 
 Proof scenario: 2 players, one custom medkit using stock supported item, pickup/drop/transfer, effect, cancel use, death, 914 policy, reload/unload and round restart, repeated same serial reuse. Second scenario: custom base human role, assign/loadout/health, death/escape/respawn, late join; plugin unload converts/cleans state without unknown client enum. Real stock-client checks before promise.
+
+### 5.3. Custom Effects (implemented server extension, 2026-12-14)
+
+**Основной API.** [Bleeding](../slforge/tests/FixturePlugin/Bleeding.cs) задаёт
+`TickInterval = 0.5f`. Регистрируйте `CustomEffects.Register<Bleeding>()` в
+`OnServerReady`. После использования инъектора
+`ev.Player.Effects.Apply<Bleeding>(duration: 1.25f, intensity: 2)` создаёт независимый
+экземпляр. Поведение задают `OnApplied`, `OnTick` и `OnRemoved`, без обязательной
+скорости лечения. Для регенерации вызывайте `Player.Heal` в собственном `OnTick`.
+`Has<Bleeding>()` отвечает, есть ли хотя бы один экземпляр. `Remove<Bleeding>()`
+снимает все экземпляры типа у данного игрока и возвращает их число; для одного
+сохраните результат `Apply` и вызовите `Remove()` на нём. В `OnRemoved` проверяйте
+`TryGetPlayer`, не обращайтесь к состоянию уже удалённого эффекта. Поля класса
+принадлежат одному экземпляру. Если время вышло до первой обработки в очереди,
+поведение не запустится. Для запущенного эффекта очередь может доставить последний
+тик уже после истечения времени: используйте захваченную интенсивность и локальные
+поля. Ручное снятие или смена роли отменяет ожидающие тики.
+В Rust реализуйте `CustomEffect` с `TICK_SECONDS` и `on_tick`; через
+`cx.custom_effect::<T>()` и `player.effects().apply::<T>(game, duration, intensity)`
+используется тот же реестр, не второй таймер.
+
+**Advanced: совместимость с прежним API.** Указанная ниже скорость HP/s относится
+к низкоуровневому контракту. Обобщённые методы выше передают ноль; для них это не
+настраиваемая часть публичного поведения. Не включайте оба пути лечения одновременно.
+
+One owner-thread `sl_game::Session` store serves Rust modules and managed
+plugins. This is not a vanilla status slot. A custom type never allocates a
+client effect ID or modifies the client schema. Use the existing health API
+for regeneration; use separate, supported visual APIs if presentation is needed.
+
+* Registration: unique UTF-8 token (same validation as Custom Items), at most
+  1,024 registered types. Register once from owner work; dispose by matching
+  registration generation. Explicit type removal or unloading its owner
+  removes the live stacks. Static Rust modules pair unregister with
+  `Session::unregister_custom_effect_owner`; managed removal is automatic in
+  the owner-context unload/reload command. This is not a dynamic Rust loader.
+* Apply to a living player. Each application adds an independent stack;
+  enumerate by player + type in application order, or refresh one by its
+  generation. Maximum 128 instances per player, 16 KiB UTF-8 state per
+  instance, no NUL. Intensity 0..10,000 is a plugin-defined value, **not**
+  a multiplier for the explicit 0..1,000 HP/s rate. Duration (0, 3,600] s;
+  tick interval [0.05, 60] s. Non-finite or out-of-range values are rejected.
+* Time is the simulation clock. Updating parameters replaces remaining time
+  without resetting the tick cadence or retroactively changing accrued HP.
+  At most one tick callback per stack per update; late frames coalesce, but
+  healing is settled only through the deadline, including any fractional
+  tail. A final due tick precedes expiry. Removal is not an extra heal.
+* Apply dispatches `BeforeCustomEffectApplied` (74, cancellable with validated
+  intensity, duration and rate), then `CustomEffectApplied` (75) only on
+  success. `CustomEffectRemoved` (76) carries the captured player identity and
+  cause; `CustomEffectTicked` (77) carries remaining time. Bits 60..63 exhaust
+  the current 64-bit managed interest word. Further flags need a versioned
+  second word; never wrap or alias a bit.
+* Death/role change, disconnect or identity replacement, manual removal,
+  expiry, owner unload and round replacement invalidate instance handles.
+  Round replacement transfers only effect definitions; old-generation
+  instances and timers are not retained. The ID of a connection alone is
+  insufficient to authorize a deferred action.
+
+Advanced C# plugin owner work (e.g. queued from an `ItemUseCompleted` subscription
+after matching the spawned Custom Item serial). Register the type separately,
+once, using `CustomEffects.Register("demo:regen", 0.5f)`. Live API calls are
+not allowed during raw event dispatch; defer and revalidate the captured identity. Prefer the public `OnUsed` example above for new code:
+
+```csharp
+var identity = e.IncarnationIdentity;
+_ = RunOnServerAsync(() =>
+{
+    if (!identity.TryResolve(out var player)) return;
+    if (CustomEffects.TryApply(player, "demo:regen", 1, 4, 5, "tonic", out var effect))
+        effect.TryExtend(1);
+});
+```
+
+Rust owner work after validating the queued player's incarnation:
+
+```rust
+// Register once at module activation:
+session.register_custom_effect_type("demo:regen", "demo", 0.5)?;
+// At completion:
+if session.plugin_player_incarnation(conn) == incarnation
+    && let Some(g) = session.apply_custom_effect(
+        conn, "demo:regen", 1.0, 4.0, 5.0, "tonic", players, server)
+{
+    session.update_custom_effect_params(conn, incarnation, g, 1.0, 5.0, 5.0);
+}
+```
+
+Executable examples with real item use, HP assertions and lifecycle checks:
+`crates/sl-game/tests/custom_items.rs` (`RegenProbe`) and
+`slforge/tests/CustomItemsFixture/CustomItemsFixture.cs` with
+`crates/slrusted/src/slforge.rs::managed_custom_items_round_trip`.
+Use the .NET 8 x64 **nethost.dll**, not hostfxr.dll, with
+`slforge/tests/run-gameplay.ps1 -Nethost <path>`. Build SDK and host together.
 
 ## 6. Network API, Fake RPC / SyncVar, ClientWorld
 
@@ -477,8 +653,8 @@ Proposed package workflow (existing global/port installation preserved): build o
 
 | Console command | Status | Expected behavior |
 |---|---|---|
-| `slforge list`, `slforge costs` | EXISTS | Current list and cost attribution; extend with kind/version/epoch/status |
-| `slforge load <directory>`, `slforge reload <id>`, `slforge unload <id>` | EXISTS for C# | Keep syntax; transactional backend for new contracts, native support after its loader qualification |
+| `slforge list`, `slforge info <id>`, `slforge status`, `slforge costs` | EXISTS | Detailed list/info/status text queries (managed HostCommandText, ABI 16; текущий managed ABI — 22) and cost attribution |
+| `slforge load <directory>` / `enable <directory>`, `slforge reload <id>`, `slforge unload <id>` / `disable <id>`, `slforge drain` | EXISTS for C# | Keep syntax; enable/disable are load/unload aliases without persistence; transactional backend for new contracts, native support after its loader qualification |
 | `slforge prepare <directory>` / `slforge activate <request-id>` | DESIGN | Validate candidate without changing live registry; explicit activation after prepare |
 | `slforge reload <id> --cascade` | DESIGN | Explicit validated dependent closure transaction |
 | `slforge rollback <id>` | DESIGN | Retained previous immutable package; new epoch, never resurrect retired handles |
@@ -564,7 +740,7 @@ SLRusted already speaks the official LocalAdmin wire contract: it accepts the `-
 What moves in-process is the management surface LocalAdmin's own `Commands/` + `PluginsManager/` provide around the process — operator commands, plugin-package bookkeeping, logging and configuration — because in SLRusted the "child" and the plugin host are the same binary:
 
 - **Implemented (plugin commands vertical):** built-in command misses on the Remote Admin, server-console and client-console surfaces dispatch `PluginCommandAttempt` on the existing Rust EventBus (owner thread, synchronous). The managed host claims names registered per plugin instance/generation through `Context.Commands` / `Plugin.Commands` (aliases, disposal and unload cleanup included), with sender kind, connection ID and player incarnation for safe deferred resolution. Responses return through each surface's normal reply path; built-ins always win; handler exceptions are claimed with a failure response. Coverage: `sl-game` dispatch test, managed SDK registry tests, and the C# round-trip fixture invoking a handler end to end.
-- **Permissions (implemented):** `Commands.Register(name, handler, permission)` takes a built-in Remote Admin permission name (ASCII-case-insensitive). Dispatch is two-phase: a permission query that never runs the handler, then a host-side bit check against the sender's effective mask (Console = all bits, player = group permissions with ExecuteAs masking, Query = handshake mask); unknown names and missing bits deny fail-closed. Commands without a permission are callable from every surface including the client console — set one for admin commands. Plugin commands are not yet listed in help/`commands` listings. **Next, in order:** (1) help/listings for plugin commands and dynamic permission registration (`register_permission` is hardened but unwired); (2) structured plugin-manager operator surface — `slforge list/info` returning data over the host ABI instead of stderr, enable/disable persistence, and local package metadata (`metadata.json` per scope with SHA-256 integrity, install/remove/maintenance from local files; no automatic downloads, any online install keeps the LocalAdmin-style trusted-code confirmation gate); (3) per-plugin log capture into the Rust logger and `SLForge/logs/<port>/` files, `log tail`, and ServerLogs rotation/retention; (4) a unified `status` operator command, stdin-EOF shutdown and a Windows console control handler.
+- **Permissions (implemented):** `Commands.Register(name, handler, permission)` takes a built-in Remote Admin permission name (ASCII-case-insensitive). Dispatch is two-phase: a permission query that never runs the handler, then a host-side bit check against the sender's effective mask (Console = all bits, player = group permissions with ExecuteAs masking, Query = handshake mask); unknown names and missing bits deny fail-closed. Commands without a permission are callable from every surface including the client console — set one for admin commands. Plugin commands are not yet listed in help/`commands` listings. **Next, in order:** (1) help/listings for plugin commands and dynamic permission registration (`register_permission` is hardened but unwired); (2) enable/disable persistence (today `enable`/`disable` are load/unload aliases without persistence) and local package metadata (`metadata.json` per scope with SHA-256 integrity, install/remove/maintenance from local files; no automatic downloads, any online install keeps the LocalAdmin-style trusted-code confirmation gate); (3) per-plugin log capture into the Rust logger and `SLForge/logs/<port>/` files, `log tail`, and ServerLogs rotation/retention; (4) stdin-EOF shutdown and a Windows console control handler. (`slforge list/info/status/costs/drain` already return data over the host ABI.)
 - **Explicitly not mirrored:** LocalAdmin's TCP colour/heartbeat protocol as an internal API, its GitHub installer/updater and plaintext PAT storage, `laargs.txt`, and the line-format `config_localadmin.txt` wizard (SLRusted keeps TOML + vanilla `key: value` files with validated hot reload). An optional standalone watchdog binary in the LocalAdmin shape remains a separate, opt-in tool for hosts without systemd/docker restart policy.
 
 ## 8. Performance, compatibility and security gates
@@ -586,6 +762,47 @@ Proposed acceptance budgets, to calibrate with owner after baseline (not current
 | Native Rust module / dynamic plugin | Existing linked GameApp services; dynamic DLL/SO loader and native ABI are DESIGN (§7.1.4). Target live activation/replacement and logical retirement with pinned-library cap; physical unload separately qualified. Trusted extension only. |
 
 Compatibility test set: choose 3–5 representative open/owner-authorized plugins (event-only, commands/config, custom item, custom role, fake visuals), record exact source/references, method and event demands. Build/port to SLForge native first, then optional adapter; each unsupported API maps to a concrete missing contract or deliberate NotSupported. Count ported and tested plugins separately; no claim 100% LabAPI/EXILED compatible. Do not ship EXILED or decompiled implementation without license review. No fake `ReferenceHub`/Unity engine emulator. Maintain native SDK stability even if adapter changes. User need not use native patches in typical supported cases; truly new mechanics may still require an intentional core feature (or client changes), not expose arbitrary unsafe memory as a shortcut.
+
+### 8.2.1. NativePatch design (future, managed extension points — no code rewriting)
+
+The owner-thread `PatchRegistry` (`crates/slforge-inprocess/src/resources.rs`) already
+declares the contract and installs no hooks: `PatchDeclaration { id, target, kind,
+epoch, reads, writes, order, activation }` with kinds Prefix/Postfix/Replacement/
+Finalizer, conflict detection (a Replacement owns its target; write/read resource
+conflicts reject registration), deterministic `(order, id)` activation ordering, and
+epoch-scoped removal on unload/reload. NativePatch will build on it as *managed
+extension points inside this core*, never as machine-code or IL rewriting:
+
+- **Targets are stable string ids of named hook points** placed at central funnels
+  (damage commit, role-change commit, fire, item-use stages, door/elevator/warhead
+  interacts), reviewed per point like events. A future `SLForge.Compatibility`
+  adapter maps Harmony Prefix/Postfix declarations to these ids by stable contract
+  identifiers (the `EventKind` registry pattern: append-only numeric ids, both
+  languages); Transpilers have no equivalent and stay explicitly unsupported.
+- **Typed payloads:** Prefix receives the staged args (may mutate with the same
+  per-handler capture/validate/restore rules as staged events, and may
+  `SkipOriginal`); Postfix observes/mutates the result; Replacement supplies the
+  whole behaviour (exclusive registration); Finalizer always runs for cleanup.
+  C# handlers register through `Context.Patches` returning a generation-bound
+  `IDisposable`; Rust handlers register `PatchDeclaration`s directly. Both resolve
+  to the same registry rows, so ordering/conflicts are identical across languages.
+- **Ownership and lifetime:** every registration carries the plugin epoch;
+  unload/reload removes rows via `remove_epoch` and pending invocations check
+  epoch currency before entering managed/native code (no stale-generation calls,
+  mirroring subscription leases). Registration is owner-thread only.
+- **Zero-cost absence:** a hook point with no registered patches (and no interested
+  subscriber) is a single counter/branch check at the funnel — no allocation, no
+  ABI crossing, no lock. Interest is published through the same mask machinery as
+  events; the two-level mask plan (family word + per-event word, second word via a
+  versioned sink export) keeps the per-dispatch check at one atomic load as the
+  catalogue grows toward 256–512 kinds.
+- **Compatibility boundary:** `SLForge.Compatibility` (future) may analyse
+  EXILED/LabAPI assemblies off-line, map methods/events to `EventKind` ids and hook
+  targets, and *report* unsupported demands; it never patches binaries at runtime
+  and never pretends Unity/ReferenceHub types exist. Generated C# wrappers for Rust
+  modules follow the same generated-table discipline as GameTables (Rust contracts
+  are the single source; the Compatibility layer consumes the registry, it does not
+  fork it).
 
 ### 8.3. Security and authority
 
@@ -636,11 +853,11 @@ Review checklist before integration: ABI layout/size/version, typed error path, 
 
 ### 10.1. ABI, host and package versions — correction to the old document
 
-Source verification: `crates/slforge-inprocess/src/lib.rs` defines `MANAGED_ABI_VERSION: i32 = 3` (bumped whenever a `Native*` event struct changes size/layout — currently for the victim-identity fields in `NativeDamage`); `SLForge.InProcess/EntryPoint.cs` returns `AbiVersion() => 3`; the host rejects mismatch before dispatch setup. **Host ABI is 3. Manifest `apiVersion` is 1** (`PluginManager.Load` verifies `manifest.ApiVersion != 1`). Service contracts independently carry `version` (`slforge-modules::Contract`). Existing legacy managed ABI fixture is intentionally rejected. The production Host is integrated in `slrusted::slforge::Runtime::start`; `slforge-inprocess/src/lib.rs::Runtime` includes an experimental probe/benchmark, not a second production runtime.
+Source verification: `crates/slforge-inprocess/src/lib.rs` defines `MANAGED_ABI_VERSION: i32 = 22` (damage snapshots, consumed item metadata and generation-checked `custom_item_unregister_type`); `SLForge.InProcess/EntryPoint.cs` returns `AbiVersion() => 22`; the host rejects mismatch before dispatch setup. The generated table fingerprint is `fnv1a64:7e64d02e966f7de4`. **Host ABI is 22. Manifest `apiVersion` is 1** (`PluginManager.Load` verifies `manifest.ApiVersion != 1`). Service contracts independently carry `version` (`slforge-modules::Contract`). Existing legacy managed ABI fixture is intentionally rejected. The production Host is integrated in `slrusted::slforge::Runtime::start`; `slforge-inprocess/src/lib.rs::Runtime` includes an experimental probe/benchmark, not a second production runtime.
 
-ABI automation (EXISTS): Rust `abi_records.rs`/`abi_tables.rs` are the single source. `cargo run -p slforge-modules --bin slforge-export -- --game-tables` regenerates `slforge/SLForge.SDK/GameTables.g.cs` (19 records, 3 tables / 54 functions) and `crates/slforge-inprocess/src/abi_fingerprint.rs`. The generator expands the records into real `repr(C)` structs itself, so emitted C# checks (`VerifyGeneratedLayout`, run from `VerifyLayout` at negotiation) use compiler-measured sizes, alignments and per-field offsets — no hand-written layout values for generated records. The deterministic manifest (arch, pointer size, convention, record/table layouts with field types+offsets and function signatures in order) and its FNV-1a fingerprint are emitted to both sides; the host compares fingerprints at startup and only warns (append-only growth must not be blocked by hash alone); the runtime contract check above complements version and size gates. `--game-tables-check` fails on stale/hand-edited generated files (also enforced by the `managed_game_tables_match_host` test, CI step and `run-inprocess.ps1`). Extension setters accept larger append-only tables (known prefix copied) and reject smaller or non-pointer-multiple sizes; base ABI 2 requires exact size. Calling conventions: generated tables are `extern "C"` / `unmanaged[Cdecl]`; managed exports are `CallConvCdecl`; loader `Managed*` aliases stay `extern "system"` because netcorehost requires `Abi::System` — identical to Cdecl on the supported x86-64 targets (Windows x86-64 compile-gated; Linux x64 layouts are identical by construction — fixed-width types only — but no Linux runtime verification has been run). Remaining manual contracts: base `GameApi`/`PlayerInfoNative` (pinned by size/offset checks in `Game.cs`), the `Native*` event callback structs (hand-mirrored, pinned by Rust tests and the EntryPoint static constructor), and extension version literals (1). Not in the fingerprint: base `GameApi` layout and version constants — the base slot order is also pinned by Rust compile-time assertions and managed offset checks.
+ABI automation (EXISTS): Rust `abi_records.rs`/`abi_tables.rs` are the single source. `cargo run -p slforge-modules --bin slforge-export -- --game-tables` regenerates `slforge/SLForge.SDK/GameTables.g.cs` (19 records, 3 tables / 97 functions: 7 player, 75 gameplay, 15 world) and `crates/slforge-inprocess/src/abi_fingerprint.rs`. The generator expands the records into real `repr(C)` structs itself, so emitted C# checks (`VerifyGeneratedLayout`, run from `VerifyLayout` at negotiation) use compiler-measured sizes, alignments and per-field offsets — no hand-written layout values for generated records. The deterministic manifest (arch, pointer size, convention, record/table layouts with field types+offsets and function signatures in order) and its FNV-1a fingerprint are emitted to both sides; the host compares fingerprints at startup and only warns (append-only growth must not be blocked by hash alone); the runtime contract check above complements version and size gates. `--game-tables-check` fails on stale/hand-edited generated files (also enforced by the `managed_game_tables_match_host` test, CI step and `run-inprocess.ps1`). Extension setters accept larger append-only tables (known prefix copied) and reject smaller or non-pointer-multiple sizes; base ABI 2 requires exact size. Calling conventions: generated tables are `extern "C"` / `unmanaged[Cdecl]`; managed exports are `CallConvCdecl`; loader `Managed*` aliases stay `extern "system"` because netcorehost requires `Abi::System` — identical to Cdecl on the supported x86-64 targets (Windows x86-64 compile-gated; Linux x64 layouts are identical by construction — fixed-width types only — but no Linux runtime verification has been run). Remaining manual contracts: base `GameApi`/`PlayerInfoNative` (pinned by size/offset checks in `Game.cs`), the `Native*` event callback structs (hand-mirrored, pinned by Rust tests and the EntryPoint static constructor), and extension version literals (1). Not in the fingerprint: base `GameApi` layout and version constants — the base slot order is also pinned by Rust compile-time assertions and managed offset checks.
 
-Native exports in current production host: `AbiVersion`, `StartHost`, `StopHost`, `HostCommand`, `SetServiceDispatch`, `SetGameApi` (version+exact size), `SetPlayerApiV1`/`SetGameplayApiV1`/`SetWorldApiV1` (version + size ≥ known table, pointer-multiple; append-only prefix accepted), `HostAbiContract` (required), `HostAbiFingerprint` (diagnostic), `HostConnectionOpening`, `HostConnection`, `HostPlayer`, `HostRoleChanged`, `HostBeforeRoleChange`, `HostPlayerDied`, `HostPlayerHealed`, `HostEffectStateChanged`, `HostPluginCommand`, `HostHasPendingWork`, `HostDamage`, `ManagedServiceCall`, optional `SetCallCostSink`, `SetEventInterestSink`. Event payloads C layout, pointers valid only for call. Rust service ABI via `ServiceCallFn`/`ServiceDrainFn` byte buffers with response caching; managed module calls in reverse via `ManagedServiceCall`. `GameApi` table currently has ctx and six function pointers: player_info/get_health/set_health, object_exists, player_handle, object_handle. Never retain borrowed FFI pointers. `GameApiContext::set/clear` around `Runtime::command_with_game_api` is actual current source context; general managed event access is not available in event dispatch, including `BeforeDamage`. `SetHealth` currently uses `Session::set_health` in `session/admin.rs`, clamps to max health and syncs; it is not equivalent to damage/kill pipeline. Preserve existing behavior; design separate explicit operations and event semantics.
+Native exports in current production host: `AbiVersion`, `StartHost`, `StopHost`, `HostCommand`, `SetServiceDispatch`, `SetGameApi` (version+exact size), `SetPlayerApiV1`/`SetGameplayApiV1`/`SetWorldApiV1` (version + size ≥ known table, pointer-multiple; append-only prefix accepted), `HostAbiContract` (required), `HostAbiFingerprint` (diagnostic), `HostConnectionOpening`, `HostConnection`, `HostPlayer`, `HostRoleChanged`, `HostBeforeRoleChange`, `HostPlayerDied`, `HostPlayerHealed`, `HostEffectStateChanged`, `HostBeforeCustomEffectApplied`, `HostCustomEffectApplied`, `HostCustomEffectRemoved`, `HostCustomEffectTicked`, `HostPluginCommand`, `HostHasPendingWork`, `HostDamage`, `ManagedServiceCall`, optional `SetCallCostSink`, `SetEventInterestSink`. Event payloads C layout, pointers valid only for call. Rust service ABI via `ServiceCallFn`/`ServiceDrainFn` byte buffers with response caching; managed module calls in reverse via `ManagedServiceCall`. `GameApi` table currently has ctx and six function pointers: player_info/get_health/set_health, object_exists, player_handle, object_handle. Never retain borrowed FFI pointers. `GameApiContext::set/clear` around `Runtime::command_with_game_api` is actual current source context; general managed event access is not available in event dispatch, including `BeforeDamage`. `SetHealth` currently uses `Session::set_health` in `session/admin.rs`, clamps to max health and syncs; it is not equivalent to damage/kill pipeline. Preserve existing behavior; design separate explicit operations and event semantics.
 
 ### 10.2. Current installation (EXISTS)
 
@@ -680,7 +897,32 @@ Default scans plugins/global and plugins/<port>; optional `plugins` override rep
 
 Plugin derives `SLForge.SDK.Plugin.Plugin`, `Plugin<TConfig>` (typed settings.json loaded before `OnPluginEnabled`, `SaveConfig()`), or `SLForgeModule`; lifecycle `OnEnabled/OnDisabled`. Scope exposes `ConfigurationDirectory`, `DataDirectory`, `LoadOrCreateConfig<T>(defaults)` stores settings.json first use. Current console: `slforge list`, `slforge load <directory>`, `slforge reload <id>`, `slforge unload <id>`, `slforge costs`, plus internal `slforge drain` (also auto-drained from the main loop); name and subcommand are ASCII-case-insensitive. Load accepts a direct child folder name, not arbitrary path. All lifecycle operations on owner thread, rejected during callback; managed exception logged, no safe forced abort. Existing GameApp native/managed services use typed contract proxies, `IServiceAccess`; examples Weather and Counter. No automatic external DLL downloads.
 
-### 10.3. Current build and verification entrypoints (not executed in this review)
+### Проверка публичного SDK
+
+Один рабочий каталог, существующий target, строго последовательно. Требуются
+подготовленные зависимости .NET 8, подходящий `nethost.dll` и локальные данные
+15.0 в `SLRUSTED_TEST_DATA`. `run-public-api.ps1` формирует шесть манифестов из
+одной тестовой сборки. Это не шесть установленных на сервере плагинов.
+
+```powershell
+$env:CARGO_TARGET_DIR = 'D:\SLRusted-build-cache\target'
+$env:CARGO_BUILD_JOBS = '2'
+$env:SLRUSTED_STRICT_FIXTURES = '1'
+dotnet build slforge/examples/HelloPlugin/HelloPlugin.csproj -c Release
+dotnet run --no-restore -c Release --project slforge/tests/SLForge.SDK.Tests
+cargo test --locked --offline --jobs 2 -p sl-game --test custom_items
+# $Nethost is the absolute path to the native .NET 8 x64 nethost.dll.
+.\slforge\tests\run-public-api.ps1 -Nethost $Nethost
+.\slforge\tests\measure-public-api.ps1
+```
+
+Без `-Execute` последний скрипт только считает строки, явные условия, ручные
+поиски и постановки в очередь в отмеченных парах исходников. С `-Execute` он
+измеряет пары отдельно для каждого языка. Сравнивайте старое и новое внутри
+одного сценария с одинаковым профилем. Это не нагрузочный замер игрового сервера,
+не проверка реальным клиентом и не сравнение скоростей разных языков.
+
+### 10.3. Earlier build and verification entrypoints (reference only)
 
 Use [OPERATIONS](OPERATIONS.md) for whole project build. From correct local workspace, reuse existing compatible `CARGO_TARGET_DIR`, monitor disk, ensure no other compiler. Current scripts contain Cargo invocations without explicit --jobs 2; set `CARGO_BUILD_JOBS=2` and verify on actual host before running. Some scripts create local `target/slforge-*` fixture files; these are not a second compilation target when CARGO_TARGET_DIR is set, but avoid duplicating large builds. Never commit generated private artifacts. Actual commands:
 

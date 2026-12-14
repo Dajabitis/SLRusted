@@ -394,13 +394,18 @@ impl Session {
                 self.deal_damage(conn, handler, None, players, world, server, now);
             }
             Status::AntiScp207 => {
-                if let Some(h) = self.health.get_mut(&conn) {
+                let gain = self.health.get_mut(&conn).map(|h| {
+                    let before = h.health;
                     let grow = h.health >= h.max_health;
                     if !grow {
                         h.health = (h.health + amount * multiplier).min(h.max_health);
                     }
                     h.ahp.update_cola(amount * multiplier, grow);
+                    (before, h.health)
+                });
+                if let Some((before, after)) = gain {
                     self.send_health(conn, players, server, now);
+                    self.dispatch_player_healed(conn, before, after, players, server);
                 }
             }
             _ => {}

@@ -1049,6 +1049,7 @@ fn scp914_recharges_a_dropped_radio_without_sending_a_status_message() {
             &mut f.server,
             0.0,
             &Waypoints::default(),
+            crate::inventory::item_event::DROP_OTHER,
         )
         .unwrap();
     assert_eq!(f.session.searches.pickup_serial(id), Some(serial));

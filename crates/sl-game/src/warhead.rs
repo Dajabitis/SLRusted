@@ -117,6 +117,8 @@ pub enum PanelAction {
     None,
     Start,
     Cancel,
+    LeverToggled { panel: u32, enabled: bool },
+    Unlocked { panel: u32 },
 }
 
 impl Panels {
@@ -224,6 +226,11 @@ impl Panels {
             .any(|p| p.script == INTERNAL_PANEL && p.enabled)
     }
 
+    /// Whether any internal (warhead-room) panel is registered.
+    pub fn has_internal_panel(&self) -> bool {
+        self.entries.values().any(|p| p.script == INTERNAL_PANEL)
+    }
+
     /// `nukeside.Networkenabled = value` (the `warhead enable/disable` commands).
     pub fn set_nukesite_enabled(&mut self, schema: &Schema, world: &mut World, value: bool) {
         for (id, panel) in self
@@ -322,6 +329,10 @@ impl Panels {
             if collider_id == LEVER && !(panel.lever_status > 0.0 && panel.lever_status < 1.0) {
                 panel.enabled = !panel.enabled;
                 panel.set(schema, world, id, "enabled", panel.enabled);
+                return PanelAction::LeverToggled {
+                    panel: id,
+                    enabled: panel.enabled,
+                };
             }
         } else if collider_id == panel.activator {
             if armed && panel.unlocked {
@@ -339,6 +350,7 @@ impl Panels {
                     Vec::new(),
                     now,
                 );
+                return PanelAction::Unlocked { panel: id };
             } else if now - panel.denied_at > panel.denied_cooldown {
                 panel.denied_at = now;
                 panel.rpc(world, server, id, "System.Void AlphaWarheadActivationPanel::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)", player.permissions.to_le_bytes().to_vec(), now);

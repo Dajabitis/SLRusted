@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mirror_proto::{NetworkReader, unbatch, unpack};
+use mirror_proto::{NetworkReader, NetworkWriter, unbatch, unpack};
 use sl_admin::permissions::perm;
 use sl_game::admin::{self, Ctx, HandlerKind, Handlers, Requests, Sender, ServerInfo, ServerRoles};
 use sl_game::auth::{AuthSettings, Authentication};
@@ -1651,7 +1651,7 @@ fn slforge_role_inventory_effect_lifecycle() {
     f.server
         .plugin_events()
         .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
-            observed.lock().unwrap().push(*event);
+            observed.lock().unwrap().push(event.clone());
         })
         .unwrap();
     assert!(f.session.plugin_set_role(
@@ -1663,7 +1663,8 @@ fn slforge_role_inventory_effect_lifecycle() {
         &mut f.server,
         2.0
     ));
-    let event = events.lock().unwrap()[0];
+    let event = events.lock().unwrap()[0].clone();
+    assert_eq!(event.change_reason, "plugin");
     assert_eq!(event.connection_id, 1);
     assert_eq!(event.net_id, f.players.get(1).unwrap().net_id);
     assert_eq!(event.previous_role, previous);
@@ -2160,6 +2161,209 @@ fn plugin_hitboxes_and_player_raycast() {
     );
 }
 
+/// Inventory events fire from the real inventory paths: select via Session,
+/// voluntary drop via on_drop, admin remove, and medicine use lifecycle.
+#[test]
+fn item_events_dispatch_from_inventory_paths() {
+    let Some(mut f) = fixture(true) else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required SLForge gameplay fixture missing"
+        );
+        return;
+    };
+    assert!(f.session.plugin_set_role(
+        1,
+        role::CLASS_D,
+        SPAWN_USE_SPAWNPOINT,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0
+    ));
+    assert!(
+        f.session
+            .strip(1, &f.players, &mut f.world, &mut f.server, 2.1)
+    );
+    let picked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let dropped = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let selected = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let removed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let uses = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (p1, p2, p3, p4, p5) = (
+        picked.clone(),
+        dropped.clone(),
+        selected.clone(),
+        removed.clone(),
+        uses.clone(),
+    );
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ItemPickedUp>(move |e| p1.lock().unwrap().push(*e))
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ItemDropped>(move |e| p2.lock().unwrap().push(*e))
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ItemSelected>(move |e| p3.lock().unwrap().push(*e))
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ItemRemoved>(move |e| p4.lock().unwrap().push(*e))
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ItemUseStarted>(move |e| {
+            p5.lock().unwrap().push(("started", e.serial))
+        })
+        .unwrap();
+    let (p6, p7) = (uses.clone(), uses.clone());
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ItemUseActivated>(move |e| {
+            p6.lock().unwrap().push(("activated", e.serial))
+        })
+        .unwrap();
+    f.server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::ItemUseCompleted>(move |e| {
+            p7.lock().unwrap().push(("completed", e.serial))
+        })
+        .unwrap();
+
+    let serial = f
+        .session
+        .plugin_give_item(
+            1,
+            item::MEDKIT,
+            0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.2,
+        )
+        .expect("give medkit");
+    let ready = f.ready();
+    f.session
+        .select_inventory_item(1, serial, &f.players, &mut f.world, &mut f.server, 2.3);
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 2.4);
+    {
+        let events = selected.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].serial, u32::from(serial));
+        assert_eq!(events[0].item_type, item::MEDKIT);
+        assert_eq!(events[0].previous_serial, 0);
+    }
+
+    // Register the medkit pickup template (the fixture does not install any).
+    {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+        let templates =
+            sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+        let items_raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("world/items.json")).unwrap())
+                .unwrap();
+        for entry in items_raw["items"].as_array().unwrap() {
+            if entry["item_type"].as_i64() == Some(i64::from(item::MEDKIT)) {
+                let asset = entry["pickup"]["asset_id"].as_u64().unwrap() as u32;
+                let template = templates.prefabs.get(&asset).unwrap().clone();
+                f.session
+                    .add_pickup_template(item::MEDKIT, template, Some(0.1));
+            }
+        }
+    }
+
+    // Voluntary drop through the client drop message.
+    let mut w = NetworkWriter::new();
+    w.write_u16(serial).write_bool(false);
+    assert!(f.session.on_drop(
+        1,
+        &w.into_bytes(),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.5
+    ));
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 2.6);
+    {
+        let events = dropped.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].serial, u32::from(serial));
+        assert_eq!(
+            events[0].reason,
+            sl_game::inventory::item_event::DROP_VOLUNTARY
+        );
+        assert_ne!(events[0].pickup_net_id, 0);
+    }
+
+    // Admin remove destroys without a pickup and drains immediately.
+    let serial2 = f
+        .session
+        .plugin_give_item(
+            1,
+            item::MEDKIT,
+            0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.7,
+        )
+        .expect("give second medkit");
+    assert!(f.session.remove_inventory_item(
+        1,
+        item::MEDKIT,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.8
+    ));
+    {
+        let events = removed.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].serial, u32::from(serial2));
+        assert_eq!(
+            events[0].cause,
+            sl_game::inventory::item_event::REMOVED_ADMIN
+        );
+    }
+
+    // Use lifecycle: start, then activation+completion on later updates.
+    let serial3 = f
+        .session
+        .plugin_give_item(
+            1,
+            item::MEDKIT,
+            0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.9,
+        )
+        .expect("give third medkit");
+    f.session
+        .select_inventory_item(1, serial3, &f.players, &mut f.world, &mut f.server, 3.0);
+    let mut w = NetworkWriter::new();
+    w.write_u8(0).write_u16(serial3);
+    assert!(f.session.on_usable(1, &w.into_bytes(), &mut f.server, 3.1));
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 12.0);
+    let phases: Vec<&str> = uses
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, serial)| *serial == u32::from(serial3))
+        .map(|(phase, _)| *phase)
+        .collect();
+    assert!(phases.contains(&"started"), "{phases:?}");
+    assert!(phases.contains(&"completed"), "{phases:?}");
+}
+
 /// Effect changes from the internal store paths (enable hook, expiry) and from
 /// plugin entry points each dispatch exactly once.
 #[test]
@@ -2285,7 +2489,7 @@ fn before_role_change_cancels_and_mutates() {
     f.server
         .plugin_events()
         .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
-            observed.lock().unwrap().push(*event);
+            observed.lock().unwrap().push(event.clone());
         })
         .unwrap();
     // Round-start assignment is RNG-driven, so pick targets relative to the

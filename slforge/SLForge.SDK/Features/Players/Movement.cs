@@ -56,6 +56,35 @@ public readonly struct Movement : IEquatable<Movement>
     public static bool operator ==(Movement left, Movement right) => left.Handle == right.Handle;
     public static bool operator !=(Movement left, Movement right) => left.Handle != right.Handle;
 
+    /// <summary>Current scale (`Vector3.one` unless changed). Throws when the handle is stale.</summary>
+    public Vector3 Scale => TryGetScale(out var scale)
+        ? scale
+        : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable");
+    /// <summary>False for a stale handle (or a non-FPC role; see <see cref="TrySetScale"/>).</summary>
+    public bool TryGetScale(out Vector3 scale) => SlForgeGame.TryPlayerScale(Handle, out scale);
+
+    /// <summary>Current gravity (`DefaultGravity` unless changed). Throws when the handle is stale.</summary>
+    public Vector3 Gravity => TryGetGravity(out var gravity)
+        ? gravity
+        : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable");
+    /// <summary>False for a stale handle.</summary>
+    public bool TryGetGravity(out Vector3 gravity) => SlForgeGame.TryPlayerGravity(Handle, out gravity);
+
+    /// <summary>Every component must be finite and in (0, 1000]. FPC roles only.</summary>
+    public bool TrySetScale(Vector3 scale) => SlForgeGame.PlayerSetScale(Handle, scale);
+    public void SetScale(Vector3 scale)
+    {
+        if (!TrySetScale(scale))
+            throw new GameEntityUnavailableException("Player is unavailable or scale was rejected");
+    }
+    /// <summary>Every component must be finite with |value| &lt;= 100000.</summary>
+    public bool TrySetGravity(Vector3 gravity) => SlForgeGame.PlayerSetGravity(Handle, gravity);
+    public void SetGravity(Vector3 gravity)
+    {
+        if (!TrySetGravity(gravity))
+            throw new GameEntityUnavailableException("Player is unavailable or gravity was rejected");
+    }
+
     /// <summary>Uses the authoritative Session teleport path. False for stale or unsupported role.</summary>
     public bool TryTeleport(Vector3 position) => SlForgeGame.TryTeleportPlayer(Handle, position);
     public void Teleport(Vector3 position)

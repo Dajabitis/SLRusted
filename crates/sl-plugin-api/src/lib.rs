@@ -318,7 +318,7 @@ pub struct PlayerLeaving {
 /// `player_incarnation` is the Session player incarnation at commit time: a deferred
 /// owner command must re-check it before acting, because connection IDs are reused
 /// after disconnect and may then belong to a different player.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoleChangeCompleted {
     pub connection_id: i32,
     pub net_id: u32,
@@ -327,6 +327,8 @@ pub struct RoleChangeCompleted {
     pub new_role: i8,
     pub spawn_flags: u8,
     pub player_incarnation: u64,
+    /// Originating change reason (same string BeforeRoleChange carries).
+    pub change_reason: String,
 }
 
 /// Sender kinds for a plugin command attempt. Values cross to the managed host.
@@ -395,14 +397,6 @@ pub struct PlayerHealed {
     pub health_after: f32,
 }
 
-/// A round started (`CharacterClassManager.RoundStarted`): fired once when the
-/// lobby ends and roles are about to be assigned. Informational only.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RoundStarted {
-    /// Simulation time of the round start.
-    pub started_at: f64,
-}
-
 /// An effect's intensity changed through the central effects store
 /// (admin/plugin entry points, SCP/item applications, expiry, role resets).
 #[derive(Clone, Debug, PartialEq)]
@@ -414,6 +408,1070 @@ pub struct EffectStateChanged {
     pub effect_name: String,
     pub intensity: u8,
     pub enabled: bool,
+}
+
+/// A pickup transfer completed (after-only). `source`: 0 search, 1 locker,
+/// 2 SCP-914 result, 3 escape reclaim. `pickup_net_id` is 0 when unknown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemPickedUp {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub pickup_net_id: u32,
+    pub from_locker: bool,
+    pub source: i32,
+}
+
+/// An item left the inventory as a ground pickup (after-only).
+/// `reason`: 0 voluntary, 1 thrown, 2 death, 3 disarmed, 4 admin disarm,
+/// 5 role change, 6 armor swap, 7 capacity overflow, 8 SCP-914, 9 other.
+/// `pickup_net_id` is 0 for release-without-spawn (SCP-914 upgrade).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemDropped {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub pickup_net_id: u32,
+    pub reason: i32,
+}
+
+/// The held item changed (after-only). Previous serial/type are 0/-1 for empty hands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemSelected {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub previous_serial: u32,
+    pub previous_type: i32,
+    pub serial: u32,
+    pub item_type: i32,
+}
+
+/// An item was destroyed without a pickup (after-only).
+/// `cause`: 0 consumed (use completed), 1 admin remove, 2 strip,
+/// 3 loadout reset, 4 custom item destroy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemRemoved {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub cause: i32,
+}
+
+macro_rules! item_use_event {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct $name {
+            pub connection_id: i32,
+            pub net_id: u32,
+            pub player_id: i32,
+            pub player_incarnation: u64,
+            pub serial: u32,
+            pub item_type: i32,
+        }
+    };
+}
+item_use_event!(ItemUseStarted, "A usable item's use started (after-only).");
+item_use_event!(
+    ItemUseActivated,
+    "A usable item activated (its effect applied; consumption may still follow)."
+);
+/// The authoritative custom instance at completion, before a consumable is destroyed.
+/// Never infer identity from the serial after the fact: it may already be reused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsumedCustomItem {
+    pub type_id: String,
+    pub type_generation: u64,
+    pub generation: u64,
+    pub state: String,
+}
+
+/// A usable item's use completed (consumed or finished normally).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemUseCompleted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub custom: Option<ConsumedCustomItem>,
+}
+
+item_use_event!(
+    ItemUseCancelled,
+    "A usable item's use was cancelled/interrupted before completion."
+);
+
+/// A firearm shot was committed (after-only; ammo already spent, hitreg follows).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShotFired {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub ammo_type: i32,
+    pub bullets: i32,
+}
+
+/// A firearm's attachment code changed (after-only; validated code applied).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachmentChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub old_code: u32,
+    pub new_code: u32,
+}
+
+macro_rules! reload_event {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct $name {
+            pub connection_id: i32,
+            pub net_id: u32,
+            pub player_id: i32,
+            pub player_incarnation: u64,
+            pub serial: u32,
+            pub item_type: i32,
+            pub unloading: bool,
+        }
+    };
+}
+reload_event!(
+    ReloadStarted,
+    "A firearm reload/unload started (after-only)."
+);
+reload_event!(
+    ReloadCompleted,
+    "A firearm reload/unload completed (after-only)."
+);
+reload_event!(
+    ReloadCancelled,
+    "A firearm reload/unload was cancelled (after-only)."
+);
+
+/// A door interaction actually toggled the door (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoorInteracted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub door_net_id: u32,
+    pub collider_id: i32,
+    pub opened: bool,
+}
+
+/// An elevator was used successfully (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ElevatorUsed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub elevator_net_id: u32,
+    pub collider_id: i32,
+}
+
+/// A locker chamber toggled (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LockerToggled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub locker_net_id: u32,
+    pub chamber: u32,
+    pub collider_id: i32,
+    pub opened: bool,
+}
+
+/// A round started and its initial roles were assigned (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundStarted {
+    pub players_spawned: i32,
+}
+
+/// A round finished with a winner (after-only). `winner` is the
+/// `RoundSummary.LeadingTeam` wire value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundEnded {
+    pub winner: i32,
+}
+
+/// A respawn wave executed (after-only). `wave` is the primary wave value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaveSpawned {
+    pub wave: i32,
+    pub spawned: i32,
+}
+
+/// The warhead detonation countdown started (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadStarted {
+    pub automatic: bool,
+}
+
+/// The warhead detonated (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadDetonated;
+
+/// An SCP role ability was invoked (after-only; payload parsed, before the
+/// role's handler runs). `ability_index` is the subroutine index for the role.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AbilityUsed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub role: i32,
+    pub ability_index: i32,
+}
+
+/// A generator's activation started via its switch (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorStarted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub generator_net_id: u32,
+}
+
+/// A generator reached the engaged state (after-only). The actor fields are
+/// the activating player when one is known; `connection_id` is -1 and the
+/// other identity fields are zero when the engagement had no recorded actor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorEngaged {
+    pub generator_net_id: u32,
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A Tesla gate's windup completed against the target captured at trigger
+/// time (after-only). The target may have left the lethal radius or died
+/// during the windup; the lethal damage itself still arrives (or not)
+/// through the client's hit message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TeslaShocked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub tesla_gate_net_id: u32,
+}
+
+/// The decontamination controller crossed a phase boundary (after-only).
+/// `phase_index` is the configured phase index; `elapsed` is the controller
+/// elapsed time in seconds at the boundary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecontaminationPhaseChanged {
+    pub phase_index: i32,
+    pub elapsed: f32,
+}
+
+/// A player escaped through a surface exit and the escape role change
+/// committed (after-only; dispatched at update end, after the escape
+/// transition's RoleChangeCompleted). `scenario` is the `Scenario` wire value
+/// (1 ClassD, 2 CuffedClassD, 3 Scientist, 4 CuffedScientist); `new_role`
+/// is the committed escape role id.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerEscaped {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub scenario: i32,
+    pub new_role: i32,
+}
+
+/// A player's position was overridden through the central teleport funnel
+/// (after-only). Spawn placement is not a teleport. Pocket-dimension and
+/// SCP-914 moves share the funnel, so they raise this event too (before
+/// their specific events, in queue order).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerTeleported {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+}
+
+/// A player interacted with an admin toy (after-only). `destroyed` is true
+/// when the interaction removed the toy; `permitted` mirrors the toy's
+/// interaction permission state for the player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdminToyInteracted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub toy_net_id: u32,
+    pub collider_id: i32,
+    pub permitted: bool,
+    pub destroyed: bool,
+}
+
+/// A landline phone was used (after-only). `state` is the phone state after
+/// the interaction (`LandlinePhone.PhoneState` wire value).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LandlineUsed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub phone_net_id: u32,
+    pub state: i32,
+}
+
+/// A victim was captured into SCP-106's pocket dimension (after-only). The
+/// attacker identity fields are the capturing SCP-106 when one is known;
+/// `attacker_connection_id` is -1 and the rest zero otherwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PocketDimensionCaptured {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub attacker_connection_id: i32,
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
+}
+
+/// A captive escaped the pocket dimension back to the facility (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PocketDimensionEscaped {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A captive's escape failed: pocket decay killed them (after-only; the
+/// death itself also raises PlayerDied).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PocketDimensionFailed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A human started speaking through the intercom (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IntercomUsageStarted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// Intercom usage ended (after-only; no single subject).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IntercomUsageEnded;
+
+/// SCP-914's cycle began (after-only). `setting` is the knob setting the
+/// cycle runs at (0 Rough .. 4 VeryFine).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scp914Activated {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub setting: i32,
+}
+
+/// A throwable projectile was spawned from a player's throw (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrowableThrown {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub projectile_net_id: u32,
+    pub full: bool,
+    pub cooked: bool,
+}
+
+/// The warhead countdown was cancelled (after-only). The actor identity
+/// fields are the cancelling player when the cancel came from a panel;
+/// `connection_id` is -1 and the rest zero for administrative cancels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadCancelled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A player was handcuffed (disarmed) by another player (after-only). The
+/// identity fields are the victim; the attacker fields are the cuffing
+/// player when resolvable at dispatch (`attacker_connection_id` -1 when not).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerHandcuffed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub attacker_connection_id: i32,
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
+}
+
+/// Why handcuffs were removed (`PlayerHandcuffsRemoved.cause` wire values).
+pub mod handcuffs_removed_cause {
+    /// The target released by the owner/another player request.
+    pub const VOLUNTARY_RELEASE: i32 = 0;
+    /// Custody conditions lapsed (owner distance/weapon/faction checks).
+    pub const CUSTODY_LAPSED: i32 = 1;
+    /// The target's role changed (including death).
+    pub const ROLE_CHANGED: i32 = 2;
+    /// The cuffing owner disconnected.
+    pub const OWNER_DISCONNECTED: i32 = 3;
+    /// An administrative release/re-disarm command.
+    pub const ADMIN_RELEASE: i32 = 4;
+}
+
+/// A player's handcuffs were removed (after-only). `cause` is a
+/// `handcuffs_removed_cause` value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerHandcuffsRemoved {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub cause: i32,
+}
+
+/// A CASSIE announcement was queued (after-only). For SCP-termination
+/// announcements `content` is empty at queue time (the translated line is
+/// built at playback); `subtitles_mode` is the `CassieTtsPayload` mode.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CassieAnnouncementQueued {
+    pub content: String,
+    pub background: bool,
+    pub subtitles_mode: i32,
+    pub priority: f32,
+}
+
+/// A spectator's selected target changed (after-only; client-driven
+/// selections only, automatic resets are silent). The new-target identity
+/// fields are zeroed when the selection has no resolvable target player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpectatingTargetChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub previous_target_net_id: u32,
+    pub new_target_net_id: u32,
+    pub new_target_connection_id: i32,
+    pub new_target_player_id: i32,
+    pub new_target_incarnation: u64,
+    /// Previous target identity when recorded (`previous_target_connection_id`
+    /// -1 and the rest zero when there was no previous target or it is gone).
+    pub previous_target_connection_id: i32,
+    pub previous_target_player_id: i32,
+    pub previous_target_incarnation: u64,
+}
+
+/// A carried radio's enabled/range state changed (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadioToggled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub enabled: bool,
+    pub range: i32,
+}
+
+/// The warhead room lever was toggled (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadLeverToggled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub panel_net_id: u32,
+    pub enabled: bool,
+}
+
+/// A generator's door was unlocked (after-only; locked -> unlocked transition).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorUnlocked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub generator_net_id: u32,
+}
+
+/// A generator's door toggled open/closed (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorDoorToggled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub generator_net_id: u32,
+    pub opened: bool,
+}
+
+/// A started generator activation was stopped before engagement (after-only),
+/// either by toggling the switch off or by the cancel button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorActivationStopped {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub generator_net_id: u32,
+    pub via_cancel_button: bool,
+}
+
+/// A player's transmitting voice channel changed (after-only, edge-triggered
+/// per voice frame; resuming speech after an idle gap re-fires even on the
+/// same channel). `channel` is the `VoiceChatChannel` wire value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceChannelChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub channel: i32,
+}
+
+/// A player's voice mute flags changed (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MuteFlagsChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub flags: i32,
+}
+
+/// A round restart was requested (after-only; queued exactly once per
+/// session — auto and administrative requests dedupe — and delivered by the
+/// pending drain). `automatic` is true for end-of-round auto-restarts,
+/// false for administrative requests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundRestartRequested {
+    pub automatic: bool,
+}
+
+/// The replacement round world was built (after-only; delivered by the new
+/// session's first drain, after the scene is installed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundRestarted;
+
+/// SCP-914's knob setting changed (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scp914KnobChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub previous: i32,
+    pub current: i32,
+}
+
+/// A throwable projectile detonated (after-only). The attacker identity
+/// fields are the projectile owner when resolvable at dispatch
+/// (`attacker_connection_id` -1 when not).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrenadeExploded {
+    pub attacker_connection_id: i32,
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
+    pub position: [f32; 3],
+}
+
+/// A Jailbird swing resolved (after-only). `damage` is the melee damage
+/// dealt by this swing (0 on a miss).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JailbirdAttacked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub charged: bool,
+    pub hit_player: bool,
+    pub damage: f32,
+}
+
+/// A Jailbird detonated from accumulated wear (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JailbirdExploded {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+}
+
+/// An SCP-914 cycle finished processing its contents (after-only). The
+/// identity fields are the activating player when resolvable at dispatch
+/// (`connection_id` -1 when the activator is gone or unknown); `setting` is
+/// the knob setting and `mode` the processing mode wire value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scp914CycleCompleted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub setting: i32,
+    pub mode: i32,
+}
+
+/// A warhead activation panel was unlocked by a keycard swipe (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadPanelUnlocked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub panel_net_id: u32,
+}
+
+/// A player began transmitting voice after being silent (after-only,
+/// edge-triggered at transmission start, including resumption after an idle gap).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceStartedTransmitting {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A firearm was triggered with no live round to fire (after-only; the
+/// dry-fire click played, no shot was committed). Shotguns emit one per dry
+/// barrel; on a mixed pull the DryFired events follow the aggregated
+/// ShotFired for that pull.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DryFired {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+}
+
+/// A Micro-HID detonated from overcharge (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MicroHidExploded {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+}
+
+/// A Micro-HID wound down from its cycle (after-only). `readiness` is the
+/// wind-up progress at wind-down (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MicroHidWindDown {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub readiness: f32,
+}
+
+/// Why a custom effect instance ended (`CustomEffectRemoved.cause` wire values).
+pub mod custom_effect_removed_cause {
+    /// Removed manually through the plugin API.
+    pub const MANUAL: i32 = 0;
+    /// Its duration elapsed.
+    pub const EXPIRED: i32 = 1;
+    /// The holder's role changed (including death).
+    pub const ROLE_CHANGED: i32 = 2;
+    /// The holder disconnected.
+    pub const DISCONNECTED: i32 = 3;
+    /// The owning plugin unloaded/reloaded (or its registration was removed).
+    pub const OWNER_UNLOADED: i32 = 4;
+    /// The server replaced the round's Session, retaining registered types.
+    pub const ROUND_RESTARTED: i32 = 5;
+}
+
+/// A custom effect application was proposed (before-only, cancellable).
+/// Handlers may adjust `intensity`/`duration`/`heal_per_sec` (revalidated
+/// by the host after dispatch) or cancel the application.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeforeCustomEffectApplied {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub type_id: String,
+    pub intensity: f32,
+    pub duration: f32,
+    pub heal_per_sec: f32,
+    cancelled: bool,
+}
+
+impl BeforeCustomEffectApplied {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        connection_id: i32,
+        net_id: u32,
+        player_id: i32,
+        player_incarnation: u64,
+        type_id: String,
+        intensity: f32,
+        duration: f32,
+        heal_per_sec: f32,
+    ) -> Self {
+        Self {
+            connection_id,
+            net_id,
+            player_id,
+            player_incarnation,
+            type_id,
+            intensity,
+            duration,
+            heal_per_sec,
+            cancelled: false,
+        }
+    }
+}
+
+impl Cancellable for BeforeCustomEffectApplied {
+    fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+/// A custom effect was applied to a player (after-only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomEffectApplied {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub type_id: String,
+    pub instance_generation: u64,
+    pub intensity: f32,
+    pub duration: f32,
+}
+
+/// A custom effect instance ended (after-only). `cause` is a
+/// `custom_effect_removed_cause` value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomEffectRemoved {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub type_id: String,
+    pub instance_generation: u64,
+    pub cause: i32,
+}
+
+/// A custom effect ticked (after-only, at the type's tick interval; only
+/// dispatched while subscribers are interested).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomEffectTicked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub type_id: String,
+    pub instance_generation: u64,
+    pub intensity: f32,
+    pub remaining: f32,
+}
+
+/// Stable subscription-event identifiers for tooling and future compatibility
+/// layers (auto-porting between EXILED/LabAPI-style APIs and SLForge).
+/// Append-only contract: never renumber or reuse a value; the C# mirror is
+/// `SLForge.SDK.Events.EventKind` with identical discriminants.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EventKind {
+    RoleChanged = 1,
+    PlayerAdded = 2,
+    PlayerJoined = 3,
+    PlayerLeaving = 4,
+    BeforeDamage = 5,
+    BeforeRoleChange = 6,
+    PlayerDied = 7,
+    PlayerHealed = 8,
+    EffectStateChanged = 9,
+    ConnectionOpening = 10,
+    ConnectionOpened = 11,
+    ConnectionClosed = 12,
+    ItemPickedUp = 13,
+    ItemDropped = 14,
+    ItemSelected = 15,
+    ItemRemoved = 16,
+    ItemUseStarted = 17,
+    ItemUseActivated = 18,
+    ItemUseCompleted = 19,
+    ItemUseCancelled = 20,
+    ShotFired = 21,
+    AttachmentChanged = 22,
+    ReloadStarted = 23,
+    ReloadCompleted = 24,
+    ReloadCancelled = 25,
+    DoorInteracted = 26,
+    ElevatorUsed = 27,
+    LockerToggled = 28,
+    RoundStarted = 29,
+    RoundEnded = 30,
+    WaveSpawned = 31,
+    WarheadStarted = 32,
+    WarheadDetonated = 33,
+    AbilityUsed = 34,
+    GeneratorStarted = 35,
+    GeneratorEngaged = 36,
+    TeslaShocked = 37,
+    DecontaminationPhaseChanged = 38,
+    PlayerEscaped = 39,
+    PlayerTeleported = 40,
+    AdminToyInteracted = 41,
+    LandlineUsed = 42,
+    PocketDimensionCaptured = 43,
+    PocketDimensionEscaped = 44,
+    PocketDimensionFailed = 45,
+    IntercomUsageStarted = 46,
+    IntercomUsageEnded = 47,
+    Scp914Activated = 48,
+    ThrowableThrown = 49,
+    WarheadCancelled = 50,
+    PlayerHandcuffed = 51,
+    PlayerHandcuffsRemoved = 52,
+    CassieAnnouncementQueued = 53,
+    SpectatingTargetChanged = 54,
+    RadioToggled = 55,
+    WarheadLeverToggled = 56,
+    GeneratorUnlocked = 57,
+    GeneratorDoorToggled = 58,
+    GeneratorActivationStopped = 59,
+    VoiceChannelChanged = 60,
+    MuteFlagsChanged = 61,
+    RoundRestartRequested = 62,
+    RoundRestarted = 63,
+    Scp914KnobChanged = 64,
+    GrenadeExploded = 65,
+    JailbirdAttacked = 66,
+    JailbirdExploded = 67,
+    Scp914CycleCompleted = 68,
+    WarheadPanelUnlocked = 69,
+    VoiceStartedTransmitting = 70,
+    DryFired = 71,
+    MicroHidExploded = 72,
+    MicroHidWindDown = 73,
+    BeforeCustomEffectApplied = 74,
+    CustomEffectApplied = 75,
+    CustomEffectRemoved = 76,
+    CustomEffectTicked = 77,
+}
+
+impl EventKind {
+    /// Every assigned kind, in discriminant order.
+    pub const ALL: [EventKind; 77] = [
+        EventKind::RoleChanged,
+        EventKind::PlayerAdded,
+        EventKind::PlayerJoined,
+        EventKind::PlayerLeaving,
+        EventKind::BeforeDamage,
+        EventKind::BeforeRoleChange,
+        EventKind::PlayerDied,
+        EventKind::PlayerHealed,
+        EventKind::EffectStateChanged,
+        EventKind::ConnectionOpening,
+        EventKind::ConnectionOpened,
+        EventKind::ConnectionClosed,
+        EventKind::ItemPickedUp,
+        EventKind::ItemDropped,
+        EventKind::ItemSelected,
+        EventKind::ItemRemoved,
+        EventKind::ItemUseStarted,
+        EventKind::ItemUseActivated,
+        EventKind::ItemUseCompleted,
+        EventKind::ItemUseCancelled,
+        EventKind::ShotFired,
+        EventKind::AttachmentChanged,
+        EventKind::ReloadStarted,
+        EventKind::ReloadCompleted,
+        EventKind::ReloadCancelled,
+        EventKind::DoorInteracted,
+        EventKind::ElevatorUsed,
+        EventKind::LockerToggled,
+        EventKind::RoundStarted,
+        EventKind::RoundEnded,
+        EventKind::WaveSpawned,
+        EventKind::WarheadStarted,
+        EventKind::WarheadDetonated,
+        EventKind::AbilityUsed,
+        EventKind::GeneratorStarted,
+        EventKind::GeneratorEngaged,
+        EventKind::TeslaShocked,
+        EventKind::DecontaminationPhaseChanged,
+        EventKind::PlayerEscaped,
+        EventKind::PlayerTeleported,
+        EventKind::AdminToyInteracted,
+        EventKind::LandlineUsed,
+        EventKind::PocketDimensionCaptured,
+        EventKind::PocketDimensionEscaped,
+        EventKind::PocketDimensionFailed,
+        EventKind::IntercomUsageStarted,
+        EventKind::IntercomUsageEnded,
+        EventKind::Scp914Activated,
+        EventKind::ThrowableThrown,
+        EventKind::WarheadCancelled,
+        EventKind::PlayerHandcuffed,
+        EventKind::PlayerHandcuffsRemoved,
+        EventKind::CassieAnnouncementQueued,
+        EventKind::SpectatingTargetChanged,
+        EventKind::RadioToggled,
+        EventKind::WarheadLeverToggled,
+        EventKind::GeneratorUnlocked,
+        EventKind::GeneratorDoorToggled,
+        EventKind::GeneratorActivationStopped,
+        EventKind::VoiceChannelChanged,
+        EventKind::MuteFlagsChanged,
+        EventKind::RoundRestartRequested,
+        EventKind::RoundRestarted,
+        EventKind::Scp914KnobChanged,
+        EventKind::GrenadeExploded,
+        EventKind::JailbirdAttacked,
+        EventKind::JailbirdExploded,
+        EventKind::Scp914CycleCompleted,
+        EventKind::WarheadPanelUnlocked,
+        EventKind::VoiceStartedTransmitting,
+        EventKind::DryFired,
+        EventKind::MicroHidExploded,
+        EventKind::MicroHidWindDown,
+        EventKind::BeforeCustomEffectApplied,
+        EventKind::CustomEffectApplied,
+        EventKind::CustomEffectRemoved,
+        EventKind::CustomEffectTicked,
+    ];
+
+    /// The stable discriminant.
+    pub const fn id(self) -> u32 {
+        self as u32
+    }
+
+    /// The canonical SLForge subscription name (matches `IPluginEvents`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            EventKind::RoleChanged => "RoleChanged",
+            EventKind::PlayerAdded => "PlayerAdded",
+            EventKind::PlayerJoined => "PlayerJoined",
+            EventKind::PlayerLeaving => "PlayerLeaving",
+            EventKind::BeforeDamage => "BeforeDamage",
+            EventKind::BeforeRoleChange => "BeforeRoleChange",
+            EventKind::PlayerDied => "PlayerDied",
+            EventKind::PlayerHealed => "PlayerHealed",
+            EventKind::EffectStateChanged => "EffectStateChanged",
+            EventKind::ConnectionOpening => "ConnectionOpening",
+            EventKind::ConnectionOpened => "ConnectionOpened",
+            EventKind::ConnectionClosed => "ConnectionClosed",
+            EventKind::ItemPickedUp => "ItemPickedUp",
+            EventKind::ItemDropped => "ItemDropped",
+            EventKind::ItemSelected => "ItemSelected",
+            EventKind::ItemRemoved => "ItemRemoved",
+            EventKind::ItemUseStarted => "ItemUseStarted",
+            EventKind::ItemUseActivated => "ItemUseActivated",
+            EventKind::ItemUseCompleted => "ItemUseCompleted",
+            EventKind::ItemUseCancelled => "ItemUseCancelled",
+            EventKind::ShotFired => "ShotFired",
+            EventKind::AttachmentChanged => "AttachmentChanged",
+            EventKind::ReloadStarted => "ReloadStarted",
+            EventKind::ReloadCompleted => "ReloadCompleted",
+            EventKind::ReloadCancelled => "ReloadCancelled",
+            EventKind::DoorInteracted => "DoorInteracted",
+            EventKind::ElevatorUsed => "ElevatorUsed",
+            EventKind::LockerToggled => "LockerToggled",
+            EventKind::RoundStarted => "RoundStarted",
+            EventKind::RoundEnded => "RoundEnded",
+            EventKind::WaveSpawned => "WaveSpawned",
+            EventKind::WarheadStarted => "WarheadStarted",
+            EventKind::WarheadDetonated => "WarheadDetonated",
+            EventKind::AbilityUsed => "AbilityUsed",
+            EventKind::GeneratorStarted => "GeneratorStarted",
+            EventKind::GeneratorEngaged => "GeneratorEngaged",
+            EventKind::TeslaShocked => "TeslaShocked",
+            EventKind::DecontaminationPhaseChanged => "DecontaminationPhaseChanged",
+            EventKind::PlayerEscaped => "PlayerEscaped",
+            EventKind::PlayerTeleported => "PlayerTeleported",
+            EventKind::AdminToyInteracted => "AdminToyInteracted",
+            EventKind::LandlineUsed => "LandlineUsed",
+            EventKind::PocketDimensionCaptured => "PocketDimensionCaptured",
+            EventKind::PocketDimensionEscaped => "PocketDimensionEscaped",
+            EventKind::PocketDimensionFailed => "PocketDimensionFailed",
+            EventKind::IntercomUsageStarted => "IntercomUsageStarted",
+            EventKind::IntercomUsageEnded => "IntercomUsageEnded",
+            EventKind::Scp914Activated => "Scp914Activated",
+            EventKind::ThrowableThrown => "ThrowableThrown",
+            EventKind::WarheadCancelled => "WarheadCancelled",
+            EventKind::PlayerHandcuffed => "PlayerHandcuffed",
+            EventKind::PlayerHandcuffsRemoved => "PlayerHandcuffsRemoved",
+            EventKind::CassieAnnouncementQueued => "CassieAnnouncementQueued",
+            EventKind::SpectatingTargetChanged => "SpectatingTargetChanged",
+            EventKind::RadioToggled => "RadioToggled",
+            EventKind::WarheadLeverToggled => "WarheadLeverToggled",
+            EventKind::GeneratorUnlocked => "GeneratorUnlocked",
+            EventKind::GeneratorDoorToggled => "GeneratorDoorToggled",
+            EventKind::GeneratorActivationStopped => "GeneratorActivationStopped",
+            EventKind::VoiceChannelChanged => "VoiceChannelChanged",
+            EventKind::MuteFlagsChanged => "MuteFlagsChanged",
+            EventKind::RoundRestartRequested => "RoundRestartRequested",
+            EventKind::RoundRestarted => "RoundRestarted",
+            EventKind::Scp914KnobChanged => "Scp914KnobChanged",
+            EventKind::GrenadeExploded => "GrenadeExploded",
+            EventKind::JailbirdAttacked => "JailbirdAttacked",
+            EventKind::JailbirdExploded => "JailbirdExploded",
+            EventKind::Scp914CycleCompleted => "Scp914CycleCompleted",
+            EventKind::WarheadPanelUnlocked => "WarheadPanelUnlocked",
+            EventKind::VoiceStartedTransmitting => "VoiceStartedTransmitting",
+            EventKind::DryFired => "DryFired",
+            EventKind::MicroHidExploded => "MicroHidExploded",
+            EventKind::MicroHidWindDown => "MicroHidWindDown",
+            EventKind::BeforeCustomEffectApplied => "BeforeCustomEffectApplied",
+            EventKind::CustomEffectApplied => "CustomEffectApplied",
+            EventKind::CustomEffectRemoved => "CustomEffectRemoved",
+            EventKind::CustomEffectTicked => "CustomEffectTicked",
+        }
+    }
 }
 
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
@@ -441,6 +1499,9 @@ pub struct BeforeDamage {
     victim_net_id: u32,
     victim_player_id: i32,
     victim_incarnation: u64,
+    victim_role: i8,
+    victim_is_scp: bool,
+    victim_god_mode: bool,
 }
 
 impl BeforeDamage {
@@ -458,7 +1519,31 @@ impl BeforeDamage {
             victim_net_id: 0,
             victim_player_id: 0,
             victim_incarnation: 0,
+            victim_role: -1,
+            victim_is_scp: false,
+            victim_god_mode: false,
         }
+    }
+
+    /// Immutable context for synchronous decisions; handlers must not re-enter the world.
+    pub fn with_victim_state(mut self, role: i8, is_scp: bool, god_mode: bool) -> Self {
+        self.victim_role = role;
+        self.victim_is_scp = is_scp;
+        self.victim_god_mode = god_mode;
+        self
+    }
+
+    #[inline(always)]
+    pub fn victim_role(&self) -> i8 {
+        self.victim_role
+    }
+    #[inline(always)]
+    pub fn victim_is_scp(&self) -> bool {
+        self.victim_is_scp
+    }
+    #[inline(always)]
+    pub fn victim_is_god_mode(&self) -> bool {
+        self.victim_god_mode
     }
 
     /// Sets the victim identity captured at dispatch (0 fields = not captured).
@@ -469,14 +1554,17 @@ impl BeforeDamage {
         self
     }
 
+    #[inline(always)]
     pub fn victim_net_id(&self) -> u32 {
         self.victim_net_id
     }
 
+    #[inline(always)]
     pub fn victim_player_id(&self) -> i32 {
         self.victim_player_id
     }
 
+    #[inline(always)]
     pub fn victim_incarnation(&self) -> u64 {
         self.victim_incarnation
     }
@@ -516,6 +1604,7 @@ impl BeforeDamage {
         self.translation
     }
 
+    #[inline(always)]
     pub fn victim(&self) -> i32 {
         self.victim
     }
@@ -526,6 +1615,7 @@ impl BeforeDamage {
 
     /// The incoming amount may be a special server sentinel; only ordinary finite,
     /// nonnegative damage can be substituted by handlers.
+    #[inline(always)]
     pub fn damage(&self) -> f32 {
         self.damage
     }
@@ -544,6 +1634,7 @@ impl Cancellable for BeforeDamage {
     fn cancel(&mut self) {
         self.cancelled = true;
     }
+    #[inline(always)]
     fn is_cancelled(&self) -> bool {
         self.cancelled
     }
@@ -761,5 +1852,19 @@ mod tests {
         assert_eq!(bus.dispatch(&mut ConnectionOpened { connection_id: 1 }), 2);
         assert_eq!(*calls.lock().unwrap(), [2, 4]);
         assert_eq!(bus.dispatch(&mut ConnectionClosed { connection_id: 1 }), 0);
+    }
+}
+
+#[cfg(test)]
+mod event_kind_tests {
+    use super::EventKind;
+
+    #[test]
+    fn registry_is_sequential_and_named() {
+        assert_eq!(EventKind::ALL.len(), 77);
+        for (index, kind) in EventKind::ALL.iter().enumerate() {
+            assert_eq!(kind.id(), index as u32 + 1);
+            assert_eq!(format!("{kind:?}"), kind.name());
+        }
     }
 }

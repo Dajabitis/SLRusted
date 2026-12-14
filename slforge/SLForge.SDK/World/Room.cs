@@ -28,16 +28,23 @@ public readonly struct Room : IEquatable<Room>
     public bool HasLight => snapshot.HasLight;
     public bool IsAssigned => WorldId != 0;
 
-    /// <summary>Door components whose captured room index matches this room in the current listing.</summary>
-    public IReadOnlyList<Door> Doors
+    /// <summary>Current components assigned to this room. A room from a retired map is unavailable.</summary>
+    public IReadOnlyList<Door> Doors => TryGetDoors(out var doors) ? doors
+        : throw new GameEntityUnavailableException($"Room {Index} of world {WorldId} is unavailable");
+
+    /// <summary>False for a stale room; true and an empty collection for a live room without doors.</summary>
+    public bool TryGetDoors(out IReadOnlyList<Door> doors)
     {
-        get
+        if (!IsAssigned || !Exists)
         {
-            var doors = new List<Door>();
-            foreach (var door in global::SLForge.SDK.World.Doors.List)
-                if (door.RoomIndex == Index) doors.Add(door);
-            return doors.AsReadOnly();
+            doors = Array.Empty<Door>();
+            return false;
         }
+        var matches = new List<Door>();
+        foreach (var door in Map.Doors)
+            if (door.RoomIndex == Index) matches.Add(door);
+        doors = matches.AsReadOnly();
+        return true;
     }
 
     public bool Exists => TryRefresh(out _);
@@ -94,4 +101,7 @@ public static class Facility
     public static Room GetRoom(Player player) =>
         TryGetRoom(player, out var room) ? room
         : throw new GameEntityUnavailableException($"Player {player.PlayerId} is not in a resolvable room");
+
+    /// <summary>Forces every generator into the engaged state (SCP-079 recontainer semantics).</summary>
+    public static bool TryEngageAllGenerators() => SlForgeGame.EngageAllGenerators();
 }

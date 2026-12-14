@@ -129,6 +129,45 @@ public sealed class Fixture : Plugin
             System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "current.txt"), $"{player.ConnectionId},{player.NetId}");
     }
     public override void OnPlayerJoined(PlayerEvent player) => Write("joined:" + player.ConnectionId);
+    public override void OnGeneratorStarted(GeneratorStartedEvent generatorStarted) => Write("generator-started:" + generatorStarted.GeneratorNetId + ":" + generatorStarted.ColliderId);
+    public override void OnGeneratorEngaged(GeneratorEngagedEvent generatorEngaged) => Write("generator-engaged:" + generatorEngaged.GeneratorNetId + ":" + (generatorEngaged.ActorConnectionId?.ToString() ?? "none"));
+    public override void OnTeslaShocked(TeslaShockedEvent teslaShocked) => Write("tesla-shocked:" + teslaShocked.TeslaGateNetId);
+    public override void OnDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent decontaminationPhaseChanged) => Write("decon-phase:" + decontaminationPhaseChanged.PhaseIndex);
+    public override void OnPlayerEscaped(PlayerEscapedEvent playerEscaped) => Write("player-escaped:" + (int)playerEscaped.Scenario);
+    public override void OnPlayerTeleported(PlayerTeleportedEvent playerTeleported) => Write("player-teleported:" + playerTeleported.To.X);
+    public override void OnAdminToyInteracted(AdminToyInteractedEvent adminToyInteracted) => Write("admin-toy:" + adminToyInteracted.ToyNetId + ":" + adminToyInteracted.Destroyed);
+    public override void OnLandlineUsed(LandlineUsedEvent landlineUsed) => Write("landline:" + landlineUsed.PhoneNetId + ":" + (int)landlineUsed.State);
+    public override void OnPocketDimensionCaptured(PocketDimensionCapturedEvent pocketDimensionCaptured) => Write("pocket-captured:" + (pocketDimensionCaptured.AttackerConnectionId?.ToString() ?? "none"));
+    public override void OnPocketDimensionEscaped(PocketDimensionEscapedEvent pocketDimensionEscaped) => Write("pocket-escaped");
+    public override void OnPocketDimensionFailed(PocketDimensionFailedEvent pocketDimensionFailed) => Write("pocket-failed");
+    public override void OnIntercomUsageStarted(IntercomUsageStartedEvent intercomUsageStarted) => Write("intercom-started");
+    public override void OnIntercomUsageEnded(IntercomUsageEndedEvent intercomUsageEnded) => Write("intercom-ended");
+    public override void OnScp914Activated(Scp914ActivatedEvent scp914Activated) => Write("scp914-activated:" + (int)scp914Activated.Setting);
+    public override void OnThrowableThrown(ThrowableThrownEvent throwableThrown) => Write("throwable:" + throwableThrown.ProjectileNetId);
+    public override void OnWarheadCancelled(WarheadCancelledEvent warheadCancelled) => Write("warhead-cancelled:" + (warheadCancelled.ActorConnectionId?.ToString() ?? "none"));
+    public override void OnPlayerHandcuffed(PlayerHandcuffedEvent playerHandcuffed) => Write("handcuffed:" + (playerHandcuffed.AttackerConnectionId?.ToString() ?? "none"));
+    public override void OnPlayerHandcuffsRemoved(PlayerHandcuffsRemovedEvent playerHandcuffsRemoved) => Write("handcuffs-removed");
+    public override void OnCassieAnnouncementQueued(CassieAnnouncementQueuedEvent cassieAnnouncementQueued) => Write("cassie-queued:" + cassieAnnouncementQueued.Content);
+    public override void OnSpectatingTargetChanged(SpectatingTargetChangedEvent spectatingTargetChanged) => Write("spectating:" + spectatingTargetChanged.PreviousTargetNetId + "->" + spectatingTargetChanged.NewTargetNetId);
+    public override void OnRadioToggled(RadioToggledEvent radioToggled) => Write("radio:" + radioToggled.Serial + ":" + radioToggled.Enabled);
+    public override void OnWarheadLeverToggled(WarheadLeverToggledEvent warheadLeverToggled) => Write("warhead-lever:" + warheadLeverToggled.PanelNetId + ":" + warheadLeverToggled.Enabled);
+    public override void OnGeneratorUnlocked(GeneratorUnlockedEvent generatorUnlocked) => Write("generator-unlocked:" + generatorUnlocked.GeneratorNetId);
+    public override void OnGeneratorDoorToggled(GeneratorDoorToggledEvent generatorDoorToggled) => Write("generator-door:" + generatorDoorToggled.Opened);
+    public override void OnGeneratorActivationStopped(GeneratorActivationStoppedEvent generatorActivationStopped) => Write("generator-stopped:" + generatorActivationStopped.ViaCancelButton);
+    public override void OnVoiceChannelChanged(VoiceChannelChangedEvent voiceChannelChanged) => Write("voice-channel:" + (int)voiceChannelChanged.Channel);
+    public override void OnMuteFlagsChanged(MuteFlagsChangedEvent muteFlagsChanged) => Write("mute-flags:" + (int)muteFlagsChanged.Flags);
+    public override void OnRoundRestartRequested(RoundRestartRequestedEvent roundRestartRequested) => Write("round-restart-requested:" + roundRestartRequested.Automatic);
+    public override void OnRoundRestarted(RoundRestartedEvent roundRestarted) => Write("round-restarted");
+    public override void OnScp914KnobChanged(Scp914KnobChangedEvent scp914KnobChanged) => Write("scp914-knob:" + (int)scp914KnobChanged.Previous + "->" + (int)scp914KnobChanged.Current);
+    public override void OnGrenadeExploded(GrenadeExplodedEvent grenadeExploded) => Write("grenade-exploded:" + grenadeExploded.Position.X + ":" + (grenadeExploded.AttackerConnectionId?.ToString() ?? "none"));
+    public override void OnJailbirdAttacked(JailbirdAttackedEvent jailbirdAttacked) => Write("jailbird-attacked:" + jailbirdAttacked.Serial + ":" + jailbirdAttacked.Charged + ":" + jailbirdAttacked.Damage);
+    public override void OnJailbirdExploded(JailbirdExplodedEvent jailbirdExploded) => Write("jailbird-exploded:" + jailbirdExploded.Serial);
+    public override void OnScp914CycleCompleted(Scp914CycleCompletedEvent scp914CycleCompleted) => Write("scp914-cycle:" + (int)scp914CycleCompleted.Setting + ":" + scp914CycleCompleted.Mode + ":" + (scp914CycleCompleted.ActorConnectionId?.ToString() ?? "none"));
+    public override void OnWarheadPanelUnlocked(WarheadPanelUnlockedEvent warheadPanelUnlocked) => Write("warhead-unlocked:" + warheadPanelUnlocked.PanelNetId);
+    public override void OnVoiceStartedTransmitting(VoiceStartedTransmittingEvent voiceStartedTransmitting) => Write("voice-started");
+    public override void OnDryFired(DryFiredEvent dryFired) => Write("dry-fired:" + dryFired.Serial);
+    public override void OnMicroHidExploded(MicroHidExplodedEvent microHidExploded) => Write("microhid-exploded:" + microHidExploded.Serial);
+    public override void OnMicroHidWindDown(MicroHidWindDownEvent microHidWindDown) => Write("microhid-winddown:" + microHidWindDown.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture));
     public override void OnPlayerLeaving(PlayerEvent player)
     {
         Write("leaving:" + player.ConnectionId);

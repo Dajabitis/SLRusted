@@ -52,8 +52,18 @@ impl Session {
     }
 
     /// `Scp079Recontainer.OnServerRoleChanged`: force every generator's `Engaged` flag.
-    pub fn engage_all_generators(&mut self, world: &mut World) {
-        self.generators.engage_all(world);
+    /// Returns false when no generators are registered.
+    pub fn engage_all_generators(&mut self, world: &mut World) -> bool {
+        let had_any = self.generators.has_any();
+        for generator_net_id in self.generators.engage_all(world) {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::GeneratorEngaged {
+                    actor: None,
+                    generator_net_id,
+                },
+            );
+        }
+        had_any
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -82,6 +92,9 @@ impl Session {
         let Some(actor) = self.objective_hub(conn) else {
             return GeneratorInteraction::Ignored;
         };
+        let (was_open, was_unlocked, was_any_activating) = self.generators.state_flags(net_id);
+        let was_activating =
+            collider_id == crate::generators::collider::SWITCH && was_any_activating;
         let (result, feedback) = self.generators.interact_with_feedback(
             net_id,
             collider_id,
@@ -96,6 +109,52 @@ impl Session {
         if let Some(feedback) = &feedback {
             self.on_keycard_permission_used(conn, feedback);
         }
+        if collider_id == crate::generators::collider::SWITCH
+            && matches!(result, GeneratorInteraction::Changed(_))
+            && !was_activating
+            && conn >= 0
+            && world.get(net_id).is_some()
+        {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::GeneratorStarted {
+                    conn,
+                    generator_net_id: net_id,
+                },
+            );
+        }
+        if matches!(result, GeneratorInteraction::Changed(_))
+            && conn >= 0
+            && world.get(net_id).is_some()
+        {
+            let (now_open, now_unlocked, now_activating) = self.generators.state_flags(net_id);
+            if collider_id == crate::generators::collider::DOOR && !was_unlocked && now_unlocked {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::GeneratorUnlocked {
+                        conn,
+                        generator_net_id: net_id,
+                    },
+                );
+            }
+            if collider_id == crate::generators::collider::DOOR && was_open != now_open {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::GeneratorDoorToggled {
+                        conn,
+                        generator_net_id: net_id,
+                        opened: now_open,
+                    },
+                );
+            }
+            if was_any_activating && !now_activating {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::GeneratorActivationStopped {
+                        conn,
+                        generator_net_id: net_id,
+                        via_cancel_button: collider_id
+                            == crate::generators::collider::CANCEL_BUTTON,
+                    },
+                );
+            }
+        }
         result
     }
 
@@ -109,6 +168,20 @@ impl Session {
         let events = self
             .generators
             .update_with_simulation(world, now, simulation_dt);
+        for event in &events {
+            if world.get(event.net_id).is_some() {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::GeneratorEngaged {
+                        actor: event
+                            .actor
+                            .as_ref()
+                            .map(|(conn, _)| *conn)
+                            .filter(|conn| *conn >= 0),
+                        generator_net_id: event.net_id,
+                    },
+                );
+            }
+        }
         let scp079_alive = self
             .roles
             .values()

@@ -202,7 +202,120 @@ impl Session {
                     ));
                 }
                 Effect::Shot(shot) => {
+                    if self
+                        .roles
+                        .get(&o.owner)
+                        .is_some_and(|state| state.is_alive())
+                        && players.get(o.owner).is_some()
+                        && server
+                            .plugin_events()
+                            .has_handlers::<sl_plugin_api::ShotFired>()
+                    {
+                        let handle = players.get(o.owner);
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::ShotFired {
+                                connection_id: o.owner,
+                                net_id: handle.map_or(0, |h| h.net_id),
+                                player_id: handle.map_or(0, |h| h.player_id),
+                                player_incarnation: self.plugin_player_incarnation(o.owner),
+                                serial: u32::from(o.serial),
+                                item_type: o.item_type,
+                                ammo_type: shot.ammo_type,
+                                bullets: shot.bullets,
+                            });
+                    }
                     logs.extend(self.fire(o.owner, &shot, players, world, server, now));
+                }
+                Effect::DryFired => {
+                    if self
+                        .roles
+                        .get(&o.owner)
+                        .is_some_and(|state| state.is_alive())
+                        && players.get(o.owner).is_some()
+                        && server
+                            .plugin_events()
+                            .has_handlers::<sl_plugin_api::DryFired>()
+                    {
+                        let handle = players.get(o.owner);
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::DryFired {
+                                connection_id: o.owner,
+                                net_id: handle.map_or(0, |h| h.net_id),
+                                player_id: handle.map_or(0, |h| h.player_id),
+                                player_incarnation: self.plugin_player_incarnation(o.owner),
+                                serial: u32::from(o.serial),
+                                item_type: o.item_type,
+                            });
+                    }
+                }
+                Effect::ReloadPhase { phase, unloading } => {
+                    // Departed owners get no plugin event (identity would be zeroed).
+                    if players.get(o.owner).is_none() {
+                        continue;
+                    }
+                    let handle = players.get(o.owner);
+                    let identity = (
+                        o.owner,
+                        handle.map_or(0, |h| h.net_id),
+                        handle.map_or(0, |h| h.player_id),
+                        self.plugin_player_incarnation(o.owner),
+                        u32::from(o.serial),
+                        o.item_type,
+                        unloading,
+                    );
+                    match phase {
+                        0 if server
+                            .plugin_events()
+                            .has_handlers::<sl_plugin_api::ReloadStarted>() =>
+                        {
+                            server
+                                .plugin_events()
+                                .dispatch(&mut sl_plugin_api::ReloadStarted {
+                                    connection_id: identity.0,
+                                    net_id: identity.1,
+                                    player_id: identity.2,
+                                    player_incarnation: identity.3,
+                                    serial: identity.4,
+                                    item_type: identity.5,
+                                    unloading: identity.6,
+                                });
+                        }
+                        1 if server
+                            .plugin_events()
+                            .has_handlers::<sl_plugin_api::ReloadCompleted>() =>
+                        {
+                            server
+                                .plugin_events()
+                                .dispatch(&mut sl_plugin_api::ReloadCompleted {
+                                    connection_id: identity.0,
+                                    net_id: identity.1,
+                                    player_id: identity.2,
+                                    player_incarnation: identity.3,
+                                    serial: identity.4,
+                                    item_type: identity.5,
+                                    unloading: identity.6,
+                                });
+                        }
+                        2 if server
+                            .plugin_events()
+                            .has_handlers::<sl_plugin_api::ReloadCancelled>() =>
+                        {
+                            server
+                                .plugin_events()
+                                .dispatch(&mut sl_plugin_api::ReloadCancelled {
+                                    connection_id: identity.0,
+                                    net_id: identity.1,
+                                    player_id: identity.2,
+                                    player_incarnation: identity.3,
+                                    serial: identity.4,
+                                    item_type: identity.5,
+                                    unloading: identity.6,
+                                });
+                        }
+                        _ => {}
+                    }
                 }
                 Effect::Audio(req) => {
                     // `AudioModule.ServerSend`: index, channel, range*20, pitch byte; only

@@ -73,8 +73,14 @@ impl Session {
             match event {
                 crate::scp268::Event::Worn(conn, _) => {
                     self.on_scp268_worn(conn, now, players, world);
+                    if let Some((serial, item_type)) =
+                        self.inventories.as_ref().and_then(|inv| inv.current(conn))
+                    {
+                        self.dispatch_item_use_completed(conn, serial, item_type);
+                    }
                 }
-                crate::scp268::Event::Cancelled(_, serial) => {
+                crate::scp268::Event::Cancelled(conn, serial) => {
+                    self.dispatch_item_use_cancelled(conn, serial, crate::inventory::item::SCP268);
                     self.broadcast_use(serial, false, server, now);
                 }
                 crate::scp268::Event::Removed(conn, serial) => {

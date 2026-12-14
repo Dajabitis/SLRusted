@@ -23,10 +23,32 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     public Stats Stats => new(Handle);
 
     /// <summary>Live health. The host can reject access or report an absent health component.</summary>
-    public float Health => Stats.Health;
+    public float Health { get => Stats.Health; set => SetHealth(value); }
 
     /// <summary>Uses the authoritative host health setter; not a damage or healing event.</summary>
     public void SetHealth(float value) => Stats.SetHealth(value);
+
+    /// <summary>Snapshot of players, including the host and players not ready yet, excluding dummies.
+    /// This does not imply authentication. Handles check generation on each operation.</summary>
+    public static IReadOnlyList<Player> List => Players.List;
+
+    /// <summary>Looks up a Remote Admin ID, not a transport connection ID.</summary>
+    public static Player Get(int playerId) => Players.GetByPlayerId(playerId);
+    public static bool TryGet(int playerId, out Player player) => Players.TryGetByPlayerId(playerId, out player);
+    public static Player? Find(int playerId) => TryGet(playerId, out var player) ? player : null;
+
+    /// <summary>Numeric Remote Admin ID, unique exact nickname or unique prefix. Missing and
+    /// ambiguous names throw; use Find or TryGet for user input.</summary>
+    public static Player Get(string query) => Find(query)
+        ?? throw new GameEntityUnavailableException("No unique player matches that query");
+    public static bool TryGet(string? query, out Player player)
+    {
+        if (!string.IsNullOrWhiteSpace(query)) return Players.TryFind(query, out player);
+        player = default;
+        return false;
+    }
+
+    public static Player? Find(string? query) => TryGet(query, out var player) ? player : null;
 
     public static Player Get(EntityHandle handle) => Players.Get(handle);
     public static Player GetByConnectionId(int connectionId) => Players.GetByConnectionId(connectionId);
@@ -95,6 +117,9 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     public bool TrySendBroadcast(string text, float seconds = 5f, BroadcastFlags flags = BroadcastFlags.Normal) =>
         SlForgeGame.TargetBroadcast(Handle, text, seconds, flags);
 
+    public void Broadcast(string text, float seconds = 5f, BroadcastFlags flags = BroadcastFlags.Normal) =>
+        SendBroadcast(text, seconds, flags);
+
     public void SendBroadcast(string text, float seconds = 5f, BroadcastFlags flags = BroadcastFlags.Normal)
     {
         if (!TrySendBroadcast(text, seconds, flags))
@@ -124,6 +149,25 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     }
 
     public bool TrySetRole(RoleTypeId role, RoleSpawnFlags flags = RoleSpawnFlags.All) => Role.TrySet(role, flags);
+    /// <summary>Sets or clears exactly one defined admin flag bit.</summary>
+    public bool TrySetAdminFlag(AdminFlag flag, bool on) => SlForgeGame.PlayerSetAdminFlag(Handle, flag, on);
+    public bool IsGodModeEnabled => TryGetAdminFlags(out var flags)
+        ? (flags & AdminFlag.GodMode) != 0
+        : throw new GameEntityUnavailableException("Player is no longer available");
+
+    public bool TryGetAdminFlags(out AdminFlag flags) => SlForgeGame.TryPlayerAdminFlags(Handle, out flags);
+    public bool TryGetMuteFlags(out VoiceMuteFlags flags) => SlForgeGame.TryPlayerMuteFlags(Handle, out flags);
+    public bool TrySetMuteFlags(VoiceMuteFlags flags) => SlForgeGame.PlayerSetMuteFlags(Handle, flags);
+    /// <summary>Administratively handcuffs this player (HOST-custody admin disarm semantics).</summary>
+    public bool TryDisarm() => SlForgeGame.PlayerDisarm(Handle);
+    /// <summary>Administratively releases this player's handcuffs.</summary>
+    public bool TryRelease() => SlForgeGame.PlayerRelease(Handle);
+    public void Heal(float amount, float maxHealthFraction = 1)
+    {
+        if (!TryHeal(amount, maxHealthFraction))
+            throw new GameEntityUnavailableException("Player cannot be healed");
+    }
+
     public bool TryHeal(float amount, float maxHealthFraction = 1) => Stats.TryHeal(amount, maxHealthFraction);
     public bool TryKill() => Stats.TryKill();
     public Inventory Inventory => new(this);

@@ -243,8 +243,34 @@ impl super::Session {
                 })
             })
             .collect();
+        let before = self.intercom.as_ref().map(|i| (i.state(), i.speaker()));
         if let Some(intercom) = &mut self.intercom {
             intercom.update(&self.schema, world, server, &self.voice, &candidates, now);
+        }
+        let after = self.intercom.as_ref().map(|i| (i.state(), i.speaker()));
+        self.record_intercom_transition(before, after);
+    }
+
+    /// Usage spans the InUse state (`BeginUsage`..`EndClip` in the machine), not
+    /// speaker assignment at wakeup. Administrative state forcing uses the same diff.
+    fn record_intercom_transition(
+        &mut self,
+        before: Option<(State, Option<ConnectionId>)>,
+        after: Option<(State, Option<ConnectionId>)>,
+    ) {
+        let was_in_use = before.is_some_and(|(state, _)| state == State::InUse);
+        let is_in_use = after.is_some_and(|(state, _)| state == State::InUse);
+        if was_in_use && !is_in_use {
+            self.pending_world_events
+                .push(crate::session::admin::PendingWorldEvent::IntercomUsageEnded);
+        }
+        if !was_in_use
+            && is_in_use
+            && let Some(conn) = after.and_then(|(_, speaker)| speaker)
+            && conn >= 0
+        {
+            self.pending_world_events
+                .push(crate::session::admin::PendingWorldEvent::IntercomUsageStarted { conn });
         }
     }
 
@@ -254,6 +280,11 @@ impl super::Session {
             return false;
         };
         intercom.set_display_text(text, &self.schema, world)
+    }
+
+    /// The current intercom speaker, if any.
+    pub fn intercom_speaker(&self) -> Option<ConnectionId> {
+        self.intercom.as_ref().and_then(|i| i.speaker())
     }
 
     /// `Intercom.State` (or `NotFound` when the scene has no intercom).
@@ -278,9 +309,12 @@ impl super::Session {
             .is_some_and(|conn| {
                 self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE)
             });
+        let before = self.intercom.as_ref().map(|i| (i.state(), i.speaker()));
         if let Some(intercom) = &mut self.intercom {
             intercom.set_state(state, &self.schema, world, server, now, bypass);
         }
+        let after = self.intercom.as_ref().map(|i| (i.state(), i.speaker()));
+        self.record_intercom_transition(before, after);
     }
 
     /// `Intercom.CheckPerms`.

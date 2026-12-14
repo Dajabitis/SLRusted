@@ -17,7 +17,7 @@ public sealed class RoundHooksPlugin : Plugin
         Events.RoundStarted(e =>
         {
             deathsThisRound = 0;
-            Log.Info($"round started at sim t={e.StartedAt:F1}; death counter reset");
+            Log.Info($"round started, spawned={e.PlayersSpawned}; death counter reset");
         });
 
         Events.PlayerDied(e =>
@@ -37,7 +37,7 @@ public sealed class RoundHooksPlugin : Plugin
     public override void OnRoundStarted(RoundStartedEvent started)
     {
         // Legacy virtual runs after the typed handlers above.
-        Log.Info($"legacy virtual: round started at {started.StartedAt:F1}");
+        Log.Info($"legacy virtual: round started, spawned={started.PlayersSpawned}");
         _ = RunOnServerAsync(() =>
         {
             foreach (var player in Players.List)

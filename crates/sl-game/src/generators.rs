@@ -96,6 +96,45 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 }
 
 impl Generators {
+    /// Whether any generator is registered.
+    pub fn has_any(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// One-lookup (open, unlocked, activating) snapshot for transition diffs.
+    pub fn state_flags(&self, net_id: u32) -> (bool, bool, bool) {
+        self.entries
+            .get(&net_id)
+            .map_or((false, false, false), |g| {
+                (
+                    g.flags & OPEN != 0,
+                    g.flags & UNLOCKED != 0,
+                    g.flags & ACTIVATING != 0,
+                )
+            })
+    }
+
+    /// Whether the generator's door is currently open.
+    pub fn is_open(&self, net_id: u32) -> bool {
+        self.entries
+            .get(&net_id)
+            .is_some_and(|g| g.flags & OPEN != 0)
+    }
+
+    /// Whether the generator's door is currently unlocked.
+    pub fn is_unlocked(&self, net_id: u32) -> bool {
+        self.entries
+            .get(&net_id)
+            .is_some_and(|g| g.flags & UNLOCKED != 0)
+    }
+
+    /// Whether the generator is currently in the activating (not yet engaged) state.
+    pub fn is_activating(&self, net_id: u32) -> bool {
+        self.entries
+            .get(&net_id)
+            .is_some_and(|g| g.flags & ACTIVATING != 0)
+    }
+
     pub fn handles(&self, net_id: u32) -> bool {
         self.entries.contains_key(&net_id)
     }
@@ -411,8 +450,16 @@ impl Generators {
             if let Some((flags, sync_time)) = published
                 && external_change
             {
+                let was_engaged = g.flags & ENGAGED != 0;
                 g.flags = flags;
                 g.sync_time = sync_time;
+                if !was_engaged && g.flags & ENGAGED != 0 {
+                    // An external SyncVar write engaged the generator directly; report it
+                    // like a timed completion (actor is whoever was recorded, if anyone).
+                    g.activation_started = None;
+                    let actor = g.activator.take();
+                    events.push(Activated { net_id, actor });
+                }
             }
             if !external_change
                 && g.flags & ACTIVATING == 0
@@ -489,15 +536,32 @@ impl Generators {
     }
 
     /// `Scp079Recontainer.OnServerRoleChanged`: force every generator's `Engaged` flag.
-    pub fn engage_all(&mut self, world: &mut World) {
+    /// Returns the ids that newly transitioned to engaged (already-engaged generators are
+    /// not reported again), for the session's GeneratorEngaged notifications.
+    pub fn engage_all(&mut self, world: &mut World) -> Vec<u32> {
         let ids: Vec<u32> = self.entries.keys().copied().collect();
+        let mut newly_engaged = Vec::new();
         for id in ids {
             if let Some(g) = self.entries.get_mut(&id) {
+                if g.flags & ENGAGED == 0 {
+                    newly_engaged.push(id);
+                }
                 g.flags |= ENGAGED;
                 g.flags &= !ACTIVATING;
                 g.activation_started = None;
                 g.activator = None;
                 Self::sync(g, world, id);
+            }
+        }
+        newly_engaged
+    }
+
+    /// Forget recorded activators for a departed connection, so a later engagement
+    /// completion cannot attribute the activation to a reused connection id.
+    pub fn clear_activator(&mut self, conn: ConnectionId) {
+        for g in self.entries.values_mut() {
+            if g.activator.as_ref().is_some_and(|(c, _)| *c == conn) {
+                g.activator = None;
             }
         }
     }
@@ -625,6 +689,131 @@ mod tests {
             (generators.entries[&id].progress - 0.25).abs() < 1e-6,
             "the skipped idle interval must not stretch the next activation"
         );
+    }
+
+    /// The switch toggles ACTIVATING on/off; `is_activating` is what the session uses to
+    /// tell a start (GeneratorStarted) from a switch-off.
+    #[test]
+    fn switch_toggles_activating_state() {
+        let mut generators = Generators::default();
+        let mut g = generator(OPEN, 0.0);
+        g.colliders = vec![Collider {
+            id: collider::SWITCH,
+            point: [0.0, 0.0, 0.0],
+        }];
+        generators.entries.insert(7, g);
+        assert!(!generators.is_activating(7));
+        assert!(!generators.is_activating(999));
+
+        let mut world = World::default();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let player = Interactor {
+            position: [0.0, 0.0, 0.0],
+            alive: true,
+            permissions: 0,
+            bypass: false,
+        };
+        let actor = HubFootprint::new("p", 1);
+        let first = generators.interact(
+            7,
+            collider::SWITCH,
+            player,
+            false,
+            1,
+            actor.clone(),
+            1.0,
+            &mut world,
+            &mut server,
+        );
+        assert_eq!(first, Interaction::Changed(7));
+        assert!(generators.is_activating(7));
+
+        let second = generators.interact(
+            7,
+            collider::SWITCH,
+            player,
+            false,
+            1,
+            actor,
+            2.0,
+            &mut world,
+            &mut server,
+        );
+        assert_eq!(second, Interaction::Changed(7));
+        assert!(!generators.is_activating(7));
+    }
+
+    /// A completed activation yields exactly one Activated carrying the recorded activator
+    /// (or none for externally driven flags) — the payload GeneratorEngaged is built from.
+    #[test]
+    fn completed_activation_reports_recorded_actor() {
+        let mut generators = Generators::default();
+        let mut g = generator(OPEN | ACTIVATING, 100.0);
+        g.activation_started = Some(0.0);
+        g.activator = Some((3, HubFootprint::new("p", 1)));
+        generators.entries.insert(7, g);
+        let mut world = World::default();
+        let events = generators.update_with_simulation(&mut world, 1.0, 0.01);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].net_id, 7);
+        assert_eq!(events[0].actor.as_ref().map(|(conn, _)| *conn), Some(3));
+        assert!(generators.entries[&7].flags & ENGAGED != 0);
+        // No second Activated on the next tick.
+        let events = generators.update_with_simulation(&mut world, 2.0, 0.01);
+        assert!(events.is_empty());
+
+        let mut generators = Generators::default();
+        let mut g = generator(OPEN | ACTIVATING, 100.0);
+        g.activation_started = Some(0.0);
+        g.activator = None;
+        generators.entries.insert(9, g);
+        let events = generators.update_with_simulation(&mut world, 1.0, 0.01);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].actor.is_none());
+    }
+
+    /// engage_all reports only newly engaged generators, exactly once.
+    #[test]
+    fn engage_all_reports_only_newly_engaged() {
+        let mut generators = Generators::default();
+        generators.entries.insert(7, generator(OPEN, 0.0));
+        generators
+            .entries
+            .insert(8, generator(OPEN | ENGAGED, 100.0));
+        let mut world = World::default();
+        assert_eq!(generators.engage_all(&mut world), vec![7]);
+        assert!(generators.entries[&7].flags & ENGAGED != 0);
+        assert!(generators.engage_all(&mut world).is_empty());
+    }
+
+    /// An external SyncVar write that engages the generator directly yields one
+    /// Activated with no recorded actor (the adoption path, not the timed path).
+    #[test]
+    fn external_engaged_flags_yield_one_activated_without_actor() {
+        let (mut world, id) = world_generator(ENGAGED, 100);
+        let mut generators = Generators::default();
+        generators.entries.insert(id, generator(0, 0.0));
+        let events = generators.update_with_simulation(&mut world, 1.0, 0.25);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].net_id, id);
+        assert!(events[0].actor.is_none());
+        let events = generators.update_with_simulation(&mut world, 2.0, 0.25);
+        assert!(events.is_empty(), "external engagement must not re-fire");
+    }
+
+    /// Clearing a departed activator prevents misattribution to a reused connection.
+    #[test]
+    fn clear_activator_forgets_only_that_connection() {
+        let mut generators = Generators::default();
+        let mut g = generator(OPEN | ACTIVATING, 0.0);
+        g.activator = Some((3, HubFootprint::new("p", 1)));
+        generators.entries.insert(7, g);
+        let mut g = generator(OPEN | ACTIVATING, 0.0);
+        g.activator = Some((4, HubFootprint::new("q", 1)));
+        generators.entries.insert(8, g);
+        generators.clear_activator(3);
+        assert!(generators.entries[&7].activator.is_none());
+        assert!(generators.entries[&8].activator.is_some());
     }
 
     /// An external `SyncVars` replacement must defeat the idle early-out. Without the byte check

@@ -115,7 +115,20 @@ impl Session {
         let physics = self.physics.as_ref();
         for event in &events {
             match event {
-                Event::Announce { .. } | Event::PhaseAdvanced { .. } => {}
+                Event::Announce { .. } => {}
+                Event::PhaseAdvanced { index, elapsed } => {
+                    if let Ok(phase_index) = i32::try_from(*index)
+                        && elapsed.is_finite()
+                        && *elapsed >= 0.0
+                    {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::DecontaminationPhaseChanged {
+                                phase_index,
+                                elapsed: *elapsed,
+                            },
+                        );
+                    }
+                }
                 Event::Broadcast { .. } => {}
                 Event::Evacuate => doors
                     .trigger_event(world, OpenerEvent::DeconEvac, |p| rooms.zone_at(p, physics)),

@@ -257,6 +257,14 @@ impl Session {
             entrance[1] += 1.5;
             if intensity >= 106 || self.teleport(victim, entrance, server, now) {
                 self.pocket_dimension.capture(victim, position, clock);
+                if victim >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::PocketDimensionCaptured {
+                            victim,
+                            attacker: None,
+                        },
+                    );
+                }
                 let current = if intensity >= 106 { position } else { entrance };
                 self.rooms.track(victim, current, self.physics.as_ref());
             }
@@ -274,9 +282,11 @@ impl Session {
 
     /// Called by SCP-106's validated attack subroutine after the target receives its initial hit.
     /// A target already carrying Corroding is captured on the next successful hit.
+    #[allow(clippy::too_many_arguments)]
     pub fn capture_in_pocket_dimension(
         &mut self,
         victim: ConnectionId,
+        attacker: Option<ConnectionId>,
         pocket_position: [f32; 3],
         players: &Players,
         world: &mut World,
@@ -296,6 +306,14 @@ impl Session {
         }
         self.pocket_dimension
             .capture(victim, position, self.simulation_now);
+        if victim >= 0 {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::PocketDimensionCaptured {
+                    victim,
+                    attacker: attacker.filter(|c| *c >= 0),
+                },
+            );
+        }
         self.rooms
             .track(victim, pocket_position, self.physics.as_ref());
         self.effects.enable_until_disabled(
@@ -390,12 +408,20 @@ impl Session {
                             world,
                         );
                     }
+                    if victim >= 0 {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::PocketDimensionEscaped {
+                                victim,
+                            },
+                        );
+                    }
                 }
                 returned
             }
             crate::pocket_dimension::TriggerAction::Kill => {
                 // `PocketDimensionTeleport.Kill` is a universal -1 damage handler:
                 // godmode refuses it and the captive stays in the pocket.
+                let incarnation = self.plugin_player_incarnation(victim);
                 let (outcome, _) = self.deal_damage(
                     victim,
                     DamageHandler::universal(crate::damage::KILL, translation::POCKET_DECAY),
@@ -407,6 +433,14 @@ impl Session {
                 );
                 if matches!(outcome, Outcome::Death) {
                     self.pocket_dimension.decayed(victim);
+                    if victim >= 0 {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::PocketDimensionFailed {
+                                victim,
+                                incarnation,
+                            },
+                        );
+                    }
                     self.effects
                         .disable(victim, Status::PocketCorroding, players, world);
                     true
@@ -537,10 +571,16 @@ impl Session {
                     .is_some_and(|room| pocket_rooms.contains(&room));
             if !in_pocket {
                 self.pocket_dimension.forget(victim);
+                if victim >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::PocketDimensionEscaped { victim },
+                    );
+                }
                 self.effects
                     .disable(victim, Status::PocketCorroding, players, world);
                 continue;
             }
+            let incarnation = self.plugin_player_incarnation(victim);
             let (outcome, actual) = self.deal_damage(
                 victim,
                 DamageHandler::universal(amount, translation::POCKET_DECAY),
@@ -552,6 +592,14 @@ impl Session {
             );
             if matches!(outcome, Outcome::Death) {
                 self.pocket_dimension.decayed(victim);
+                if victim >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::PocketDimensionFailed {
+                            victim,
+                            incarnation,
+                        },
+                    );
+                }
                 self.effects
                     .disable(victim, Status::PocketCorroding, players, world);
             }

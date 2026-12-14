@@ -72,29 +72,77 @@ impl Session {
         if let Some(feedback) = &feedback {
             self.on_keycard_permission_used(conn, feedback);
         }
+        if let PanelAction::Unlocked { panel } = action
+            && conn >= 0
+        {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadPanelUnlocked {
+                    conn,
+                    panel_net_id: panel,
+                },
+            );
+        }
+        if let PanelAction::LeverToggled { panel, enabled } = action
+            && conn >= 0
+        {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadLeverToggled {
+                    conn,
+                    panel_net_id: panel,
+                    enabled,
+                },
+            );
+        }
         if let Some(warhead) = &mut self.warhead {
             match action {
                 PanelAction::Start => {
-                    warhead.start(&self.schema, world, now, false);
+                    if warhead.start(&self.schema, world, now, false) {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::WarheadStarted {
+                                automatic: false,
+                            },
+                        );
+                    }
                 }
                 PanelAction::Cancel => {
-                    warhead.cancel(&self.schema, world, now);
+                    if warhead.cancel(&self.schema, world, now) {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::WarheadCancelled {
+                                actor: (conn >= 0).then_some(conn),
+                            },
+                        );
+                    }
                 }
-                PanelAction::None => {}
+                PanelAction::LeverToggled { .. }
+                | PanelAction::Unlocked { .. }
+                | PanelAction::None => {}
             }
         }
     }
 
     pub fn start_warhead(&mut self, world: &mut World, now: f64) -> bool {
-        self.warhead
+        let started = self
+            .warhead
             .as_mut()
-            .is_some_and(|w| w.start(&self.schema, world, now, false))
+            .is_some_and(|w| w.start(&self.schema, world, now, false));
+        if started {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: false },
+            );
+        }
+        started
     }
 
     pub fn cancel_warhead(&mut self, world: &mut World, now: f64) -> bool {
-        self.warhead
+        let cancelled = self
+            .warhead
             .as_mut()
-            .is_some_and(|w| w.cancel(&self.schema, world, now))
+            .is_some_and(|w| w.cancel(&self.schema, world, now));
+        if cancelled {
+            self.pending_world_events
+                .push(crate::session::admin::PendingWorldEvent::WarheadCancelled { actor: None });
+        }
+        cancelled
     }
 
     pub fn warhead(&self) -> Option<&Warhead> {
@@ -106,7 +154,13 @@ impl Session {
         let Some(w) = self.warhead.as_mut() else {
             return false;
         };
+        let was_in_progress = w.in_progress();
         w.force_time(&self.schema, world, now, remaining);
+        if !was_in_progress && w.in_progress() {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: false },
+            );
+        }
         true
     }
 
@@ -116,7 +170,13 @@ impl Session {
             return false;
         };
         w.instant_prepare(&self.schema, world);
-        w.start(&self.schema, world, now, false)
+        let started = w.start(&self.schema, world, now, false);
+        if started {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: false },
+            );
+        }
+        started
     }
 
     /// `AlphaWarheadController.IsLocked`.
@@ -131,6 +191,16 @@ impl Session {
     /// `AlphaWarheadOutsitePanel.nukeside.enabled`.
     pub fn warhead_enabled(&self) -> bool {
         self.warhead_panels.nukesite_enabled()
+    }
+
+    /// Whether any internal (warhead-room) panel is registered.
+    pub fn warhead_has_internal_panel(&self) -> bool {
+        self.warhead_panels.has_internal_panel()
+    }
+
+    /// `AlphaWarheadController.IsLocked` (false without a controller).
+    pub fn warhead_locked(&self) -> bool {
+        self.warhead.as_ref().is_some_and(|w| w.locked)
     }
 
     pub fn set_warhead_enabled(&mut self, world: &mut World, enabled: bool) {
@@ -164,7 +234,14 @@ impl Session {
             return;
         };
         let config = warhead.config.clone();
+        let was_in_progress = warhead.in_progress();
         let events = warhead.update(&self.schema, world, now, self.started_at.map(|t| now - t));
+        if !was_in_progress && warhead.in_progress() {
+            // Automatic (timer) start inside the core update; manual starts
+            // recorded their own pending entry before this tick.
+            self.pending_world_events
+                .push(crate::session::admin::PendingWorldEvent::WarheadStarted { automatic: true });
+        }
         for event in &events {
             match event {
                 Event::OpenDoors => {
@@ -212,6 +289,8 @@ impl Session {
                     }
                 }
                 Event::Detonate => {
+                    self.pending_world_events
+                        .push(crate::session::admin::PendingWorldEvent::WarheadDetonated);
                     self.destroy_scp244_for_warhead(world, server, now);
                     let victims: Vec<_> = self
                         .roles

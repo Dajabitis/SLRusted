@@ -255,6 +255,7 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
         waypoints: &Waypoints,
+        drop_reason: i32,
     ) -> Option<u32> {
         self.drop_item_with_motion(
             conn,
@@ -267,6 +268,7 @@ impl Searches {
             server,
             now,
             waypoints,
+            drop_reason,
         )
     }
 
@@ -283,6 +285,7 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
         waypoints: &Waypoints,
+        drop_reason: i32,
     ) -> Option<u32> {
         self.drop_item_with_state(
             conn,
@@ -296,6 +299,7 @@ impl Searches {
             server,
             now,
             waypoints,
+            drop_reason,
         )
     }
 
@@ -313,6 +317,7 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
         waypoints: &Waypoints,
+        drop_reason: i32,
     ) -> Option<u32> {
         let schema = self.schema.as_ref()?;
         let item_type = inventories.item_by_serial(conn, serial)?;
@@ -359,8 +364,9 @@ impl Searches {
             )
             .ok()?;
         }
-        inventories.release_item(conn, serial, players, world, server, now)?;
+        inventories.release_item(conn, serial, players, world, server, now, drop_reason)?;
         let id = world.spawn(server, object, None, now);
+        inventories.patch_drop_net_id(conn, serial, id);
         // `Inventory.CmdDropItem` performs the throw after spawning the pickup at the owner's
         // position. Keep the SyncList at its initial pose until standard physics sends an update.
         if let Some(motion) = motion
@@ -576,16 +582,28 @@ impl Searches {
             return;
         };
         if pickup.item == item::SCP330 {
-            self.collect_candy_pickup(conn, net_id, inventories, players, world, server, now);
-        } else if !inventories.is_armor(pickup.item)
-            && inventories.collect(
+            self.collect_candy_pickup(
                 conn,
-                pickup.serial,
-                pickup.item,
+                net_id,
+                inventories,
                 players,
                 world,
                 server,
                 now,
+                crate::inventory::item_event::SOURCE_ESCAPE_RECLAIM,
+            );
+        } else if !inventories.is_armor(pickup.item)
+            && inventories.collect_tracked(
+                conn,
+                pickup.serial,
+                pickup.item,
+                false,
+                players,
+                world,
+                server,
+                now,
+                net_id,
+                crate::inventory::item_event::SOURCE_ESCAPE_RECLAIM,
             )
         {
             self.remove_tracked(net_id);
@@ -674,6 +692,7 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        source: i32,
     ) -> bool {
         let Some((pickup, candies)) = self
             .pickups
@@ -682,7 +701,17 @@ impl Searches {
         else {
             return false;
         };
-        if !inventories.collect_candies(conn, pickup.serial, candies, players, world, server, now) {
+        if !inventories.collect_candies(
+            conn,
+            pickup.serial,
+            candies,
+            players,
+            world,
+            server,
+            now,
+            net_id,
+            source,
+        ) {
             return false;
         }
         if candies.is_empty() {
@@ -743,6 +772,14 @@ impl Searches {
     }
     pub(crate) fn pickup_serial(&self, net_id: u32) -> Option<u16> {
         self.pickups.get(&net_id).map(|p| p.serial)
+    }
+    /// Reverse lookup for destruction by serial. Linear scan over live
+    /// pickups; only used by explicit destroy operations.
+    pub(crate) fn net_id_for_serial(&self, serial: u16) -> Option<u32> {
+        self.pickups
+            .iter()
+            .find(|(_, pickup)| pickup.serial == serial)
+            .map(|(&net_id, _)| net_id)
     }
     pub(crate) fn pickup_component(&self, net_id: u32) -> Option<usize> {
         self.pickups.get(&net_id).map(|p| p.component)
@@ -1481,6 +1518,7 @@ impl Searches {
                     world,
                     server,
                     now,
+                    crate::inventory::item_event::SOURCE_SEARCH,
                 ) {
                     self.active.remove(&conn);
                 } else {
@@ -1541,6 +1579,7 @@ impl Searches {
                         server,
                         now,
                         waypoints,
+                        crate::inventory::item_event::DROP_ARMOR_SWAP,
                     )
                     .is_none()
                 {
@@ -1556,6 +1595,7 @@ impl Searches {
                 inventories.collect(conn, serial, item, players, world, server, now)
             };
             if collected {
+                inventories.patch_pickup_net_id(conn, serial, s.target);
                 if inventories.is_scp_objective_item(item)
                     && self.objective_blacklisted_serials.insert(serial)
                 {
@@ -1596,6 +1636,7 @@ impl Searches {
                     server,
                     now,
                     waypoints,
+                    crate::inventory::item_event::DROP_CAPACITY,
                 );
             }
             for (item, amount) in ammo {
