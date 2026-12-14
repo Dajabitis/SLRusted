@@ -218,6 +218,34 @@ pub struct ColliderPlacement {
     pub(crate) path: String,
 }
 
+impl ColliderPlacement {
+    /// A placement with default material/animation metadata (the `From<Placement>` form,
+    /// named for call sites outside this crate).
+    pub fn new(placement: Placement) -> Self {
+        placement.into()
+    }
+
+    /// Sets the physics material (friction/restitution) used by the Rapier side.
+    pub fn with_material(mut self, material: Material) -> Self {
+        self.material = material;
+        self
+    }
+
+    /// Marks a mesh placement as convex (a Rapier convex hull instead of a trimesh;
+    /// queries still see the front-face triangles, as authored).
+    pub fn with_convex(mut self, convex: bool) -> Self {
+        self.convex = convex;
+        self
+    }
+
+    /// Rewrites the placement's group and owner (e.g. to a physics-only collider's handle).
+    pub fn with_group_owner(mut self, group: u32, owner: u32) -> Self {
+        self.geometry.4 = group;
+        self.geometry.5 = owner;
+        self
+    }
+}
+
 impl From<Placement> for ColliderPlacement {
     fn from(geometry: Placement) -> Self {
         Self {
@@ -254,6 +282,8 @@ pub struct Hit {
     /// Unit normal of the surface (facing the query).
     pub normal: Vec3,
     pub layer: u8,
+    /// Whether the hit collider is a trigger (its own flag or its group's).
+    pub trigger: bool,
     pub group: u32,
     pub owner: u32,
     /// Index of the instance that was hit (see `PhysicsWorld::instance`).
@@ -264,6 +294,8 @@ pub struct Hit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Overlap {
     pub layer: u8,
+    /// Whether the overlapping collider is a trigger (its own flag or its group's).
+    pub trigger: bool,
     pub group: u32,
     pub owner: u32,
     /// Index of the instance (see `PhysicsWorld::instance`).
@@ -1095,6 +1127,12 @@ impl PhysicsWorld {
         self.add_body_with_metadata(id, local.into_iter().map(Into::into));
     }
 
+    /// Adds a body from full placements, preserving per-collider material and convex flags
+    /// (the public form of the crate-private metadata path).
+    pub fn add_body_placements(&mut self, id: u32, local: Vec<ColliderPlacement>) {
+        self.add_body_with_metadata(id, local);
+    }
+
     fn add_body_with_metadata(
         &mut self,
         id: u32,
@@ -1144,11 +1182,23 @@ impl PhysicsWorld {
         group: u32,
         owner: u32,
     ) -> Option<Vec<Placement>> {
+        self.body_placements_with_metadata(data, key, group, owner)
+            .map(|placements| placements.into_iter().map(|p| p.geometry).collect())
+    }
+
+    /// Like [`Self::body_placements`], keeping each collider's material and convex flag.
+    pub fn body_placements_with_metadata(
+        &mut self,
+        data: &data::ColliderFile,
+        key: &str,
+        group: u32,
+        owner: u32,
+    ) -> Option<Vec<ColliderPlacement>> {
         let colliders = data.prefabs.get(key)?;
         let mut out = Vec::new();
         for c in colliders {
             let transform = Affine::from_rows(&c.matrix);
-            let (shape, placed) = match &c.shape {
+            let mut placement = match &c.shape {
                 data::ShapeData::Mesh { mesh, convex } => {
                     let index = self.shared_mesh(data, *mesh)?;
                     let mut placement = ColliderPlacement::from((
@@ -1160,12 +1210,15 @@ impl PhysicsWorld {
                         owner,
                     ));
                     placement.convex = *convex;
-                    out.push(placement.geometry);
-                    continue;
+                    placement
                 }
-                primitive => data::primitive_geometry(primitive, &transform)?,
+                primitive => {
+                    let (shape, placed) = data::primitive_geometry(primitive, &transform)?;
+                    ColliderPlacement::from((shape, placed, c.layer, c.trigger, group, owner))
+                }
             };
-            out.push((shape, placed, c.layer, c.trigger, group, owner));
+            placement.material = c.material;
+            out.push(placement);
         }
         Some(out)
     }
@@ -1682,6 +1735,12 @@ impl PhysicsWorld {
         self.dynamics.as_deref_mut()
     }
 
+    /// Whether the instance counts as a trigger: its own flag or its group's override
+    /// (the same predicate `active` applies for solid filters).
+    fn is_trigger(&self, inst: &Instance) -> bool {
+        inst.trigger || self.triggers.contains(&inst.group)
+    }
+
     fn active(&self, index: usize, i: &Instance, filter: Filter) -> bool {
         // Layer indices outside Unity's 32-bit mask cannot be selected by a filter.
         let Some(bit) = 1u32.checked_shl(u32::from(i.layer)) else {
@@ -1755,6 +1814,7 @@ impl PhysicsWorld {
             point: add(origin, scale(dir, dist)),
             normal,
             layer: inst.layer,
+            trigger: self.is_trigger(inst),
             group: inst.group,
             owner: inst.owner,
             instance: index,
@@ -2125,6 +2185,7 @@ impl PhysicsWorld {
             ) {
                 out.push(Overlap {
                     layer: inst.layer,
+                    trigger: self.is_trigger(inst),
                     group: inst.group,
                     owner: inst.owner,
                     instance: index,
@@ -2145,6 +2206,155 @@ impl PhysicsWorld {
             },
         );
         out.sort_by_key(|o| o.instance);
+        out
+    }
+
+    /// `Physics.OverlapBox`: every collider intersecting the oriented box (`rotation` is a
+    /// unit quaternion in xyzw order; non-unit input is normalized). Invalid half-extents or
+    /// rotation read as empty, like a negative overlap sphere. Narrow-phase exactness and the
+    /// closed-mesh-volume limitation are those of `instance_intersects_box`.
+    pub fn overlap_box(
+        &self,
+        center: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+        filter: impl Into<Filter>,
+    ) -> Vec<Overlap> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
+        if half.iter().any(|h| !h.is_finite() || *h < 0.0) {
+            return Vec::new();
+        }
+        let norm = rotation.iter().map(|c| c * c).sum::<f32>().sqrt();
+        if !norm.is_finite() || norm <= 0.0 {
+            return Vec::new();
+        }
+        let rotation = rotation.map(|c| c / norm);
+        let mask = filter.into();
+        // Broadphase: the AABB of the rotated box's corners.
+        let rot = Affine::from_pose([0.0; 3], rotation);
+        let mut query = Aabb {
+            min: center,
+            max: center,
+        };
+        for sx in [-1.0f32, 1.0] {
+            for sy in [-1.0f32, 1.0] {
+                for sz in [-1.0f32, 1.0] {
+                    let p = add(
+                        center,
+                        rot.point([sx * half[0], sy * half[1], sz * half[2]]),
+                    );
+                    for (axis, &v) in p.iter().enumerate() {
+                        query.min[axis] = query.min[axis].min(v);
+                        query.max[axis] = query.max[axis].max(v);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut push = |index: usize, inst: &Instance| {
+            if self.active(index, inst, mask)
+                && self.instance_intersects_box(index, center, half, rotation)
+            {
+                out.push(Overlap {
+                    layer: inst.layer,
+                    trigger: self.is_trigger(inst),
+                    group: inst.group,
+                    owner: inst.owner,
+                    instance: index,
+                });
+            }
+        };
+        self.tlas.overlap(&query, |index| {
+            let i = index as usize;
+            push(i, &self.instances[i]);
+            true
+        });
+        self.walk_dynamic(
+            0.0,
+            |bounds, _| bounds.overlaps(&query),
+            |index, inst| {
+                push(index, inst);
+                true
+            },
+        );
+        out.sort_by_key(|o| o.instance);
+        out
+    }
+
+    /// `Physics.CheckBox`: whether the oriented box overlaps anything the filter accepts.
+    pub fn check_box(
+        &self,
+        center: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+        filter: impl Into<Filter>,
+    ) -> bool {
+        !self.overlap_box(center, half, rotation, filter).is_empty()
+    }
+
+    /// Sample centers of a swept capsule from `from` to `to` (the batch query's spacing rule).
+    fn capsule_sample_centers(from: Vec3, to: Vec3, radius: f32, samples: u8) -> Vec<Vec3> {
+        const SPACING: f32 = 0.25;
+        let span = length(sub(to, from));
+        let needed = (span / SPACING.max(radius)).ceil() as usize;
+        let steps = needed.max(1).min(usize::from(samples.max(2)) - 1);
+        (0..=steps)
+            .map(|i| add(from, scale(sub(to, from), i as f32 / steps as f32)))
+            .collect()
+    }
+
+    /// A swept capsule cast along `dir`, sampled as sphere casts at centers interpolated
+    /// from `from` to `to` (`samples` bounds the count; spacing follows the query batch).
+    /// This is the movement code's end-sphere approximation extended inward — **not** an
+    /// exact PhysX capsule sweep, so a thin collider between two sample centers can be
+    /// missed; raise `samples` for thin geometry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn capsule_cast_sampled(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+        samples: u8,
+    ) -> Option<Hit> {
+        if radius < 0.0 || max < 0.0 {
+            return None;
+        }
+        let mask = filter.into();
+        let mut best: Option<Hit> = None;
+        for center in Self::capsule_sample_centers(from, to, radius, samples) {
+            if let Some(hit) = self.sphere_cast(center, radius, dir, max, mask)
+                && best.is_none_or(|b| hit.distance < b.distance)
+            {
+                best = Some(hit);
+            }
+        }
+        best
+    }
+
+    /// Union of sphere overlaps along a capsule segment, deduplicated by instance.
+    /// Sampled like `capsule_cast_sampled`; not an exact capsule overlap.
+    pub fn overlap_capsule(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        radius: f32,
+        filter: impl Into<Filter>,
+        samples: u8,
+    ) -> Vec<Overlap> {
+        if radius < 0.0 {
+            return Vec::new();
+        }
+        let mask = filter.into();
+        let mut out = Vec::new();
+        for center in Self::capsule_sample_centers(from, to, radius, samples) {
+            out.extend(self.overlap_sphere(center, radius, mask));
+        }
+        out.sort_by_key(|o| o.instance);
+        out.dedup_by_key(|o| o.instance);
         out
     }
 
@@ -2359,6 +2569,7 @@ impl PhysicsWorld {
             point,
             normal,
             layer: inst.layer,
+            trigger: self.is_trigger(inst),
             group: inst.group,
             owner: inst.owner,
             instance: index,
@@ -3810,5 +4021,111 @@ mod tests {
             .collect();
         overlapped.sort_unstable();
         assert_eq!(overlapped, vec![10, 11, 13, 14]);
+    }
+
+    #[test]
+    fn hits_and_overlaps_report_the_trigger_flag() {
+        let layers = Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![u32::MAX],
+        };
+        let cube = Affine::translation([0.0, 0.0, 5.0]).then(&Affine::scaling([2.0, 2.0, 0.2]));
+        let w = PhysicsWorld::new(
+            layers,
+            Vec::new(),
+            vec![
+                (Shape::Box, cube, 0, true, 0, 41),
+                (Shape::Box, cube, 0, false, 0, 42),
+            ],
+        );
+        // A plain layer mask includes triggers (Unity default); the hit says so.
+        let hit = w
+            .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1u32)
+            .unwrap();
+        assert!(hit.trigger);
+        assert_eq!(hit.owner, 41);
+        // Solid filters skip the trigger and report the solid twin as non-trigger.
+        let solid = w
+            .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, Filter::solid(1))
+            .unwrap();
+        assert!(!solid.trigger);
+        assert_eq!(solid.owner, 42);
+        let overlaps = w.overlap_sphere([0.0, 0.0, 5.0], 0.5, 1u32);
+        assert_eq!(overlaps.len(), 2);
+        assert!(overlaps.iter().any(|o| o.trigger && o.owner == 41));
+        assert!(overlaps.iter().any(|o| !o.trigger && o.owner == 42));
+    }
+
+    #[test]
+    fn overlap_box_finds_rotated_and_filtered_colliders() {
+        let w = world();
+        let mask = w.layers().mask(&["Default", "Door"]);
+        // Axis-aligned box in front of the door panel overlaps it.
+        let hits = w.overlap_box([0.0, 1.5, 4.8], [0.5, 0.5, 0.5], [0.0, 0.0, 0.0, 1.0], mask);
+        assert!(hits.iter().any(|o| o.group == 7));
+        assert!(w.check_box([0.0, 1.5, 4.8], [0.5, 0.5, 0.5], [0.0, 0.0, 0.0, 1.0], mask));
+        // The same box lifted clear of everything misses; layer filtering excludes the panel.
+        assert!(
+            w.overlap_box([0.0, 1.5, 4.0], [0.5, 0.5, 0.5], [0.0, 0.0, 0.0, 1.0], mask)
+                .is_empty()
+        );
+        let default_only = w.layers().mask(&["Default"]);
+        assert!(
+            w.overlap_box(
+                [0.0, 1.5, 4.8],
+                [0.5, 0.5, 0.5],
+                [0.0, 0.0, 0.0, 1.0],
+                default_only
+            )
+            .is_empty()
+        );
+        // A 45-degree roll reaches the floor with a corner the axis-aligned box misses.
+        let roll45 = [0.0, 0.0, 0.382_683_43, 0.923_879_5]; // sin/cos(22.5°) in xyzw order
+        let rotated = w.overlap_box([0.0, 0.8, 0.0], [0.6, 0.6, 0.5], roll45, mask);
+        assert!(rotated.iter().any(|o| o.owner == 3));
+        assert!(
+            w.overlap_box([0.0, 0.8, 0.0], [0.6, 0.6, 0.5], [0.0, 0.0, 0.0, 1.0], mask)
+                .is_empty()
+        );
+        // Invalid inputs read as empty, like a negative overlap sphere.
+        assert!(
+            w.overlap_box(
+                [0.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                mask
+            )
+            .is_empty()
+        );
+        assert!(
+            w.overlap_box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0], mask)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn sampled_capsule_cast_and_overlap_match_the_batch_semantics() {
+        let w = world();
+        let mask = w.layers().mask(&["Default", "Door"]);
+        // Horizontal capsule in front of the door panel, swept forward into it.
+        let hit = w
+            .capsule_cast_sampled(
+                [-1.0, 1.5, 3.0],
+                [1.0, 1.5, 3.0],
+                0.5,
+                [0.0, 0.0, 1.0],
+                5.0,
+                mask,
+                3,
+            )
+            .expect("capsule cast should reach the door panel");
+        assert_eq!(hit.group, 7);
+        // The overlap union deduplicates the panel across sample spheres.
+        let overlaps = w.overlap_capsule([-1.0, 1.5, 4.6], [1.0, 1.5, 4.6], 0.5, mask, 3);
+        assert_eq!(
+            overlaps.iter().filter(|o| o.group == 7).count(),
+            1,
+            "panel reported once: {overlaps:?}"
+        );
     }
 }

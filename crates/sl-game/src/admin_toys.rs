@@ -16,7 +16,7 @@ use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, NetObject, World};
 use sl_net::{ConnectionId, MirrorServer};
 use sl_physics::data::ColliderFile;
-use sl_physics::{Filter, PhysicsWorld, Placement, Shape};
+use sl_physics::{ColliderPlacement, Filter, PhysicsWorld, Shape};
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
 use crate::damage::{Attacker, DamageHandler, Hitbox, Kind};
@@ -375,11 +375,40 @@ pub enum Interact {
 /// A spawned camera toy: net id, claimed SyncId, label, and the three axis constraints.
 pub type CameraToyInfo = (u32, u16, String, (f32, f32), (f32, f32), (f32, f32));
 
+/// First id of the physics-only collider id space. Net ids are monotonic from small values
+/// and never reuse physics-only ids, so a handle can never alias a replicated object.
+const PHYSICS_ONLY_ID_BASE: u32 = 0x8000_0000;
+
+/// Handle of a physics-only collider: a server-side collision body with no replicated
+/// NetObject (no template, no spawn message, nothing for late joiners to receive).
+/// The id is also the body id, group and owner in queries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PhysicsColliderHandle {
+    id: u32,
+}
+
+impl PhysicsColliderHandle {
+    pub fn id(self) -> u32 {
+        self.id
+    }
+}
+
+struct PhysicsOnlyCollider {
+    placements: Vec<ColliderPlacement>,
+    position: Vec3,
+    rotation: [f32; 4],
+    scale: Option<Vec3>,
+    attached: bool,
+}
+
 #[derive(Default)]
 pub struct AdminToys {
     schema: Option<Arc<Schema>>,
     templates: HashMap<ToyKind, ToyTemplate>,
     toys: HashMap<u32, Toy>,
+    /// Physics-only colliders by handle id, spawned before the physics world arrived included.
+    physics_only: HashMap<u32, PhysicsOnlyCollider>,
+    next_physics_only: u32,
     searches: HashMap<ConnectionId, ToySearch>,
     /// `RateLimit` of the player's `SearchSessionPipe`.
     last_request: HashMap<ConnectionId, f64>,
@@ -1030,7 +1059,7 @@ impl AdminToys {
             return false;
         }
         let (position, rotation, scale) = self.resolve_pose(toy, world);
-        physics.add_body(net_id, placements);
+        physics.add_body_placements(net_id, placements);
         physics.set_body_transform(net_id, position, rotation, Some(scale));
         true
     }
@@ -1052,6 +1081,129 @@ impl AdminToys {
                 toy.body = true;
             }
         }
+        // Physics-only colliders spawned before the world arrived attach the same way.
+        let pending: Vec<u32> = self
+            .physics_only
+            .iter()
+            .filter(|(_, entry)| !entry.attached)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in pending {
+            let Some(entry) = self.physics_only.get_mut(&id) else {
+                continue;
+            };
+            physics.add_body_placements(id, entry.placements.clone());
+            physics.set_body_transform(id, entry.position, entry.rotation, entry.scale);
+            entry.attached = true;
+        }
+    }
+
+    /// Spawns a physics-only collider: a server-side body created directly in the physics
+    /// world, with **no replicated object** (nothing is sent to any client, however they
+    /// join). Placements are body-local; their group and owner are rewritten to the new
+    /// handle's id. Without a physics world yet the collider registers pending and attaches
+    /// in [`AdminToys::attach_physics`].
+    pub fn spawn_physics_collider(
+        &mut self,
+        placements: Vec<ColliderPlacement>,
+        position: Vec3,
+        rotation: [f32; 4],
+        scale: Option<Vec3>,
+        physics: Option<&mut PhysicsWorld>,
+    ) -> Option<PhysicsColliderHandle> {
+        if placements.is_empty()
+            || !position.iter().all(|v| v.is_finite())
+            || !rotation.iter().all(|v| v.is_finite())
+            || scale.is_some_and(|s| !s.iter().all(|v| v.is_finite()))
+        {
+            return None;
+        }
+        let id = PHYSICS_ONLY_ID_BASE.checked_add(self.next_physics_only)?;
+        self.next_physics_only = self.next_physics_only.checked_add(1)?;
+        let placements: Vec<ColliderPlacement> = placements
+            .into_iter()
+            .map(|p| p.with_group_owner(id, id))
+            .collect();
+        let attached = if let Some(physics) = physics {
+            physics.add_body_placements(id, placements.clone());
+            physics.set_body_transform(id, position, rotation, scale);
+            true
+        } else {
+            false
+        };
+        self.physics_only.insert(
+            id,
+            PhysicsOnlyCollider {
+                placements,
+                position,
+                rotation,
+                scale,
+                attached,
+            },
+        );
+        Some(PhysicsColliderHandle { id })
+    }
+
+    /// Moves a physics-only collider (stored pending poses move too, unattached ones included).
+    pub fn set_physics_collider_transform(
+        &mut self,
+        handle: PhysicsColliderHandle,
+        position: Vec3,
+        rotation: [f32; 4],
+        scale: Option<Vec3>,
+        physics: Option<&mut PhysicsWorld>,
+    ) -> bool {
+        let Some(entry) = self.physics_only.get_mut(&handle.id) else {
+            return false;
+        };
+        entry.position = position;
+        entry.rotation = rotation;
+        entry.scale = scale;
+        if entry.attached
+            && let Some(physics) = physics
+        {
+            physics.set_body_transform(handle.id, position, rotation, scale);
+        }
+        true
+    }
+
+    /// Removes a physics-only collider's body and registry entry.
+    pub fn destroy_physics_collider(
+        &mut self,
+        handle: PhysicsColliderHandle,
+        physics: Option<&mut PhysicsWorld>,
+    ) -> bool {
+        let Some(entry) = self.physics_only.remove(&handle.id) else {
+            return false;
+        };
+        if entry.attached
+            && let Some(physics) = physics
+        {
+            physics.remove_body(handle.id);
+        }
+        true
+    }
+
+    /// Removes every physics-only collider (round restart removes the whole custom world).
+    pub fn clear_physics_colliders(&mut self, physics: Option<&mut PhysicsWorld>) -> usize {
+        let entries: Vec<(u32, PhysicsOnlyCollider)> = self.physics_only.drain().collect();
+        let count = entries.len();
+        if let Some(physics) = physics {
+            for (id, entry) in &entries {
+                if entry.attached {
+                    physics.remove_body(*id);
+                }
+            }
+        }
+        count
+    }
+
+    pub fn physics_collider_count(&self) -> usize {
+        self.physics_only.len()
+    }
+
+    pub fn has_physics_collider(&self, handle: PhysicsColliderHandle) -> bool {
+        self.physics_only.contains_key(&handle.id)
     }
 
     /// The toy's colliders in its own space, or none when it has no server-side collision.
@@ -1060,7 +1212,7 @@ impl AdminToys {
         physics: &mut PhysicsWorld,
         net_id: u32,
         toy: &Toy,
-    ) -> Vec<Placement> {
+    ) -> Vec<ColliderPlacement> {
         let layer = |name: &str| {
             self.colliders
                 .as_ref()
@@ -1083,14 +1235,14 @@ impl AdminToys {
                 let default = layer("Default");
                 // Cube uses a BoxCollider; the rest a MeshCollider of Unity's primitive mesh.
                 if *name == "Cube" {
-                    return vec![(
+                    return vec![ColliderPlacement::new((
                         Shape::Box,
                         sl_physics::math::Affine::IDENTITY,
                         default,
                         false,
                         net_id,
                         net_id,
-                    )];
+                    ))];
                 }
                 let Some(file) = &self.colliders else {
                     return Vec::new();
@@ -1101,14 +1253,14 @@ impl AdminToys {
                 let Some(mesh) = physics.shared_mesh(file, index) else {
                     return Vec::new();
                 };
-                vec![(
+                vec![ColliderPlacement::new((
                     Shape::Mesh(mesh),
                     sl_physics::math::Affine::IDENTITY,
                     default,
                     false,
                     net_id,
                     net_id,
-                )]
+                ))]
             }
             ToyKind::Capybara => {
                 if !toy.capybara_collisions {
@@ -1118,7 +1270,7 @@ impl AdminToys {
                     return Vec::new();
                 };
                 physics
-                    .body_placements(file, "toy:CapybaraToy", net_id, net_id)
+                    .body_placements_with_metadata(file, "toy:CapybaraToy", net_id, net_id)
                     .unwrap_or_default()
             }
             ToyKind::SportTarget | ToyKind::DboyTarget | ToyKind::BinaryTarget => {
@@ -1126,7 +1278,12 @@ impl AdminToys {
                     return Vec::new();
                 };
                 physics
-                    .body_placements(file, &format!("toy:{}", toy.kind.prefab()), net_id, net_id)
+                    .body_placements_with_metadata(
+                        file,
+                        &format!("toy:{}", toy.kind.prefab()),
+                        net_id,
+                        net_id,
+                    )
                     .unwrap_or_default()
             }
             ToyKind::InvisibleInteractable => {
@@ -1138,14 +1295,14 @@ impl AdminToys {
                 }
                 let layer = layer("InteractableNoPlayerCollision");
                 let shape = self.interactable_shape(toy);
-                vec![(
+                vec![ColliderPlacement::new((
                     shape,
                     sl_physics::math::Affine::IDENTITY,
                     layer,
                     false,
                     net_id,
                     net_id,
-                )]
+                ))]
             }
             _ => Vec::new(),
         }
@@ -2082,7 +2239,7 @@ impl AdminToys {
         let placements = self.body_placements(physics, net_id, toy);
         let has_body = !placements.is_empty();
         if has_body {
-            physics.add_body(net_id, placements);
+            physics.add_body_placements(net_id, placements);
             physics.set_body_transform(net_id, position, rotation, Some(scale));
         }
         if let Some(toy) = self.toys.get_mut(&net_id) {

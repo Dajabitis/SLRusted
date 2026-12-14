@@ -157,6 +157,7 @@ mod tests {
             point: [0.0; 3],
             normal: [0.0, 1.0, 0.0],
             layer: 0,
+            trigger: false,
             group: 0,
             owner: 0,
             instance: 0,

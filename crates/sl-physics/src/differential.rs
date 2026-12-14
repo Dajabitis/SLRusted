@@ -70,6 +70,7 @@ impl Reference<'_> {
             point: add(origin, scale(dir, distance)),
             normal,
             layer: inst.layer,
+            trigger: self.0.is_trigger(inst),
             group: inst.group,
             owner: inst.owner,
             instance: index,
@@ -224,6 +225,7 @@ impl Reference<'_> {
             ) {
                 out.push(Overlap {
                     layer: inst.layer,
+                    trigger: self.0.is_trigger(inst),
                     group: inst.group,
                     owner: inst.owner,
                     instance: index,
@@ -402,6 +404,7 @@ impl Reference<'_> {
             point,
             normal,
             layer: inst.layer,
+            trigger: self.0.is_trigger(inst),
             group: inst.group,
             owner: inst.owner,
             instance: index,

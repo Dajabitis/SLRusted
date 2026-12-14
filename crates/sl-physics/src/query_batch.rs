@@ -19,6 +19,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use thiserror::Error;
 
+// The vector helpers are used by the tests through `super::*` only.
+#[allow(unused_imports)]
 use crate::math::{Vec3, add, length, scale, sub};
 use crate::{Filter, Hit, Overlap, PhysicsWorld};
 
@@ -28,8 +30,6 @@ pub const DEFAULT_PARALLEL_THRESHOLD: usize = 16;
 /// A hard bound on one batch. Inputs are borrowed slices, but an unbounded batch would still let a
 /// caller retain an immutable world view for an arbitrarily long time.
 pub const MAX_BATCH_QUERIES: usize = 8_192;
-/// Sample spacing for the sampled capsule helpers, in metres.
-const CAPSULE_SAMPLE_SPACING: f32 = 0.25;
 /// Upper bound on capsule samples so a malformed query cannot turn into thousands of sweeps.
 pub const MAX_CAPSULE_SAMPLES: u8 = 16;
 /// Endpoints plus the middle by default: existing movement code sweeps the end spheres, and the
@@ -181,6 +181,20 @@ pub enum Query {
         radius: f32,
         filter: Filter,
     },
+    /// `Physics.OverlapBox` (`rotation` is a unit quaternion in xyzw order).
+    BoxOverlap {
+        center: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+        filter: Filter,
+    },
+    /// `Physics.CheckBox`.
+    BoxCheck {
+        center: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+        filter: Filter,
+    },
 }
 
 impl Query {
@@ -252,6 +266,24 @@ impl Query {
             Self::SphereCheck { center, radius, .. }
             | Self::SphereOverlap { center, radius, .. } => {
                 vec(center) && radius.is_finite() && radius >= 0.0
+            }
+            Self::BoxOverlap {
+                center,
+                half,
+                rotation,
+                ..
+            }
+            | Self::BoxCheck {
+                center,
+                half,
+                rotation,
+                ..
+            } => {
+                vec(center)
+                    && vec(half)
+                    && half.iter().all(|h| *h >= 0.0)
+                    && rotation.iter().all(|c| c.is_finite())
+                    && rotation.iter().map(|c| c * c).sum::<f32>() > 0.0
             }
         }
     }
@@ -664,19 +696,6 @@ impl<'a, E: QueryExecutor + ?Sized> QueryBatch<'a, E> {
     }
 }
 
-fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
-    add(a, scale(sub(b, a), t))
-}
-
-fn capsule_samples(from: Vec3, to: Vec3, radius: f32, requested: u8) -> Vec<Vec3> {
-    let span = length(sub(to, from));
-    let needed = (span / CAPSULE_SAMPLE_SPACING.max(radius)).ceil() as usize;
-    let steps = needed.max(1).min(usize::from(requested) - 1);
-    (0..=steps)
-        .map(|i| lerp(from, to, i as f32 / steps as f32))
-        .collect()
-}
-
 fn evaluate(world: &PhysicsWorld, query: Query) -> QueryResult {
     match query {
         Query::Ray {
@@ -714,32 +733,16 @@ fn evaluate(world: &PhysicsWorld, query: Query) -> QueryResult {
             max,
             filter,
             samples,
-        } => {
-            let mut best: Option<Hit> = None;
-            for center in capsule_samples(from, to, radius, samples) {
-                if let Some(hit) = world.sphere_cast(center, radius, dir, max, filter)
-                    && best.is_none_or(|b| hit.distance < b.distance)
-                {
-                    best = Some(hit);
-                }
-            }
-            QueryResult::Hit(best)
-        }
+        } => QueryResult::Hit(
+            world.capsule_cast_sampled(from, to, radius, dir, max, filter, samples),
+        ),
         Query::CapsuleOverlap {
             from,
             to,
             radius,
             filter,
             samples,
-        } => {
-            let mut out = Vec::new();
-            for center in capsule_samples(from, to, radius, samples) {
-                out.extend(world.overlap_sphere(center, radius, filter));
-            }
-            out.sort_by_key(|o| o.instance);
-            out.dedup_by_key(|o| o.instance);
-            QueryResult::Overlaps(out)
-        }
+        } => QueryResult::Overlaps(world.overlap_capsule(from, to, radius, filter, samples)),
         Query::SphereCheck {
             center,
             radius,
@@ -750,6 +753,18 @@ fn evaluate(world: &PhysicsWorld, query: Query) -> QueryResult {
             radius,
             filter,
         } => QueryResult::Overlaps(world.overlap_sphere(center, radius, filter)),
+        Query::BoxOverlap {
+            center,
+            half,
+            rotation,
+            filter,
+        } => QueryResult::Overlaps(world.overlap_box(center, half, rotation, filter)),
+        Query::BoxCheck {
+            center,
+            half,
+            rotation,
+            filter,
+        } => QueryResult::Flag(world.check_box(center, half, rotation, filter)),
     }
 }
 

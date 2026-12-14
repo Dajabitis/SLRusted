@@ -3845,6 +3845,60 @@ impl Session {
         self.admin_toys.update_private_primitive(id, spec, world)
     }
 
+    /// Spawns a physics-only collider: server-side collision with no replicated object,
+    /// so nothing is sent to clients whenever they join. `placements` are body-local
+    /// colliders; their group and owner become the returned handle's id.
+    pub fn spawn_physics_collider(
+        &mut self,
+        placements: Vec<sl_physics::ColliderPlacement>,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        scale: Option<[f32; 3]>,
+    ) -> Option<crate::admin_toys::PhysicsColliderHandle> {
+        self.admin_toys.spawn_physics_collider(
+            placements,
+            position,
+            rotation,
+            scale,
+            self.physics.as_mut(),
+        )
+    }
+
+    pub fn set_physics_collider_transform(
+        &mut self,
+        handle: crate::admin_toys::PhysicsColliderHandle,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        scale: Option<[f32; 3]>,
+    ) -> bool {
+        self.admin_toys.set_physics_collider_transform(
+            handle,
+            position,
+            rotation,
+            scale,
+            self.physics.as_mut(),
+        )
+    }
+
+    pub fn destroy_physics_collider(
+        &mut self,
+        handle: crate::admin_toys::PhysicsColliderHandle,
+    ) -> bool {
+        self.admin_toys
+            .destroy_physics_collider(handle, self.physics.as_mut())
+    }
+
+    /// Removes every physics-only collider. Round restart calls this through
+    /// `clear_admin_toys`; plugin unload destroys its own handles first.
+    pub fn clear_physics_colliders(&mut self) -> usize {
+        self.admin_toys
+            .clear_physics_colliders(self.physics.as_mut())
+    }
+
+    pub fn physics_collider_count(&self) -> usize {
+        self.admin_toys.physics_collider_count()
+    }
+
     /// The `CommandName` of a spawned toy.
     pub fn admin_toy_name(&self, net_id: u32) -> Option<String> {
         self.admin_toys.command_of(net_id).map(str::to_owned)
@@ -4210,6 +4264,8 @@ impl Session {
                 removed += 1;
             }
         }
+        // The custom world's physics-only colliders belong to the same round's world.
+        self.clear_physics_colliders();
         removed
     }
 
