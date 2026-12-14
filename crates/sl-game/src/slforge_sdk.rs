@@ -6,6 +6,7 @@
 //! inside the simulation. All live objects resolve against the real Session;
 //! this module owns no duplicate game, item or effect registry.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,8 +18,10 @@ use std::sync::{Arc, Weak};
 use sl_net::{MirrorServer, world::World};
 use sl_plugin_api::{self as raw, Cancellable, EventBus, SubscriptionGroup};
 
+use crate::admin_toys::{PhysicsColliderHandle, PluginPrimitive};
 use crate::custom_items::{RegisterError, is_valid_custom_item_id};
 use crate::doors::Doors;
+use crate::environment::{ZoneBounds, ZoneHandle};
 use crate::inventory::item;
 use crate::players::Players;
 use crate::roles;
@@ -66,6 +69,17 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
+/// One object a plugin spawned through this SDK, destroyed when its plugin unloads.
+enum TrackedObject {
+    PhysicsCollider(PhysicsColliderHandle),
+    Zone(ZoneHandle),
+    PrimitiveToy(u32),
+    PrivateVisual {
+        net: u32,
+        recipient: sl_net::ConnectionId,
+    },
+}
+
 /// Short-lived exclusive access, deliberately neither Send nor Sync.
 pub struct Game<'a> {
     session: &'a mut Session,
@@ -74,6 +88,8 @@ pub struct Game<'a> {
     server: &'a mut MirrorServer,
     now: f64,
     doors: Option<&'a mut Doors>,
+    /// The running plugin's tracked-spawn sink (set by `Plugins` around callbacks).
+    tracked_sink: Option<Rc<RefCell<Vec<TrackedObject>>>>,
     owner: PhantomData<Rc<()>>,
 }
 
@@ -92,7 +108,14 @@ impl<'a> Game<'a> {
             server,
             now,
             doors: None,
+            tracked_sink: None,
             owner: PhantomData,
+        }
+    }
+
+    fn track(&self, object: TrackedObject) {
+        if let Some(sink) = &self.tracked_sink {
+            sink.borrow_mut().push(object);
         }
     }
 
@@ -776,6 +799,218 @@ impl Game<'_> {
             .plugin_destroy_pickup(net, self.world, self.server, self.now);
         Err(Error::Unavailable)
     }
+
+    /// Spawns a physics-only box collider: server-side collision with no replicated
+    /// object. `size` is the full extents in metres; the box is posed at `position`
+    /// with quaternion `rotation` (xyzw).
+    pub fn spawn_physics_box(&mut self, spec: PhysicsBoxSpec) -> Result<PhysicsCollider> {
+        if !spec.position.iter().all(|v| v.is_finite())
+            || !spec.rotation.iter().all(|v| v.is_finite())
+            || !spec.size.iter().all(|v| v.is_finite() && *v > 0.0)
+        {
+            return Err(Error::Invalid);
+        }
+        let placements = vec![sl_physics::ColliderPlacement::new((
+            sl_physics::Shape::Box,
+            sl_physics::math::Affine::IDENTITY,
+            spec.layer,
+            spec.trigger,
+            0,
+            0,
+        ))];
+        self.spawn_physics_collider(placements, spec.position, spec.rotation, Some(spec.size))
+    }
+
+    /// Spawns a physics-only collider from explicit body-local placements. No NetObject
+    /// is created; the handle's id becomes every placement's group and owner.
+    pub fn spawn_physics_collider(
+        &mut self,
+        placements: Vec<sl_physics::ColliderPlacement>,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        scale: Option<[f32; 3]>,
+    ) -> Result<PhysicsCollider> {
+        if placements.is_empty()
+            || !position.iter().all(|v| v.is_finite())
+            || !rotation.iter().all(|v| v.is_finite())
+            || scale.is_some_and(|s| !s.iter().all(|v| v.is_finite()))
+        {
+            return Err(Error::Invalid);
+        }
+        let handle = self
+            .session
+            .spawn_physics_collider(placements, position, rotation, scale)
+            .ok_or(Error::Rejected)?;
+        self.track(TrackedObject::PhysicsCollider(handle));
+        Ok(PhysicsCollider {
+            scene: self.session.world_id(),
+            handle,
+        })
+    }
+
+    /// Spawns one public primitive toy (visual-only, physics-only or combined by
+    /// `spec.flags`); returns its net id. Destroy with `destroy_admin_toy`.
+    pub fn spawn_primitive(&mut self, spec: PluginPrimitive) -> Result<u32> {
+        if !spec.valid() {
+            return Err(Error::Invalid);
+        }
+        let net = self
+            .session
+            .plugin_spawn_primitive(spec, None, self.world, self.server, self.now)
+            .ok_or(Error::Rejected)?;
+        self.track(TrackedObject::PrimitiveToy(net));
+        Ok(net)
+    }
+
+    /// Spawns one private primitive visible only to `recipient` (visual-only, flags
+    /// must be `Visible` only). Returns its net id.
+    pub fn spawn_private_primitive(
+        &mut self,
+        spec: PluginPrimitive,
+        recipient: Player,
+    ) -> Result<u32> {
+        recipient.check(self)?;
+        if !spec.valid() || spec.flags != 2 {
+            return Err(Error::Invalid);
+        }
+        let net = self
+            .session
+            .plugin_spawn_primitive(
+                spec,
+                Some(recipient.conn),
+                self.world,
+                self.server,
+                self.now,
+            )
+            .ok_or(Error::Rejected)?;
+        self.track(TrackedObject::PrivateVisual {
+            net,
+            recipient: recipient.conn,
+        });
+        Ok(net)
+    }
+
+    /// Destroys one public admin toy by net id.
+    pub fn destroy_admin_toy(&mut self, net_id: u32) -> Result {
+        accepted(
+            self.session
+                .destroy_admin_toy(net_id, self.world, self.server, self.now)
+                .is_some(),
+        )
+    }
+
+    /// Creates a custom zone; `fog` is a `environment::fog_type` value forced on
+    /// players inside the zone.
+    pub fn create_zone(&mut self, bounds: ZoneBounds, fog: Option<u8>) -> Result<Zone> {
+        let handle = self
+            .session
+            .create_zone(bounds, fog)
+            .ok_or(Error::Invalid)?;
+        self.track(TrackedObject::Zone(handle));
+        Ok(Zone {
+            scene: self.session.world_id(),
+            handle,
+        })
+    }
+
+    /// Forces (or with `None`, clears) one player's fog. Zone fog reapplies next tick
+    /// for players inside a fog zone.
+    pub fn set_player_fog(&mut self, player: Player, fog: Option<u8>) -> Result {
+        player.check(self)?;
+        accepted(
+            self.session
+                .set_player_fog(player.conn, fog, self.now, self.players, self.world),
+        )
+    }
+}
+
+/// A physics-only box to spawn: full extents `size`, posed by `position`/`rotation`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicsBoxSpec {
+    pub position: [f32; 3],
+    /// Quaternion in xyzw order.
+    pub rotation: [f32; 4],
+    pub size: [f32; 3],
+    pub layer: u8,
+    pub trigger: bool,
+}
+
+/// A physics-only collider (no replicated object). Invalid after a round restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicsCollider {
+    scene: u64,
+    handle: PhysicsColliderHandle,
+}
+
+impl PhysicsCollider {
+    pub fn exists(self, game: &Game<'_>) -> bool {
+        self.scene == game.session.world_id() && game.session.has_physics_collider(self.handle)
+    }
+
+    pub fn destroy(self, game: &mut Game<'_>) -> Result {
+        if !self.exists(game) {
+            return Err(Error::Stale);
+        }
+        accepted(game.session.destroy_physics_collider(self.handle))
+    }
+
+    pub fn set_transform(
+        self,
+        game: &mut Game<'_>,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        scale: Option<[f32; 3]>,
+    ) -> Result {
+        if !self.exists(game) {
+            return Err(Error::Stale);
+        }
+        accepted(game.session.set_physics_collider_transform(
+            self.handle,
+            position,
+            rotation,
+            scale,
+        ))
+    }
+}
+
+/// A custom zone handle. Invalid after a round restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zone {
+    scene: u64,
+    handle: ZoneHandle,
+}
+
+impl Zone {
+    pub fn exists(self, game: &Game<'_>) -> bool {
+        self.scene == game.session.world_id() && game.session.zone(self.handle).is_some()
+    }
+
+    pub fn destroy(self, game: &mut Game<'_>) -> Result {
+        if !self.exists(game) {
+            return Err(Error::Stale);
+        }
+        accepted(
+            game.session
+                .destroy_zone(self.handle, game.now, game.players, game.world),
+        )
+    }
+
+    pub fn set_fog(self, game: &mut Game<'_>, fog: Option<u8>) -> Result {
+        if !self.exists(game) {
+            return Err(Error::Stale);
+        }
+        accepted(
+            game.session
+                .set_zone_fog(self.handle, fog, game.now, game.players, game.world),
+        )
+    }
+
+    pub fn contains(self, game: &Game<'_>, position: [f32; 3]) -> Result<bool> {
+        if !self.exists(game) {
+            return Err(Error::Stale);
+        }
+        Ok(game.session.zone_contains(self.handle, position))
+    }
 }
 
 /// No mutable Game is reachable from a Before callback: a failed handler
@@ -863,6 +1098,23 @@ enum Callback {
 
 impl Callback {
     fn run(self, game: &mut Game<'_>, plugins: &mut Plugins, lease: &Weak<()>) -> Result {
+        // Route this callback's tracked spawns to its owning plugin's scope.
+        let sink = plugins
+            .scopes
+            .values()
+            .find(|scope| {
+                lease
+                    .upgrade()
+                    .is_some_and(|live| Arc::ptr_eq(&live, &scope.lease))
+            })
+            .map(|scope| scope.spawned.clone());
+        game.tracked_sink = sink;
+        let result = self.dispatch(game, plugins, lease);
+        game.tracked_sink = None;
+        result
+    }
+
+    fn dispatch(self, game: &mut Game<'_>, plugins: &mut Plugins, lease: &Weak<()>) -> Result {
         match self {
             Self::Joined(f, p) if p.is_current(game) => f(game, p),
             Self::Used(f, ev) if ev.player.is_alive(game) => f(game, ev),
@@ -931,10 +1183,32 @@ struct Scope {
     items: Vec<(&'static str, u64)>,
     effects: Vec<(&'static str, u64)>,
     commands: Vec<&'static str>,
+    /// Objects this plugin spawned through `Game` (physics colliders, zones, toys,
+    /// private visuals), destroyed on retire while the world is still alive.
+    spawned: Rc<RefCell<Vec<TrackedObject>>>,
 }
 
 impl Scope {
     fn retire(self, game: &mut Game<'_>, owner: &str) {
+        for object in self.spawned.borrow_mut().drain(..) {
+            match object {
+                TrackedObject::PhysicsCollider(handle) => {
+                    game.session.destroy_physics_collider(handle);
+                }
+                TrackedObject::Zone(handle) => {
+                    game.session
+                        .destroy_zone(handle, game.now, game.players, game.world);
+                }
+                TrackedObject::PrimitiveToy(net) => {
+                    game.session
+                        .destroy_admin_toy(net, game.world, game.server, game.now);
+                }
+                TrackedObject::PrivateVisual { net, recipient } => {
+                    game.world
+                        .destroy_private_visual(game.server, net, recipient, game.now);
+                }
+            }
+        }
         drop(self.lease);
         game.server.plugin_events().unsubscribe_group(self.group);
         for (id, generation) in self.effects {
@@ -1010,7 +1284,9 @@ impl Plugins {
             items: Vec::new(),
             effects: Vec::new(),
             commands: Vec::new(),
+            spawned: Rc::default(),
         };
+        game.tracked_sink = Some(scope.spawned.clone());
         let result = guarded(|| {
             plugin.register(&mut Registration {
                 id: P::ID,
@@ -1022,6 +1298,7 @@ impl Plugins {
             })?;
             plugin.on_ready(game)
         });
+        game.tracked_sink = None;
         if let Err(error) = result {
             scope.retire(game, P::ID);
             return Err(error);

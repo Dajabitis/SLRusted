@@ -3964,6 +3964,10 @@ impl Session {
         self.admin_toys.physics_collider_count()
     }
 
+    pub fn has_physics_collider(&self, handle: crate::admin_toys::PhysicsColliderHandle) -> bool {
+        self.admin_toys.has_physics_collider(handle)
+    }
+
     /// Creates a custom zone (server-side bounds, optionally forcing fog inside).
     /// Invalid bounds or fog values return `None`.
     pub fn create_zone(
