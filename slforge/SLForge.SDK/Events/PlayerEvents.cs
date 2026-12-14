@@ -642,3 +642,25 @@ public sealed class MuteFlagsChangedEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>A player began transmitting voice after being silent (after-only, edge-triggered at transmission start).</summary>
+public sealed class VoiceStartedTransmittingEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+
+    internal VoiceStartedTransmittingEvent(int connectionId, uint netId, int playerId, ulong incarnation)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

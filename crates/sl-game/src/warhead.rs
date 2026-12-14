@@ -118,6 +118,7 @@ pub enum PanelAction {
     Start,
     Cancel,
     LeverToggled { panel: u32, enabled: bool },
+    Unlocked { panel: u32 },
 }
 
 impl Panels {
@@ -349,6 +350,7 @@ impl Panels {
                     Vec::new(),
                     now,
                 );
+                return PanelAction::Unlocked { panel: id };
             } else if now - panel.denied_at > panel.denied_cooldown {
                 panel.denied_at = now;
                 panel.rpc(world, server, id, "System.Void AlphaWarheadActivationPanel::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)", player.permissions.to_le_bytes().to_vec(), now);

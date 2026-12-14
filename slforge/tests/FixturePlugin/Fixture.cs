@@ -160,6 +160,11 @@ public sealed class Fixture : Plugin
     public override void OnRoundRestarted(RoundRestartedEvent roundRestarted) => Write("round-restarted");
     public override void OnScp914KnobChanged(Scp914KnobChangedEvent scp914KnobChanged) => Write("scp914-knob:" + (int)scp914KnobChanged.Previous + "->" + (int)scp914KnobChanged.Current);
     public override void OnGrenadeExploded(GrenadeExplodedEvent grenadeExploded) => Write("grenade-exploded:" + grenadeExploded.Position.X + ":" + (grenadeExploded.AttackerConnectionId?.ToString() ?? "none"));
+    public override void OnJailbirdAttacked(JailbirdAttackedEvent jailbirdAttacked) => Write("jailbird-attacked:" + jailbirdAttacked.Serial + ":" + jailbirdAttacked.Charged + ":" + jailbirdAttacked.Damage);
+    public override void OnJailbirdExploded(JailbirdExplodedEvent jailbirdExploded) => Write("jailbird-exploded:" + jailbirdExploded.Serial);
+    public override void OnScp914CycleCompleted(Scp914CycleCompletedEvent scp914CycleCompleted) => Write("scp914-cycle:" + (int)scp914CycleCompleted.Setting + ":" + scp914CycleCompleted.Mode + ":" + (scp914CycleCompleted.ActorConnectionId?.ToString() ?? "none"));
+    public override void OnWarheadPanelUnlocked(WarheadPanelUnlockedEvent warheadPanelUnlocked) => Write("warhead-unlocked:" + warheadPanelUnlocked.PanelNetId);
+    public override void OnVoiceStartedTransmitting(VoiceStartedTransmittingEvent voiceStartedTransmitting) => Write("voice-started");
     public override void OnPlayerLeaving(PlayerEvent player)
     {
         Write("leaving:" + player.ConnectionId);

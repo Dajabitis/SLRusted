@@ -93,6 +93,11 @@ public abstract class Plugin
     readonly Action<Exception> roundRestartedError;
     readonly Action<Exception> scp914KnobChangedError;
     readonly Action<Exception> grenadeExplodedError;
+    readonly Action<Exception> jailbirdAttackedError;
+    readonly Action<Exception> jailbirdExplodedError;
+    readonly Action<Exception> scp914CycleCompletedError;
+    readonly Action<Exception> warheadPanelUnlockedError;
+    readonly Action<Exception> voiceStartedTransmittingError;
 
     protected Plugin()
     {
@@ -160,6 +165,11 @@ public abstract class Plugin
         roundRestartedError = error => Log.Error($"RoundRestarted handler failed: {error}");
         scp914KnobChangedError = error => Log.Error($"Scp914KnobChanged handler failed: {error}");
         grenadeExplodedError = error => Log.Error($"GrenadeExploded handler failed: {error}");
+        jailbirdAttackedError = error => Log.Error($"JailbirdAttacked handler failed: {error}");
+        jailbirdExplodedError = error => Log.Error($"JailbirdExploded handler failed: {error}");
+        scp914CycleCompletedError = error => Log.Error($"Scp914CycleCompleted handler failed: {error}");
+        warheadPanelUnlockedError = error => Log.Error($"WarheadPanelUnlocked handler failed: {error}");
+        voiceStartedTransmittingError = error => Log.Error($"VoiceStartedTransmitting handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -231,6 +241,11 @@ public abstract class Plugin
     internal bool HasRoundRestartedSubscribers => subscriptions.HasRoundRestartedSubscribers;
     internal bool HasScp914KnobChangedSubscribers => subscriptions.HasScp914KnobChangedSubscribers;
     internal bool HasGrenadeExplodedSubscribers => subscriptions.HasGrenadeExplodedSubscribers;
+    internal bool HasJailbirdAttackedSubscribers => subscriptions.HasJailbirdAttackedSubscribers;
+    internal bool HasJailbirdExplodedSubscribers => subscriptions.HasJailbirdExplodedSubscribers;
+    internal bool HasScp914CycleCompletedSubscribers => subscriptions.HasScp914CycleCompletedSubscribers;
+    internal bool HasWarheadPanelUnlockedSubscribers => subscriptions.HasWarheadPanelUnlockedSubscribers;
+    internal bool HasVoiceStartedTransmittingSubscribers => subscriptions.HasVoiceStartedTransmittingSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -390,6 +405,17 @@ public abstract class Plugin
         subscriptions.DispatchScp914KnobChanged(value, scp914KnobChangedError);
     internal void DispatchGrenadeExplodedTyped(GrenadeExplodedEvent value) =>
         subscriptions.DispatchGrenadeExploded(value, grenadeExplodedError);
+
+    internal void DispatchJailbirdAttackedTyped(JailbirdAttackedEvent value) =>
+        subscriptions.DispatchJailbirdAttacked(value, jailbirdAttackedError);
+    internal void DispatchJailbirdExplodedTyped(JailbirdExplodedEvent value) =>
+        subscriptions.DispatchJailbirdExploded(value, jailbirdExplodedError);
+    internal void DispatchScp914CycleCompletedTyped(Scp914CycleCompletedEvent value) =>
+        subscriptions.DispatchScp914CycleCompleted(value, scp914CycleCompletedError);
+    internal void DispatchWarheadPanelUnlockedTyped(WarheadPanelUnlockedEvent value) =>
+        subscriptions.DispatchWarheadPanelUnlocked(value, warheadPanelUnlockedError);
+    internal void DispatchVoiceStartedTransmittingTyped(VoiceStartedTransmittingEvent value) =>
+        subscriptions.DispatchVoiceStartedTransmitting(value, voiceStartedTransmittingError);
 
     IModuleContext? context;
 
@@ -775,6 +801,16 @@ public abstract class Plugin
     public virtual void OnScp914KnobChanged(Scp914KnobChangedEvent scp914KnobChanged) { }
     /// <summary>GrenadeExploded (after-only). Runs after typed handlers.</summary>
     public virtual void OnGrenadeExploded(GrenadeExplodedEvent grenadeExploded) { }
+    /// <summary>JailbirdAttacked (after-only). Runs after typed handlers.</summary>
+    public virtual void OnJailbirdAttacked(JailbirdAttackedEvent jailbirdAttacked) { }
+    /// <summary>JailbirdExploded (after-only). Runs after typed handlers.</summary>
+    public virtual void OnJailbirdExploded(JailbirdExplodedEvent jailbirdExploded) { }
+    /// <summary>Scp914CycleCompleted (after-only). Runs after typed handlers.</summary>
+    public virtual void OnScp914CycleCompleted(Scp914CycleCompletedEvent scp914CycleCompleted) { }
+    /// <summary>WarheadPanelUnlocked (after-only). Runs after typed handlers.</summary>
+    public virtual void OnWarheadPanelUnlocked(WarheadPanelUnlockedEvent warheadPanelUnlocked) { }
+    /// <summary>VoiceStartedTransmitting (after-only). Runs after typed handlers.</summary>
+    public virtual void OnVoiceStartedTransmitting(VoiceStartedTransmittingEvent voiceStartedTransmitting) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

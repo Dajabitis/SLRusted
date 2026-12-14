@@ -423,3 +423,39 @@ public sealed class Scp914KnobChangedEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>
+/// An SCP-914 cycle finished processing its contents (after-only).
+/// <see cref="ActorIdentity"/> is the activating player when known and
+/// resolvable at dispatch; <see cref="Mode"/> is the processing mode wire value.
+/// </summary>
+public sealed class Scp914CycleCompletedEvent
+{
+    /// <summary>Activator connection ID, when known. Not durable: prefer <see cref="ActorIdentity"/>.</summary>
+    public int? ActorConnectionId { get; }
+    /// <summary>Activator incarnation resolved at dispatch, when known.</summary>
+    public PlayerIncarnationIdentity? ActorIdentity { get; }
+    public Scp914Setting Setting { get; }
+    /// <summary>Processing mode bits/value (0 none, 1 Dropped, 2 Inventory, 3 DroppedAndInventory, 4 teleport bit alone, 5 DroppedAndPlayerTeleport, 6 Held, 7 DroppedAndHeld).</summary>
+    public int Mode { get; }
+
+    internal Scp914CycleCompletedEvent(PlayerIncarnationIdentity? actorIdentity, Scp914Setting setting, int mode)
+    {
+        if (!Enum.IsDefined(setting))
+            throw new ArgumentOutOfRangeException(nameof(setting));
+        if (mode is < 0 or > 7)
+            throw new ArgumentOutOfRangeException(nameof(mode));
+        ActorIdentity = actorIdentity;
+        ActorConnectionId = actorIdentity?.ConnectionId;
+        Setting = setting;
+        Mode = mode;
+    }
+
+    /// <summary>Resolves the activating player; false when none or gone/reused.</summary>
+    public bool TryGetActor(out Player actor)
+    {
+        if (ActorIdentity is { } identity) return identity.TryResolve(out actor);
+        actor = default;
+        return false;
+    }
+}

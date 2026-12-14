@@ -12,15 +12,16 @@ use sl_plugin_api::{
     GeneratorActivationStopped, GeneratorDoorToggled, GeneratorEngaged, GeneratorStarted,
     GeneratorUnlocked, GrenadeExploded, IntercomUsageEnded, IntercomUsageStarted, ItemDropped,
     ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
-    ItemUseStarted, LandlineUsed, LockerToggled, MuteFlagsChanged, PlayerAdded, PlayerDied,
-    PlayerEscaped, PlayerHandcuffed, PlayerHandcuffsRemoved, PlayerHealed, PlayerJoined,
-    PlayerLeaving, PlayerTeleported, PluginCommandAttempt, PluginCommandListRequest,
-    PocketDimensionCaptured, PocketDimensionEscaped, PocketDimensionFailed, RadioToggled,
-    RegistrationExhausted, ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted,
-    RoundEnded, RoundRestartRequested, RoundRestarted, RoundStarted, Scp914Activated,
+    ItemUseStarted, JailbirdAttacked, JailbirdExploded, LandlineUsed, LockerToggled,
+    MuteFlagsChanged, PlayerAdded, PlayerDied, PlayerEscaped, PlayerHandcuffed,
+    PlayerHandcuffsRemoved, PlayerHealed, PlayerJoined, PlayerLeaving, PlayerTeleported,
+    PluginCommandAttempt, PluginCommandListRequest, PocketDimensionCaptured,
+    PocketDimensionEscaped, PocketDimensionFailed, RadioToggled, RegistrationExhausted,
+    ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted, RoundEnded,
+    RoundRestartRequested, RoundRestarted, RoundStarted, Scp914Activated, Scp914CycleCompleted,
     Scp914KnobChanged, ShotFired, SpectatingTargetChanged, TeslaShocked, ThrowableThrown,
-    VoiceChannelChanged, WarheadCancelled, WarheadDetonated, WarheadLeverToggled, WarheadStarted,
-    WaveSpawned,
+    VoiceChannelChanged, VoiceStartedTransmitting, WarheadCancelled, WarheadDetonated,
+    WarheadLeverToggled, WarheadPanelUnlocked, WarheadStarted, WaveSpawned,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -297,6 +298,20 @@ struct NativeGrenadeExploded {
 }
 
 type ManagedGrenadeExploded = unsafe extern "system" fn(*const NativeGrenadeExploded) -> i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeJailbirdAttacked {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    serial: u32,
+    charged: i32,
+    hit_player: i32,
+    damage: f32,
+}
+
+type ManagedJailbirdAttacked = unsafe extern "system" fn(*const NativeJailbirdAttacked) -> i32;
 type ManagedAbilityUsed = unsafe extern "system" fn(*const NativeAbilityUsed) -> i32;
 type ManagedRoundEvent = unsafe extern "system" fn(*const NativeRoundEvent) -> i32;
 type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
@@ -459,9 +474,20 @@ pub const INTEREST_ROUND_RESTART_REQUESTED: u64 = 281474976710656;
 pub const INTEREST_ROUND_RESTARTED: u64 = 562949953421312;
 pub const INTEREST_SCP914_KNOB: u64 = 1125899906842624;
 pub const INTEREST_GRENADE_EXPLODED: u64 = 2251799813685248;
+pub const INTEREST_JAILBIRD_ATTACKED: u64 = 4503599627370496;
+pub const INTEREST_JAILBIRD_EXPLODED: u64 = 9007199254740992;
+pub const INTEREST_SCP914_CYCLE_COMPLETED: u64 = 18014398509481984;
+pub const INTEREST_WARHEAD_PANEL_UNLOCKED: u64 = 36028797018963968;
+pub const INTEREST_VOICE_STARTED: u64 = 72057594037927936;
 /// `Scp079Generator` collider ids: DOOR=0, SWITCH=1, CANCEL_BUTTON=2.
 const GENERATOR_SWITCH_COLLIDER: i32 = 1;
 const GENERATOR_CANCEL_COLLIDER: i32 = 2;
+/// `ItemType.Jailbird` schema value (15.0, `inventory::item::JAILBIRD`).
+const JAILBIRD_ITEM_TYPE: i32 = 50;
+
+fn production_jailbird_item_type() -> i32 {
+    JAILBIRD_ITEM_TYPE
+}
 static EVENT_INTEREST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u64) {
@@ -722,6 +748,11 @@ pub struct Host {
     round_restarted: Option<ManagedFunction<ManagedRoundEvent>>,
     scp914_knob_changed: Option<ManagedFunction<ManagedWorldEvent>>,
     grenade_exploded: Option<ManagedFunction<ManagedGrenadeExploded>>,
+    jailbird_attacked: Option<ManagedFunction<ManagedJailbirdAttacked>>,
+    jailbird_exploded: Option<ManagedFunction<ManagedItemUse>>,
+    scp914_cycle_completed: Option<ManagedFunction<ManagedWorldEvent>>,
+    warhead_panel_unlocked: Option<ManagedFunction<ManagedWorldEvent>>,
+    voice_started_transmitting: Option<ManagedFunction<ManagedWorldEvent>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -1148,6 +1179,36 @@ impl Host {
                 pdcstr!("HostGrenadeExploded"),
             )
             .map_err(|e| e.to_string())?;
+        let jailbird_attacked = loader
+            .get_function_with_unmanaged_callers_only::<ManagedJailbirdAttacked>(
+                name,
+                pdcstr!("HostJailbirdAttacked"),
+            )
+            .map_err(|e| e.to_string())?;
+        let jailbird_exploded = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
+                name,
+                pdcstr!("HostJailbirdExploded"),
+            )
+            .map_err(|e| e.to_string())?;
+        let scp914_cycle_completed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostScp914CycleCompleted"),
+            )
+            .map_err(|e| e.to_string())?;
+        let warhead_panel_unlocked = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostWarheadPanelUnlocked"),
+            )
+            .map_err(|e| e.to_string())?;
+        let voice_started_transmitting = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostVoiceStartedTransmitting"),
+            )
+            .map_err(|e| e.to_string())?;
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -1380,6 +1441,11 @@ impl Host {
             round_restarted: Some(round_restarted),
             scp914_knob_changed: Some(scp914_knob_changed),
             grenade_exploded: Some(grenade_exploded),
+            jailbird_attacked: Some(jailbird_attacked),
+            jailbird_exploded: Some(jailbird_exploded),
+            scp914_cycle_completed: Some(scp914_cycle_completed),
+            warhead_panel_unlocked: Some(warhead_panel_unlocked),
+            voice_started_transmitting: Some(voice_started_transmitting),
             connection,
             connection_opening,
             damage,
@@ -3067,6 +3133,120 @@ impl Host {
         Ok(())
     }
 
+    fn jailbird_attacked(&self, event: &JailbirdAttacked) -> Result<(), String> {
+        if event.connection_id < 0 || !event.damage.is_finite() || event.damage < 0.0 {
+            return Ok(());
+        }
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_JAILBIRD_ATTACKED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.jailbird_attacked else {
+            return Ok(());
+        };
+        let value = NativeJailbirdAttacked {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            charged: i32::from(event.charged),
+            hit_player: i32::from(event.hit_player),
+            damage: event.damage,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed jailbird-attacked event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn jailbird_exploded(&self, event: &JailbirdExploded) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_JAILBIRD_EXPLODED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.jailbird_exploded else {
+            return Ok(());
+        };
+        let value = NativeItemUse {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            item_type: production_jailbird_item_type(),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed jailbird-exploded event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn scp914_cycle_completed(&self, event: &Scp914CycleCompleted) -> Result<(), String> {
+        self.player_world_event(
+            &self.scp914_cycle_completed,
+            INTEREST_SCP914_CYCLE_COMPLETED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            0,
+            event.mode,
+            event.setting as u32,
+            0,
+            "scp914-cycle-completed",
+        )
+    }
+
+    fn warhead_panel_unlocked(&self, event: &WarheadPanelUnlocked) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.warhead_panel_unlocked,
+            INTEREST_WARHEAD_PANEL_UNLOCKED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.panel_net_id,
+            -1,
+            0,
+            0,
+            "warhead-panel-unlocked",
+        )
+    }
+
+    fn voice_started_transmitting(&self, event: &VoiceStartedTransmitting) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.voice_started_transmitting,
+            INTEREST_VOICE_STARTED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            0,
+            -1,
+            0,
+            0,
+            "voice-started-transmitting",
+        )
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -3608,6 +3788,32 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(GrenadeExploded, |h: &Host, e: &mut GrenadeExploded| h
             .grenade_exploded(e));
     }
+    if host.jailbird_attacked.is_some() {
+        subscribe!(JailbirdAttacked, |h: &Host, e: &mut JailbirdAttacked| h
+            .jailbird_attacked(e));
+    }
+    if host.jailbird_exploded.is_some() {
+        subscribe!(JailbirdExploded, |h: &Host, e: &mut JailbirdExploded| h
+            .jailbird_exploded(e));
+    }
+    if host.scp914_cycle_completed.is_some() {
+        subscribe!(
+            Scp914CycleCompleted,
+            |h: &Host, e: &mut Scp914CycleCompleted| h.scp914_cycle_completed(e)
+        );
+    }
+    if host.warhead_panel_unlocked.is_some() {
+        subscribe!(
+            WarheadPanelUnlocked,
+            |h: &Host, e: &mut WarheadPanelUnlocked| h.warhead_panel_unlocked(e)
+        );
+    }
+    if host.voice_started_transmitting.is_some() {
+        subscribe!(
+            VoiceStartedTransmitting,
+            |h: &Host, e: &mut VoiceStartedTransmitting| h.voice_started_transmitting(e)
+        );
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -3910,6 +4116,21 @@ mod tests {
         assert_eq!(std::mem::offset_of!(NativeGrenadeExploded, position_x), 24);
         assert_eq!(std::mem::offset_of!(NativeGrenadeExploded, position_y), 28);
         assert_eq!(std::mem::offset_of!(NativeGrenadeExploded, position_z), 32);
+        assert_eq!(std::mem::size_of::<NativeJailbirdAttacked>(), 40);
+        assert_eq!(
+            std::mem::offset_of!(NativeJailbirdAttacked, connection_id),
+            0
+        );
+        assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, net_id), 4);
+        assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, player_id), 8);
+        assert_eq!(
+            std::mem::offset_of!(NativeJailbirdAttacked, incarnation),
+            16
+        );
+        assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, serial), 24);
+        assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, charged), 28);
+        assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, hit_player), 32);
+        assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, damage), 36);
         assert_eq!(std::mem::size_of::<NativeEffectStateChanged>(), 48);
         assert_eq!(
             std::mem::offset_of!(NativeEffectStateChanged, incarnation),
@@ -4318,6 +4539,44 @@ mod tests {
             attacker_incarnation: 0,
             position: [4.0, 5.0, 6.0],
         });
+        bus.dispatch(&mut JailbirdAttacked {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            serial: 42,
+            charged: true,
+            hit_player: true,
+            damage: 35.0,
+        });
+        bus.dispatch(&mut JailbirdExploded {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            serial: 43,
+        });
+        bus.dispatch(&mut Scp914CycleCompleted {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            setting: 3,
+            mode: 2,
+        });
+        bus.dispatch(&mut WarheadPanelUnlocked {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            panel_net_id: 55,
+        });
+        bus.dispatch(&mut VoiceStartedTransmitting {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+        });
         let status_text = host.command_text(8, ".").unwrap();
         assert!(status_text.contains("plugins="), "{status_text}");
         let info_text = host.command_text(7, "fixture").unwrap();
@@ -4397,6 +4656,11 @@ mod tests {
             "scp914-knob:1->3",
             "grenade-exploded:1:7",
             "grenade-exploded:4:none",
+            "jailbird-attacked:42:True:35",
+            "jailbird-exploded:43",
+            "scp914-cycle:3:2:7",
+            "warhead-unlocked:55",
+            "voice-started",
         ] {
             assert!(
                 lifecycle_log.contains(expected),
@@ -4447,6 +4711,11 @@ mod tests {
             "round_restarted",
             "scp914_knob_changed",
             "grenade_exploded",
+            "jailbird_attacked",
+            "jailbird_exploded",
+            "scp914_cycle_completed",
+            "warhead_panel_unlocked",
+            "voice_started_transmitting",
         ] {
             assert!(
                 costs.iter().any(|sample| sample.plugin_id == "fixture"

@@ -215,6 +215,29 @@ pub(crate) enum PendingWorldEvent {
         automatic: bool,
     },
     RoundRestarted,
+    JailbirdAttacked {
+        conn: ConnectionId,
+        serial: u16,
+        charged: bool,
+        hit_player: bool,
+        damage: f32,
+    },
+    JailbirdExploded {
+        conn: ConnectionId,
+        serial: u16,
+    },
+    Scp914CycleCompleted {
+        activator: Option<ConnectionId>,
+        setting: i32,
+        mode: i32,
+    },
+    WarheadPanelUnlocked {
+        conn: ConnectionId,
+        panel_net_id: u32,
+    },
+    VoiceStartedTransmitting {
+        conn: ConnectionId,
+    },
 }
 
 impl Session {
@@ -2092,6 +2115,114 @@ impl Session {
                                 previous,
                                 current,
                             });
+                    }
+                }
+                PendingWorldEvent::JailbirdAttacked {
+                    conn,
+                    serial,
+                    charged,
+                    hit_player,
+                    damage,
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::JailbirdAttacked>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::JailbirdAttacked {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                serial: u32::from(serial),
+                                charged,
+                                hit_player,
+                                damage,
+                            });
+                    }
+                }
+                PendingWorldEvent::JailbirdExploded { conn, serial } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::JailbirdExploded>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::JailbirdExploded {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                serial: u32::from(serial),
+                            });
+                    }
+                }
+                PendingWorldEvent::Scp914CycleCompleted {
+                    activator,
+                    setting,
+                    mode,
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::Scp914CycleCompleted>()
+                    {
+                        let identity = match activator {
+                            Some(conn) => players.get(conn).map_or((-1, 0, 0, 0), |h| {
+                                (
+                                    conn,
+                                    h.net_id,
+                                    h.player_id,
+                                    self.plugin_player_incarnation(conn),
+                                )
+                            }),
+                            None => (-1, 0, 0, 0),
+                        };
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::Scp914CycleCompleted {
+                                connection_id: identity.0,
+                                net_id: identity.1,
+                                player_id: identity.2,
+                                player_incarnation: identity.3,
+                                setting,
+                                mode,
+                            });
+                    }
+                }
+                PendingWorldEvent::WarheadPanelUnlocked { conn, panel_net_id } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::WarheadPanelUnlocked>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::WarheadPanelUnlocked {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                panel_net_id,
+                            });
+                    }
+                }
+                PendingWorldEvent::VoiceStartedTransmitting { conn } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::VoiceStartedTransmitting>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server.plugin_events().dispatch(
+                            &mut sl_plugin_api::VoiceStartedTransmitting {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                            },
+                        );
                     }
                 }
                 PendingWorldEvent::RoundRestartRequested { automatic } => {

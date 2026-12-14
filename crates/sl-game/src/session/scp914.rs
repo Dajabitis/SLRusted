@@ -136,6 +136,7 @@ impl Session {
                 self.scp914_sound(0, world, server, now);
             }
             crate::scp914::Event::BeginCycle => {
+                self.scp914_activator = (conn >= 0).then_some(conn);
                 let setting = i32::from(station.controller.setting());
                 if conn >= 0 {
                     self.pending_world_events.push(
@@ -190,6 +191,13 @@ impl Session {
                     );
                     logs.extend(
                         self.scp914_upgrade_items(world, server, now, setting, mode, &snapshot),
+                    );
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::Scp914CycleCompleted {
+                            activator: self.scp914_activator.take(),
+                            setting: i32::from(setting),
+                            mode: i32::from(mode),
+                        },
                     );
                 }
                 _ => {}

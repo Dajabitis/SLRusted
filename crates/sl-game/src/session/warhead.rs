@@ -72,6 +72,16 @@ impl Session {
         if let Some(feedback) = &feedback {
             self.on_keycard_permission_used(conn, feedback);
         }
+        if let PanelAction::Unlocked { panel } = action
+            && conn >= 0
+        {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::WarheadPanelUnlocked {
+                    conn,
+                    panel_net_id: panel,
+                },
+            );
+        }
         if let PanelAction::LeverToggled { panel, enabled } = action
             && conn >= 0
         {
@@ -103,7 +113,9 @@ impl Session {
                         );
                     }
                 }
-                PanelAction::LeverToggled { .. } | PanelAction::None => {}
+                PanelAction::LeverToggled { .. }
+                | PanelAction::Unlocked { .. }
+                | PanelAction::None => {}
             }
         }
     }

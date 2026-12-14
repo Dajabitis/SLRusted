@@ -73,4 +73,9 @@ public enum EventKind
     RoundRestarted = 63,
     Scp914KnobChanged = 64,
     GrenadeExploded = 65,
+    JailbirdAttacked = 66,
+    JailbirdExploded = 67,
+    Scp914CycleCompleted = 68,
+    WarheadPanelUnlocked = 69,
+    VoiceStartedTransmitting = 70,
 }

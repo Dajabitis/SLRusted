@@ -596,6 +596,10 @@ pub struct Session {
     draining_item_events: bool,
     /// Bumped by cassie_clear so in-flight queued events from before the clear are dropped at drain.
     cassie_generation: u64,
+    /// Connection that started the current SCP-914 cycle (for Scp914CycleCompleted).
+    scp914_activator: Option<ConnectionId>,
+    /// Last accepted voice frame time per connection (VoiceStartedTransmitting edge).
+    voice_last_accepted: std::collections::HashMap<ConnectionId, f64>,
     /// RoundRestartRequested already queued/dispatched for this session (dedup guard).
     restart_request_queued: bool,
     /// RoundEnded already dispatched for this round (re-armed by start_round).
@@ -945,6 +949,8 @@ impl Session {
             draining_world_events: false,
             draining_item_events: false,
             cassie_generation: 0,
+            scp914_activator: None,
+            voice_last_accepted: std::collections::HashMap::new(),
             restart_request_queued: false,
             round_ended_dispatched: false,
             fpc: HashMap::new(),
@@ -4232,6 +4238,13 @@ impl Session {
                     channel: sent as i32,
                 });
         }
+        if conn >= 0 {
+            let last_accepted = self.voice_last_accepted.insert(conn, now);
+            if last_accepted.is_none_or(|previous| now - previous > 0.1) {
+                self.pending_world_events
+                    .push(admin::PendingWorldEvent::VoiceStartedTransmitting { conn });
+            }
+        }
         let summary = self.summary.as_ref().is_some_and(|s| s.end.showing());
         let round_started = self.round_started();
         // Intercom.CheckPerms(speaker) is the same for every listener.
@@ -5225,6 +5238,9 @@ impl Session {
                 }
                 | admin::PendingWorldEvent::GrenadeExploded {
                     attacker: actor, ..
+                }
+                | admin::PendingWorldEvent::Scp914CycleCompleted {
+                    activator: actor, ..
                 } if actor.is_some_and(|c| c == conn) => {
                     *actor = None;
                 }
@@ -5263,8 +5279,13 @@ impl Session {
             | admin::PendingWorldEvent::GeneratorActivationStopped { conn: c, .. }
             | admin::PendingWorldEvent::VoiceChannelChanged { conn: c, .. }
             | admin::PendingWorldEvent::MuteFlagsChanged { conn: c, .. }
-            | admin::PendingWorldEvent::Scp914KnobChanged { conn: c, .. } => *c != conn,
+            | admin::PendingWorldEvent::Scp914KnobChanged { conn: c, .. }
+            | admin::PendingWorldEvent::JailbirdAttacked { conn: c, .. }
+            | admin::PendingWorldEvent::JailbirdExploded { conn: c, .. }
+            | admin::PendingWorldEvent::WarheadPanelUnlocked { conn: c, .. }
+            | admin::PendingWorldEvent::VoiceStartedTransmitting { conn: c } => *c != conn,
             admin::PendingWorldEvent::GeneratorEngaged { .. }
+            | admin::PendingWorldEvent::Scp914CycleCompleted { .. }
             | admin::PendingWorldEvent::RoundRestartRequested { .. }
             | admin::PendingWorldEvent::RoundRestarted
             | admin::PendingWorldEvent::GrenadeExploded { .. }
@@ -5278,6 +5299,10 @@ impl Session {
         self.scp1576.reset(conn);
         self.scp268.reset(conn);
         self.generators.clear_activator(conn);
+        if self.scp914_activator == Some(conn) {
+            self.scp914_activator = None;
+        }
+        self.voice_last_accepted.remove(&conn);
         self.effects.forget(conn);
         self.pocket_dimension.forget(conn);
         self.hume_shield.forget(conn);
@@ -10622,10 +10647,44 @@ mod view_yaw_tests {
                 position: [1.0; 3],
             },
         );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::JailbirdAttacked {
+                conn,
+                serial: 9,
+                charged: false,
+                hit_player: false,
+                damage: 0.0,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::Scp914CycleCompleted {
+                activator: Some(conn),
+                setting: 3,
+                mode: 2,
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::JailbirdExploded { conn, serial: 9 });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::WarheadPanelUnlocked {
+                conn,
+                panel_net_id: 55,
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::VoiceStartedTransmitting { conn });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::JailbirdExploded {
+                conn: 8,
+                serial: 10,
+            },
+        );
         session.on_disconnected(conn, Some(707));
         // Player-subject events of the departed are dropped; its GeneratorEngaged is
         // retained with the actor unrecorded; other players' events stay.
-        assert_eq!(session.pending_world_events.len(), 8);
+        assert_eq!(session.pending_world_events.len(), 10);
         assert!(matches!(
             session.pending_world_events[0],
             crate::session::admin::PendingWorldEvent::GeneratorEngaged {
@@ -10659,6 +10718,18 @@ mod view_yaw_tests {
                 attacker: Some(8),
                 ..
             }
+        ));
+        assert!(matches!(
+            session.pending_world_events[8],
+            crate::session::admin::PendingWorldEvent::Scp914CycleCompleted {
+                activator: None,
+                setting: 3,
+                ..
+            }
+        ));
+        assert!(matches!(
+            session.pending_world_events[9],
+            crate::session::admin::PendingWorldEvent::JailbirdExploded { conn: 8, .. }
         ));
         assert!(!session.motor_trace_last.contains_key(&conn));
         assert!(session.scp018_damaged.is_empty());

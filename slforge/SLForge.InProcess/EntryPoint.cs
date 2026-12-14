@@ -351,6 +351,19 @@ public struct NativeGrenadeExploded
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeJailbirdAttacked
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public uint Serial;
+    public int Charged;
+    public int HitPlayer;
+    public float Damage;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -403,6 +416,7 @@ public static unsafe class EntryPoint
         Pin<NativePocketDimension>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("AttackerConnectionId", 24), ("AttackerNetId", 28), ("AttackerPlayerId", 32), ("AttackerIncarnation", 40));
         Pin<NativeThrowableThrown>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("ProjectileNetId", 32), ("Full", 36), ("Cooked", 40));
         Pin<NativeCassieQueued>(24, ("ContentPtr", 0), ("ContentLen", 8), ("Background", 12), ("SubtitlesMode", 16), ("Priority", 20));
+        Pin<NativeJailbirdAttacked>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("Charged", 28), ("HitPlayer", 32), ("Damage", 36));
         Pin<NativeGrenadeExploded>(40, ("AttackerConnectionId", 0), ("AttackerNetId", 4), ("AttackerPlayerId", 8), ("AttackerIncarnation", 16), ("PositionX", 24), ("PositionY", 28), ("PositionZ", 32));
         Pin<NativeSpectatingTargetChanged>(64, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("PreviousTargetNetId", 24), ("NewTargetNetId", 28), ("NewTargetConnectionId", 32), ("NewTargetPlayerId", 36), ("NewTargetIncarnation", 40), ("PreviousTargetConnectionId", 48), ("PreviousTargetPlayerId", 52), ("PreviousTargetIncarnation", 56));
         Pin<NativeEffectStateChanged>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("NamePtr", 24), ("NameLen", 32), ("Intensity", 36), ("Enabled", 40));
@@ -1437,6 +1451,72 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostJailbirdAttacked(NativeJailbirdAttacked* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue
+                || value->Charged is < 0 or > 1 || value->HitPlayer is < 0 or > 1
+                || !float.IsFinite(value->Damage) || value->Damage < 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).JailbirdAttacked(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostJailbirdExploded(NativeItemUse* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue
+                || value->ItemType != (int)SLForge.SDK.Features.Items.ItemTypeId.Jailbird) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).JailbirdExploded(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostScp914CycleCompleted(NativeWorldEvent* value)
+    {
+        try
+        {
+            // ConnectionId -1 encodes "no activator" for this event only; ColliderId carries the mode.
+            if (value == null || value->ConnectionId < -1 || value->TargetNetId != 0
+                || value->ColliderId is < 0 or > 7 || value->Chamber > 4 || value->Opened != 0
+                || (value->ConnectionId == -1 && (value->NetId != 0 || value->PlayerId != 0 || value->Incarnation != 0))) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).Scp914CycleCompleted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostWarheadPanelUnlocked(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (!ValidWorld(value) || value->ColliderId != -1 || value->Chamber != 0 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).WarheadPanelUnlocked(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostVoiceStartedTransmitting(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (!ValidWorld(value) || value->TargetNetId != 0 || value->ColliderId != -1 || value->Chamber != 0 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).VoiceStartedTransmitting(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
         try { (manager ?? throw new InvalidOperationException("Host is not started")).Connection(kind, connectionId); return 0; }
@@ -1553,7 +1633,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 16;
+    public static int AbiVersion() => 17;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

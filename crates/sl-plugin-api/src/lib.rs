@@ -997,6 +997,64 @@ pub struct GrenadeExploded {
     pub position: [f32; 3],
 }
 
+/// A Jailbird swing resolved (after-only). `damage` is the melee damage
+/// dealt by this swing (0 on a miss).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JailbirdAttacked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub charged: bool,
+    pub hit_player: bool,
+    pub damage: f32,
+}
+
+/// A Jailbird detonated from accumulated wear (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JailbirdExploded {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+}
+
+/// An SCP-914 cycle finished processing its contents (after-only). The
+/// identity fields are the activating player when resolvable at dispatch
+/// (`connection_id` -1 when the activator is gone or unknown); `setting` is
+/// the knob setting and `mode` the processing mode wire value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scp914CycleCompleted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub setting: i32,
+    pub mode: i32,
+}
+
+/// A warhead activation panel was unlocked by a keycard swipe (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadPanelUnlocked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub panel_net_id: u32,
+}
+
+/// A player began transmitting voice after being silent (after-only,
+/// edge-triggered at transmission start, including resumption after an idle gap).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceStartedTransmitting {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
 /// Stable subscription-event identifiers for tooling and future compatibility
 /// layers (auto-porting between EXILED/LabAPI-style APIs and SLForge).
 /// Append-only contract: never renumber or reuse a value; the C# mirror is
@@ -1069,11 +1127,16 @@ pub enum EventKind {
     RoundRestarted = 63,
     Scp914KnobChanged = 64,
     GrenadeExploded = 65,
+    JailbirdAttacked = 66,
+    JailbirdExploded = 67,
+    Scp914CycleCompleted = 68,
+    WarheadPanelUnlocked = 69,
+    VoiceStartedTransmitting = 70,
 }
 
 impl EventKind {
     /// Every assigned kind, in discriminant order.
-    pub const ALL: [EventKind; 65] = [
+    pub const ALL: [EventKind; 70] = [
         EventKind::RoleChanged,
         EventKind::PlayerAdded,
         EventKind::PlayerJoined,
@@ -1139,6 +1202,11 @@ impl EventKind {
         EventKind::RoundRestarted,
         EventKind::Scp914KnobChanged,
         EventKind::GrenadeExploded,
+        EventKind::JailbirdAttacked,
+        EventKind::JailbirdExploded,
+        EventKind::Scp914CycleCompleted,
+        EventKind::WarheadPanelUnlocked,
+        EventKind::VoiceStartedTransmitting,
     ];
 
     /// The stable discriminant.
@@ -1214,6 +1282,11 @@ impl EventKind {
             EventKind::RoundRestarted => "RoundRestarted",
             EventKind::Scp914KnobChanged => "Scp914KnobChanged",
             EventKind::GrenadeExploded => "GrenadeExploded",
+            EventKind::JailbirdAttacked => "JailbirdAttacked",
+            EventKind::JailbirdExploded => "JailbirdExploded",
+            EventKind::Scp914CycleCompleted => "Scp914CycleCompleted",
+            EventKind::WarheadPanelUnlocked => "WarheadPanelUnlocked",
+            EventKind::VoiceStartedTransmitting => "VoiceStartedTransmitting",
         }
     }
 }
@@ -1572,7 +1645,7 @@ mod event_kind_tests {
 
     #[test]
     fn registry_is_sequential_and_named() {
-        assert_eq!(EventKind::ALL.len(), 65);
+        assert_eq!(EventKind::ALL.len(), 70);
         for (index, kind) in EventKind::ALL.iter().enumerate() {
             assert_eq!(kind.id(), index as u32 + 1);
             assert_eq!(format!("{kind:?}"), kind.name());

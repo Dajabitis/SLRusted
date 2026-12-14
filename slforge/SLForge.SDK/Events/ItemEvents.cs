@@ -296,3 +296,60 @@ public sealed class GrenadeExplodedEvent
         return false;
     }
 }
+
+/// <summary>A Jailbird swing resolved (after-only). Damage is the melee damage dealt by this swing (0 on a miss).</summary>
+public sealed class JailbirdAttackedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+    public bool Charged { get; }
+    public bool HitPlayer { get; }
+    public float Damage { get; }
+
+    internal JailbirdAttackedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, bool charged, bool hitPlayer, float damage)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        if (!float.IsFinite(damage) || damage < 0)
+            throw new ArgumentOutOfRangeException(nameof(damage), "Jailbird damage must be finite and non-negative");
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+        Charged = charged;
+        HitPlayer = hitPlayer;
+        Damage = damage;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>A Jailbird detonated from accumulated wear (after-only).</summary>
+public sealed class JailbirdExplodedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+
+    internal JailbirdExplodedEvent(int connectionId, uint netId, int playerId, ulong incarnation, uint serial)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

@@ -364,7 +364,10 @@ fn actual_nukesite_and_activation_panels_enforce_range_and_permission() {
             &mut server,
             1.0,
         ),
-        PanelAction::None
+        PanelAction::LeverToggled {
+            panel: internal_id,
+            enabled: true
+        }
     );
     for _ in 0..26 {
         panels.update();
@@ -413,11 +416,30 @@ fn actual_nukesite_and_activation_panels_enforce_range_and_permission() {
         &mut server,
         4.0,
     );
-    assert_eq!(action, PanelAction::None);
+    assert_eq!(
+        action,
+        PanelAction::Unlocked {
+            panel: activation_id
+        }
+    );
     assert!(
         feedback.is_some_and(
             |feedback| feedback.success && feedback.required == permission::ALPHA_WARHEAD
         )
+    );
+    let (second_action, _) = panels.interact_with_feedback(
+        activation_id,
+        scanner,
+        player(scan_point, permission::ALPHA_WARHEAD),
+        &schema,
+        &mut world,
+        &mut server,
+        4.5,
+    );
+    assert_eq!(
+        second_action,
+        PanelAction::None,
+        "an already-unlocked panel does not unlock twice"
     );
     assert_eq!(
         panels.interact(

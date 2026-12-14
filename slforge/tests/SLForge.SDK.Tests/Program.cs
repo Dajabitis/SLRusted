@@ -430,7 +430,7 @@ internal static unsafe partial class Program
             && !groupCPlugin.HasGeneratorActivationStoppedSubscribers,
             "group C subscriptions cleared with generation");
         var eventKindValues = Enum.GetValues<EventKind>();
-        Check(eventKindValues.Length == 65
+        Check(eventKindValues.Length == 70
             && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
             && eventKindValues.All(kind => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null),
             "event kind registry complete and sequential");
@@ -464,10 +464,43 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => new VoiceChannelChangedEvent(-1, NetId, PlayerId, 7, VoiceChannel.Radio));
         Expect<ArgumentOutOfRangeException>(() => new MuteFlagsChangedEvent(-1, NetId, PlayerId, 7, VoiceMuteFlags.LocalRegular));
         Expect<ArgumentOutOfRangeException>(() => new Scp914KnobChangedEvent(-1, NetId, PlayerId, 7, Scp914Setting.Rough, Scp914Setting.Fine));
+
+        // Group G events: typed dispatch for jailbird/914-cycle/warhead-unlock/voice-start.
+        var groupGPlugin = new CountingPlugin();
+        var groupGLog = new List<string>();
+        groupGPlugin.Events.JailbirdAttacked(e => groupGLog.Add($"jbhit:{e.Serial}:{e.Charged}:{e.HitPlayer}:{e.Damage}"));
+        groupGPlugin.Events.JailbirdExploded(e => groupGLog.Add($"jbboom:{e.Serial}"));
+        groupGPlugin.Events.Scp914CycleCompleted(e => groupGLog.Add($"914done:{e.Setting}:{e.Mode}:{e.ActorConnectionId}"));
+        groupGPlugin.Events.WarheadPanelUnlocked(e => groupGLog.Add($"whunlock:{e.PanelNetId}"));
+        groupGPlugin.Events.VoiceStartedTransmitting(_ => groupGLog.Add("voicestart"));
+        groupGPlugin.DispatchJailbirdAttackedTyped(new JailbirdAttackedEvent(1, NetId, PlayerId, 7, 42, true, true, 35f));
+        groupGPlugin.DispatchJailbirdExplodedTyped(new JailbirdExplodedEvent(1, NetId, PlayerId, 7, 43));
+        groupGPlugin.DispatchScp914CycleCompletedTyped(new Scp914CycleCompletedEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7), Scp914Setting.Fine, 2));
+        groupGPlugin.DispatchScp914CycleCompletedTyped(new Scp914CycleCompletedEvent(null, Scp914Setting.Rough, 1));
+        groupGPlugin.DispatchWarheadPanelUnlockedTyped(new WarheadPanelUnlockedEvent(1, NetId, PlayerId, 7, 55));
+        groupGPlugin.DispatchVoiceStartedTransmittingTyped(new VoiceStartedTransmittingEvent(1, NetId, PlayerId, 7));
+        Check(string.Join(",", groupGLog) == "jbhit:42:True:True:35,jbboom:43,914done:Fine:2:1,914done:Rough:1:,whunlock:55,voicestart",
+            "group G events typed dispatch");
+        groupGPlugin.ClearEventSubscriptions();
+        Check(!groupGPlugin.HasJailbirdAttackedSubscribers && !groupGPlugin.HasJailbirdExplodedSubscribers
+            && !groupGPlugin.HasScp914CycleCompletedSubscribers && !groupGPlugin.HasWarheadPanelUnlockedSubscribers
+            && !groupGPlugin.HasVoiceStartedTransmittingSubscribers,
+            "group G subscriptions cleared with generation");
+        Expect<ArgumentOutOfRangeException>(() => new JailbirdAttackedEvent(1, NetId, PlayerId, 7, 42, false, false, -1f));
+        Expect<ArgumentOutOfRangeException>(() => new JailbirdAttackedEvent(-1, NetId, PlayerId, 7, 42, false, false, 0f));
+        Expect<ArgumentOutOfRangeException>(() => new JailbirdAttackedEvent(1, NetId, PlayerId, 7, 42, false, false, float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => new JailbirdAttackedEvent(1, NetId, PlayerId, 7, 42, false, false, float.PositiveInfinity));
+        Expect<ArgumentOutOfRangeException>(() => new Scp914CycleCompletedEvent(null, Scp914Setting.Fine, 8));
+        Expect<ArgumentOutOfRangeException>(() => new Scp914CycleCompletedEvent(null, Scp914Setting.Fine, -1));
+        Expect<ArgumentOutOfRangeException>(() => new Scp914CycleCompletedEvent(null, (Scp914Setting)5, 1));
+        Expect<ArgumentOutOfRangeException>(() => new JailbirdExplodedEvent(-1, NetId, PlayerId, 7, 42));
+        Expect<ArgumentOutOfRangeException>(() => new WarheadPanelUnlockedEvent(-1, NetId, PlayerId, 7, 55));
+        Expect<ArgumentOutOfRangeException>(() => new VoiceStartedTransmittingEvent(-1, NetId, PlayerId, 7));
         Expect<ArgumentOutOfRangeException>(() => new CassieAnnouncementQueuedEvent("X", true, CassieSubtitleMode.None, float.NaN));
         Check((int)EventKind.PlayerHandcuffed == 51 && (int)EventKind.GeneratorActivationStopped == 59
             && (int)EventKind.RoleChanged == 1 && (int)EventKind.WarheadCancelled == 50
-            && (int)EventKind.VoiceChannelChanged == 60 && (int)EventKind.GrenadeExploded == 65,
+            && (int)EventKind.VoiceChannelChanged == 60 && (int)EventKind.GrenadeExploded == 65
+            && (int)EventKind.JailbirdAttacked == 66 && (int)EventKind.VoiceStartedTransmitting == 70,
             "event kind stable ids");
 
         // Dispose during dispatch: the disposed handler never starts.

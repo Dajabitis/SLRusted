@@ -179,6 +179,16 @@ public interface IPluginEvents
     IDisposable Scp914KnobChanged(Action<Scp914KnobChangedEvent> handler, int priority = 0);
     /// <summary>Subscribes to GrenadeExploded events. Informational only.</summary>
     IDisposable GrenadeExploded(Action<GrenadeExplodedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to JailbirdAttacked events. Informational only.</summary>
+    IDisposable JailbirdAttacked(Action<JailbirdAttackedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to JailbirdExploded events. Informational only.</summary>
+    IDisposable JailbirdExploded(Action<JailbirdExplodedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to Scp914CycleCompleted events. Informational only.</summary>
+    IDisposable Scp914CycleCompleted(Action<Scp914CycleCompletedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to WarheadPanelUnlocked events. Informational only.</summary>
+    IDisposable WarheadPanelUnlocked(Action<WarheadPanelUnlockedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to VoiceStartedTransmitting events. Informational only.</summary>
+    IDisposable VoiceStartedTransmitting(Action<VoiceStartedTransmittingEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -444,6 +454,11 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<RoundRestartedEvent> roundRestartedHandlers;
     readonly EventChannel<Scp914KnobChangedEvent> scp914KnobChangedHandlers;
     readonly EventChannel<GrenadeExplodedEvent> grenadeExplodedHandlers;
+    readonly EventChannel<JailbirdAttackedEvent> jailbirdAttackedHandlers;
+    readonly EventChannel<JailbirdExplodedEvent> jailbirdExplodedHandlers;
+    readonly EventChannel<Scp914CycleCompletedEvent> scp914CycleCompletedHandlers;
+    readonly EventChannel<WarheadPanelUnlockedEvent> warheadPanelUnlockedHandlers;
+    readonly EventChannel<VoiceStartedTransmittingEvent> voiceStartedTransmittingHandlers;
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -508,6 +523,11 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         roundRestartedHandlers = new EventChannel<RoundRestartedEvent>(() => DamageInterestChanged?.Invoke());
         scp914KnobChangedHandlers = new EventChannel<Scp914KnobChangedEvent>(() => DamageInterestChanged?.Invoke());
         grenadeExplodedHandlers = new EventChannel<GrenadeExplodedEvent>(() => DamageInterestChanged?.Invoke());
+        jailbirdAttackedHandlers = new EventChannel<JailbirdAttackedEvent>(() => DamageInterestChanged?.Invoke());
+        jailbirdExplodedHandlers = new EventChannel<JailbirdExplodedEvent>(() => DamageInterestChanged?.Invoke());
+        scp914CycleCompletedHandlers = new EventChannel<Scp914CycleCompletedEvent>(() => DamageInterestChanged?.Invoke());
+        warheadPanelUnlockedHandlers = new EventChannel<WarheadPanelUnlockedEvent>(() => DamageInterestChanged?.Invoke());
+        voiceStartedTransmittingHandlers = new EventChannel<VoiceStartedTransmittingEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -705,6 +725,21 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable GrenadeExploded(Action<GrenadeExplodedEvent> handler, int priority = 0) =>
         grenadeExplodedHandlers.Subscribe(handler, priority);
 
+    public IDisposable JailbirdAttacked(Action<JailbirdAttackedEvent> handler, int priority = 0) =>
+        jailbirdAttackedHandlers.Subscribe(handler, priority);
+
+    public IDisposable JailbirdExploded(Action<JailbirdExplodedEvent> handler, int priority = 0) =>
+        jailbirdExplodedHandlers.Subscribe(handler, priority);
+
+    public IDisposable Scp914CycleCompleted(Action<Scp914CycleCompletedEvent> handler, int priority = 0) =>
+        scp914CycleCompletedHandlers.Subscribe(handler, priority);
+
+    public IDisposable WarheadPanelUnlocked(Action<WarheadPanelUnlockedEvent> handler, int priority = 0) =>
+        warheadPanelUnlockedHandlers.Subscribe(handler, priority);
+
+    public IDisposable VoiceStartedTransmitting(Action<VoiceStartedTransmittingEvent> handler, int priority = 0) =>
+        voiceStartedTransmittingHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -775,6 +810,11 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasRoundRestartedSubscribers => roundRestartedHandlers.HasSubscribers;
     internal bool HasScp914KnobChangedSubscribers => scp914KnobChangedHandlers.HasSubscribers;
     internal bool HasGrenadeExplodedSubscribers => grenadeExplodedHandlers.HasSubscribers;
+    internal bool HasJailbirdAttackedSubscribers => jailbirdAttackedHandlers.HasSubscribers;
+    internal bool HasJailbirdExplodedSubscribers => jailbirdExplodedHandlers.HasSubscribers;
+    internal bool HasScp914CycleCompletedSubscribers => scp914CycleCompletedHandlers.HasSubscribers;
+    internal bool HasWarheadPanelUnlockedSubscribers => warheadPanelUnlockedHandlers.HasSubscribers;
+    internal bool HasVoiceStartedTransmittingSubscribers => voiceStartedTransmittingHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -969,6 +1009,17 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchGrenadeExploded(GrenadeExplodedEvent value, Action<Exception> onError) =>
         grenadeExplodedHandlers.Dispatch(value, onError);
 
+    internal void DispatchJailbirdAttacked(JailbirdAttackedEvent value, Action<Exception> onError) =>
+        jailbirdAttackedHandlers.Dispatch(value, onError);
+    internal void DispatchJailbirdExploded(JailbirdExplodedEvent value, Action<Exception> onError) =>
+        jailbirdExplodedHandlers.Dispatch(value, onError);
+    internal void DispatchScp914CycleCompleted(Scp914CycleCompletedEvent value, Action<Exception> onError) =>
+        scp914CycleCompletedHandlers.Dispatch(value, onError);
+    internal void DispatchWarheadPanelUnlocked(WarheadPanelUnlockedEvent value, Action<Exception> onError) =>
+        warheadPanelUnlockedHandlers.Dispatch(value, onError);
+    internal void DispatchVoiceStartedTransmitting(VoiceStartedTransmittingEvent value, Action<Exception> onError) =>
+        voiceStartedTransmittingHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -1036,5 +1087,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         roundRestartedHandlers.Clear();
         scp914KnobChangedHandlers.Clear();
         grenadeExplodedHandlers.Clear();
+        jailbirdAttackedHandlers.Clear();
+        jailbirdExplodedHandlers.Clear();
+        scp914CycleCompletedHandlers.Clear();
+        warheadPanelUnlockedHandlers.Clear();
+        voiceStartedTransmittingHandlers.Clear();
     }
 }

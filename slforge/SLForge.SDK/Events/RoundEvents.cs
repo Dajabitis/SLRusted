@@ -199,3 +199,27 @@ public sealed class RoundRestartedEvent
     {
     }
 }
+
+/// <summary>A warhead activation panel was unlocked by a keycard swipe (after-only).</summary>
+public sealed class WarheadPanelUnlockedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint PanelNetId { get; }
+
+    internal WarheadPanelUnlockedEvent(int connectionId, uint netId, int playerId, ulong incarnation, uint panelNetId)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        PanelNetId = panelNetId;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
