@@ -890,7 +890,7 @@ impl Bot {
         }
         if call.function_hash
             == function_hash(
-                "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])",
+                "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.Identifiers.ItemIdentifier[])",
             )
         {
             let mut r = NetworkReader::new(&call.payload);
