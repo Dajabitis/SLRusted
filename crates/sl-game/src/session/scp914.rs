@@ -52,14 +52,16 @@ impl Session {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let doors_open = true;
-        self.scp914 = Some(crate::scp914::Instance::from_template(
+        let mut instance = crate::scp914::Instance::from_template(
             id,
             template,
             root_position,
             root_rotation,
             doors,
             doors_open,
-        )?);
+        )?;
+        instance.set_mode(self.config.scp914_mode);
+        self.scp914 = Some(instance);
         Ok(())
     }
 

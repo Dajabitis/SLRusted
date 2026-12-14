@@ -309,6 +309,8 @@ pub struct Gameplay {
     pub intercom_max_speech_time: f32,
     /// `disconnect_drop` (`CustomNetworkManager._disconnectDrop`).
     pub disconnect_drop: bool,
+    /// `914_mode` (`Scp914Mode` flags); the shipped default is DroppedAndHeld (7).
+    pub scp914_mode: u8,
 }
 
 impl Default for Gameplay {
@@ -342,6 +344,7 @@ impl Default for Gameplay {
             intercom_cooldown: 120.0,
             intercom_max_speech_time: 20.0,
             disconnect_drop: true,
+            scp914_mode: 7,
         }
     }
 }

@@ -602,6 +602,14 @@ impl Effect {
             }
             // `Hexed.StaminaUsageMultiplier = 1.2`.
             Self::Hexed => modifiers.stamina_usage_multiplier = 1.2,
+            // `Sinkhole`: speed multiplier `1 - _slowAmount * 0.01`, sprinting disabled.
+            // `_slowAmount` is a serialized prefab field the extractor does not dump;
+            // the shipped config template's `sinkhole_slow_amount: 30` is the only
+            // installed-game evidence for its value.
+            Self::Sinkhole => {
+                modifiers.movement_speed_multiplier = 0.7;
+                modifiers.sprinting_disabled = true;
+            }
             // `Grappled` (interaction blocker) and `MouseLock` (camera lock) have
             // no server-side mobility modifier; their application paths belong to
             // the SCP-953 / hazard work.

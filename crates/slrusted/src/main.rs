@@ -1185,6 +1185,7 @@ fn session_config(config: &Config) -> sl_game::session::SessionConfig {
         intercom_cooldown: config.gameplay.intercom_cooldown,
         intercom_max_speech_time: config.gameplay.intercom_max_speech_time,
         disconnect_drop: config.gameplay.disconnect_drop,
+        scp914_mode: config.gameplay.scp914_mode,
     }
 }
 

@@ -370,6 +370,8 @@ pub struct SessionConfig {
     pub intercom_max_speech_time: f32,
     /// `disconnect_drop` (`CustomNetworkManager._disconnectDrop`).
     pub disconnect_drop: bool,
+    /// `914_mode` (`Scp914Mode` flags), applied when the SCP-914 controller registers.
+    pub scp914_mode: u8,
 }
 
 impl SessionConfig {
@@ -411,6 +413,7 @@ impl Default for SessionConfig {
             intercom_cooldown: 120.0,
             intercom_max_speech_time: 20.0,
             disconnect_drop: true,
+            scp914_mode: 7,
         }
     }
 }
@@ -2727,6 +2730,10 @@ impl Session {
         // `Intercom.ReloadConfigs`.
         if let Some(intercom) = &mut self.intercom {
             intercom.apply_timings(config.intercom_max_speech_time, config.intercom_cooldown);
+        }
+        // `Scp914Controller.ConfigMode` is a live ConfigEntry.
+        if let Some(instance) = &mut self.scp914 {
+            instance.set_mode(config.scp914_mode);
         }
         self.config = config;
     }
