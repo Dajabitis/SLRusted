@@ -556,6 +556,10 @@ impl Session {
                 *custom_death_translation,
             ),
             ShotKind::Buckshot(_) => ([0.0, 0.0], false, None),
+            ShotKind::MultiBarrel {
+                use_hitbox_multipliers,
+                ..
+            } => ([0.0, 0.0], *use_hitbox_multipliers, None),
             ShotKind::Disruptor { .. } => ([0.0, 0.0], false, None),
         };
         let camera = add(
@@ -621,7 +625,7 @@ impl Session {
         let mut logs = Vec::new();
         let mut impacts = Vec::new();
 
-        let dirs: Vec<Vec3> = match &shot.kind {
+        let rays: Vec<(Vec3, Vec3)> = match &shot.kind {
             ShotKind::Buckshot(spec) => crate::firearms::buckshot::pellet_directions(
                 spec,
                 forward,
@@ -629,9 +633,19 @@ impl Session {
                 up,
                 shot.inaccuracy,
                 &mut rng,
-            ),
+            )
+            .into_iter()
+            .map(|dir| (camera, dir))
+            .collect(),
+            // `MultiBarrelHitscan.Fire` randomizes one shared ray per trigger pull
+            // (`_lastRay`, cleared by `EquipUpdate`); `barrel_rays` applies each
+            // barrel's origin/direction offsets on top of it.
+            ShotKind::MultiBarrel { barrels, .. } => {
+                let shared = spread(forward, shot.inaccuracy, &mut rng);
+                crate::firearms::barrel_rays(camera, right, up, shared, shot.bullets, barrels)
+            }
             _ => (0..shot.bullets.max(1))
-                .map(|_| spread(forward, shot.inaccuracy, &mut rng))
+                .map(|_| (camera, spread(forward, shot.inaccuracy, &mut rng)))
                 .collect(),
         };
         // `BuckshotHitreg.DamageAtDistance` divides by the active pattern's `MaxHits`
@@ -641,7 +655,7 @@ impl Session {
             ShotKind::Buckshot(spec) => Some(spec.pattern.max_hits.max(1)),
             _ => None,
         };
-        let pellets_fired = dirs.len();
+        let pellets_fired = rays.len();
         let mut buckshot_misses = 0usize;
         let mut hit_counters_players = HashMap::new();
         let mut hit_counters_windows = HashMap::new();
@@ -671,7 +685,7 @@ impl Session {
             ..
         } = &shot.kind
         {
-            let dir = dirs[0];
+            let dir = rays[0].1;
             let logs = self.disruptor_beam(
                 owner,
                 shot,
@@ -691,9 +705,9 @@ impl Session {
             return logs;
         }
 
-        for dir in dirs {
+        for (origin, dir) in rays {
             let wall_hit = match (&self.physics, walls) {
-                (Some(p), Some(mask)) => p.raycast(camera, dir, max, mask),
+                (Some(p), Some(mask)) => p.raycast(origin, dir, max, mask),
                 _ => None,
             };
             let wall = wall_hit.as_ref().map_or(max, |h| h.distance);
@@ -701,7 +715,7 @@ impl Session {
             for &(conn, center, radius, height, role, yaw) in &targets {
                 let hit = match self.spawnpoints.model(role as i32) {
                     Some(model) => {
-                        ray_capsule(camera, dir, wall, center, height / 2.0, radius + 1.0)
+                        ray_capsule(origin, dir, wall, center, height / 2.0, radius + 1.0)
                             .and_then(|_| {
                                 let scale = self.scale(conn);
                                 let capsule_scale = self.hitbox_capsule_scale(conn, role);
@@ -712,7 +726,7 @@ impl Session {
                                         yaw,
                                         pose,
                                         scale,
-                                        camera,
+                                        origin,
                                         dir,
                                         wall,
                                         capsule_scale,
@@ -722,7 +736,7 @@ impl Session {
                                         center,
                                         yaw,
                                         scale,
-                                        camera,
+                                        origin,
                                         dir,
                                         wall,
                                         capsule_scale,
@@ -732,9 +746,9 @@ impl Session {
                             })
                             .map(|h| (h.distance, Hitbox::from_type(h.kind), h.index))
                     }
-                    None => ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1).map(
+                    None => ray_capsule(origin, dir, wall, center, height / 2.0, radius + 0.1).map(
                         |d| {
-                            let point = add(camera, scale(dir, d));
+                            let point = add(origin, scale(dir, d));
                             let relative = (point[1] - (center[1] - height / 2.0)) / height;
                             let hitbox = if relative >= 0.85 {
                                 Hitbox::Headshot
@@ -757,7 +771,7 @@ impl Session {
                     best = Some((d, conn, hitbox, index));
                 }
             }
-            let target_hit = self.admin_toys.raycast_target(camera, dir, wall, world);
+            let target_hit = self.admin_toys.raycast_target(origin, dir, wall, world);
             let best = match target_hit {
                 Some((_, distance, _)) => best.filter(|b| b.0 <= distance),
                 None => best,
@@ -803,13 +817,14 @@ impl Session {
                             buckshot_misses += 1;
                         }
                     }
-                    impacts.push(Impact::Target { point });
+                    impacts.push(Impact::Target { point, origin });
                     continue;
                 }
                 if let Some(h) = wall_hit {
                     impacts.push(Impact::Surface {
                         point: h.point,
                         glass: Some(h.layer) == glass,
+                        origin,
                     });
                     if Some(h.layer) == glass && self.windows.handles(h.group) {
                         // `ServerApplyDestructibleDamage` on a `BreakableWindow`.
@@ -865,7 +880,7 @@ impl Session {
                 buckshot_misses += 1;
                 continue;
             }
-            let point = add(camera, scale(dir, distance));
+            let point = add(origin, scale(dir, distance));
             let damage = damage_at(distance);
             // `DisruptorHitregModule.ServerApplyDestructibleDamage` builds a
             // `DisruptorDamageHandler` for both firing states; the single shot is
@@ -916,6 +931,7 @@ impl Session {
                 victim,
                 hitbox_index,
                 bleeds: damage > 0.0,
+                origin,
             });
             if (enemy || self.config.friendly_fire)
                 && !self.scp3114_prevents_hitmarker(
@@ -934,7 +950,7 @@ impl Session {
                 }
             ));
         }
-        self.send_impacts(owner, shot, camera, &impacts, players, server, now);
+        self.send_impacts(owner, shot, &impacts, players, server, now);
         let from = self.waypoints.relative(position);
         for (victim, damage) in dealt {
             let mut w = NetworkWriter::new();
@@ -953,10 +969,16 @@ impl Session {
                 crate::firearms::buckshot::hitmarker_size(pellets_fired, buckshot_misses, max_hits)
             }
             None => {
-                if shot.damage > 0.0 {
+                let size = if shot.damage > 0.0 {
                     hitmarker / shot.damage
                 } else {
                     0.0
+                };
+                // `MultiBarrelHitscan.HitmarkerSizeAtDamage` clamps to [0, 1].
+                if matches!(shot.kind, ShotKind::MultiBarrel { .. }) {
+                    size.clamp(0.0, 1.0)
+                } else {
+                    size
                 }
             }
         };
@@ -1061,6 +1083,7 @@ impl Session {
                     impacts.push(Impact::Surface {
                         point: h.point,
                         glass: true,
+                        origin: camera,
                     });
                     continue;
                 }
@@ -1076,12 +1099,14 @@ impl Session {
                     impacts.push(Impact::Surface {
                         point: h.point,
                         glass: false,
+                        origin: camera,
                     });
                     continue;
                 }
                 impacts.push(Impact::Surface {
                     point: h.point,
                     glass: false,
+                    origin: camera,
                 });
                 stopped = true;
                 break;
@@ -1113,6 +1138,7 @@ impl Session {
                     impacts.push(Impact::Surface {
                         point: h.point,
                         glass: true,
+                        origin: camera,
                     });
                     continue;
                 }
@@ -1126,12 +1152,14 @@ impl Session {
                     impacts.push(Impact::Surface {
                         point: h.point,
                         glass: false,
+                        origin: camera,
                     });
                     continue;
                 }
                 impacts.push(Impact::Surface {
                     point: h.point,
                     glass: false,
+                    origin: camera,
                 });
                 break;
             }
@@ -1203,7 +1231,7 @@ impl Session {
                 );
             }
         }
-        self.send_impacts(owner, shot, camera, &impacts, players, server, now);
+        self.send_impacts(owner, shot, &impacts, players, server, now);
         let from = self.waypoints.relative(camera);
         for (victim, damage) in dealt {
             let mut w = NetworkWriter::new();
@@ -1263,7 +1291,6 @@ impl Session {
         &self,
         owner: ConnectionId,
         shot: &Shot,
-        origin: Vec3,
         impacts: &[Impact],
         players: &Players,
         server: &mut MirrorServer,
@@ -1294,10 +1321,10 @@ impl Session {
             w.into_bytes()
         };
         for impact in impacts {
-            let point = match *impact {
-                Impact::Surface { point, .. }
-                | Impact::Player { point, .. }
-                | Impact::Target { point } => point,
+            let (point, origin) = match *impact {
+                Impact::Surface { point, origin, .. }
+                | Impact::Player { point, origin, .. }
+                | Impact::Target { point, origin } => (point, origin),
             };
             if settings.tracer {
                 let mut w = NetworkWriter::new();
@@ -1359,11 +1386,17 @@ impl Session {
     }
 }
 
-/// What a bullet hit, for `ImpactEffectsModule.ServerProcessHit`.
+/// What a bullet hit, for `ImpactEffectsModule.ServerProcessHit`. `origin` is the
+/// producing ray's origin (the barrel origin for `MultiBarrelHitscan`, the camera
+/// otherwise): tracers and decal/blood orientation start from it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Impact {
     /// A wall, door or window (`glass`: the Glass layer).
-    Surface { point: Vec3, glass: bool },
+    Surface {
+        point: Vec3,
+        glass: bool,
+        origin: Vec3,
+    },
     /// A player's hitbox (its index in `CharacterModel.Hitboxes`); `bleeds` when damage was
     /// dealt.
     Player {
@@ -1371,9 +1404,10 @@ pub(crate) enum Impact {
         victim: ConnectionId,
         hitbox_index: u8,
         bleeds: bool,
+        origin: Vec3,
     },
     /// A `ShootingTarget` (`IDestructible`, not a `HitboxIdentity`): a tracer, no decal.
-    Target { point: Vec3 },
+    Target { point: Vec3, origin: Vec3 },
 }
 
 /// `ImpactEffectsModule.RpcType`.

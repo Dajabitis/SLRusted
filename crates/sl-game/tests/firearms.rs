@@ -240,6 +240,78 @@ fn firearm_draws_gate_aim_with_extracted_animators() {
 }
 
 #[test]
+fn com45_template_carries_the_three_barrel_offsets() {
+    use sl_game::firearms::ArchetypeTemplate;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let barrels_of = |item_type: i32| -> Option<Vec<sl_game::firearms::BarrelOffset>> {
+        match &templates.get(item_type).unwrap().archetype {
+            ArchetypeTemplate::Automatic(t) => t.barrels.clone(),
+            other => panic!("item {item_type} is not automatic: {other:?}"),
+        }
+    };
+    let barrels = barrels_of(item::GUN_COM45).expect("COM-45 carries _barrels");
+    assert_eq!(barrels.len(), 3, "regenerate items.json: COM-45 barrels");
+    for (barrel, expected) in barrels.iter().zip([-0.02f32, 0.0, 0.02]) {
+        assert!(
+            (barrel.right_position - expected).abs() < 1e-6,
+            "barrel offset {barrel:?}"
+        );
+        assert_eq!(barrel.top_position, 0.0);
+        assert_eq!(barrel.right_direction, 0.0);
+        assert_eq!(barrel.top_direction, 0.0);
+    }
+    assert_eq!(
+        barrels_of(item::GUN_COM15),
+        None,
+        "SingleBulletHitscan prefabs carry no _barrels"
+    );
+
+    // Emission: COM-45 fires three multibarrel bullets per trigger pull, COM-15 one single.
+    use sl_game::firearms::ShotKind;
+    for (item_type, serial, bullets) in [(item::GUN_COM45, 46u16, 3), (item::GUN_COM15, 47, 1)] {
+        let tmpl = templates.get(item_type).unwrap();
+        let action = tmpl.action_sync_id();
+        let mut firearms = Firearms::new(templates.clone());
+        let mut reserve = Reserve {
+            ammo_type: tmpl.ammo_type,
+            rounds: 90,
+        };
+        firearms.on_added(serial, item_type, AddReason::AdminCommand, 0, &mut reserve);
+        firearms.on_equipped(serial, 0.0);
+        firearms.update(serial, &mut reserve, 3.0);
+        firearms
+            .on_command(serial, &automatic_shot(action), &mut reserve, 4.0)
+            .unwrap();
+        let effects = firearms.update(serial, &mut reserve, 4.0);
+        let shot = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Shot(shot) => Some(shot),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("item {item_type} emitted no shot: {effects:?}"));
+        assert_eq!(shot.bullets, bullets, "item {item_type}");
+        match (&shot.kind, item_type) {
+            (
+                ShotKind::MultiBarrel {
+                    use_hitbox_multipliers: true,
+                    barrels,
+                },
+                item::GUN_COM45,
+            ) => assert_eq!(barrels.len(), 3),
+            (ShotKind::Single { .. }, item::GUN_COM15) => {}
+            (kind, _) => panic!("item {item_type} emitted {kind:?}"),
+        }
+    }
+}
+
+#[test]
 fn repeated_reload_does_not_end_the_clients_active_reload() {
     // AnimatorReloaderModuleBase.ReloaderMessageHeader and
     // AutomaticActionModule.MessageHeader / RejectionReason.

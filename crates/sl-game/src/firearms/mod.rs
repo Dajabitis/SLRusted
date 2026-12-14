@@ -28,8 +28,8 @@ use crate::waypoints::RelativePosition;
 
 pub use attachments::param;
 pub use types::{
-    AddReason, AmmoBank, AudioRequest, Backtrack, DisruptorExplosion, DropAction, Effect,
-    ImpactSettings, OwnerContext, Shot, ShotKind, To,
+    AddReason, AmmoBank, AudioRequest, Backtrack, BarrelOffset, DisruptorExplosion, DropAction,
+    Effect, ImpactSettings, OwnerContext, Shot, ShotKind, To, barrel_rays,
 };
 
 use animator::{AnimationRates, DrawAnimation, DrawInputs, DrawPlayback};
@@ -1968,6 +1968,7 @@ mod tests {
                 full_damage_distance: 20.0,
                 falloff_distance: 110.0,
                 inaccuracy: 0.1,
+                barrels: None,
                 reload_tactical: Some(Sequence {
                     events: vec![
                         ev(0.5, Op::RemoveMagazine),
