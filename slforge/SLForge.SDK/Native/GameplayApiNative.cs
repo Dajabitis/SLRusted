@@ -63,7 +63,11 @@ public static unsafe partial class SlForgeGame
             api.PlayerSetMuteFlags == null ||
             api.PlayerDisarm == null ||
             api.PlayerRelease == null ||
-            api.DropItem == null)
+            api.DropItem == null ||
+            api.PlayerScale == null ||
+            api.PlayerGravity == null ||
+            api.PlayerAdminFlags == null ||
+            api.IntercomState == null)
             throw new ArgumentException("Incomplete gameplay extension", nameof(api));
         gameplayApi = api;
         System.Threading.Volatile.Write(ref gameplayApiReady, 1);

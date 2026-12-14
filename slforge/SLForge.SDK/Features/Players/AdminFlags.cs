@@ -1,6 +1,7 @@
 namespace SLForge.SDK.Features.Players;
 
 /// <summary>Admin permission flags (`AdminFlagsStat` bits).</summary>
+[System.Flags]
 public enum AdminFlag
 {
     NoClip = 1,

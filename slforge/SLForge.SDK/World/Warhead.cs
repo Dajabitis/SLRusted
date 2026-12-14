@@ -1,9 +1,9 @@
 namespace SLForge.SDK.World;
 
-public readonly record struct WarheadSnapshot(bool IsEnabled, bool IsInProgress, bool IsDetonated, bool IsDeadmanStarted, double SecondsRemaining)
+public readonly record struct WarheadSnapshot(bool IsEnabled, bool IsInProgress, bool IsDetonated, bool IsDeadmanStarted, double SecondsRemaining, bool IsLocked = false)
 {
     internal static WarheadSnapshot From(WarheadStateNative raw) => new(raw.Enabled != 0, raw.InProgress != 0,
-        raw.Detonated != 0, raw.DeadmanStarted != 0, raw.Remaining);
+        raw.Detonated != 0, raw.DeadmanStarted != 0, raw.Remaining, raw.Locked != 0);
 }
 
 public static class Warhead

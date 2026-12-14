@@ -698,7 +698,7 @@ internal static unsafe partial class Program
     {
         Check(sizeof(PlayerApiNative) == 7 * IntPtr.Size, "extension table layout");
         Check(sizeof(PlayerStateNative) == 56, "player state layout");
-        Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 96,
+        Check(SlForgeGame.AbiRecordCount == 19 && SlForgeGame.AbiFieldCount == 97,
             "generated ABI contract counts");
         Check(SlForgeGame.AbiFingerprint.StartsWith("fnv1a64:") && SlForgeGame.AbiManifest.Contains("table GameplayApiV1"),
             "generated ABI fingerprint and manifest");

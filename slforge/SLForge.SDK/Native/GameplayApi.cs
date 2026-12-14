@@ -330,7 +330,12 @@ public static unsafe partial class SlForgeGame
         return Accepted(gameplayApi.PlayerSetGravity(Api.Ctx, h, gravity.X, gravity.Y, gravity.Z));
     }
     internal static bool PlayerSetAdminFlag(EntityHandle h, AdminFlag flag, bool on)
-    { EnsureGameplayApi(); return Accepted(gameplayApi.PlayerSetAdminFlag(Api.Ctx, h, (uint)flag, on ? 1 : 0)); }
+    {
+        EnsureGameplayApi();
+        if (flag is not (AdminFlag.NoClip or AdminFlag.GodMode or AdminFlag.BypassMode))
+            throw new ArgumentOutOfRangeException(nameof(flag), "Exactly one defined admin flag bit is required");
+        return Accepted(gameplayApi.PlayerSetAdminFlag(Api.Ctx, h, (uint)flag, on ? 1 : 0));
+    }
     internal static bool TryPlayerMuteFlags(EntityHandle h, out VoiceMuteFlags flags)
     {
         EnsureGameplayApi();
@@ -347,4 +352,36 @@ public static unsafe partial class SlForgeGame
     { EnsureGameplayApi(); return Accepted(gameplayApi.PlayerRelease(Api.Ctx, h)); }
     internal static bool PlayerDropItem(EntityHandle h, uint serial)
     { EnsureGameplayApi(); return Accepted(gameplayApi.DropItem(Api.Ctx, h, serial)); }
+    internal static bool TryPlayerScale(EntityHandle h, out Vector3 scale)
+    {
+        EnsureGameplayApi();
+        float x = 0, y = 0, z = 0;
+        bool ok = Accepted(gameplayApi.PlayerScale(Api.Ctx, h, &x, &y, &z));
+        scale = ok ? new Vector3(x, y, z) : default;
+        return ok;
+    }
+    internal static bool TryPlayerGravity(EntityHandle h, out Vector3 gravity)
+    {
+        EnsureGameplayApi();
+        float x = 0, y = 0, z = 0;
+        bool ok = Accepted(gameplayApi.PlayerGravity(Api.Ctx, h, &x, &y, &z));
+        gravity = ok ? new Vector3(x, y, z) : default;
+        return ok;
+    }
+    internal static bool TryPlayerAdminFlags(EntityHandle h, out AdminFlag flags)
+    {
+        EnsureGameplayApi();
+        int raw = 0;
+        bool ok = Accepted(gameplayApi.PlayerAdminFlags(Api.Ctx, h, &raw));
+        flags = ok ? (AdminFlag)raw : default;
+        return ok;
+    }
+    internal static bool TryIntercomState(out IntercomState state)
+    {
+        EnsureGameplayApi();
+        int raw = 0;
+        bool ok = Accepted(gameplayApi.IntercomState(Api.Ctx, &raw));
+        state = ok ? (IntercomState)raw : default;
+        return ok;
+    }
 }

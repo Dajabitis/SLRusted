@@ -26,11 +26,11 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNative) == 53 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 57 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
-              sizeof(ToyStateNative) == 48 && sizeof(WarheadStateNative) == 24 &&
+              sizeof(ToyStateNative) == 48 && sizeof(WarheadStateNative) == 32 &&
               sizeof(CombatStatsNative) == 16, "gameplay data layouts");
         Check(!SlForgeGame.HasGameplayApiV1, "legacy host capability");
         Expect<NotSupportedException>(() => _ = Round.State);
@@ -53,9 +53,11 @@ internal static unsafe partial class Program
             CassieEnqueue = &GCassieEnqueue, CassieClear = &GCassieClear, CassiePending = &GCassiePending,
             RoundCancelEnding = &GSimple0, IntercomSetState = &GIntercomState,
             EngageAllGenerators = &GSimple0,
-            PlayerSetScale = &GVec3, PlayerSetGravity = &GVec3,
+            PlayerSetScale = &GScaleSet, PlayerSetGravity = &GGravitySet,
             PlayerSetAdminFlag = &GAdminFlag, PlayerMuteFlags = &GMuteRead, PlayerSetMuteFlags = &GMuteWrite,
             PlayerDisarm = &GSimple, PlayerRelease = &GSimple, DropItem = &GDrop,
+            PlayerScale = &GScaleRead, PlayerGravity = &GGravityRead,
+            PlayerAdminFlags = &GAdminRead, IntercomState = &GIntercomRead,
         });
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
@@ -109,7 +111,7 @@ internal static unsafe partial class Program
         Check(!Round.State.IsLocked && Round.State.ElapsedSeconds == null, "round nullable elapsed");
         Check(Round.TrySetLocked(true) && Round.State.IsLocked && Round.TryForceStart(), "round operations");
         Check(Respawn.Waves.Single().Tokens == 3 && Respawn.TryRequestWave(WaveType.Ntf), "wave observation and request");
-        Check(AdminToys.List.Single().Scale.X == 2 && Warhead.TryRead(out var warhead) && warhead.IsEnabled, "toy and warhead observation");
+        Check(AdminToys.List.Single().Scale.X == 2 && Warhead.TryRead(out var warhead) && warhead.IsEnabled && warhead.IsLocked, "toy and warhead observation");
         Check(Warhead.TryStart() && Warhead.TryCancel() && Warhead.TryForceTime(5f) && Warhead.TrySetLocked(true) && Warhead.TrySetEnabled(false), "warhead operations delegate");
         Expect<ArgumentOutOfRangeException>(() => Warhead.TryForceTime(float.NaN));
         Check(Elevator.TrySend(ElevatorGroup.LczA01, 1) && lastElevatorGroup == 2 && lastElevatorLevel == 1, "elevator send arguments");
@@ -125,9 +127,16 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => p.Movement.TrySetScale(default));
         Check(p.Movement.TrySetGravity(new(0, -9.8f, 0)) && lastVec3 == (0f, -9.8f, 0f), "gravity delegates");
         Check(p.TrySetAdminFlag(AdminFlag.GodMode, true) && lastAdminFlag == 2u && lastAdminOn == 1, "admin flag delegates");
+        Expect<ArgumentOutOfRangeException>(() => p.TrySetAdminFlag(AdminFlag.GodMode | AdminFlag.BypassMode, true));
         Check(p.TrySetMuteFlags(VoiceMuteFlags.GlobalRegular) && p.TryGetMuteFlags(out var muteFlags) && muteFlags == VoiceMuteFlags.GlobalRegular, "mute flags round trip");
         Check(p.TryDisarm() && p.TryRelease(), "disarm/release delegate");
         Check(p.Inventory.TryDrop(42) && lastDropSerial == 42u, "drop item delegates");
+        Check(p.Movement.TryGetScale(out var readScale) && readScale == new System.Numerics.Vector3(2, 3, 4), "scale read delegates");
+        Check(p.Movement.TryGetGravity(out var readGravity) && readGravity == new System.Numerics.Vector3(0, -9.8f, 0), "gravity read delegates");
+        Check(p.TryGetAdminFlags(out var adminFlags) && adminFlags == AdminFlag.GodMode, "admin flags read delegates");
+        Check(Intercom.TryGetState(out var intercomState) && intercomState == IntercomState.Cooldown, "intercom state read delegates");
+        Check(p.Movement.Scale == new System.Numerics.Vector3(2, 3, 4), "scale property reads through");
+        Check(p.Movement.Gravity == new System.Numerics.Vector3(0, -9.8f, 0), "gravity property reads through");
         Check(Broadcasts.TrySend("hello all", 2.5f) && lastBroadcastText == "hello all" && lastBroadcastDuration == 3 && lastBroadcastFlags == 0, "broadcast to all with ceiling duration");
         Broadcasts.Send("again", 1f, BroadcastFlags.Truncated);
         Check(lastBroadcastFlags == 1, "broadcast flags pass through");
@@ -156,6 +165,10 @@ internal static unsafe partial class Program
             "gameplay foreign thread rejected before ABI");
         playerGeneration++;
         Check(!p.TrySetRole(RoleTypeId.ClassD) && !p.TryKill(), "stale player mutation rejected");
+        Check(!p.Movement.TryGetScale(out _) && !p.Movement.TryGetGravity(out _) && !p.TryGetAdminFlags(out _),
+            "stale readbacks rejected");
+        Expect<GameEntityUnavailableException>(() => _ = p.Movement.Scale);
+        Expect<GameEntityUnavailableException>(() => _ = p.Movement.Gravity);
         Check(Player.GetByConnectionId(ConnectionId).TryKill(), "current player kill delegate");
         SlForgeGame.SetApi(CreateTable());
         Check(!SlForgeGame.HasGameplayApiV1, "base reconfiguration clears gameplay extension");
@@ -212,7 +225,7 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GToys(IntPtr c, ToyStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new ToyStateNative { Handle = new(100, 10), ScaleX = 2 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GWarhead(IntPtr c, WarheadStateNative* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1 }; return s; }
+    static int GWarhead(IntPtr c, WarheadStateNative* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1, Locked = 1 }; return s; }
     static int lastElevatorGroup, lastElevatorLock;
     static uint lastElevatorLevel, lastAdminFlag, lastDropSerial;
     static int lastAdminOn, lastIntercomState, cassieCount;
@@ -248,6 +261,19 @@ internal static unsafe partial class Program
     static int GMuteWrite(IntPtr c, EntityHandle h, int flags) { int s = GPlayer(h); if (s == 0) muteValue = flags; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GDrop(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); if (s == 0) lastDropSerial = serial; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GScaleRead(IntPtr c, EntityHandle h, float* x, float* y, float* z) { int s = GPlayer(h); if (s == 0) { *x = scaleX; *y = scaleY; *z = scaleZ; } return s; }
+    static float scaleX, scaleY, scaleZ, gravityX, gravityY, gravityZ;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GScaleSet(IntPtr c, EntityHandle h, float x, float y, float z) { int s = GPlayer(h); if (s == 0) { scaleX = x; scaleY = y; scaleZ = z; lastVecX = x; lastVecY = y; lastVecZ = z; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGravitySet(IntPtr c, EntityHandle h, float x, float y, float z) { int s = GPlayer(h); if (s == 0) { gravityX = x; gravityY = y; gravityZ = z; lastVecX = x; lastVecY = y; lastVecZ = z; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GGravityRead(IntPtr c, EntityHandle h, float* x, float* y, float* z) { int s = GPlayer(h); if (s == 0) { *x = gravityX; *y = gravityY; *z = gravityZ; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GAdminRead(IntPtr c, EntityHandle h, int* o) { int s = GPlayer(h); if (s == 0) *o = (int)lastAdminFlag; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GIntercomRead(IntPtr c, int* o) { int s = Status(); if (s == 0) *o = lastIntercomState; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCombat(IntPtr c, EntityHandle h, CombatStatsNative* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

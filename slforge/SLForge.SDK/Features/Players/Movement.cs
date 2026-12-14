@@ -56,6 +56,20 @@ public readonly struct Movement : IEquatable<Movement>
     public static bool operator ==(Movement left, Movement right) => left.Handle == right.Handle;
     public static bool operator !=(Movement left, Movement right) => left.Handle != right.Handle;
 
+    /// <summary>Current scale (`Vector3.one` unless changed). Throws when the handle is stale.</summary>
+    public Vector3 Scale => TryGetScale(out var scale)
+        ? scale
+        : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable");
+    /// <summary>False for a stale handle (or a non-FPC role; see <see cref="TrySetScale"/>).</summary>
+    public bool TryGetScale(out Vector3 scale) => SlForgeGame.TryPlayerScale(Handle, out scale);
+
+    /// <summary>Current gravity (`DefaultGravity` unless changed). Throws when the handle is stale.</summary>
+    public Vector3 Gravity => TryGetGravity(out var gravity)
+        ? gravity
+        : throw new GameEntityUnavailableException($"Player handle {Handle} is unavailable");
+    /// <summary>False for a stale handle.</summary>
+    public bool TryGetGravity(out Vector3 gravity) => SlForgeGame.TryPlayerGravity(Handle, out gravity);
+
     /// <summary>Every component must be finite and in (0, 1000]. FPC roles only.</summary>
     public bool TrySetScale(Vector3 scale) => SlForgeGame.PlayerSetScale(Handle, scale);
     public void SetScale(Vector3 scale)

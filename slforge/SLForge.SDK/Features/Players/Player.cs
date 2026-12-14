@@ -124,7 +124,9 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     }
 
     public bool TrySetRole(RoleTypeId role, RoleSpawnFlags flags = RoleSpawnFlags.All) => Role.TrySet(role, flags);
+    /// <summary>Sets or clears exactly one defined admin flag bit.</summary>
     public bool TrySetAdminFlag(AdminFlag flag, bool on) => SlForgeGame.PlayerSetAdminFlag(Handle, flag, on);
+    public bool TryGetAdminFlags(out AdminFlag flags) => SlForgeGame.TryPlayerAdminFlags(Handle, out flags);
     public bool TryGetMuteFlags(out VoiceMuteFlags flags) => SlForgeGame.TryPlayerMuteFlags(Handle, out flags);
     public bool TrySetMuteFlags(VoiceMuteFlags flags) => SlForgeGame.PlayerSetMuteFlags(Handle, flags);
     /// <summary>Administratively handcuffs this player (HOST-custody admin disarm semantics).</summary>

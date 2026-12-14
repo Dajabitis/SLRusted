@@ -63,6 +63,10 @@ game_tables! {
         pub player_disarm: unsafe extern "C" fn(*mut (), Handle) -> i32,
         pub player_release: unsafe extern "C" fn(*mut (), Handle) -> i32,
         pub drop_item: unsafe extern "C" fn(*mut (), Handle, u32) -> i32,
+        pub player_scale: unsafe extern "C" fn(*mut (), Handle, *mut f32, *mut f32, *mut f32) -> i32,
+        pub player_gravity: unsafe extern "C" fn(*mut (), Handle, *mut f32, *mut f32, *mut f32) -> i32,
+        pub player_admin_flags: unsafe extern "C" fn(*mut (), Handle, *mut i32) -> i32,
+        pub intercom_state: unsafe extern "C" fn(*mut (), *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u32, *mut u32) -> i32,

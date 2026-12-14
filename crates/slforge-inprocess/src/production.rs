@@ -4332,7 +4332,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(RoundStateV1, length), 16);
         assert_eq!(std::mem::size_of::<WaveStateV1>(), 24);
         assert_eq!(std::mem::size_of::<ToyStateV1>(), 48);
-        assert_eq!(std::mem::size_of::<WarheadStateV1>(), 24);
+        assert_eq!(std::mem::size_of::<WarheadStateV1>(), 32);
         assert_eq!(std::mem::offset_of!(WarheadStateV1, remaining), 16);
         assert_eq!(std::mem::size_of::<CombatStatsV1>(), 16);
         assert_eq!(std::mem::size_of::<PoseV1>(), 40);

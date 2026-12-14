@@ -86,6 +86,7 @@ game_records! {
         pub detonated: i32,
         pub deadman_started: i32,
         pub remaining: f64,
+        pub locked: i32,
     }
     CombatStatsV1 {
         pub health: f32,

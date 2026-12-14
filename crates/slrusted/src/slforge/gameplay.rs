@@ -617,6 +617,7 @@ unsafe extern "C" fn warhead(ctx: *mut (), out: *mut WarheadStateV1) -> i32 {
             } else {
                 0.0
             },
+            locked: i32::from(s.warhead_locked()),
         };
         0
     })
@@ -1269,6 +1270,87 @@ unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32) -> i32
     })
 }
 
+unsafe extern "C" fn player_scale(
+    ctx: *mut (),
+    handle: Handle,
+    out_x: *mut f32,
+    out_y: *mut f32,
+    out_z: *mut f32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out_x.is_null() || out_y.is_null() || out_z.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        // Symmetric with the setter: scale only exists on FPC roles.
+        if !(&*api.session)
+            .role(conn)
+            .is_some_and(|state| sl_game::roles::is_fpc(state.role))
+        {
+            return 2;
+        }
+        let value = (&*api.session).scale(conn);
+        *out_x = value[0];
+        *out_y = value[1];
+        *out_z = value[2];
+        0
+    })
+}
+
+unsafe extern "C" fn player_gravity(
+    ctx: *mut (),
+    handle: Handle,
+    out_x: *mut f32,
+    out_y: *mut f32,
+    out_z: *mut f32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out_x.is_null() || out_y.is_null() || out_z.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let value = (&*api.session).gravity(conn);
+        *out_x = value[0];
+        *out_y = value[1];
+        *out_z = value[2];
+        0
+    })
+}
+
+unsafe extern "C" fn player_admin_flags(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        *out = i32::from((&*api.session).admin_flags(conn));
+        0
+    })
+}
+
+unsafe extern "C" fn intercom_state(ctx: *mut (), out: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        use sl_game::intercom::State;
+        if out.is_null() {
+            return 3;
+        }
+        *out = match (&*api.session).intercom_state() {
+            State::Ready => 0,
+            State::Starting => 1,
+            State::InUse => 2,
+            State::Cooldown => 3,
+            State::NotFound => return 2,
+        };
+        0
+    })
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -1324,6 +1406,10 @@ pub(super) fn table() -> GameplayApiV1 {
         player_disarm,
         player_release,
         drop_item,
+        player_scale,
+        player_gravity,
+        player_admin_flags,
+        intercom_state,
     }
 }
 
@@ -1335,7 +1421,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            53 * std::mem::size_of::<usize>()
+            57 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);
@@ -1348,7 +1434,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<RoundStateV1>(), 24);
         assert_eq!(std::mem::size_of::<WaveStateV1>(), 24);
         assert_eq!(std::mem::size_of::<ToyStateV1>(), 48);
-        assert_eq!(std::mem::size_of::<WarheadStateV1>(), 24);
+        assert_eq!(std::mem::size_of::<WarheadStateV1>(), 32);
         assert_eq!(std::mem::size_of::<CombatStatsV1>(), 16);
         let api = table();
         let mut state = RoundStateV1::default();
