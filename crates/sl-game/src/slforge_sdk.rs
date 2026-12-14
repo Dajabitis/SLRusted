@@ -1,0 +1,1374 @@
+//! Public, safe SLForge API for statically linked Rust plugins.
+//!
+//! The host owns [Plugins] and creates a short-lived [Game] at an exclusive
+//! owner-thread boundary. Before handlers operate on staged values only.
+//! After handlers run at the next explicit [Plugins::drain], never recursively
+//! inside the simulation. All live objects resolve against the real Session;
+//! this module owns no duplicate game, item or effect registry.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::marker::PhantomData;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Weak};
+
+use sl_net::{MirrorServer, world::World};
+use sl_plugin_api::{self as raw, Cancellable, EventBus, SubscriptionGroup};
+
+use crate::custom_items::{RegisterError, is_valid_custom_item_id};
+use crate::doors::Doors;
+use crate::inventory::item;
+use crate::players::Players;
+use crate::roles;
+use crate::session::Session;
+
+pub type Result<T = ()> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("invalid argument")]
+    Invalid,
+    #[error("object or player is no longer current")]
+    Stale,
+    #[error("operation was refused by the game or cancelled")]
+    Rejected,
+    #[error("the requested resource is not available")]
+    Unavailable,
+    #[error("already registered")]
+    Conflict,
+    #[error("owner queue is full")]
+    QueueFull,
+    #[error("plugin callback panicked")]
+    Panicked,
+}
+
+impl From<RegisterError> for Error {
+    fn from(error: RegisterError) -> Self {
+        match error {
+            RegisterError::Invalid => Self::Invalid,
+            RegisterError::Conflict => Self::Conflict,
+        }
+    }
+}
+
+fn accepted(ok: bool) -> Result {
+    ok.then_some(()).ok_or(Error::Rejected)
+}
+
+fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|_| Error::Panicked)?
+}
+
+/// Short-lived exclusive access, deliberately neither Send nor Sync.
+pub struct Game<'a> {
+    session: &'a mut Session,
+    players: &'a Players,
+    world: &'a mut World,
+    server: &'a mut MirrorServer,
+    now: f64,
+    doors: Option<&'a mut Doors>,
+    owner: PhantomData<Rc<()>>,
+}
+
+impl<'a> Game<'a> {
+    pub fn new(
+        session: &'a mut Session,
+        players: &'a Players,
+        world: &'a mut World,
+        server: &'a mut MirrorServer,
+        now: f64,
+    ) -> Self {
+        Self {
+            session,
+            players,
+            world,
+            server,
+            now,
+            doors: None,
+            owner: PhantomData,
+        }
+    }
+
+    pub fn with_doors(mut self, doors: &'a mut Doors) -> Self {
+        self.doors = Some(doors);
+        self
+    }
+
+    /// Stable hub order, excluding the dedicated host. No intermediate list.
+    pub fn players(&self) -> impl Iterator<Item = Player> + '_ {
+        self.session.player_order().iter().filter_map(|&conn| {
+            let h = self.players.get(conn)?;
+            let incarnation = self.session.plugin_player_incarnation(conn);
+            (incarnation != 0).then_some(Player {
+                conn,
+                net: h.net_id,
+                id: h.player_id,
+                incarnation,
+            })
+        })
+    }
+
+    pub fn player(&self, id: i32) -> Option<Player> {
+        self.players().find(|p| p.id == id)
+    }
+
+    /// Do not silently select one of several players with the same name.
+    pub fn player_named(&self, name: &str) -> Option<Player> {
+        let mut matches = self.players().filter(|p| {
+            self.session
+                .nickname(p.conn)
+                .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    pub fn broadcast(&mut self, message: &str, seconds: u16) -> Result {
+        accepted(self.session.plugin_broadcast(
+            message,
+            seconds,
+            0,
+            self.players,
+            self.world,
+            self.server,
+            self.now,
+        ))
+    }
+
+    pub fn round(&self) -> Round {
+        Round {
+            started: self.session.round_started(),
+            locked: self.session.round_locked(),
+            ending: self.session.round_summary_active(),
+        }
+    }
+
+    /// Resolve any vanilla item from the active schema, not a copied item list.
+    pub fn item_type(&self, name: &str) -> Option<ItemType> {
+        let value = self.session.schema.enum_value("ItemType", name)?;
+        i32::try_from(value).ok().filter(|v| *v >= 0).map(ItemType)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Round {
+    pub started: bool,
+    pub locked: bool,
+    pub ending: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Role {
+    kind: i8,
+    is_scp: bool,
+}
+
+impl Role {
+    pub const SCIENTIST: Self = Self {
+        kind: roles::role::SCIENTIST,
+        is_scp: false,
+    };
+
+    pub fn is_scp(self) -> bool {
+        self.is_scp
+    }
+
+    pub fn name(self) -> &'static str {
+        roles::role_name(self.kind)
+    }
+}
+
+/// A player is bound to the exact life in which the handle was obtained.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Player {
+    conn: i32,
+    net: u32,
+    id: i32,
+    incarnation: u64,
+}
+
+impl Player {
+    pub fn id(self) -> i32 {
+        self.id
+    }
+
+    pub fn is_current(self, game: &Game<'_>) -> bool {
+        self.incarnation != 0
+            && game.session.plugin_player_incarnation(self.conn) == self.incarnation
+            && game
+                .players
+                .get(self.conn)
+                .is_some_and(|h| h.net_id == self.net && h.player_id == self.id)
+    }
+
+    fn check(self, game: &Game<'_>) -> Result {
+        self.is_current(game).then_some(()).ok_or(Error::Stale)
+    }
+
+    pub fn is_alive(self, game: &Game<'_>) -> bool {
+        self.is_current(game) && game.session.role(self.conn).is_some_and(|r| r.is_alive())
+    }
+
+    pub fn role(self, game: &Game<'_>) -> Result<Role> {
+        self.check(game)?;
+        game.session
+            .role(self.conn)
+            .map(|p| Role {
+                kind: p.role,
+                is_scp: game.session.team_of(self.conn) == i32::from(roles::team::SCPS),
+            })
+            .ok_or(Error::Unavailable)
+    }
+
+    pub fn health(self, game: &Game<'_>) -> Result<f32> {
+        self.check(game)?;
+        game.session
+            .health
+            .get(&self.conn)
+            .map(|h| h.health)
+            .ok_or(Error::Unavailable)
+    }
+
+    pub fn set_health(self, game: &mut Game<'_>, value: f32) -> Result {
+        self.check(game)?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(Error::Invalid);
+        }
+        accepted(
+            game.session
+                .set_health(self.conn, value, game.players, game.server, game.now),
+        )
+    }
+
+    pub fn heal(self, game: &mut Game<'_>, amount: f32) -> Result {
+        if !amount.is_finite() || amount < 0.0 {
+            return Err(Error::Invalid);
+        }
+        let hp = self.health(game)?;
+        if hp <= 0.0 {
+            return Err(Error::Rejected);
+        }
+        if amount > 0.0
+            && game
+                .session
+                .max_health(self.conn)
+                .is_some_and(|max| hp < max)
+        {
+            self.set_health(game, hp + amount)?;
+        }
+        Ok(())
+    }
+
+    /// Run normal damage, including protection and cancellation. The return
+    /// value reports death, not a promise that damage bypassed any protection.
+    pub fn damage(self, game: &mut Game<'_>, amount: f32) -> Result<bool> {
+        self.check(game)?;
+        if !(0.0..=raw::MAX_PLUGIN_DAMAGE).contains(&amount) {
+            return Err(Error::Invalid);
+        }
+        game.session
+            .plugin_damage(
+                self.conn,
+                amount,
+                None,
+                crate::damage::translation::UNKNOWN,
+                game.players,
+                game.world,
+                game.server,
+                game.now,
+            )
+            .ok_or(Error::Unavailable)
+    }
+
+    pub fn broadcast(self, game: &mut Game<'_>, message: &str, seconds: u16) -> Result {
+        self.check(game)?;
+        accepted(game.session.plugin_target_broadcast(
+            self.conn,
+            message,
+            seconds,
+            0,
+            game.players,
+            game.world,
+            game.server,
+            game.now,
+        ))
+    }
+
+    pub fn teleport(self, game: &mut Game<'_>, position: [f32; 3]) -> Result {
+        self.check(game)?;
+        accepted(
+            game.session
+                .teleport(self.conn, position, game.server, game.now),
+        )
+    }
+
+    pub fn inventory(self) -> Inventory {
+        Inventory(self)
+    }
+
+    pub fn effects(self) -> Effects {
+        Effects(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ItemType(i32);
+
+impl ItemType {
+    pub const MEDKIT: Self = Self(item::MEDKIT);
+    pub const FLASHLIGHT: Self = Self(item::FLASHLIGHT);
+    pub const RADIO: Self = Self(item::RADIO);
+
+    pub fn name<'a>(self, game: &'a Game<'_>) -> Option<&'a str> {
+        game.session.schema.enum_name("ItemType", i64::from(self.0))
+    }
+}
+
+/// Vanilla items are observations, not durable handles to reusable serials.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Item {
+    pub kind: ItemType,
+    pub equipped: bool,
+    pub firearm: Option<Firearm>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Firearm {
+    pub magazine: i32,
+    pub chambered: i32,
+    pub busy: bool,
+}
+
+pub struct Inventory(Player);
+
+impl Inventory {
+    fn snapshot(&self, game: &Game<'_>, serial: u16, kind: ItemType) -> Item {
+        let firearm = game
+            .session
+            .inventories()
+            .and_then(|i| i.firearms.get(serial))
+            .map(|gun| Firearm {
+                magazine: gun.magazine_ammo(),
+                chambered: gun.chambered(),
+                busy: gun.busy(),
+            });
+        Item {
+            kind,
+            equipped: game.session.inventory_current(self.0.conn) == serial,
+            firearm,
+        }
+    }
+
+    pub fn items(&self, game: &Game<'_>) -> Result<Vec<Item>> {
+        self.0.check(game)?;
+        Ok(game
+            .session
+            .inventory_items(self.0.conn)
+            .into_iter()
+            .map(|(serial, kind)| self.snapshot(game, serial, ItemType(kind)))
+            .collect())
+    }
+
+    pub fn add(&self, game: &mut Game<'_>, kind: ItemType) -> Result<Item> {
+        self.0.check(game)?;
+        let serial = game
+            .session
+            .plugin_give_item(
+                self.0.conn,
+                kind.0,
+                0,
+                game.players,
+                game.world,
+                game.server,
+                game.now,
+            )
+            .ok_or(Error::Rejected)?;
+        Ok(self.snapshot(game, serial, kind))
+    }
+
+    pub fn add_custom<T: CustomItem>(&self, game: &mut Game<'_>) -> Result<ItemInstance> {
+        self.0.check(game)?;
+        let (serial, generation) = game
+            .session
+            .spawn_custom_item_to_player(
+                self.0.conn,
+                T::ID,
+                game.players,
+                game.world,
+                game.server,
+                game.now,
+            )
+            .ok_or(Error::Rejected)?;
+        Ok(ItemInstance { serial, generation })
+    }
+}
+
+/// The custom item remains identifiable across drops and pickups, up to consumption.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ItemInstance {
+    serial: u16,
+    generation: u64,
+}
+
+impl ItemInstance {
+    pub fn state<'a>(self, game: &'a Game<'_>) -> Result<&'a str> {
+        game.session
+            .inventories()
+            .and_then(|i| i.custom_items.lookup(self.serial, self.generation))
+            .map(|instance| instance.state.as_str())
+            .ok_or(Error::Stale)
+    }
+
+    pub fn set_state(self, game: &mut Game<'_>, state: &str) -> Result {
+        self.state(game)?;
+        accepted(
+            game.session
+                .set_custom_item_state(self.serial, self.generation, state),
+        )
+    }
+}
+
+pub struct ItemUsed {
+    pub player: Player,
+    /// Snapshot at consumption: the inventory record may already be gone.
+    pub state: String,
+}
+
+pub trait CustomItem: 'static {
+    const ID: &'static str;
+    const APPEARANCE: ItemType;
+    fn on_used(game: &mut Game<'_>, event: ItemUsed) -> Result;
+}
+
+pub trait CustomEffect: 'static {
+    const ID: &'static str;
+    const TICK_SECONDS: f32;
+
+    fn on_applied(_game: &mut Game<'_>, _event: EffectEvent) -> Result {
+        Ok(())
+    }
+    fn on_tick(game: &mut Game<'_>, event: EffectEvent) -> Result;
+    fn on_removed(_game: &mut Game<'_>, _event: EffectRemoved) -> Result {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectEvent {
+    pub player: Player,
+    pub effect: Effect,
+    pub intensity: f32,
+    pub remaining: f32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EffectRemoved {
+    /// Captured owner, not a fresh lookup. After a role change or disconnect
+    /// the ID is still readable, but live player operations return Error::Stale.
+    pub player: Player,
+    pub effect: Effect,
+    pub cause: Removal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Removal {
+    Manual,
+    Expired,
+    RoleChanged,
+    Disconnected,
+    OwnerUnloaded,
+    RoundRestarted,
+    Unknown,
+}
+
+impl From<i32> for Removal {
+    fn from(value: i32) -> Self {
+        use raw::custom_effect_removed_cause as cause;
+        match value {
+            cause::MANUAL => Self::Manual,
+            cause::EXPIRED => Self::Expired,
+            cause::ROLE_CHANGED => Self::RoleChanged,
+            cause::DISCONNECTED => Self::Disconnected,
+            cause::OWNER_UNLOADED => Self::OwnerUnloaded,
+            cause::ROUND_RESTARTED => Self::RoundRestarted,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Effect {
+    player: Player,
+    generation: u64,
+}
+
+impl Effect {
+    pub fn state<'a>(self, game: &'a Game<'_>) -> Result<&'a str> {
+        self.player.check(game)?;
+        game.session
+            .custom_effects
+            .lookup(self.player.conn, self.player.incarnation, self.generation)
+            .map(|i| i.state.as_str())
+            .ok_or(Error::Stale)
+    }
+
+    pub fn set_state(self, game: &mut Game<'_>, state: &str) -> Result {
+        self.state(game)?;
+        accepted(game.session.set_custom_effect_state(
+            self.player.conn,
+            self.player.incarnation,
+            self.generation,
+            state,
+        ))
+    }
+
+    pub fn refresh(self, game: &mut Game<'_>, duration: f32, intensity: f32) -> Result {
+        self.player.check(game)?;
+        let rate = game
+            .session
+            .custom_effects
+            .lookup(self.player.conn, self.player.incarnation, self.generation)
+            .ok_or(Error::Stale)?
+            .heal_per_sec;
+        accepted(game.session.update_custom_effect_params(
+            self.player.conn,
+            self.player.incarnation,
+            self.generation,
+            intensity,
+            duration,
+            rate,
+        ))
+    }
+
+    pub fn remove(self, game: &mut Game<'_>) -> Result {
+        self.player.check(game)?;
+        game.session
+            .remove_custom_effect(
+                self.player.conn,
+                self.player.incarnation,
+                self.generation,
+                game.server,
+            )
+            .then_some(())
+            .ok_or(Error::Stale)
+    }
+}
+
+pub struct Effects(Player);
+
+impl Effects {
+    pub fn apply<T: CustomEffect>(
+        &self,
+        game: &mut Game<'_>,
+        duration: f32,
+        intensity: f32,
+    ) -> Result<Effect> {
+        self.apply_with_state::<T>(game, duration, intensity, "")
+    }
+
+    pub fn apply_with_state<T: CustomEffect>(
+        &self,
+        game: &mut Game<'_>,
+        duration: f32,
+        intensity: f32,
+        state: &str,
+    ) -> Result<Effect> {
+        self.0.check(game)?;
+        let generation = game
+            .session
+            .apply_custom_effect(
+                self.0.conn,
+                T::ID,
+                intensity,
+                duration,
+                0.0,
+                state,
+                game.players,
+                game.server,
+            )
+            .ok_or(Error::Rejected)?;
+        Ok(Effect {
+            player: self.0,
+            generation,
+        })
+    }
+
+    pub fn has<T: CustomEffect>(&self, game: &Game<'_>) -> Result<bool> {
+        self.0.check(game)?;
+        let store = &game.session.custom_effects;
+        Ok(store.by_conn.get(&self.0.conn).is_some_and(|ids| {
+            ids.iter().any(|id| {
+                store
+                    .lookup(self.0.conn, self.0.incarnation, *id)
+                    .is_some_and(|i| i.type_id == T::ID)
+            })
+        }))
+    }
+
+    /// Remove every stack of this type. Use Effect::remove for one stack.
+    pub fn remove<T: CustomEffect>(&self, game: &mut Game<'_>) -> Result<usize> {
+        self.0.check(game)?;
+        let ids = game
+            .session
+            .custom_effect_generations(self.0.conn, self.0.incarnation, T::ID);
+        for &generation in &ids {
+            Effect {
+                player: self.0,
+                generation,
+            }
+            .remove(game)?;
+        }
+        Ok(ids.len())
+    }
+}
+
+/// Scene-bound world value. No net id is exposed as a durable identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Room {
+    scene: u64,
+    index: usize,
+}
+
+impl Room {
+    pub fn position(self, game: &Game<'_>) -> Result<[f32; 3]> {
+        self.check(game)?;
+        game.session
+            .room_position(self.index)
+            .ok_or(Error::Unavailable)
+    }
+
+    fn check(self, game: &Game<'_>) -> Result {
+        (self.scene == game.session.world_id() && self.index < game.session.room_count())
+            .then_some(())
+            .ok_or(Error::Stale)
+    }
+
+    pub fn doors(self, game: &Game<'_>) -> Result<Vec<Door>> {
+        self.check(game)?;
+        let mut doors = game.doors()?;
+        doors.retain(|d| d.room == Some(self));
+        Ok(doors)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Door {
+    scene: u64,
+    net: u32,
+    component: usize,
+    room: Option<Room>,
+    pub open: bool,
+    pub position: [f32; 3],
+}
+
+impl Door {
+    pub fn room(self, game: &Game<'_>) -> Option<Room> {
+        if game.session.world_id() != self.scene {
+            return None;
+        }
+        game.world.get(self.net)?.components.get(self.component)?;
+        let doors = game.doors.as_ref()?;
+        let index = doors.room(self.net)?;
+        (doors.has_door(self.net) && index < game.session.room_count()).then_some(Room {
+            scene: self.scene,
+            index,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pickup {
+    scene: u64,
+    net: u32,
+    serial: u16,
+    pub kind: ItemType,
+    pub position: [f32; 3],
+}
+
+impl Pickup {
+    pub fn refresh(self, game: &Game<'_>) -> Option<Self> {
+        if game.session.world_id() != self.scene || game.world.get(self.net).is_none() {
+            return None;
+        }
+        game.pickups()
+            .into_iter()
+            .find(|p| p.net == self.net && p.serial == self.serial)
+    }
+
+    pub fn destroy(self, game: &mut Game<'_>) -> Result {
+        self.refresh(game).ok_or(Error::Stale)?;
+        accepted(
+            game.session
+                .plugin_destroy_pickup(self.net, game.world, game.server, game.now),
+        )
+    }
+}
+
+impl Game<'_> {
+    pub fn rooms(&self) -> impl ExactSizeIterator<Item = Room> {
+        let scene = self.session.world_id();
+        (0..self.session.room_count()).map(move |index| Room { scene, index })
+    }
+
+    pub fn doors(&self) -> Result<Vec<Door>> {
+        let scene = self.session.world_id();
+        let doors = self.doors.as_ref().ok_or(Error::Unavailable)?;
+        Ok(doors
+            .ra_doors(self.world)
+            .into_iter()
+            .filter(|d| self.world.get(d.net_id).is_some())
+            .map(|d| Door {
+                scene,
+                net: d.net_id,
+                component: d.component,
+                room: d
+                    .room
+                    .filter(|i| *i < self.session.room_count())
+                    .map(|index| Room { scene, index }),
+                open: d.open,
+                position: d.position,
+            })
+            .collect())
+    }
+
+    pub fn pickups(&self) -> Vec<Pickup> {
+        let mut views = self.session.pickup_views(self.world);
+        views.sort_unstable_by_key(|p| p.net_id);
+        views
+            .into_iter()
+            .map(|p| Pickup {
+                scene: self.session.world_id(),
+                net: p.net_id,
+                serial: p.serial,
+                kind: ItemType(p.item_type),
+                position: p.position,
+            })
+            .collect()
+    }
+
+    pub fn spawn_pickup(&mut self, kind: ItemType, position: [f32; 3]) -> Result<Pickup> {
+        if !position.into_iter().all(f32::is_finite) {
+            return Err(Error::Invalid);
+        }
+        let net = self
+            .session
+            .plugin_spawn_pickup(
+                kind.0,
+                position,
+                [0.0, 0.0, 0.0, 1.0],
+                self.world,
+                self.server,
+                self.now,
+            )
+            .ok_or(Error::Rejected)?;
+        if let Some(pickup) = self.pickups().into_iter().find(|p| p.net == net) {
+            return Ok(pickup);
+        }
+        self.session
+            .plugin_destroy_pickup(net, self.world, self.server, self.now);
+        Err(Error::Unavailable)
+    }
+}
+
+/// No mutable Game is reachable from a Before callback: a failed handler
+/// discards only its own edits, and cancellation can never be undone.
+pub struct Hurting {
+    pub player: Player,
+    pub role: Role,
+    pub is_god_mode: bool,
+    damage: f32,
+    cancelled: bool,
+}
+
+impl Hurting {
+    pub fn damage(&self) -> f32 {
+        self.damage
+    }
+
+    pub fn set_damage(&mut self, amount: f32) -> Result {
+        if !(0.0..=raw::MAX_PLUGIN_DAMAGE).contains(&amount) {
+            return Err(Error::Invalid);
+        }
+        self.damage = amount;
+        Ok(())
+    }
+
+    pub fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+type Action = Box<dyn FnOnce(&mut Game<'_>) -> Result + Send>;
+type Joined = Arc<dyn Fn(&mut Game<'_>, Player) -> Result + Send + Sync>;
+
+/// Command parsing and permission checks happen synchronously. A command
+/// that needs the game explicitly stages one action for the next owner drain.
+pub struct Command<'a> {
+    pub args: &'a [String],
+    pub is_server_console: bool,
+    action: Option<Action>,
+}
+
+impl Command<'_> {
+    pub fn defer(
+        &mut self,
+        action: impl FnOnce(&mut Game<'_>) -> Result + Send + 'static,
+    ) -> Result {
+        if self.action.is_some() {
+            return Err(Error::Conflict);
+        }
+        self.action = Some(Box::new(action));
+        Ok(())
+    }
+}
+
+pub trait Plugin: 'static {
+    const ID: &'static str;
+    fn register(&self, cx: &mut Registration<'_>) -> Result;
+
+    /// Optional startup work, outside dispatch, after registration succeeds.
+    fn on_ready(&self, _game: &mut Game<'_>) -> Result {
+        Ok(())
+    }
+}
+
+// Use a fixed-size inbox per opt-in host. Event dispatch enqueues only the
+// interested callback and a value snapshot, never a borrow into the game.
+const QUEUE_LIMIT: usize = 1024;
+enum Callback {
+    Joined(Joined, Player),
+    Used(fn(&mut Game<'_>, ItemUsed) -> Result, ItemUsed),
+    Applied(fn(&mut Game<'_>, EffectEvent) -> Result, EffectEvent),
+    Tick(fn(&mut Game<'_>, EffectEvent) -> Result, EffectEvent),
+    Removed(fn(&mut Game<'_>, EffectRemoved) -> Result, EffectRemoved),
+    Command(Action),
+}
+
+impl Callback {
+    fn run(self, game: &mut Game<'_>, plugins: &mut Plugins, lease: &Weak<()>) -> Result {
+        match self {
+            Self::Joined(f, p) if p.is_current(game) => f(game, p),
+            Self::Used(f, ev) if ev.player.is_alive(game) => f(game, ev),
+            Self::Applied(f, ev) if ev.effect.state(game).is_ok() => {
+                // A failed (or unwinding) startup must not authorize any
+                // callbacks on a partially initialized stack.
+                f(game, ev)?;
+                if lease.strong_count() != 0 {
+                    plugins.started.insert(ev.effect.generation, lease.clone());
+                }
+                Ok(())
+            }
+            // Same as the managed behavior: expiry preserves ticks already
+            // emitted after startup; manual removal invalidates queued ticks.
+            Self::Tick(f, ev)
+                if plugins.started.contains_key(&ev.effect.generation)
+                    && ev.player.is_current(game)
+                    && (ev.effect.state(game).is_ok() || plugins.expiry_queued(ev.effect)) =>
+            {
+                f(game, ev)
+            }
+            // A removal can describe an expired life. The handle still rejects
+            // all live operations against any replacement player.
+            Self::Removed(f, ev) if plugins.started.remove(&ev.effect.generation).is_some() => {
+                f(game, ev)
+            }
+            Self::Command(f) => f(game),
+            _ => Ok(()),
+        }
+    }
+}
+
+struct Pending {
+    lifetime: Weak<()>,
+    callback: Callback,
+}
+
+#[derive(Clone)]
+struct Outbox {
+    sender: SyncSender<Pending>,
+    failures: Arc<AtomicUsize>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Outbox {
+    fn send(&self, lifetime: &Weak<()>, callback: Callback) -> Result {
+        if self.queued.fetch_add(1, Ordering::Relaxed) >= QUEUE_LIMIT
+            || self
+                .sender
+                .try_send(Pending {
+                    lifetime: lifetime.clone(),
+                    callback,
+                })
+                .is_err()
+        {
+            self.queued.fetch_sub(1, Ordering::Relaxed);
+            return Err(Error::QueueFull);
+        }
+        Ok(())
+    }
+}
+
+struct Scope {
+    lease: Arc<()>,
+    group: SubscriptionGroup,
+    items: Vec<(&'static str, u64)>,
+    effects: Vec<(&'static str, u64)>,
+    commands: Vec<&'static str>,
+}
+
+impl Scope {
+    fn retire(self, game: &mut Game<'_>, owner: &str) {
+        drop(self.lease);
+        game.server.plugin_events().unsubscribe_group(self.group);
+        for (id, generation) in self.effects {
+            game.session
+                .unregister_custom_effect_type(id, generation, game.server);
+        }
+        for (id, generation) in self.items {
+            if game
+                .session
+                .inventories()
+                .and_then(|i| i.custom_items.type_def(id))
+                .is_some_and(|d| d.owner == owner && d.generation == generation)
+            {
+                game.session.unregister_custom_item_type(
+                    id,
+                    game.players,
+                    game.world,
+                    game.server,
+                    game.now,
+                );
+            }
+        }
+    }
+}
+
+/// Host-side opt-in runtime. Keep it alongside one EventBus. No global
+/// registrations, mutable statics, worker threads or mandatory tick hook.
+pub struct Plugins {
+    scopes: BTreeMap<&'static str, Scope>,
+    outbox: Outbox,
+    inbox: Receiver<Pending>,
+    // Callback lifetimes only, not copies of effective state or timers.
+    started: BTreeMap<u64, Weak<()>>,
+    pending: VecDeque<Pending>,
+    checked_failures: usize,
+    owner: PhantomData<Rc<()>>,
+}
+
+impl Default for Plugins {
+    fn default() -> Self {
+        let (sender, inbox) = mpsc::sync_channel(QUEUE_LIMIT);
+        Self {
+            scopes: BTreeMap::new(),
+            outbox: Outbox {
+                sender,
+                failures: Arc::default(),
+                queued: Arc::default(),
+            },
+            inbox,
+            started: BTreeMap::new(),
+            pending: VecDeque::new(),
+            checked_failures: 0,
+            owner: PhantomData,
+        }
+    }
+}
+
+impl Plugins {
+    pub fn load<P: Plugin>(&mut self, game: &mut Game<'_>, plugin: P) -> Result {
+        if !is_valid_custom_item_id(P::ID) {
+            return Err(Error::Invalid);
+        }
+        if self.scopes.contains_key(P::ID) {
+            return Err(Error::Conflict);
+        }
+        let mut scope = Scope {
+            lease: Arc::new(()),
+            group: game
+                .server
+                .plugin_events()
+                .new_group()
+                .map_err(|_| Error::Unavailable)?,
+            items: Vec::new(),
+            effects: Vec::new(),
+            commands: Vec::new(),
+        };
+        let result = guarded(|| {
+            plugin.register(&mut Registration {
+                id: P::ID,
+                session: game.session,
+                bus: game.server.plugin_events(),
+                scope: &mut scope,
+                others: &self.scopes,
+                outbox: &self.outbox,
+            })?;
+            plugin.on_ready(game)
+        });
+        if let Err(error) = result {
+            scope.retire(game, P::ID);
+            return Err(error);
+        }
+        self.scopes.insert(P::ID, scope);
+        Ok(())
+    }
+
+    pub fn unload<P: Plugin>(&mut self, game: &mut Game<'_>) -> Result {
+        self.scopes
+            .remove(P::ID)
+            .ok_or(Error::Unavailable)?
+            .retire(game, P::ID);
+        self.started.retain(|_, lease| lease.strong_count() != 0);
+        Ok(())
+    }
+
+    /// Retire native registrations while the Session is still available.
+    pub fn shutdown(&mut self, game: &mut Game<'_>) {
+        for (owner, scope) in std::mem::take(&mut self.scopes) {
+            scope.retire(game, owner);
+        }
+        while self.inbox.try_recv().is_ok() {}
+        self.started.clear();
+        self.pending.clear();
+        self.outbox.queued.store(0, Ordering::Relaxed);
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.outbox.queued.load(Ordering::Relaxed) != 0
+    }
+
+    /// Only a tick whose native instance is already gone needs to look ahead
+    /// for the removal reason. Preserve FIFO and the same bounded work budget.
+    fn expiry_queued(&mut self, effect: Effect) -> bool {
+        self.pending
+            .extend(self.inbox.try_iter().take(QUEUE_LIMIT - self.pending.len()));
+        self.pending.iter().any(|entry| {
+            matches!(&entry.callback,
+                Callback::Removed(_, ev) if ev.effect == effect && ev.cause == Removal::Expired
+            )
+        })
+    }
+
+    /// Synchronous Before/command failures and dropped queue submissions.
+    pub fn callback_failures(&self) -> usize {
+        self.outbox.failures.load(Ordering::Relaxed)
+    }
+
+    /// Process FIFO after-events, including follow-ups, with a hard work
+    /// budget. An error in one handler never prevents the other handlers.
+    pub fn drain(&mut self, game: &mut Game<'_>) -> Result<usize> {
+        let mut count = 0;
+        let mut failure = None;
+        for _ in 0..QUEUE_LIMIT {
+            let Some(job) = self
+                .pending
+                .pop_front()
+                .or_else(|| self.inbox.try_recv().ok())
+            else {
+                break;
+            };
+            self.outbox.queued.fetch_sub(1, Ordering::Relaxed);
+            if job.lifetime.strong_count() == 0 {
+                continue;
+            }
+            if let Err(error) = guarded(|| job.callback.run(game, self, &job.lifetime)) {
+                failure.get_or_insert(error);
+            }
+            count += 1;
+        }
+        // A queue overflow may have dropped a removal notification.
+        if !self.has_pending() && self.callback_failures() != self.checked_failures {
+            self.started
+                .retain(|id, _| game.session.custom_effects.instances.contains_key(id));
+            self.checked_failures = self.callback_failures();
+        }
+        failure.map_or(Ok(count), Err)
+    }
+}
+
+pub struct Registration<'a> {
+    id: &'static str,
+    session: &'a mut Session,
+    bus: &'a mut EventBus,
+    scope: &'a mut Scope,
+    others: &'a BTreeMap<&'static str, Scope>,
+    outbox: &'a Outbox,
+}
+
+impl Registration<'_> {
+    fn subscribe<E: Send + 'static>(
+        &mut self,
+        f: impl FnMut(&mut E) + Send + Sync + 'static,
+    ) -> Result {
+        self.bus
+            .subscribe_scoped(
+                Some(self.scope.group),
+                0,
+                Arc::downgrade(&self.scope.lease),
+                f,
+            )
+            .map(|_| ())
+            .map_err(|_| Error::Unavailable)
+    }
+
+    fn after<E: Send + 'static>(
+        &mut self,
+        event: impl Fn(&E) -> Option<Callback> + Send + Sync + 'static,
+    ) -> Result {
+        let outbox = self.outbox.clone();
+        let lifetime = Arc::downgrade(&self.scope.lease);
+        self.subscribe(move |e: &mut E| {
+            if let Some(job) = event(e)
+                && outbox.send(&lifetime, job).is_err()
+            {
+                outbox.failures.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+    }
+
+    pub fn on_joined(
+        &mut self,
+        handler: impl Fn(&mut Game<'_>, Player) -> Result + Send + Sync + 'static,
+    ) -> Result {
+        let handler: Joined = Arc::new(handler);
+        self.after(move |e: &raw::PlayerJoined| {
+            Some(Callback::Joined(
+                handler.clone(),
+                Player {
+                    conn: e.connection_id,
+                    net: e.net_id,
+                    id: e.player_id,
+                    incarnation: e.player_incarnation,
+                },
+            ))
+        })
+    }
+
+    pub fn on_hurting(
+        &mut self,
+        handler: impl FnMut(&mut Hurting) -> Result + Send + Sync + 'static,
+    ) -> Result {
+        let mut handler = handler;
+        let failures = self.outbox.failures.clone();
+        self.subscribe(move |e: &mut raw::BeforeDamage| {
+            let mut staged = Hurting {
+                player: Player {
+                    conn: e.victim(),
+                    net: e.victim_net_id(),
+                    id: e.victim_player_id(),
+                    incarnation: e.victim_incarnation(),
+                },
+                role: Role {
+                    kind: e.victim_role(),
+                    is_scp: e.victim_is_scp(),
+                },
+                is_god_mode: e.victim_is_god_mode(),
+                damage: e.damage(),
+                cancelled: e.is_cancelled(),
+            };
+            if guarded(|| handler(&mut staged)).is_err() {
+                failures.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            if staged.damage != e.damage() {
+                e.set_damage(staged.damage);
+            }
+            if staged.cancelled {
+                e.cancel();
+            }
+        })
+    }
+
+    pub fn custom_item<T: CustomItem>(&mut self) -> Result {
+        let generation = self
+            .session
+            .register_custom_item_type(T::ID, T::APPEARANCE.0, self.id)?;
+        self.scope.items.push((T::ID, generation));
+        self.observe_item::<T>(Some(generation), T::on_used)
+    }
+
+    /// Observe another plugin's item by stable definition, without owning it.
+    pub fn on_item_used<T: CustomItem>(
+        &mut self,
+        handler: fn(&mut Game<'_>, ItemUsed) -> Result,
+    ) -> Result {
+        self.observe_item::<T>(None, handler)
+    }
+
+    fn observe_item<T: CustomItem>(
+        &mut self,
+        generation: Option<u64>,
+        handler: fn(&mut Game<'_>, ItemUsed) -> Result,
+    ) -> Result {
+        self.after(move |e: &raw::ItemUseCompleted| {
+            let item = e.custom.as_ref()?;
+            (item.type_id == T::ID
+                && e.item_type == T::APPEARANCE.0
+                && item.generation != 0
+                && item.type_generation != 0
+                && generation.is_none_or(|g| item.type_generation == g))
+            .then(|| {
+                Callback::Used(
+                    handler,
+                    ItemUsed {
+                        player: Player {
+                            conn: e.connection_id,
+                            net: e.net_id,
+                            id: e.player_id,
+                            incarnation: e.player_incarnation,
+                        },
+                        state: item.state.clone(),
+                    },
+                )
+            })
+        })
+    }
+
+    pub fn custom_effect<T: CustomEffect>(&mut self) -> Result {
+        let generation =
+            self.session
+                .register_custom_effect_type(T::ID, self.id, T::TICK_SECONDS)?;
+        self.scope.effects.push((T::ID, generation));
+        self.after(|e: &raw::CustomEffectApplied| {
+            if e.type_id != T::ID {
+                return None;
+            }
+            let player = Player {
+                conn: e.connection_id,
+                net: e.net_id,
+                id: e.player_id,
+                incarnation: e.player_incarnation,
+            };
+            Some(Callback::Applied(
+                T::on_applied,
+                EffectEvent {
+                    player,
+                    effect: Effect {
+                        player,
+                        generation: e.instance_generation,
+                    },
+                    intensity: e.intensity,
+                    remaining: e.duration,
+                },
+            ))
+        })?;
+        self.after(|e: &raw::CustomEffectTicked| {
+            if e.type_id != T::ID {
+                return None;
+            }
+            let player = Player {
+                conn: e.connection_id,
+                net: e.net_id,
+                id: e.player_id,
+                incarnation: e.player_incarnation,
+            };
+            Some(Callback::Tick(
+                T::on_tick,
+                EffectEvent {
+                    player,
+                    effect: Effect {
+                        player,
+                        generation: e.instance_generation,
+                    },
+                    intensity: e.intensity,
+                    remaining: e.remaining,
+                },
+            ))
+        })?;
+        self.after(|e: &raw::CustomEffectRemoved| {
+            if e.type_id != T::ID {
+                return None;
+            }
+            let player = Player {
+                conn: e.connection_id,
+                net: e.net_id,
+                id: e.player_id,
+                incarnation: e.player_incarnation,
+            };
+            Some(Callback::Removed(
+                T::on_removed,
+                EffectRemoved {
+                    player,
+                    effect: Effect {
+                        player,
+                        generation: e.instance_generation,
+                    },
+                    cause: e.cause.into(),
+                },
+            ))
+        })
+    }
+
+    /// Names, aliases and permission checks share the actual RA dispatcher.
+    /// No plugin code runs during the permission-query pass.
+    pub fn command(
+        &mut self,
+        name: &'static str,
+        aliases: &'static [&'static str],
+        permission: &'static str,
+        handler: impl Fn(&mut Command<'_>) -> Result<String> + Send + Sync + 'static,
+    ) -> Result {
+        let names = std::iter::once(name).chain(aliases.iter().copied());
+        if !permission.is_empty() && (!is_valid_custom_item_id(permission) || permission.len() > 64)
+        {
+            return Err(Error::Invalid);
+        }
+        let mut keys = Vec::with_capacity(aliases.len() + 1);
+        for key in names {
+            if !is_valid_custom_item_id(key) || key.len() > 64 || key.starts_with(['!', '@', '$']) {
+                return Err(Error::Invalid);
+            }
+            if self
+                .scope
+                .commands
+                .iter()
+                .chain(&keys)
+                .chain(self.others.values().flat_map(|s| &s.commands))
+                .any(|old| old.eq_ignore_ascii_case(key))
+            {
+                return Err(Error::Conflict);
+            }
+            keys.push(key);
+        }
+        self.scope.commands.extend(keys);
+        let outbox = self.outbox.clone();
+        let lifetime = Arc::downgrade(&self.scope.lease);
+        self.subscribe(move |e: &mut raw::PluginCommandListRequest| e.names.push(name.to_owned()))?;
+        self.subscribe(move |e: &mut raw::PluginCommandAttempt| {
+            if e.handled
+                || !(e.name.eq_ignore_ascii_case(name)
+                    || aliases.iter().any(|a| a.eq_ignore_ascii_case(&e.name)))
+            {
+                return;
+            }
+            e.handled = true;
+            if e.permission_query {
+                e.response = Some(permission.to_owned());
+                return;
+            }
+            let mut command = Command {
+                args: &e.args,
+                is_server_console: e.sender_kind == raw::command_sender::SERVER_CONSOLE,
+                action: None,
+            };
+            let result = guarded(|| handler(&mut command)).and_then(|reply| {
+                if let Some(action) = command.action {
+                    outbox.send(&lifetime, Callback::Command(action))?;
+                }
+                Ok(reply)
+            });
+            e.response = Some(result.unwrap_or_else(|error| {
+                outbox.failures.fetch_add(1, Ordering::Relaxed);
+                error.to_string()
+            }));
+        })
+    }
+}

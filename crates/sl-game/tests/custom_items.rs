@@ -22,6 +22,13 @@ use sl_net::{ConnectionId, MirrorServer, ServerConfig};
 use sl_plugin_api::{ItemDropped, ItemPickedUp, ItemRemoved, ItemUseCompleted, ItemUseStarted};
 use slforge_modules::{GameApp, GameModule, ModuleContext};
 
+#[path = "custom_items/bench.rs"]
+mod bench;
+#[path = "slforge_sdk/plugins.rs"]
+mod examples;
+#[path = "slforge_sdk/acceptance.rs"]
+mod public_api;
+
 type Log = Arc<Mutex<Vec<String>>>;
 
 fn record(log: &Log, line: String) {

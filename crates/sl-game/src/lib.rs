@@ -89,6 +89,7 @@ pub mod scp956;
 pub mod scp_spawner;
 pub mod seasonal;
 pub mod session;
+pub mod slforge_sdk;
 pub mod spawn_protect;
 pub mod spawnpoints;
 pub mod sss;
