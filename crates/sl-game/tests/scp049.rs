@@ -645,7 +645,9 @@ fn a_second_revival_has_less_health_and_no_confirmation_box() {
     let mut r = NetworkReader::new(rpcs.last().unwrap());
     assert_eq!(r.read_u32().unwrap(), 0);
     assert_eq!(r.read_f64().unwrap(), 0.0);
-    assert_eq!(r.read_u8().unwrap(), 3, "MaxReached");
+    // `ServerValidateBegin` overwrites the begin error with TargetNull when
+    // `ServerValidateAny` fails on the resurrection limit.
+    assert_eq!(r.read_u8().unwrap(), 1, "TargetNull");
     f.update(28.0);
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
 }

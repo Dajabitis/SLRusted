@@ -13,6 +13,7 @@ use std::collections::HashMap;
 pub mod physics;
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
+use rand::seq::SliceRandom;
 use serde::Deserialize;
 use sl_mapgen::data::AnimationCurveData;
 use sl_net::ConnectionId;
@@ -429,6 +430,31 @@ impl Scp953Params {
         self.disguises
             .iter()
             .position(|d| !d.is_reveal() && d.target_role == role)
+    }
+
+    /// Indices of every asset whose class derives from `Scp953RoleDisguise`
+    /// (`GetRandomDisguiseRole(respectUnlocks: false)` pool): the plain, military,
+    /// standard-SCP, 096, 106, zombie and reveal assets in the registry.
+    pub fn role_disguises(&self) -> Vec<usize> {
+        fn is_role_disguise(script: &str) -> bool {
+            [
+                "Scp953RoleDisguise",
+                "Scp953MilitaryDisguise",
+                "StandardScpDisguise",
+                "Scp096Disguise",
+                "Scp106Disguise",
+                "ZombieDisguise",
+                "Scp953RevealForm",
+            ]
+            .iter()
+            .any(|name| script.ends_with(name))
+        }
+        self.disguises
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| is_role_disguise(&d.script))
+            .map(|(i, _)| i)
+            .collect()
     }
 }
 
@@ -1206,19 +1232,22 @@ impl Scp953 {
             grapple_decision::DISGUISE => {
                 g.apply_delay = f64::from(DISGUISE_ANIMATION_TIME);
                 // `Scp953DisguiseController.ApplyDisguise(in Footprint)`: the victim's
-                // own role disguise, else a same-team one, else a default.
+                // own role disguise (first exact match), else the *last* same-team
+                // disguise in registry order (the C# loop keeps overwriting), else a
+                // random role disguise ignoring unlocks.
                 let victim_role = g.victim_role;
                 let victim_team = g.victim_team;
-                let index = p
-                    .disguise_of_role(victim_role)
-                    .or_else(|| {
-                        p.disguises.iter().position(|d| {
-                            !d.is_reveal()
-                                && d.target_role >= 0
-                                && team_of_role(d.target_role) == victim_team
-                        })
+                let index = p.disguise_of_role(victim_role).or_else(|| {
+                    p.disguises.iter().rposition(|d| {
+                        !d.is_reveal()
+                            && d.target_role >= 0
+                            && team_of_role(d.target_role) == victim_team
                     })
-                    .or_else(|| p.default_disguises().into_iter().next());
+                });
+                let index = index.or_else(|| {
+                    let pool = p.role_disguises();
+                    pool.choose(&mut rand::thread_rng()).copied()
+                });
                 if let Some(index) = index {
                     self.pending_identity = Some(Identity {
                         role: victim_role,
@@ -2151,6 +2180,83 @@ mod tests {
             })
             .unwrap();
         assert!(damage < fate);
+    }
+
+    #[test]
+    fn grapple_disguise_decision_uses_last_same_team_then_random_role_disguise() {
+        // `Scp953DisguiseController.ApplyDisguise(in Footprint)`: exact role first,
+        // then the last same-team role disguise in registry order, then
+        // `GetRandomDisguiseRole(respectUnlocks: false)` over every role disguise.
+        let mut p = params();
+        let mut military = disguise(
+            "PlayerRoles.PlayableScps.Scp953.Disguises.Scp953MilitaryDisguise",
+            13,
+            5.0,
+        );
+        military.unlockable = true;
+        p.disguises = vec![
+            military,
+            disguise(
+                "PlayerRoles.PlayableScps.Scp953.Disguises.Scp953RoleDisguise",
+                15,
+                5.0,
+            ),
+            disguise(
+                "PlayerRoles.PlayableScps.Scp953.Disguises.Scp953MilitaryDisguise",
+                11,
+                5.0,
+            ),
+            disguise(
+                "PlayerRoles.PlayableScps.Scp953.Disguises.Scp953RevealForm",
+                -1,
+                0.0,
+            ),
+        ];
+        p.reveal_index = 3;
+        let grappled = |p: &Scp953Params, victim_role: i32| {
+            let mut s = Scp953::spawn(0.0, p.reveal_index);
+            s.init_unlocks(p);
+            s.pounce_state = pounce_state::LAND_GRAPPLE;
+            s.grapple = Some(GrappleState {
+                victim: 2,
+                serial: 7,
+                decision: grapple_decision::NOT_DECIDED,
+                elapsed: 0.0,
+                apply_delay: 0.0,
+                dropped: Vec::new(),
+                victim_role,
+                victim_team: team_of_role(victim_role),
+                victim_nickname: String::new(),
+                victim_unit: 0,
+                fate_sent: fate::DRAGGED_ALIVE,
+                ragdoll_serial: 0,
+            });
+            let mut out = Vec::new();
+            s.server_process_decision(p, grapple_decision::DISGUISE, 1.0, &mut out);
+            s
+        };
+        // NTF Specialist (4) has no exact disguise; all three military/guard
+        // disguises share its team, so the last in registry order (11) wins.
+        let s = grappled(&p, 4);
+        assert_eq!(s.queued.map(|(i, _)| i), Some(2), "last same-team disguise");
+        // Class-D (1): no exact and no same-team disguise in the pool, so the
+        // choice is random over every role disguise, unlockable ones included.
+        let pool = p.role_disguises();
+        assert_eq!(pool, vec![0, 1, 2, 3]);
+        let mut chosen = std::collections::HashSet::new();
+        for _ in 0..40 {
+            let s = grappled(&p, 1);
+            let index = s.queued.expect("a disguise is queued").0;
+            assert!(
+                pool.contains(&index),
+                "fallback outside the role pool: {index}"
+            );
+            chosen.insert(index);
+        }
+        assert!(
+            chosen.len() > 1,
+            "fallback disguise must be random, got {chosen:?}"
+        );
     }
 
     #[test]

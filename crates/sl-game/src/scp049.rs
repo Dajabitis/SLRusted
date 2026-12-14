@@ -471,6 +471,9 @@ impl Scp049 {
     ) {
         self.sense_target = None;
         self.sense_cooldown.trigger(SENSE_LOST_COOLDOWN, ctx.now);
+        // `Scp049SenseAbility.ServerLoseTarget` also clears the channeled `Duration`
+        // (`AbilityCooldown.Clear`: initial 0, next use 1) before sending the RPC.
+        self.sense_duration = AbilityCooldown::default();
         out.push(self.sense_rpc(p, targets));
     }
 
@@ -650,10 +653,12 @@ impl Scp049 {
         let count = corpse.owner.map_or(0, resurrections);
         let spawnable = corpse.owner.is_some_and(owner_spawnable);
         let error = self.check_begin_conditions(p, ctx, corpse, flags, count, spawnable);
-        // ServerValidateAny runs after ServerValidateBegin; a failed begin keeps its error
-        // (MaxReached/Expired/...), a passed begin that fails ValidateAny becomes TargetNull.
-        let error = if error == resurrect_error::NONE
-            && !self.validate_any(me, corpses, corpse_flags, resurrections, owner_spawnable)
+        // `Scp049ResurrectAbility.ServerValidateBegin`: `ServerValidateAny` runs after
+        // the begin checks and *unconditionally* replaces the error with TargetNull
+        // when it fails (a corpse at MaxReached therefore reports TargetNull, not
+        // MaxReached); with no plugin/event layer in between, that byte is what the
+        // client receives.
+        let error = if !self.validate_any(me, corpses, corpse_flags, resurrections, owner_spawnable)
         {
             resurrect_error::TARGET_NULL
         } else {
@@ -1123,6 +1128,8 @@ mod tests {
             &spawnable,
         );
         assert!(!s.sense_active());
+        // `ServerLoseTarget` clears the channeled Duration (`AbilityCooldown.Clear`).
+        assert_eq!(s.sense_duration, AbilityCooldown::default());
         assert!(
             out.iter()
                 .any(|a| matches!(a, Action::Rpc { index: 4, .. }))
@@ -1265,7 +1272,8 @@ mod tests {
         assert_eq!(r.read_u32().unwrap(), 0);
         assert_eq!(r.read_f64().unwrap(), 0.0);
         assert_eq!(r.read_u8().unwrap(), resurrect_error::EXPIRED);
-        // Two resurrections already: MaxReached.
+        // Two resurrections already: `ServerValidateAny` fails on the limit and
+        // unconditionally replaces the begin error with TargetNull.
         let out = s
             .on_command(
                 &p,
@@ -1282,6 +1290,17 @@ mod tests {
             .unwrap();
         assert!(!s.resurrect_in_progress());
         assert!(!out.is_empty());
+        let rpc = out.iter().find_map(|a| match a {
+            Action::Rpc {
+                index: 3, payload, ..
+            } => Some(payload.clone()),
+            _ => None,
+        });
+        let payload = rpc.expect("error rpc");
+        let mut r = NetworkReader::new(&payload);
+        assert_eq!(r.read_u32().unwrap(), 0);
+        assert_eq!(r.read_f64().unwrap(), 0.0);
+        assert_eq!(r.read_u8().unwrap(), resurrect_error::TARGET_NULL);
     }
 
     fn payload_empty_resurrect(net_id: u32) -> Vec<u8> {

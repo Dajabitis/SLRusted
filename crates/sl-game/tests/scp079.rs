@@ -286,6 +286,41 @@ impl Fixture {
         );
     }
 
+    /// Steps the simulation at 0.25 s frames until 079's aux stops rising (the tier
+    /// cap; a fresh 079 spawns at zero aux). Returns the end time: callers continue
+    /// their timelines from there.
+    fn charge_aux(&mut self, conn: ConnectionId, mut now: f64) -> f64 {
+        let mut last = -1.0f32;
+        for _ in 0..4000 {
+            let aux = self.session.scp079_aux(conn).unwrap_or(0.0);
+            if aux <= last {
+                break;
+            }
+            last = aux;
+            now += 0.25;
+            self.session
+                .update_map(&mut self.world, &mut self.doors, now);
+            self.session.update_with_doors(
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                &self.ready,
+                Some(&self.doors),
+                now,
+                now,
+                0.25,
+            );
+            self.session.flush_door_ops_with(
+                &mut self.world,
+                &mut self.doors,
+                Some(&mut self.server),
+                Some(&self.players),
+                now,
+            );
+        }
+        now
+    }
+
     /// Permissionless HCZ doors currently locked by the recontainer's `NoPower`.
     fn no_power_doors(&self) -> usize {
         self.doors
@@ -378,6 +413,7 @@ fn targeted_lock_changes_only_one_component_of_a_multi_leaf_door() {
     f.session
         .scp079_set_experience(1, 300, true, &f.players, &mut f.world, &mut f.server, 1.5);
     f.step(1.6);
+    let t = f.charge_aux(1, 1.6);
 
     let entries = {
         let rooms = f.session.rooms_ref();
@@ -402,12 +438,12 @@ fn targeted_lock_changes_only_one_component_of_a_multi_leaf_door() {
     };
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 2.0);
-    f.step(2.1);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
     let mut payload = NetworkWriter::new();
     payload.write_u32(door);
-    f.command(1, p.door_lock, payload.into_bytes(), 3.0);
-    f.step(3.1);
+    f.command(1, p.door_lock, payload.into_bytes(), t + 1.0);
+    f.step(t + 1.1);
 
     let locks = f.doors.component_locks(&f.world, door);
     assert_ne!(
@@ -422,8 +458,8 @@ fn targeted_lock_changes_only_one_component_of_a_multi_leaf_door() {
             "component {component} of door {door} must stay unlocked"
         );
     }
-    f.command(1, p.lock_release, Vec::new(), 4.0);
-    f.step(4.1);
+    f.command(1, p.lock_release, Vec::new(), t + 2.0);
+    f.step(t + 2.1);
     for (component, value) in f.doors.component_locks(&f.world, door).iter().enumerate() {
         assert_eq!(
             value & lock::REGULAR_079,
@@ -442,6 +478,7 @@ fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
     f.session
         .scp079_set_experience(1, 300, true, &f.players, &mut f.world, &mut f.server, 1.5);
     f.step(1.6);
+    let t = f.charge_aux(1, 1.6);
 
     // A room with three lockable doors and a camera in it.
     let rooms = f.session.rooms_ref();
@@ -487,15 +524,15 @@ fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 2.0);
-    f.step(2.1);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
 
     let target = doors[0];
     let others = &doors[1..3];
     let mut payload = NetworkWriter::new();
     payload.write_u32(target);
-    f.command(1, p.door_lock, payload.into_bytes(), 3.0);
-    f.step(3.1);
+    f.command(1, p.door_lock, payload.into_bytes(), t + 1.0);
+    f.step(t + 1.1);
     assert_ne!(
         f.door_locks(target) & lock::REGULAR_079,
         0,
@@ -508,8 +545,8 @@ fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
             "door {other} in room {room} must stay unlocked"
         );
     }
-    f.command(1, p.lock_release, Vec::new(), 4.0);
-    f.step(4.1);
+    f.command(1, p.lock_release, Vec::new(), t + 2.0);
+    f.step(t + 2.1);
     assert_eq!(f.door_locks(target) & lock::REGULAR_079, 0, "released");
     for &other in others {
         assert_eq!(
@@ -547,12 +584,13 @@ fn scp079_spawns_without_a_body_and_sends_its_initial_state() {
     assert_eq!(camera.label, "079 CONT CHAMBER");
     assert_eq!(f.session.room_zone_of_camera(cam), zone::HEAVY_CONTAINMENT);
     let _ = default;
-    // Full tier-0 aux.
+    // Zero aux at spawn (`Scp079AuxManager.SpawnObject`: `CurrentAux = 0f`).
     let aux_rpc = rpcs
         .iter()
         .find(|(conn, index, _)| *conn == 1 && *index == f.params.aux)
         .expect("aux rpc to the owner");
-    assert_eq!(aux_rpc.2, 100u16.to_le_bytes());
+    assert_eq!(aux_rpc.2, 0u16.to_le_bytes());
+    assert_eq!(f.session.scp079_aux(1), Some(0.0));
     // The tier starts at 0 exp.
     let tier_rpc = rpcs
         .iter()
@@ -568,6 +606,7 @@ fn camera_switch_costs_aux_and_moves_the_viewpoint() {
     let Some(mut f) = fixture(12345) else { return };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
+    let t = f.charge_aux(1, 1.0);
     let p = f.params.clone();
     let start = f.session.scp079_camera(1).unwrap();
     // A camera in another room of the same zone costs ceil(distance * 0.16).
@@ -580,8 +619,8 @@ fn camera_switch_costs_aux_and_moves_the_viewpoint() {
     let target_id = target.id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(target_id);
-    f.command(1, p.camera, payload.into_bytes(), 2.0);
-    let rpcs = f.rpcs(2.0);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    let rpcs = f.rpcs(t);
     let camera_rpc = rpcs
         .iter()
         .find(|(_, index, _)| *index == p.camera)
@@ -597,8 +636,8 @@ fn camera_switch_costs_aux_and_moves_the_viewpoint() {
     // An invalid camera id is refused with the InvalidCamera error.
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(65535);
-    f.command(1, p.camera, payload.into_bytes(), 3.0);
-    let rpcs = f.rpcs(3.0);
+    f.command(1, p.camera, payload.into_bytes(), t + 1.0);
+    let rpcs = f.rpcs(t + 1.0);
     let refusal = rpcs
         .iter()
         .find(|(_, index, _)| *index == p.camera)
@@ -655,6 +694,7 @@ fn door_toggle_lock_and_blackout_act_on_the_facility() {
     let Some(mut f) = fixture(12345) else { return };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
+    let t = f.charge_aux(1, 1.0);
     let p = f.params.clone();
     let door = f.door;
     // Move 079 to a camera in the door's room.
@@ -668,20 +708,20 @@ fn door_toggle_lock_and_blackout_act_on_the_facility() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 1.5);
-    f.step(1.6);
-    f.rpcs(1.6);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
+    f.rpcs(t + 0.1);
     // An inactive gate must not consume energy or start the ability cooldown.
     let aux_before = f.session.scp079_aux(1).unwrap();
-    f.command(1, p.tesla, Vec::new(), 1.61);
+    f.command(1, p.tesla, Vec::new(), t + 0.11);
     assert_eq!(f.session.scp079_aux(1).unwrap(), aux_before);
 
     // Open the door (it starts closed): the interaction runs through Doors.
     let was_open = f.door_open(door);
     let mut payload = NetworkWriter::new();
     payload.write_u32(door);
-    f.command(1, p.door_state, payload.into_bytes(), 2.0);
-    f.step(2.1);
+    f.command(1, p.door_state, payload.into_bytes(), t + 1.0);
+    f.step(t + 1.1);
     assert_ne!(f.door_open(door), was_open, "the door toggled");
     let aux_after_open = f.session.scp079_aux(1).unwrap();
     assert!(aux_after_open < 100.0);
@@ -689,8 +729,8 @@ fn door_toggle_lock_and_blackout_act_on_the_facility() {
     // Lock it: tier 0 cannot (min tier index 2). Grant exp to reach tier 2.
     let mut payload = NetworkWriter::new();
     payload.write_u32(door);
-    f.command(1, p.door_lock, payload.into_bytes(), 3.0);
-    f.step(3.1);
+    f.command(1, p.door_lock, payload.into_bytes(), t + 2.0);
+    f.step(t + 2.1);
     assert_eq!(f.door_locks(door) & lock::REGULAR_079, 0, "tier too low");
     assert!(f.session.scp079_set_experience(
         1,
@@ -699,22 +739,22 @@ fn door_toggle_lock_and_blackout_act_on_the_facility() {
         &f.players,
         &mut f.world,
         &mut f.server,
-        3.2
+        t + 2.2
     ));
-    f.step(3.3);
+    f.step(t + 2.3);
     let mut payload = NetworkWriter::new();
     payload.write_u32(door);
-    f.command(1, p.door_lock, payload.into_bytes(), 3.4);
-    f.step(3.5);
+    f.command(1, p.door_lock, payload.into_bytes(), t + 2.4);
+    f.step(t + 2.5);
     assert_ne!(f.door_locks(door) & lock::REGULAR_079, 0, "locked");
     // The lock stops aux regen and the closed door drains it.
     let aux_locked = f.session.scp079_aux(1).unwrap();
-    f.step(4.5);
+    f.step(t + 3.5);
     let aux_later = f.session.scp079_aux(1).unwrap();
     assert!(aux_later <= aux_locked, "no regen while locked");
     // Release the lock.
-    f.command(1, p.lock_release, Vec::new(), 5.0);
-    f.step(5.1);
+    f.command(1, p.lock_release, Vec::new(), t + 4.0);
+    f.step(t + 4.1);
     assert_eq!(f.door_locks(door) & lock::REGULAR_079, 0, "unlocked");
 
     // Blackout the room: tier 2 has capacity 2.
@@ -723,18 +763,18 @@ fn door_toggle_lock_and_blackout_act_on_the_facility() {
         .session
         .room_light_controller(room, f.cameras.camera(camera).unwrap().position[1]);
     assert!(controller.is_some(), "the room has a light controller");
-    f.command(1, p.blackout_room, Vec::new(), 6.0);
-    f.step(6.1);
+    f.command(1, p.blackout_room, Vec::new(), t + 5.0);
+    f.step(t + 5.1);
     let controller = controller.unwrap();
     assert!(
         !f.session.room_lights_enabled(controller, &f.world),
         "the lights went out"
     );
     // A second blackout of the same room is on cooldown.
-    f.command(1, p.blackout_room, Vec::new(), 7.0);
-    f.step(7.1);
+    f.command(1, p.blackout_room, Vec::new(), t + 6.0);
+    f.step(t + 6.1);
     // (the lights stay out; the cooldown map is in the RPC)
-    let rpcs = f.rpcs(7.1);
+    let rpcs = f.rpcs(t + 6.1);
     let blackout = rpcs
         .iter()
         .rev()
@@ -755,6 +795,7 @@ fn lockdown_closes_and_locks_the_room_then_releases() {
     f.session
         .scp079_set_experience(1, 600, true, &f.players, &mut f.world, &mut f.server, 1.5);
     f.step(1.6);
+    let t = f.charge_aux(1, 1.6);
     // Move to the HCZ_079 camera (the door's room).
     let door_rooms = f.door_rooms(f.door);
     let camera = f
@@ -766,32 +807,26 @@ fn lockdown_closes_and_locks_the_room_then_releases() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 1.7);
-    f.step(1.8);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
     // Open the door first so the lockdown has something to close.
     if !f.door_open(f.door) {
         let mut payload = NetworkWriter::new();
         payload.write_u32(f.door);
-        f.command(1, p.door_state, payload.into_bytes(), 1.9);
-        f.step(2.0);
+        f.command(1, p.door_state, payload.into_bytes(), t + 0.2);
+        f.step(t + 0.3);
     }
-    f.command(1, p.lockdown, Vec::new(), 2.5);
-    // The lockdown needs 120 aux (15.0); let it regenerate after the door open (the
-    // tier-3 regen is 4/s, but the test steps advance 1/60 s of regen each, so wait
-    // enough frames to cover the 30 aux deficit).
-    for t in 0..600 {
-        f.step(2.6 + t as f64 * 0.1);
-    }
-    f.command(1, p.lockdown, Vec::new(), 62.6);
+    // The charged tier-3 aux (160) covers the 120-point lockdown cost directly.
+    f.command(1, p.lockdown, Vec::new(), t + 0.4);
     // The lockdown closes the door as its animation settles, then locks it.
-    for t in 0..40 {
-        f.step(62.7 + t as f64 * 0.1);
+    for i in 0..40 {
+        f.step(t + 0.5 + i as f64 * 0.1);
     }
     assert!(!f.door_open(f.door), "the lockdown closed the door");
     assert_ne!(f.door_locks(f.door) & lock::LOCKDOWN_079, 0, "locked down");
     // After the duration (7 s) the lockdown releases; the cooldown (10 s) continues.
-    for t in 0..200 {
-        f.step(66.7 + t as f64 * 0.1);
+    for i in 0..200 {
+        f.step(t + 4.5 + i as f64 * 0.1);
     }
     assert_eq!(f.door_locks(f.door) & lock::LOCKDOWN_079, 0, "released");
 }
@@ -801,6 +836,7 @@ fn tesla_burst_fires_from_the_gates_camera() {
     let Some(mut f) = fixture(12345) else { return };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
+    let t = f.charge_aux(1, 1.0);
     let p = f.params.clone();
     // Find a Tesla gate and a camera in its grid cell.
     let gate = f
@@ -817,16 +853,16 @@ fn tesla_burst_fires_from_the_gates_camera() {
         .expect("a Tesla gate with a camera");
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(gate.1);
-    f.command(1, p.camera, payload.into_bytes(), 1.5);
-    f.step(1.6);
-    f.rpcs(1.6);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
+    f.rpcs(t + 0.1);
     // The gates start inactive for InactiveTime; let them activate.
-    for t in 0..100 {
-        f.step(1.7 + t as f64 * 0.1);
+    for i in 0..100 {
+        f.step(t + 0.2 + i as f64 * 0.1);
     }
-    f.command(1, p.tesla, Vec::new(), 12.0);
+    f.command(1, p.tesla, Vec::new(), t + 11.0);
     // The gate's RpcInstantBurst and the tesla cooldown RPC went out in the same flush.
-    f.server.broadcast(12.0, |_| Vec::new());
+    f.server.broadcast(t + 11.0, |_| Vec::new());
     let mut burst = false;
     let mut cooldown_rpc = false;
     while let Some(tx) = f.server.poll_transmit() {
@@ -858,13 +894,13 @@ fn tesla_burst_fires_from_the_gates_camera() {
     // The tesla cooldown RPC reached the owner.
     assert!(cooldown_rpc);
     // Let the gate itself finish before testing the separate ability cooldown.
-    for t in 1..=10 {
-        f.step(12.0 + f64::from(t) * 0.1);
+    for i in 1..=10 {
+        f.step(t + 11.0 + f64::from(i) * 0.1);
     }
-    f.rpcs(13.0);
+    f.rpcs(t + 12.0);
     // A second burst inside the cooldown is refused, including the gate RPC.
-    f.command(1, p.tesla, Vec::new(), 13.0);
-    f.server.broadcast(13.0, |_| Vec::new());
+    f.command(1, p.tesla, Vec::new(), t + 12.0);
+    f.server.broadcast(t + 12.0, |_| Vec::new());
     while let Some(tx) = f.server.poll_transmit() {
         for message in unbatch(&tx.data).unwrap().1 {
             let (id, payload) = unpack(message).unwrap();
@@ -1145,6 +1181,7 @@ fn late_join_gets_the_current_state_and_role_change_cleans_up() {
     let Some(mut f) = fixture(12345) else { return };
     f.set_role(1, role::SCP_079, 1.0);
     f.rpcs(1.0);
+    let t = f.charge_aux(1, 1.0);
     let p = f.params.clone();
     // Switch to another camera so the state is not the default.
     let start = f.session.scp079_camera(1).unwrap();
@@ -1157,13 +1194,13 @@ fn late_join_gets_the_current_state_and_role_change_cleans_up() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(target);
-    f.command(1, p.camera, payload.into_bytes(), 1.5);
-    f.step(1.6);
-    f.rpcs(1.6);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
+    f.rpcs(t + 0.1);
     // A late joiner (player 3 becomes ready) gets the current camera.
     f.session
-        .on_ready_client(3, &f.players, &mut f.world, &mut f.server, 2.0);
-    let rpcs = f.rpcs(2.0);
+        .on_ready_client(3, &f.players, &mut f.world, &mut f.server, t + 1.0);
+    let rpcs = f.rpcs(t + 1.0);
     let camera_rpc = rpcs
         .iter()
         .find(|(conn, index, _)| *conn == 3 && *index == p.camera)
@@ -1172,9 +1209,16 @@ fn late_join_gets_the_current_state_and_role_change_cleans_up() {
     r.read_u8().unwrap();
     assert_eq!(r.read_u16().unwrap(), target);
     // Role change releases the locks and removes the state.
-    f.session
-        .scp079_set_experience(1, 300, true, &f.players, &mut f.world, &mut f.server, 2.5);
-    f.step(2.6);
+    f.session.scp079_set_experience(
+        1,
+        300,
+        true,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        t + 1.5,
+    );
+    f.step(t + 1.6);
     let door_rooms = f.door_rooms(f.door);
     let camera = f
         .cameras
@@ -1185,20 +1229,19 @@ fn late_join_gets_the_current_state_and_role_change_cleans_up() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 2.7);
-    f.step(2.8);
+    f.command(1, p.camera, payload.into_bytes(), t + 1.7);
+    f.step(t + 1.8);
     let mut payload = NetworkWriter::new();
     payload.write_u32(f.door);
-    // Aux is just under the 31-point closed-door lock cost at 2.9 (tier-2 regen
-    // is 3.5/s in 15.0, applied per 1/60 s step); step until it crosses.
-    for t in 0..30 {
-        f.step(2.9 + t as f64 * 0.1);
+    // Step a little so aux tops up toward the tier-2 cap before locking.
+    for i in 0..30 {
+        f.step(t + 1.9 + i as f64 * 0.1);
     }
-    f.command(1, p.door_lock, payload.into_bytes(), 6.0);
-    f.step(6.1);
+    f.command(1, p.door_lock, payload.into_bytes(), t + 5.0);
+    f.step(t + 5.1);
     assert_ne!(f.door_locks(f.door) & lock::REGULAR_079, 0);
-    f.set_role(1, role::SPECTATOR, 6.2);
-    f.step(6.3);
+    f.set_role(1, role::SPECTATOR, t + 5.2);
+    f.step(t + 5.3);
     assert_eq!(
         f.door_locks(f.door) & lock::REGULAR_079,
         0,
@@ -1232,6 +1275,7 @@ fn microhid_wind_down_pays_079_once_with_an_scp_nearby() {
         &mut f.server,
         1.1
     ));
+    let t = f.charge_aux(1, 1.1);
     // 079 marks the room by toggling a door it sees through that room's camera.
     let p = f.params.clone();
     let camera = f
@@ -1243,12 +1287,12 @@ fn microhid_wind_down_pays_079_once_with_an_scp_nearby() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 1.2);
-    f.step(1.3);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
     let mut payload = NetworkWriter::new();
     payload.write_u32(f.door);
-    f.command(1, p.door_state, payload.into_bytes(), 1.4);
-    f.step(1.5);
+    f.command(1, p.door_state, payload.into_bytes(), t + 0.2);
+    f.step(t + 0.3);
     // The scientist winds up a Micro-HID, then releases it while holding it.
     let serial = {
         let inv = f.session.inventories_mut().unwrap();
@@ -1260,7 +1304,7 @@ fn microhid_wind_down_pays_079_once_with_an_scp_nearby() {
                 &f.players,
                 &mut f.world,
                 &mut f.server,
-                2.0,
+                t + 0.5,
             )
             .expect("the Micro-HID is given");
         assert!(
@@ -1269,23 +1313,25 @@ fn microhid_wind_down_pays_079_once_with_an_scp_nearby() {
         );
         let sync = inv.microhids.template.as_ref().unwrap().input_sync;
         inv.microhids
-            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], 2.0)
+            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], t + 0.5)
             .unwrap();
         serial
     };
-    for t in 0..310 {
-        f.step(2.1 + f64::from(t) / 60.0);
+    for i in 0..310 {
+        f.step(t + 0.6 + f64::from(i) / 60.0);
     }
     {
         let inv = f.session.inventories_mut().unwrap();
         let sync = inv.microhids.template.as_ref().unwrap().input_sync;
-        inv.microhids.on_command(serial, &[sync, 0], 7.3).unwrap();
+        inv.microhids
+            .on_command(serial, &[sync, 0], t + 5.8)
+            .unwrap();
     }
     // The next cycle update reports the wind-down; `HidStoppedReward` pays 50 experience.
-    for t in 0..5 {
-        f.step(7.4 + f64::from(t) / 60.0);
+    for i in 0..5 {
+        f.step(t + 5.9 + f64::from(i) / 60.0);
     }
-    let rpcs = f.rpcs(7.5);
+    let rpcs = f.rpcs(t + 6.0);
     let tier = rpcs
         .iter()
         .filter(|(_, index, _)| *index == p.tier)
@@ -1319,6 +1365,7 @@ fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
         &mut f.server,
         1.1
     ));
+    let t = f.charge_aux(1, 1.1);
     let p = f.params.clone();
     let camera = f
         .cameras
@@ -1329,12 +1376,12 @@ fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 1.2);
-    f.step(1.3);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
     let mut payload = NetworkWriter::new();
     payload.write_u32(f.door);
-    f.command(1, p.door_state, payload.into_bytes(), 1.4);
-    f.step(1.5);
+    f.command(1, p.door_state, payload.into_bytes(), t + 0.2);
+    f.step(t + 0.3);
     let serial = {
         let inv = f.session.inventories_mut().unwrap();
         let serial = inv
@@ -1345,7 +1392,7 @@ fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
                 &f.players,
                 &mut f.world,
                 &mut f.server,
-                2.0,
+                t + 0.5,
             )
             .expect("the Micro-HID is given");
         assert!(
@@ -1354,12 +1401,12 @@ fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
         );
         let sync = inv.microhids.template.as_ref().unwrap().input_sync;
         inv.microhids
-            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], 2.0)
+            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], t + 0.5)
             .unwrap();
         serial
     };
-    for t in 0..310 {
-        f.step(2.1 + f64::from(t) / 60.0);
+    for i in 0..310 {
+        f.step(t + 0.6 + f64::from(i) / 60.0);
     }
     assert_eq!(
         f.session
@@ -1386,10 +1433,10 @@ fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
     };
     assert!(
         f.session
-            .kill(2, &kill, &f.players, &mut f.world, &mut f.server, 7.4)
+            .kill(2, &kill, &f.players, &mut f.world, &mut f.server, t + 5.9)
     );
-    f.step(7.5);
-    let rpcs = f.rpcs(7.5);
+    f.step(t + 6.0);
+    let rpcs = f.rpcs(t + 6.0);
     let tier = rpcs
         .iter()
         .filter(|(_, index, _)| *index == p.tier)
@@ -1425,6 +1472,7 @@ fn microhid_wind_down_respects_the_damage_cooldown() {
         &mut f.server,
         1.1
     ));
+    let t = f.charge_aux(1, 1.1);
     let p = f.params.clone();
     let camera = f
         .cameras
@@ -1435,12 +1483,12 @@ fn microhid_wind_down_respects_the_damage_cooldown() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 1.2);
-    f.step(1.3);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
     let mut payload = NetworkWriter::new();
     payload.write_u32(f.door);
-    f.command(1, p.door_state, payload.into_bytes(), 1.4);
-    f.step(1.5);
+    f.command(1, p.door_state, payload.into_bytes(), t + 0.2);
+    f.step(t + 0.3);
     let serial = {
         let inv = f.session.inventories_mut().unwrap();
         let serial = inv
@@ -1451,7 +1499,7 @@ fn microhid_wind_down_respects_the_damage_cooldown() {
                 &f.players,
                 &mut f.world,
                 &mut f.server,
-                2.0,
+                t + 0.5,
             )
             .expect("the Micro-HID is given");
         assert!(
@@ -1460,12 +1508,12 @@ fn microhid_wind_down_respects_the_damage_cooldown() {
         );
         let sync = inv.microhids.template.as_ref().unwrap().input_sync;
         inv.microhids
-            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], 2.0)
+            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], t + 0.5)
             .unwrap();
         serial
     };
-    for t in 0..310 {
-        f.step(2.1 + f64::from(t) / 60.0);
+    for i in 0..310 {
+        f.step(t + 0.6 + f64::from(i) / 60.0);
     }
     let hid_damage = sl_game::damage::DamageHandler {
         attacker: None,
@@ -1482,17 +1530,19 @@ fn microhid_wind_down_respects_the_damage_cooldown() {
         &f.players,
         &mut f.world,
         &mut f.server,
-        7.2,
+        t + 5.7,
     );
     {
         let inv = f.session.inventories_mut().unwrap();
         let sync = inv.microhids.template.as_ref().unwrap().input_sync;
-        inv.microhids.on_command(serial, &[sync, 0], 7.3).unwrap();
+        inv.microhids
+            .on_command(serial, &[sync, 0], t + 5.8)
+            .unwrap();
     }
-    for t in 0..5 {
-        f.step(7.4 + f64::from(t) / 60.0);
+    for i in 0..5 {
+        f.step(t + 5.9 + f64::from(i) / 60.0);
     }
-    let rpcs = f.rpcs(7.5);
+    let rpcs = f.rpcs(t + 6.0);
     let hid_exp = rpcs.iter().any(|(_, index, payload)| {
         *index == p.tier && payload.len() >= 2 && payload[0..2] == 50u16.to_le_bytes()
     });
@@ -1529,6 +1579,7 @@ fn microhid_holder_death_ignores_the_damage_cooldown() {
         &mut f.server,
         1.1
     ));
+    let t = f.charge_aux(1, 1.1);
     let p = f.params.clone();
     let camera = f
         .cameras
@@ -1539,12 +1590,12 @@ fn microhid_holder_death_ignores_the_damage_cooldown() {
         .id;
     let mut payload = NetworkWriter::new();
     payload.write_u8(0).write_u16(camera);
-    f.command(1, p.camera, payload.into_bytes(), 1.2);
-    f.step(1.3);
+    f.command(1, p.camera, payload.into_bytes(), t);
+    f.step(t + 0.1);
     let mut payload = NetworkWriter::new();
     payload.write_u32(f.door);
-    f.command(1, p.door_state, payload.into_bytes(), 1.4);
-    f.step(1.5);
+    f.command(1, p.door_state, payload.into_bytes(), t + 0.2);
+    f.step(t + 0.3);
     let serial = {
         let inv = f.session.inventories_mut().unwrap();
         let serial = inv
@@ -1555,7 +1606,7 @@ fn microhid_holder_death_ignores_the_damage_cooldown() {
                 &f.players,
                 &mut f.world,
                 &mut f.server,
-                2.0,
+                t + 0.5,
             )
             .expect("the Micro-HID is given");
         assert!(
@@ -1564,12 +1615,12 @@ fn microhid_holder_death_ignores_the_damage_cooldown() {
         );
         let sync = inv.microhids.template.as_ref().unwrap().input_sync;
         inv.microhids
-            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], 2.0)
+            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], t + 0.5)
             .unwrap();
         serial
     };
-    for t in 0..310 {
-        f.step(2.1 + f64::from(t) / 60.0);
+    for i in 0..310 {
+        f.step(t + 0.6 + f64::from(i) / 60.0);
     }
     assert_eq!(
         f.session
@@ -1597,7 +1648,7 @@ fn microhid_holder_death_ignores_the_damage_cooldown() {
         &f.players,
         &mut f.world,
         &mut f.server,
-        7.2,
+        t + 5.7,
     );
     let kill = sl_game::damage::DamageHandler {
         attacker: Some(sl_game::damage::Attacker {
@@ -1612,10 +1663,10 @@ fn microhid_holder_death_ignores_the_damage_cooldown() {
     };
     assert!(
         f.session
-            .kill(2, &kill, &f.players, &mut f.world, &mut f.server, 7.4)
+            .kill(2, &kill, &f.players, &mut f.world, &mut f.server, t + 5.9)
     );
-    f.step(7.5);
-    let rpcs = f.rpcs(7.5);
+    f.step(t + 6.0);
+    let rpcs = f.rpcs(t + 6.0);
     let tier = rpcs
         .iter()
         .filter(|(_, index, _)| *index == p.tier)
@@ -1651,6 +1702,51 @@ fn different_seeds_register_their_own_cameras() {
             .expect("the containment chamber camera");
         assert_eq!(default.label, "079 CONT CHAMBER");
     }
+}
+
+/// `Scp079Role.IsImmuneToWarhead`: only at the maximum tier and only while
+/// another SCP is alive outside the facility (not detonatable).
+#[test]
+fn max_tier_079_is_warhead_immune_only_with_a_safe_scp() {
+    let Some(mut f) = fixture(12345) else { return };
+    f.set_role(1, role::SCP_079, 1.0);
+    f.set_role(2, role::SCP_173, 1.0);
+    f.rpcs(1.0);
+    assert!(f.session.scp079_set_experience(
+        1,
+        100_000,
+        true,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.5
+    ));
+    assert!(
+        !f.session.scp079_warhead_immune(1),
+        "the other SCP is inside the facility"
+    );
+    let surface = (0..f.session.room_count())
+        .find(|&i| f.session.rooms_ref().room_zone(i) == zone::SURFACE)
+        .expect("a surface room");
+    let center = f.session.rooms_ref().room_position(surface).unwrap();
+    assert!(f.session.teleport(2, center, &mut f.server, 2.0));
+    assert!(
+        f.session.scp079_warhead_immune(1),
+        "max tier with a safe SCP outside"
+    );
+    assert!(f.session.scp079_set_experience(
+        1,
+        0,
+        true,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.5
+    ));
+    assert!(
+        !f.session.scp079_warhead_immune(1),
+        "below max tier the immunity does not apply"
+    );
 }
 
 /// One observed CASSIE payload: text, raw subtitle mode and translated (type, data) parts.

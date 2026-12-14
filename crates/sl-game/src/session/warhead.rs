@@ -216,8 +216,12 @@ impl Session {
                     let victims: Vec<_> = self
                         .roles
                         .iter()
-                        .filter(|(_, r)| {
+                        .filter(|(conn, r)| {
                             r.is_alive()
+                                // `AlphaWarheadController.Detonate`: FPC roles die only
+                                // when detonatable; `IWarheadImmuneRole` (SCP-079 at max
+                                // tier with another SCP safe) is exempt.
+                                && !self.scp079_warhead_immune(**conn)
                                 && (!crate::roles::is_fpc(r.role)
                                     || self.rooms.zone_at(r.position, self.physics.as_ref())
                                         != zone::SURFACE
@@ -243,6 +247,8 @@ impl Session {
                     if let Some(warhead) = &self.warhead {
                         warhead.detonate_rpc(world, server, now);
                     }
+                    // `Scp079LostSignalHandler` listens to the same detonation.
+                    logs.extend(self.scp079_on_warhead_detonated(players, world, server, now));
                     logs.push("Alpha Warhead detonated".into());
                 }
                 _ => {}
