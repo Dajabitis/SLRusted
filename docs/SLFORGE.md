@@ -579,6 +579,47 @@ Proposed acceptance budgets, to calibrate with owner after baseline (not current
 
 Compatibility test set: choose 3–5 representative open/owner-authorized plugins (event-only, commands/config, custom item, custom role, fake visuals), record exact source/references, method and event demands. Build/port to SLForge native first, then optional adapter; each unsupported API maps to a concrete missing contract or deliberate NotSupported. Count ported and tested plugins separately; no claim 100% LabAPI/EXILED compatible. Do not ship EXILED or decompiled implementation without license review. No fake `ReferenceHub`/Unity engine emulator. Maintain native SDK stability even if adapter changes. User need not use native patches in typical supported cases; truly new mechanics may still require an intentional core feature (or client changes), not expose arbitrary unsafe memory as a shortcut.
 
+### 8.2.1. NativePatch design (future, managed extension points — no code rewriting)
+
+The owner-thread `PatchRegistry` (`crates/slforge-inprocess/src/resources.rs`) already
+declares the contract and installs no hooks: `PatchDeclaration { id, target, kind,
+epoch, reads, writes, order, activation }` with kinds Prefix/Postfix/Replacement/
+Finalizer, conflict detection (a Replacement owns its target; write/read resource
+conflicts reject registration), deterministic `(order, id)` activation ordering, and
+epoch-scoped removal on unload/reload. NativePatch will build on it as *managed
+extension points inside this core*, never as machine-code or IL rewriting:
+
+- **Targets are stable string ids of named hook points** placed at central funnels
+  (damage commit, role-change commit, fire, item-use stages, door/elevator/warhead
+  interacts), reviewed per point like events. A future `SLForge.Compatibility`
+  adapter maps Harmony Prefix/Postfix declarations to these ids by stable contract
+  identifiers (the `EventKind` registry pattern: append-only numeric ids, both
+  languages); Transpilers have no equivalent and stay explicitly unsupported.
+- **Typed payloads:** Prefix receives the staged args (may mutate with the same
+  per-handler capture/validate/restore rules as staged events, and may
+  `SkipOriginal`); Postfix observes/mutates the result; Replacement supplies the
+  whole behaviour (exclusive registration); Finalizer always runs for cleanup.
+  C# handlers register through `Context.Patches` returning a generation-bound
+  `IDisposable`; Rust handlers register `PatchDeclaration`s directly. Both resolve
+  to the same registry rows, so ordering/conflicts are identical across languages.
+- **Ownership and lifetime:** every registration carries the plugin epoch;
+  unload/reload removes rows via `remove_epoch` and pending invocations check
+  epoch currency before entering managed/native code (no stale-generation calls,
+  mirroring subscription leases). Registration is owner-thread only.
+- **Zero-cost absence:** a hook point with no registered patches (and no interested
+  subscriber) is a single counter/branch check at the funnel — no allocation, no
+  ABI crossing, no lock. Interest is published through the same mask machinery as
+  events; the two-level mask plan (family word + per-event word, second word via a
+  versioned sink export) keeps the per-dispatch check at one atomic load as the
+  catalogue grows toward 256–512 kinds.
+- **Compatibility boundary:** `SLForge.Compatibility` (future) may analyse
+  EXILED/LabAPI assemblies off-line, map methods/events to `EventKind` ids and hook
+  targets, and *report* unsupported demands; it never patches binaries at runtime
+  and never pretends Unity/ReferenceHub types exist. Generated C# wrappers for Rust
+  modules follow the same generated-table discipline as GameTables (Rust contracts
+  are the single source; the Compatibility layer consumes the registry, it does not
+  fork it).
+
 ### 8.3. Security and authority
 
 Both managed and native plugins run trusted code in the server process; capabilities are API policy, not isolation. Preserve current auth, signature, global bans, security flags, Central Server policy and ownership validation. No event exposes signing keys/private token internals; no plugin callback can approve invalid auth, alter global ban results or enable restricted bypass. Local permissions, local reservations and custom gameplay permissions are separately allowed policy. Validate lengths, range, enum, finite floats, identifier lifetime, world epoch, ownership/recipient, packet framing. Do not accept client-generated field setters or commands not already authorized. Reject unknown schema IDs. Avoid raw packet injection in supported SDK; typed visual actions allow known client protocol only. No arbitrary client file/registry/device tracking, private data scraping or hidden persistence. Logs redact tokens/private content. Plugin packages checked path traversal/IDs and dependency identity, no arbitrary path outside install root via load command (trusted plugin code can itself do I/O; cannot promise sandbox). Production central/listing experiments need owner/Northwood authorized scope separately; current design offline, opt-in. Security tests: malformed input, stale handles, wrong thread, unready peer, duplicate/reordered command, resource cap, bad plugin ABI, generation retirement, no-op vanilla parity.
