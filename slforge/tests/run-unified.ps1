@@ -1,4 +1,4 @@
-param([Parameter(Mandatory = $true)][string]$Nethost, [string]$Binary)
+param([Parameter(Mandatory = $true)][string]$Nethost, [string]$Binary, [string]$Data, [string]$Exporter)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 Push-Location $root
@@ -7,7 +7,11 @@ try {
         $candidate = Join-Path $env:CARGO_TARGET_DIR 'release/slrusted.exe'
         if ($env:CARGO_TARGET_DIR -and (Test-Path $candidate)) { $Binary = $candidate }
     }
-    cargo run -p slforge-modules --bin slforge-export -- target/slforge-generated slforge/SLForge.SDK/SLForge.SDK.csproj
+    if ($Exporter) {
+        & $Exporter target/slforge-generated slforge/SLForge.SDK/SLForge.SDK.csproj
+    } else {
+        cargo run --locked --offline --jobs 2 -p slforge-modules --bin slforge-export -- target/slforge-generated slforge/SLForge.SDK/SLForge.SDK.csproj
+    }
     if ($LASTEXITCODE -ne 0) { throw 'SDK export failed' }
     $sdk = (Resolve-Path 'target/slforge-generated/SLForge.Counter/bin/Release/net8.0/SLForge.Counter.dll').Path
     dotnet build slforge/SLForge.InProcess/SLForge.InProcess.csproj -c Release --nologo
@@ -32,6 +36,7 @@ try {
     [IO.File]::WriteAllText($env:SLFORGE_EXAMPLE_LOG, '')
     $smokeArgs = @{ PluginHost = 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll'; Nethost = $Nethost; PluginDirectory = $plugins; RunSeconds = 12 }
     if ($Binary) { $smokeArgs.Binary = $Binary }
+    if ($Data) { $smokeArgs.Data = $Data }
     & ./tools/smoke/slforge-server-smoke.ps1 @smokeArgs
     if ($LASTEXITCODE -ne 0) { throw 'Server smoke failed' }
     $lines = @(Get-Content -LiteralPath $env:SLFORGE_EXAMPLE_LOG)

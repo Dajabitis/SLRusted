@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod abi;
+pub mod export;
 
 use serde::{Deserialize, Serialize};
 use sl_plugin_api::{EventBus, SubscriptionGroup};

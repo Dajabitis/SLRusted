@@ -1,0 +1,453 @@
+//! Managed wrappers for opt-in, explicit, statically registered contracts.
+use std::path::Path;
+
+use crate::Contract;
+
+fn ident(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn checked_type(value: &str, contract: &Contract) -> bool {
+    if ["long", "int", "double", "float", "bool", "string"].contains(&value) {
+        return true;
+    }
+    if let Some(inner) = value
+        .strip_prefix("IReadOnlyList<")
+        .and_then(|s| s.strip_suffix('>'))
+    {
+        return checked_type(inner, contract);
+    }
+    contract
+        .dtos
+        .iter()
+        .any(|dto| dto.name == value && ident(value))
+        || contract
+            .enums
+            .iter()
+            .any(|item| item.name == value && ident(value))
+}
+
+fn upper_first(value: &str) -> String {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
+        .unwrap_or_default()
+}
+
+fn quoted(value: &str) -> String {
+    serde_json::to_string(value).expect("string serialization")
+}
+
+fn is_dto(ty: &str, contract: &Contract) -> bool {
+    contract.dtos.iter().any(|d| d.name == ty)
+}
+fn is_enum(ty: &str, contract: &Contract) -> bool {
+    contract.enums.iter().any(|e| e.name == ty)
+}
+
+fn write_abi(code: &mut String, expr: &str, ty: &str, contract: &Contract, depth: usize) {
+    match ty {
+        "bool" => code.push_str(&format!("w.Bool({expr});\n")),
+        "int" => code.push_str(&format!("w.Int32({expr});\n")),
+        "long" => code.push_str(&format!("w.Int64({expr});\n")),
+        "float" => code.push_str(&format!("w.Single({expr});\n")),
+        "double" => code.push_str(&format!("w.Double({expr});\n")),
+        "string" => code.push_str(&format!("w.String({expr});\n")),
+        _ if is_enum(ty, contract) => code.push_str(&format!("w.Int32((int){expr});\n")),
+        _ if is_dto(ty, contract) => code.push_str(&format!("Write{ty}(w, {expr});\n")),
+        _ if ty.starts_with("IReadOnlyList<") => {
+            let inner = &ty["IReadOnlyList<".len()..ty.len() - 1];
+            let item = format!("__slforgeItem{depth}");
+            code.push_str(&format!(
+                "if ({expr}.Count > 1048576) throw new ArgumentOutOfRangeException();\nw.UInt32(checked((uint){expr}.Count));\nforeach (var {item} in {expr}) {{\n"
+            ));
+            write_abi(code, &item, inner, contract, depth + 1);
+            code.push_str("}\n");
+        }
+        _ => panic!("unsupported type {ty}"),
+    }
+}
+
+fn minimum_wire_size(ty: &str, contract: &Contract) -> usize {
+    fn size(
+        ty: &str,
+        contract: &Contract,
+        cache: &mut std::collections::BTreeMap<String, usize>,
+    ) -> usize {
+        if let Some(size) = cache.get(ty) {
+            return *size;
+        }
+        let computed = match ty {
+            "bool" => 1,
+            "long" | "double" => 8,
+            _ => contract
+                .dtos
+                .iter()
+                .find(|dto| dto.name == ty)
+                .map_or(4, |dto| {
+                    dto.fields.iter().fold(0usize, |total, field| {
+                        total
+                            .saturating_add(size(&field.cs_type, contract, cache))
+                            .min(1048577)
+                    })
+                }),
+        };
+        cache.insert(ty.to_owned(), computed);
+        computed
+    }
+    size(ty, contract, &mut std::collections::BTreeMap::new())
+}
+
+fn read_abi(ty: &str, contract: &Contract, reader: &str, depth: usize) -> String {
+    match ty {
+        "bool" => format!("{reader}.Bool()"),
+        "int" => format!("{reader}.Int32()"),
+        "long" => format!("{reader}.Int64()"),
+        "float" => format!("{reader}.Single()"),
+        "double" => format!("{reader}.Double()"),
+        "string" => format!("{reader}.String()"),
+        _ if is_enum(ty, contract) => format!("({ty}){reader}.Int32()"),
+        _ if is_dto(ty, contract) => format!("Read{ty}(ref {reader})"),
+        _ if ty.starts_with("IReadOnlyList<") => {
+            let inner = &ty["IReadOnlyList<".len()..ty.len() - 1];
+            let nested = format!("r{}", depth + 1);
+            let read = read_abi(inner, contract, &nested, depth + 1);
+            let minimum = minimum_wire_size(inner, contract).max(1);
+            format!(
+                "ReadList<{inner}>(ref {reader}, {minimum}, static (ref AbiReader {nested}) => {read})"
+            )
+        }
+        _ => panic!("unsupported type {ty}"),
+    }
+}
+
+fn validate_type(
+    ty: &str,
+    contract: &Contract,
+    stack: &mut Vec<String>,
+    depths: &mut std::collections::BTreeMap<String, usize>,
+) -> Result<usize, String> {
+    if stack.len() >= 16 {
+        return Err("contract type nesting exceeds 16".into());
+    }
+    if let Some(depth) = depths.get(ty).copied() {
+        if stack.len() + depth > 16 {
+            return Err("contract type nesting exceeds 16".into());
+        }
+        return Ok(depth);
+    }
+    let depth = if let Some(inner) = ty
+        .strip_prefix("IReadOnlyList<")
+        .and_then(|s| s.strip_suffix('>'))
+    {
+        stack.push(String::new());
+        let depth = 1 + validate_type(inner, contract, stack, depths)?;
+        stack.pop();
+        depth
+    } else if let Some(dto) = contract.dtos.iter().find(|dto| dto.name == ty) {
+        if stack.iter().any(|name| name == ty) {
+            return Err(format!("cyclic DTO {ty}"));
+        }
+        if dto.fields.is_empty() {
+            return Err(format!("empty DTO {ty} has no wire representation"));
+        }
+        stack.push(ty.to_owned());
+        let mut depth = 0;
+        for field in &dto.fields {
+            depth = depth.max(validate_type(&field.cs_type, contract, stack, depths)?);
+        }
+        stack.pop();
+        1 + depth
+    } else {
+        1
+    };
+    depths.insert(ty.to_owned(), depth);
+    Ok(depth)
+}
+
+type OutputFiles = [(&'static str, Vec<u8>); 3];
+
+fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
+    if contract.version == 0
+        || contract.service_id.is_empty()
+        || !ident(&contract.class_name)
+        || !contract.namespace.split('.').all(ident)
+    {
+        return Err("invalid contract identity".into());
+    }
+    let mut depths = std::collections::BTreeMap::new();
+    for dto in &contract.dtos {
+        validate_type(&dto.name, contract, &mut Vec::new(), &mut depths)?;
+    }
+    for method in &contract.methods {
+        validate_type(&method.result, contract, &mut Vec::new(), &mut depths)?;
+        for parameter in &method.parameters {
+            validate_type(&parameter.cs_type, contract, &mut Vec::new(), &mut depths)?;
+        }
+    }
+    for event in &contract.events {
+        validate_type(&event.payload, contract, &mut Vec::new(), &mut depths)?;
+    }
+    let mut code = format!(
+        "using System.Text.Json.Serialization;\nusing SLForge.SDK;\nusing SLForge.SDK.Plugin;\nnamespace {};\n",
+        contract.namespace
+    );
+    for item in &contract.enums {
+        if !ident(&item.name)
+            || item.values.is_empty()
+            || item.values.iter().any(|v| !ident(&v.name))
+        {
+            return Err("invalid enum".into());
+        }
+        code.push_str(&format!("public enum {} {{", item.name));
+        for value in &item.values {
+            code.push_str(&format!("@{} = {},", value.name, value.value));
+        }
+        code.push_str("}\n");
+    }
+    for dto in &contract.dtos {
+        if !ident(&dto.name) {
+            return Err("invalid DTO name".into());
+        }
+        let mut fields = Vec::new();
+        for field in &dto.fields {
+            if !ident(&field.name) || !checked_type(&field.cs_type, contract) {
+                return Err("unsupported DTO field".into());
+            }
+            fields.push(format!(
+                "[property: JsonPropertyName({})] {} @{}",
+                quoted(&field.name),
+                field.cs_type,
+                upper_first(&field.name)
+            ));
+        }
+        code.push_str(&format!(
+            "public sealed record {}({});\n",
+            dto.name,
+            fields.join(", ")
+        ));
+    }
+
+    // ABI helpers for DTOs and lists
+    let mut helpers = String::new();
+    for dto in &contract.dtos {
+        helpers.push_str(&format!(
+            "static void Write{n}(AbiWriter w, {n} value) {{\n",
+            n = dto.name
+        ));
+        for field in &dto.fields {
+            let expr = format!("value.@{}", upper_first(&field.name));
+            write_abi(&mut helpers, &expr, &field.cs_type, contract, 0);
+        }
+        helpers.push_str("}\n");
+        helpers.push_str(&format!(
+            "static {n} Read{n}(ref AbiReader r) {{\n",
+            n = dto.name
+        ));
+        let mut args = Vec::new();
+        for field in &dto.fields {
+            let read = read_abi(&field.cs_type, contract, "r", 0);
+            args.push(read);
+        }
+        helpers.push_str(&format!(
+            "return new {n}({});\n}}\n",
+            args.join(", "),
+            n = dto.name
+        ));
+    }
+    let has_list = contract
+        .methods
+        .iter()
+        .any(|m| m.result.starts_with("IReadOnlyList<"))
+        || contract
+            .events
+            .iter()
+            .any(|e| e.payload.starts_with("IReadOnlyList<"))
+        || contract.dtos.iter().any(|d| {
+            d.fields
+                .iter()
+                .any(|f| f.cs_type.starts_with("IReadOnlyList<"))
+        });
+    if has_list {
+        helpers.push_str("static IReadOnlyList<T> ReadList<T>(ref AbiReader r, int minimum, ReadItem<T> read) { var size = r.UInt32(); if (size > (uint)(r.Remaining / minimum) || size > 1048576) throw new InvalidDataException(\"Invalid ABI list length\"); var count = (int)size; var items = new T[count]; for (var i = 0; i < count; i++) items[i] = read(ref r); return items; }\ndelegate T ReadItem<T>(ref AbiReader r);\n");
+    }
+
+    code.push_str(&format!(
+        "[SlForgeService]\npublic sealed class {} : IDisposable {{\n",
+        contract.class_name
+    ));
+    for event in &contract.events {
+        if !ident(&event.cs_name) || !checked_type(&event.payload, contract) {
+            return Err("unsupported event".into());
+        }
+        code.push_str(&format!(
+            "public event Action<{}>? @{};\nreadonly IDisposable sub_{};\n",
+            event.payload, event.cs_name, event.cs_name
+        ));
+    }
+    code.push_str(&format!("public {}() {{\n", contract.class_name));
+    for event in &contract.events {
+        let read = read_abi(&event.payload, contract, "r", 0);
+        code.push_str(&format!(
+            "sub_{ev} = SlForgeNative.Subscribe({svc}, {ver}, {name}, payload => {{ var r = new AbiReader(payload); var value = {read}; r.Finish(); @{}?.Invoke(value); }});\n",
+            event.cs_name, ev = event.cs_name, svc = quoted(&contract.service_id), ver = contract.version, name = quoted(&event.name), read = read
+        ));
+    }
+    code.push_str("}\n");
+
+    for method in &contract.methods {
+        if !ident(&method.cs_name) || !checked_type(&method.result, contract) {
+            return Err("unsupported method".into());
+        }
+        let mut parameters = Vec::new();
+        for parameter in &method.parameters {
+            if !ident(&parameter.name)
+                || matches!(parameter.name.as_str(), "w" | "r" | "bytes" | "result")
+                || parameter.name.starts_with("__slforge")
+                || !checked_type(&parameter.cs_type, contract)
+            {
+                return Err("unsupported parameter".into());
+            }
+            parameters.push(format!("{} @{}", parameter.cs_type, parameter.name));
+        }
+        code.push_str(&format!(
+            "public Task<{}> @{}({}) {{\nvar w = new AbiWriter();\n",
+            method.result,
+            method.cs_name,
+            parameters.join(", ")
+        ));
+        for parameter in &method.parameters {
+            write_abi(
+                &mut code,
+                &format!("@{}", parameter.name),
+                &parameter.cs_type,
+                contract,
+                0,
+            );
+        }
+        let read = read_abi(&method.result, contract, "r", 0);
+        code.push_str(&format!(
+            "var bytes = SlForgeNative.Invoke({svc}, {ver}, {name}, w.ToArray());\nvar r = new AbiReader(bytes);\nvar result = {read};\nr.Finish();\nreturn Task.FromResult(result);\n}}\n",
+            svc = quoted(&contract.service_id), ver = contract.version, name = quoted(&method.name), read = read
+        ));
+    }
+
+    code.push_str("public void Dispose() {\n");
+    for event in &contract.events {
+        code.push_str(&format!("sub_{}.Dispose();\n", event.cs_name));
+    }
+    code.push_str("}\n");
+    code.push_str(&helpers);
+    code.push_str("}\n");
+
+    let sdk_path = sdk.canonicalize().map_err(|e| e.to_string())?;
+    let sdk_path = sdk_path.to_string_lossy();
+    let sdk = sdk_path
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&sdk_path)
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let project = format!(
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AssemblyName>{}</AssemblyName></PropertyGroup><ItemGroup><ProjectReference Include=\"{}\" /></ItemGroup></Project>",
+        contract.namespace, sdk
+    );
+    Ok([
+        ("Generated.cs", code.into_bytes()),
+        ("Generated.csproj", project.into_bytes()),
+        (
+            "contract.json",
+            serde_json::to_vec_pretty(contract).map_err(|e| e.to_string())?,
+        ),
+    ])
+}
+
+/// Generate the managed wrapper from the same explicit contract a module registers.
+pub fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
+    let files = render(contract, sdk)?;
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    for (name, contents) in files {
+        std::fs::write(out.join(name), contents).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Verify managed source, project and contract without overwriting existing files.
+pub fn check(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
+    for (name, expected) in render(contract, sdk)? {
+        let path = out.join(name);
+        let actual = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if actual != expected {
+            return Err(format!(
+                "{} is stale; regenerate the wrapper",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Event, Method, Parameter, counter_contract};
+
+    fn test_sdk() -> &'static Path {
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+    }
+
+    #[test]
+    fn nested_primitive_lists_use_the_local_reader_and_distinct_iterators() {
+        let mut contract = counter_contract();
+        let nested = "IReadOnlyList<IReadOnlyList<int>>";
+        contract.methods.push(Method {
+            name: "echo".into(),
+            cs_name: "EchoAsync".into(),
+            parameters: vec![Parameter {
+                name: "input".into(),
+                cs_type: nested.into(),
+            }],
+            result: nested.into(),
+        });
+        let generated = render(&contract, test_sdk()).unwrap();
+        let csharp = std::str::from_utf8(&generated[0].1).unwrap();
+        assert!(csharp.contains("static (ref AbiReader r2) => r2.Int32()"));
+        assert!(csharp.contains("foreach (var __slforgeItem1 in __slforgeItem0)"));
+        assert!(csharp.contains("r.Remaining / minimum"));
+        assert_eq!(generated, render(&contract, test_sdk()).unwrap());
+    }
+
+    #[test]
+    fn a_list_used_only_in_an_event_still_gets_the_helper() {
+        let mut contract = counter_contract();
+        contract.methods.clear();
+        contract.events = vec![Event {
+            name: "batch".into(),
+            cs_name: "Batch".into(),
+            payload: "IReadOnlyList<bool>".into(),
+        }];
+        let generated = render(&contract, test_sdk()).unwrap();
+        let csharp = std::str::from_utf8(&generated[0].1).unwrap();
+        assert!(
+            csharp.contains("ReadList<bool>(ref r, 1, static (ref AbiReader r1) => r1.Bool())")
+        );
+        assert!(csharp.contains("delegate T ReadItem<T>"));
+    }
+
+    #[test]
+    fn cyclic_contract_is_rejected_before_render() {
+        let mut contract = counter_contract();
+        contract.dtos[0].fields[0].cs_type = "IReadOnlyList<CounterSnapshot>".into();
+        assert!(
+            render(&contract, test_sdk())
+                .unwrap_err()
+                .contains("cyclic DTO")
+        );
+    }
+}
