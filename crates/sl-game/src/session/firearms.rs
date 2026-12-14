@@ -583,14 +583,16 @@ mod tests {
         assert_eq!(left(&session, 3, 100.0), 0.0, "behind the sphere: no burn");
         assert_eq!(left(&session, 4, 100.0), 0.0, "outside the sphere: no burn");
         burn(&mut session, 101.0);
+        // `ServerChangeDuration(addDuration: true)` sets `TimeLeft = Duration =
+        // Duration + added`: 10 + min(10, 20 - 9) = 20 s left, not 19 s.
         assert!(
-            (left(&session, 2, 101.0) - 19.0).abs() < 0.01,
-            "second shot adds to the remaining time"
+            (left(&session, 2, 101.0) - 20.0).abs() < 0.01,
+            "second shot refills TimeLeft to the accumulated Duration"
         );
         burn(&mut session, 102.0);
         assert!(
-            (left(&session, 2, 102.0) - 20.0).abs() < 0.01,
-            "total burn time is capped at the module maximum"
+            (left(&session, 2, 102.0) - 21.0).abs() < 0.01,
+            "only the headroom to the cap is added (20 - 19 = 1 s more)"
         );
     }
 }
