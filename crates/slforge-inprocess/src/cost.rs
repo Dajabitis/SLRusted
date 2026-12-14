@@ -25,8 +25,36 @@ struct CostStat {
 
 #[derive(Default)]
 struct CostInner {
-    entries: BTreeMap<(String, String), CostStat>,
+    // Two borrowed lookups avoid constructing an owned pair on every callback.
+    // The limit counts (plugin, operation) pairs, not top-level map entries.
+    entries: BTreeMap<String, BTreeMap<String, CostStat>>,
+    keys: usize,
     dropped_records: u64,
+}
+
+impl CostInner {
+    fn update(&mut self, plugin: &str, operation: &str, f: impl FnOnce(&mut CostStat)) -> bool {
+        if let Some(stat) = self
+            .entries
+            .get_mut(plugin)
+            .and_then(|ops| ops.get_mut(operation))
+        {
+            f(stat);
+            return true;
+        }
+        if self.keys >= MAX_KEYS {
+            self.dropped_records = self.dropped_records.saturating_add(1);
+            return false;
+        }
+        let mut stat = CostStat::default();
+        f(&mut stat);
+        self.entries
+            .entry(plugin.to_owned())
+            .or_default()
+            .insert(operation.to_owned(), stat);
+        self.keys += 1;
+        true
+    }
 }
 
 /// Aggregated measurements for one plugin/operation pair.
@@ -56,17 +84,11 @@ impl CostRegistry {
         {
             return false;
         }
-        let mut inner = lock(&self.inner);
-        let key = (plugin_id.to_owned(), operation.to_owned());
-        if !inner.entries.contains_key(&key) && inner.entries.len() >= MAX_KEYS {
-            inner.dropped_records += 1;
-            return false;
-        }
-        let stat = inner.entries.entry(key).or_default();
-        stat.calls = stat.calls.saturating_add(1);
-        stat.total_ns = stat.total_ns.saturating_add(elapsed_ns);
-        stat.max_ns = stat.max_ns.max(elapsed_ns);
-        true
+        lock(&self.inner).update(plugin_id, operation, |stat| {
+            stat.calls = stat.calls.saturating_add(1);
+            stat.total_ns = stat.total_ns.saturating_add(elapsed_ns);
+            stat.max_ns = stat.max_ns.max(elapsed_ns);
+        })
     }
 
     pub fn record_rejection(&self, plugin_id: &str, operation: &str) {
@@ -77,60 +99,58 @@ impl CostRegistry {
         {
             return;
         }
-        let mut inner = lock(&self.inner);
-        let key = (plugin_id.to_owned(), operation.to_owned());
-        if !inner.entries.contains_key(&key) && inner.entries.len() >= MAX_KEYS {
-            inner.dropped_records += 1;
-            return;
-        }
-        let stat = inner.entries.entry(key).or_default();
-        stat.rejections = stat.rejections.saturating_add(1);
+        lock(&self.inner).update(plugin_id, operation, |stat| {
+            stat.rejections = stat.rejections.saturating_add(1);
+        });
     }
 
     /// Drop every aggregate belonging to one plugin. The integrator calls this after a successful
     /// unload so retired plugin IDs cannot keep reporting old measurements.
     pub fn discard_plugin(&self, plugin_id: &str) -> usize {
         let mut inner = lock(&self.inner);
-        let before = inner.entries.len();
-        inner.entries.retain(|(id, _), _| id != plugin_id);
-        before - inner.entries.len()
+        let removed = inner.entries.remove(plugin_id).map_or(0, |ops| ops.len());
+        inner.keys -= removed;
+        removed
     }
 
     pub fn snapshot(&self) -> Vec<CostSnapshot> {
         let inner = lock(&self.inner);
-        inner
-            .entries
-            .iter()
-            .map(|((plugin_id, operation), stat)| CostSnapshot {
-                plugin_id: plugin_id.clone(),
-                operation: operation.clone(),
-                calls: stat.calls,
-                total_ns: stat.total_ns,
-                max_ns: stat.max_ns,
-                rejections: stat.rejections,
-                dropped_records: inner.dropped_records,
-            })
-            .collect()
+        let mut rows = Vec::with_capacity(inner.keys);
+        for (plugin_id, ops) in &inner.entries {
+            for (operation, stat) in ops {
+                rows.push(CostSnapshot {
+                    plugin_id: plugin_id.clone(),
+                    operation: operation.clone(),
+                    calls: stat.calls,
+                    total_ns: stat.total_ns,
+                    max_ns: stat.max_ns,
+                    rejections: stat.rejections,
+                    dropped_records: inner.dropped_records,
+                });
+            }
+        }
+        rows
     }
 
     /// Return and clear all measurements, including the dropped-record counter. A drain is a
     /// boundary: a later snapshot reports only losses that happened after this one.
     pub fn take_snapshot(&self) -> Vec<CostSnapshot> {
-        let mut inner = lock(&self.inner);
-        let dropped = std::mem::take(&mut inner.dropped_records);
-        let entries = std::mem::take(&mut inner.entries);
-        entries
-            .into_iter()
-            .map(|((plugin_id, operation), stat)| CostSnapshot {
-                plugin_id,
-                operation,
-                calls: stat.calls,
-                total_ns: stat.total_ns,
-                max_ns: stat.max_ns,
-                rejections: stat.rejections,
-                dropped_records: dropped,
-            })
-            .collect()
+        let drained = std::mem::take(&mut *lock(&self.inner));
+        let mut rows = Vec::with_capacity(drained.keys);
+        for (plugin_id, ops) in drained.entries {
+            for (operation, stat) in ops {
+                rows.push(CostSnapshot {
+                    plugin_id: plugin_id.clone(),
+                    operation,
+                    calls: stat.calls,
+                    total_ns: stat.total_ns,
+                    max_ns: stat.max_ns,
+                    rejections: stat.rejections,
+                    dropped_records: drained.dropped_records,
+                });
+            }
+        }
+        rows
     }
 }
 
@@ -170,7 +190,7 @@ pub fn release_sink(token: usize) {
 ///
 /// # Safety
 /// `plugin_ptr` and `operation_ptr` must point to UTF-8 buffers of at least the matching
-/// length, valid for the duration of this synchronous call, or be null when the length is 0.
+/// length, immutable and valid for this synchronous call, or be null when the length is 0.
 pub unsafe extern "C" fn record_cost(
     token: usize,
     plugin_ptr: *const u8,
@@ -193,17 +213,21 @@ pub unsafe extern "C" fn record_cost(
             registry.record_rejection("invalid", "cost_sink");
             return;
         };
-        registry.record(&plugin, &operation, elapsed_ns);
+        registry.record(plugin, operation, elapsed_ns);
     });
 }
 
-unsafe fn read_name(ptr: *const u8, len: i32) -> Option<String> {
+/// # Safety
+/// For a non-null input and a valid length, the caller guarantees readable
+/// immutable bytes throughout 'a. No borrow escapes record_cost; first-use
+/// registry inserts copy both keys while the managed buffers are pinned.
+unsafe fn read_name<'a>(ptr: *const u8, len: i32) -> Option<&'a str> {
     if !(1..=MAX_NAME as i32).contains(&len) || ptr.is_null() {
         return None;
     }
     // SAFETY: the managed caller supplies a UTF-8 buffer valid for this synchronous call.
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
-    std::str::from_utf8(bytes).ok().map(str::to_owned)
+    std::str::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]
@@ -249,6 +273,69 @@ mod tests {
             "loss was reported by the first drain"
         );
         assert!(registry.snapshot().is_empty());
+    }
+
+    #[test]
+    fn pair_limit_is_global_and_keeps_existing_counts_and_sorted_snapshots() {
+        let r = CostRegistry::default();
+        for index in 0..MAX_KEYS - 1 {
+            assert!(r.record("b", &format!("op-{index:03}"), 4));
+        }
+        r.record_rejection("a", "foo");
+        assert!(!r.record("a", "bar", 7));
+        r.record_rejection("c", "extra");
+        assert!(r.record("a", "foo", 9));
+        r.record_rejection("b", "op-001");
+        let s = r.snapshot();
+        assert_eq!(s.len(), MAX_KEYS);
+        assert!(s.iter().all(|row| row.dropped_records == 2));
+        assert_eq!(
+            (
+                &*s[0].plugin_id,
+                &*s[0].operation,
+                s[0].calls,
+                s[0].rejections
+            ),
+            ("a", "foo", 1, 1)
+        );
+        assert_eq!(s[2].rejections, 1);
+        assert_eq!(r.discard_plugin("b"), MAX_KEYS - 1);
+        assert_eq!(r.discard_plugin("b"), 0);
+        assert!(r.record("a", "bar", 1));
+        let s = r.snapshot();
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].operation, "bar");
+        assert_eq!(r.take_snapshot(), s);
+        assert!(r.snapshot().is_empty());
+    }
+
+    #[test]
+    fn borrowed_sink_keys_are_owned_beyond_the_call() {
+        let r = Arc::new(CostRegistry::default());
+        let token = issue_sink(r.clone()).unwrap();
+        let mut id = *b"owner";
+        let mut op = *b"tick";
+        for _ in 0..2 {
+            // SAFETY: both slices are readable and immutable during the call.
+            unsafe { record_cost(token, id.as_ptr(), 5, op.as_ptr(), 4, 17) };
+        }
+        id.fill(0xff);
+        op.fill(0xff);
+        // SAFETY: malformed UTF-8 is valid memory and must be rejected.
+        unsafe { record_cost(token, id.as_ptr(), 5, op.as_ptr(), 4, 17) };
+        release_sink(token);
+        let rows = r.take_snapshot();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((&*rows[0].plugin_id, rows[0].rejections), ("invalid", 1));
+        assert_eq!(
+            (
+                &*rows[1].plugin_id,
+                &*rows[1].operation,
+                rows[1].calls,
+                rows[1].total_ns
+            ),
+            ("owner", "tick", 2, 34)
+        );
     }
 
     #[test]

@@ -485,6 +485,85 @@ fn rejected_aliases_do_not_reserve_the_command_or_leak_callbacks() {
     assert_eq!(f.command(Sender::Console, "rp-trial"), "Unknown command!");
 }
 
+type DamageObservations = std::sync::Arc<std::sync::Mutex<Vec<(Player, Role, f32, bool)>>>;
+struct DamageGuard(DamageObservations);
+
+impl Plugin for DamageGuard {
+    const ID: &'static str = "damage-guard";
+    fn register(&self, cx: &mut Registration<'_>) -> Result {
+        cx.on_hurting(|ev| {
+            let original = ev.damage();
+            for invalid in [
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                -1.0,
+                sl_plugin_api::MAX_PLUGIN_DAMAGE + 1.0,
+            ] {
+                assert_eq!(ev.set_damage(invalid), Err(Error::Invalid));
+                assert_eq!(ev.damage(), original);
+            }
+            if original >= 0. {
+                ev.set_damage(sl_plugin_api::MAX_PLUGIN_DAMAGE)?;
+                ev.set_damage(0.)?;
+            }
+            ev.cancel();
+            Ok(())
+        })?;
+        let seen = self.0.clone();
+        cx.on_hurting(move |ev| {
+            seen.lock()
+                .unwrap()
+                .push((ev.player, ev.role, ev.damage(), ev.is_cancelled()));
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn damage_hook_preserves_live_snapshots_bounds_sentinel_and_sticky_cancellation() {
+    let Some(mut f) = fixture() else { return };
+    let pid = f.players.get(1).unwrap().player_id;
+    let seen = std::sync::Arc::default();
+    let mut plugins = Plugins::default();
+    plugins
+        .load(&mut f.game(), DamageGuard(std::sync::Arc::clone(&seen)))
+        .unwrap();
+    let player = f.game().player(pid).unwrap();
+    let hp = player.health(&f.game()).unwrap();
+    assert_eq!(player.damage(&mut f.game(), 14.), Ok(false));
+    assert_eq!(player.health(&f.game()), Ok(hp));
+    let _ = f.session.deal_damage(
+        1,
+        sl_game::damage::DamageHandler::universal(
+            sl_game::damage::KILL,
+            sl_game::damage::translation::UNKNOWN,
+        ),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+    );
+    assert_eq!(player.health(&f.game()), Ok(hp));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (player, Role::SCIENTIST, 0., true),
+            (player, Role::SCIENTIST, sl_game::damage::KILL, true)
+        ]
+    );
+    assert_eq!(plugins.callback_failures(), 0);
+    plugins.shutdown(&mut f.game());
+    assert!(
+        !f.server
+            .plugin_events()
+            .has_handlers::<sl_plugin_api::BeforeDamage>()
+    );
+    assert_eq!(player.damage(&mut f.game(), 14.), Ok(false));
+    assert_eq!(player.health(&f.game()), Ok(hp - 14.));
+}
+
 struct Faulty;
 impl Plugin for Faulty {
     const ID: &'static str = "faulty";

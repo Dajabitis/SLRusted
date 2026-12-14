@@ -293,9 +293,9 @@ public sealed class BeforeDamageEvent
 {
     public const double MaxDamage = 1_000_000;
     /// <summary>Victim connection ID (not durable): prefer <see cref="VictimIdentity"/>.</summary>
-    public int VictimConnectionId { get; }
+    public int VictimConnectionId => VictimIdentity.ConnectionId;
     /// <summary>Attacker connection ID, when the damage has one. Not durable: prefer <see cref="AttackerIdentity"/>.</summary>
-    public int? AttackerConnectionId { get; }
+    public int? AttackerConnectionId => AttackerIdentity?.ConnectionId;
     /// <summary>Victim incarnation captured at dispatch.</summary>
     public PlayerIncarnationIdentity VictimIdentity { get; }
     /// <summary>Attacker incarnation captured at dispatch, when the damage has an attacker.</summary>
@@ -303,7 +303,11 @@ public sealed class BeforeDamageEvent
     /// <summary>Base damage amount; -1 is the host instant-kill sentinel, preserved as delivered.</summary>
     public double Damage { get => amount; set => SetDamage(value); }
     double amount;
-    public DamagePlayerSnapshot Player { get; }
+    // The immutable identities already carry connection/player IDs. Store
+    // only the missing scalars; reading Player needs no allocation or FFI.
+    readonly RoleTypeId role;
+    readonly bool scp, god;
+    public DamagePlayerSnapshot Player => new(VictimIdentity.PlayerId, new(role, scp), god);
     public bool IsInstantKill => amount == -1;
     /// <summary>Cancellation is sticky. Setting true cannot undo a prior handler's decision.</summary>
     public bool IsAllowed { get => !IsCancelled; set { if (!value) Cancel(); } }
@@ -323,12 +327,12 @@ public sealed class BeforeDamageEvent
         if (attacker is < 0)
             throw new ArgumentOutOfRangeException(nameof(attacker), "Attacker connection ID must be non-negative");
         if (validateDamage) ValidateDamage(damage);
-        VictimConnectionId = victim;
-        AttackerConnectionId = attacker;
         VictimIdentity = new(victim, victimNetId, victimPlayerId, victimIncarnation);
         AttackerIdentity = attacker is null ? null
             : new(attacker.Value, attackerNetId, attackerPlayerId, attackerIncarnation);
-        Player = new(victimPlayerId, new((RoleTypeId)victimRole, victimIsScp), victimGodMode);
+        role = (RoleTypeId)victimRole;
+        scp = victimIsScp;
+        god = victimGodMode;
         amount = damage;
         IsCancelled = cancelled;
         Kind = kind;

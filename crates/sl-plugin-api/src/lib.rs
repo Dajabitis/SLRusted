@@ -1533,12 +1533,15 @@ impl BeforeDamage {
         self
     }
 
+    #[inline(always)]
     pub fn victim_role(&self) -> i8 {
         self.victim_role
     }
+    #[inline(always)]
     pub fn victim_is_scp(&self) -> bool {
         self.victim_is_scp
     }
+    #[inline(always)]
     pub fn victim_is_god_mode(&self) -> bool {
         self.victim_god_mode
     }
@@ -1551,14 +1554,17 @@ impl BeforeDamage {
         self
     }
 
+    #[inline(always)]
     pub fn victim_net_id(&self) -> u32 {
         self.victim_net_id
     }
 
+    #[inline(always)]
     pub fn victim_player_id(&self) -> i32 {
         self.victim_player_id
     }
 
+    #[inline(always)]
     pub fn victim_incarnation(&self) -> u64 {
         self.victim_incarnation
     }
@@ -1598,6 +1604,7 @@ impl BeforeDamage {
         self.translation
     }
 
+    #[inline(always)]
     pub fn victim(&self) -> i32 {
         self.victim
     }
@@ -1608,6 +1615,7 @@ impl BeforeDamage {
 
     /// The incoming amount may be a special server sentinel; only ordinary finite,
     /// nonnegative damage can be substituted by handlers.
+    #[inline(always)]
     pub fn damage(&self) -> f32 {
         self.damage
     }
@@ -1626,6 +1634,7 @@ impl Cancellable for BeforeDamage {
     fn cancel(&mut self) {
         self.cancelled = true;
     }
+    #[inline(always)]
     fn is_cancelled(&self) -> bool {
         self.cancelled
     }

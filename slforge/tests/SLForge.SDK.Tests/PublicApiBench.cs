@@ -157,8 +157,16 @@ internal static unsafe partial class Program
         plugin.OwnerWork.Stop();
         Check(!plugin.OwnerWork.DrainOne() && seen == 1, "unload discards pending lifecycle actions");
 
+        var identity = BeforeDamageEvent.FromHost(ConnectionId, NetId, PlayerId, 73,
+            500, 101, 202, 303, 10, false, DamageKind.Universal, DamageTranslation.Unknown, 120, true, true);
+        Check(identity.VictimConnectionId == ConnectionId && identity.AttackerConnectionId == 500 &&
+            identity.VictimIdentity.Incarnation == 73 && identity.AttackerIdentity?.Incarnation == 303 &&
+            identity.Player.PlayerId == PlayerId && (int)identity.Player.Role.Type == 120 &&
+            identity.Player.Role.IsScp && identity.Player.IsGodModeEnabled, "compact damage snapshot preserves all fields");
         var hit = new BeforeDamageEvent(ConnectionId, null, 20, victimRole: (int)RoleTypeId.Scp953,
             victimPlayerId: PlayerId, victimIsScp: true);
+        Check(hit.AttackerConnectionId is null && hit.AttackerIdentity is null && !hit.Player.IsGodModeEnabled,
+            "compact damage snapshot keeps absent attacker");
         plugin.Events.Player.Hurting(ev =>
         {
             if (ev.Player.Role.IsScp && ev.Player.Role.Type == RoleTypeId.Scp953 && !ev.Player.IsGodModeEnabled)

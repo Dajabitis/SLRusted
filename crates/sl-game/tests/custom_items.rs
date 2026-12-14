@@ -24,6 +24,8 @@ use slforge_modules::{GameApp, GameModule, ModuleContext};
 
 #[path = "custom_items/bench.rs"]
 mod bench;
+#[path = "custom_items/damage_matrix.rs"]
+mod damage_matrix;
 #[path = "slforge_sdk/plugins.rs"]
 mod examples;
 #[path = "slforge_sdk/acceptance.rs"]

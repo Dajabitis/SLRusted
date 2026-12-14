@@ -8963,7 +8963,11 @@ impl Session {
 
     /// `PlayerRolesUtils.GetTeam`: the dead for players without a living role.
     pub fn team_of(&self, conn: ConnectionId) -> i32 {
-        match self.roles.get(&conn) {
+        self.team_for_role(self.roles.get(&conn))
+    }
+
+    fn team_for_role(&self, role: Option<&PlayerRole>) -> i32 {
+        match role {
             Some(r) if r.is_alive() => self
                 .spawnpoints
                 .team(r.role as i32)
@@ -9141,7 +9145,8 @@ impl Session {
                     ..
                 }
             );
-        let role = self.roles.get(&victim).map_or(-1, |r| r.role);
+        let victim_role = self.roles.get(&victim);
+        let role = victim_role.map_or(role::NONE, |r| r.role);
         // `AttackerDamageHandler.ProcessDamage`/`DisableSpawnProtect` and
         // `SpawnProtected.GetDamageModifier`: a protected player takes nothing from anybody
         // but themselves (`prevent_all` covers non-player sources), and a protected shooter
@@ -9219,6 +9224,11 @@ impl Session {
                 rainbow,
             );
         }
+        // Enemy calculation and the event use the same role snapshot. Avoid
+        // a second player lookup; without either consumer, skip the team map.
+        let mut cached_team = None;
+        let mut victim_team =
+            || *cached_team.get_or_insert_with(|| self.team_for_role(victim_role));
         let info = Victim {
             role,
             is_attacker: if grenade {
@@ -9235,9 +9245,9 @@ impl Session {
                 handler
                     .attacker_role()
                     .and_then(|r| self.spawnpoints.team(r as i32))
-                    .is_none_or(|t| is_enemy(t, self.team_of(victim)))
+                    .is_none_or(|t| is_enemy(t, victim_team()))
             } else {
-                attacker.is_none_or(|a| is_enemy(self.team_of(a), self.team_of(victim)))
+                attacker.is_none_or(|a| is_enemy(self.team_of(a), victim_team()))
             },
             role_armor: self.spawnpoints.stats(role as i32).and_then(|s| s.armor),
             body_armor: if is_scp(role) {
@@ -9250,37 +9260,36 @@ impl Session {
         // A single canonical hook; adapters must not apply the damage themselves.
         // Like the native Hurting event it runs before the damage-modifier
         // death saves below, so plugins can cancel hits those would stop.
-        let (kind_tag, translation) = handler.plugin_tag();
-        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
-            .with_kind(kind_tag, translation)
-            // The public Role.IsScp predicate is team-based, unlike the physical
-            // body classifier above (which deliberately excludes SCP-079).
-            .with_victim_state(
-                role,
-                self.team_of(victim) == i32::from(team::SCPS),
-                god_mode,
-            );
-        if let Some(attacker_conn) = attacker
-            && let Some(attacker_handle) = players.get(attacker_conn)
-        {
-            event = event.with_attacker_identity(
-                attacker_handle.net_id,
-                attacker_handle.player_id,
-                self.plugin_player_incarnation(attacker_conn),
-            );
+        let bus = server.plugin_events();
+        if bus.has_handlers::<sl_plugin_api::BeforeDamage>() {
+            let (kind_tag, translation) = handler.plugin_tag();
+            let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
+                .with_kind(kind_tag, translation)
+                // The public Role.IsScp predicate is team-based, unlike the physical
+                // body classifier above (which deliberately excludes SCP-079).
+                .with_victim_state(role, victim_team() == i32::from(team::SCPS), god_mode);
+            if let Some(attacker_conn) = attacker
+                && let Some(attacker_handle) = players.get(attacker_conn)
+            {
+                event = event.with_attacker_identity(
+                    attacker_handle.net_id,
+                    attacker_handle.player_id,
+                    self.plugin_player_incarnation(attacker_conn),
+                );
+            }
+            if let Some(victim_handle) = players.get(victim) {
+                event = event.with_victim_identity(
+                    victim_handle.net_id,
+                    victim_handle.player_id,
+                    self.plugin_player_incarnation(victim),
+                );
+            }
+            bus.dispatch(&mut event);
+            if sl_plugin_api::Cancellable::is_cancelled(&event) {
+                return (Outcome::Nothing, 0.0);
+            }
+            handler.damage = event.damage();
         }
-        if let Some(victim_handle) = players.get(victim) {
-            event = event.with_victim_identity(
-                victim_handle.net_id,
-                victim_handle.player_id,
-                self.plugin_player_incarnation(victim),
-            );
-        }
-        server.plugin_events().dispatch(&mut event);
-        if sl_plugin_api::Cancellable::is_cancelled(&event) {
-            return (Outcome::Nothing, 0.0);
-        }
-        handler.damage = event.damage();
         // `Scp1509Resurrected.GetDamageModifier`: a `StandardDamageHandler` with -1 damage is
         // always applied, everything else takes nothing during the 3 s window that starts
         // when the resurrection effect is enabled (not when it is later disabled).

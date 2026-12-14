@@ -58,8 +58,12 @@ fn accepted(ok: bool) -> Result {
     ok.then_some(()).ok_or(Error::Rejected)
 }
 
+#[inline]
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(f)).map_err(|_| Error::Panicked)?
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(result) => result,
+        Err(_) => Err(Error::Panicked),
+    }
 }
 
 /// Short-lived exclusive access, deliberately neither Send nor Sync.
@@ -785,10 +789,15 @@ pub struct Hurting {
 }
 
 impl Hurting {
+    #[inline(always)]
     pub fn damage(&self) -> f32 {
         self.damage
     }
 
+    // This small checked setter is called from a generic, downstream
+    // callback. Keep it visible to the optimizer so a damage-only handler
+    // need not materialize the full Player/Role snapshot or escape &mut self.
+    #[inline(always)]
     pub fn set_damage(&mut self, amount: f32) -> Result {
         if !(0.0..=raw::MAX_PLUGIN_DAMAGE).contains(&amount) {
             return Err(Error::Invalid);
@@ -1159,6 +1168,8 @@ impl Registration<'_> {
         let mut handler = handler;
         let failures = self.outbox.failures.clone();
         self.subscribe(move |e: &mut raw::BeforeDamage| {
+            let original = e.damage();
+            let cancelled = e.is_cancelled();
             let mut staged = Hurting {
                 player: Player {
                     conn: e.victim(),
@@ -1171,17 +1182,17 @@ impl Registration<'_> {
                     is_scp: e.victim_is_scp(),
                 },
                 is_god_mode: e.victim_is_god_mode(),
-                damage: e.damage(),
-                cancelled: e.is_cancelled(),
+                damage: original,
+                cancelled,
             };
             if guarded(|| handler(&mut staged)).is_err() {
                 failures.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            if staged.damage != e.damage() {
+            if staged.damage != original {
                 e.set_damage(staged.damage);
             }
-            if staged.cancelled {
+            if !cancelled && staged.cancelled {
                 e.cancel();
             }
         })

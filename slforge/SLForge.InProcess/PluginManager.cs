@@ -3005,7 +3005,8 @@ sealed unsafe class PluginManager : IDisposable
             foreach (var id in Ids)
             {
                 // Plugins with neither override nor typed handlers cannot mutate staged damage.
-                if (!plugins[id].DamageOverride && !plugins[id].Instance.HasDamageSubscribers) continue;
+                var item = plugins[id];
+                if (!item.DamageOverride && !item.Instance.HasDamageSubscribers) continue;
                 var incoming = staged.Damage;
                 var args = BeforeDamageEvent.FromHost(staged.Victim, staged.VictimNetId, staged.VictimPlayerId, staged.VictimIncarnation,
                     staged.HasAttacker != 0 ? staged.Attacker : null,
@@ -3016,7 +3017,6 @@ sealed unsafe class PluginManager : IDisposable
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var item = plugins[id];
                     using (new TagScope(item.GenerationTag))
                     {
                         item.Instance.DispatchDamageTyped(args);

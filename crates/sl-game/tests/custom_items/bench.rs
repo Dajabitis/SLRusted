@@ -12,7 +12,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 thread_local! {
-    static COUNTS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    pub(super) static COUNTS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
 }
 
 fn record(ptr: *mut u8, size: usize) {
