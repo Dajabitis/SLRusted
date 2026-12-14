@@ -1,5 +1,11 @@
 # Changelog
 
+## Alpha 5 overnight gameplay parity — unpublished, 2026-12-14
+
+- Firearms: buckshot `MaxHits` damage divisor/per-target cap and miss-sized hitmarker, 7f airborne inaccuracy penalty, Disruptor rapid handler and single-shot final-count divisor, A7 forward-sphere burn with duration cap, SCP-127 `Scp127Bullets` death translation, random map-pickup attachment codes, SCP-item category limit 2, Disruptor/MicroHID unconditional dropping, and no chamber double-count for SCP-914 revolver ammo.
+- SCPs: SCP-049-2 bloodlust constants (0.3 s / 0.125 / 0.25 per tick), SCP-049 sense duration clear and unconditional `TargetNull` resurrection error, SCP-079 zero spawn aux plus warhead signal-loss/Surface-camera forcing and conditional warhead immunity, SCP-939 claw cooldown 0.72 s, SCP-953 grapple disguise fallback (last same-team, then random role disguise).
+- Server behaviour: AFK manager with kick message and immunity, lethal disconnect damage behind `disconnect_drop`, intercom timing config, `914_mode` and YAML `pd_exit_count` wiring, vanilla spawn-protection defaults (enabled, prevent-all, 12 s), warhead wave timers capped at 60 s for nearly-ready waves, BarbedWire pulse, Decontaminating Cassie override, `ScpReviveBlockMessage` handling, and `DoorPermissionFlags.All` corrected to `0x7FF`.
+
 ## Alpha 5 December beta sync — unpublished
 
 - Schedule primary NTF rappelling from the extracted helicopter rig and send deployment and cleanup RPCs. Wait for the last dummy before departure.

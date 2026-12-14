@@ -1,5 +1,70 @@
 # Original-client acceptance
 
+## Alpha 5 - local multiplayer check (14 December 2026)
+
+**Original client: NOT TESTED.** The owner runs this with matching offline SCP:SL 15.0.0 clients on **one PC**. Four distinct clients are needed for the full check, not five at once. If a client, role or viewpoint is unavailable, mark the affected steps NOT TESTED with the reason. Do not open the server to the network or change authentication to fill a slot.
+
+### Baseline already measured (bots only)
+
+[Scenario at `d3a01245`](tools/sl-bot/scenarios/multiplayer-acceptance.toml), seed `424242`, 120 TPS, 20 slots, `late_join_time = 3600` (test override, not the default). In each run: 3 initial joins + 1 late join + 1 reconnect = 5 connections, 1 disconnect, 4 active. Local evidence: `target\slbot-acceptance\run<N>\multiplayer-acceptance.json`.
+
+| Run | Steps | Duration | Game tick p95 / p99 | Missed deadlines / samples |
+|---|---:|---:|---:|---:|
+| 12 | 92/92 PASS | 63.083 s | 5.792 / 5.792 ms | 8 / 7013 |
+| 13 | 92/92 PASS | 62.786 s | 5.792 / 5.792 ms | 7 / 6970 |
+| 14 | 92/92 PASS | 62.661 s | 5.792 / 5.792 ms | 9 / 6959 |
+
+The bots checked roles, health, inventory, reconnect, object counts (at least 300 on late join and reconnect), distinct IDs, restart, seed and stale/duplicate object state. The tick budget was 8.33 ms, not a guarantee of zero misses. The scripts force roles and positions. They do **not** show what a client renders, how input feels, whether animations/sound agree, or prove an exact ragdoll pose. The JSON files do not attest the executable hash.
+
+### Owner launch (Windows PowerShell)
+
+Use `D:\SLRusted-alpha5-overnight\target\release\slrusted.exe`, embedded build `0.1.0-alpha.5 (67c937a315356f7257952bbe1eaae9d17d9a8987)`. The scenario and this checklist are later commits, **not** new builds. Do not substitute the `dist` or `data` executable or load `data\loopback.toml` (online, all interfaces). Check that UDP port 7777 is free. This creates a fresh local config and AppData per run. The SHA-256 checks below pin the executable and two local data markers, not every asset.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location -LiteralPath 'D:\SLRusted-alpha5-overnight'
+    $exe = '.\target\release\slrusted.exe'
+    $pins = @{
+        $exe = '5D1BAC8553035392B8115B0EE2FE725B56B62E030FE5F81ADA58529AC9C53CFB'
+        '.\data\schema\schema.json' = '07F8D82B084E9A84FAE4D08C60473715FF00B0FB885CEFA1880BA0B0BFF92EFF'
+        '.\data\world\world_manifest.json' = '6CA78453DF91E62147B0FB00FC46B48B85CCBD48A1C90FDC7B57C67002B26F51'
+    }
+    foreach ($file in $pins.Keys) {
+        if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $pins[$file]) { throw "Different baseline: $file" }
+    }
+    $qa = Join-Path $PWD.Path ('target\client-qa-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $qa | Out-Null
+    Write-Host "Keep this run folder: $qa"
+    @(
+        '[network]', 'bind = "127.0.0.1"', 'online = false'
+        '[central_server]', 'listing = false', 'refresh_keys = false'
+        '[roles]', 'late_join_time = 3600'
+    ) | Set-Content -LiteralPath "$qa\slrusted.toml" -Encoding ASCII
+    & $exe --config "$qa\slrusted.toml" --offline --bind 127.0.0.1 --port 7777 --slots 20 --tickrate 120 --seed 424242 --data .\data -appdatapath "$qa\AppData"
+}
+```
+
+Before joining, check the server console for schema `15.0.0`, `offline mode`, `map seed 424242` and `listening on UDP 127.0.0.1:7777 (20 slots, tickrate 120)`. On mismatch, stop with `quit` and record the discrepancy. Direct-connect locally to `127.0.0.1:7777`. Keep the same server process until both rounds finish.
+
+### Manual sequence and expected client behaviour
+
+Use the **server console**. Substitute the current numeric IDs from `players` (in brackets, not UserIDs) for A/B/C below; recheck after reconnect and restart. A = guard, B = first Class-D, C = picker, D = late join. Compare the acting client with another client's view. Mark PASS only for an observed match; an observed mismatch is FAIL even if the bots passed.
+
+| ID | Do in order | PASS on original clients | FAIL examples |
+|---|---|---|---|
+| M1 | Join A, B and C. Use `forcestart` if waiting. Run `/forceclass A FacilityGuard`, `/forceclass B ClassD`, `/forceclass C ClassD`. Meet on clear floor. | Three unique players; matching roles, normal controls, A at 100 HP with FSP-9. | Duplicate avatar, wrong HUD/loadout or stuck intro. |
+| M2 | `/give C 14`. C drops the medkit, then picks it up normally. | One floor item appears, then disappears for both views; C has exactly one medkit. | Ghost pickup, duplicate item or missing inventory update. |
+| M3 | `/give B 17` (SCP-500). Wait 13 s from the last role change. A registers nonlethal FSP-9 damage on B. | B has SCP-500, stays Class-D with 0 < HP < 100; hit feedback agrees with the HP change. | Damage denied after protection, stale HP or wrong role. |
+| M4 | Without further damage to B, reach zero on the ammo HUD. Reload normally and resume the damage check until B dies. | Ammo HUD, input, sound and observed reload agree. Damage works after reload. B becomes Spectator; one body and one SCP-500 drop appear. | Stuck input, animation diverges, missing or double body/drop. |
+| M5 | C takes B's SCP-500. Inspect with A and B observing. | Only C owns that item; no pickup remains. B can spectate normally. | Item still usable on the floor, double grant or stale camera. |
+| M6 | Join D now, before restart. Compare the scene with A at the same spot. | D receives Class-D under this fixture, despite the bot nickname `LateObserver`. Four unique players. Current body state, no already-collected SCP-500 on the floor. | D sees an old pickup, missing player or duplicate scene. |
+| M7 | Disconnect C alive, then reconnect C. Check `players` and the world from both sides. | Four active, one current C as Class-D; B still Spectator. Disconnect drops/body are distinct from B's; no second live C or duplicated loot. | Ghost player, duplicated item ownership or B unexpectedly alive. |
+| M8 | Run `roundrestart` with all four connected. Wait for all four to load the next scene. | Same process and seed, clean scene and HUD, no previous bodies, drops or duplicate avatars. | Stale object, client stuck loading, wrong seed or server exit. |
+| M9 | Keep all four online for round two. Repeat only the start and role commands from M1 with current IDs. Before granting anything check B at 100 HP without SCP-500 and A with FSP-9. Repeat M3-M5. Finish with `quit`. | Fresh inventory, damage, reload, death and pickup work again; D remains connected until shutdown. | Carry-over, second-round-only desync or crash. |
+
+Use the [record template](#record-template) below, one row per ID and perspective. On failure save the **first** divergent action, exact time/time zone, round, room, role and player IDs, expected vs actual HP/items, repeat count, Windows/client build, EXE SHA-256, seed/TPS and config. Keep console output, `AppData\ServerLogs\7777\Round *.txt` under the printed run folder, each affected client's `Player.log` before relaunch, and synchronized owner/observer clips. Keep evidence private; redact identifiers, keys and tokens before sharing excerpts. These cases do not sign off the separate gates below.
+
 ## December 12 beta helicopter
 
 - Test a primary NTF wave from a passenger and observer at 120 TPS. Record arrival, per-rope dummy order, wait pose, inventory lock, release of controls, landing positions and departure after the final dummy. Compare times against a matching native run.
@@ -27,6 +92,11 @@ Owner-operated tests, not automated server test claims. **15.0 acceptance is pen
 - [ ] SCP-106: attack corrosion then pocket capture, last-human kill instead of capture in a started round, Stalk (submerge, hidden from healthy enemies, visible to traumatized/injured close by, vigor drain/regen), Hunter's Atlas (cost by distance, no emergence beside locked containment gates), vigor stat for owner and spectators, pocket decay/exit, passthrough slowdown at doors and glass, late spectator receiving stalk/vigor state. Walk through a closed passable door and a box-glass panel while slowed, but stay blocked by a non-passable door; a submerged SCP-106 takes no firearm/Tesla/explosion/MicroHID damage; Atlas emerges at a connector or passable door of the chosen room and never beside a Tesla gate; SCP-953 fully disguised as SCP-106 passes the same doors/glass (disguise lifecycle itself is Phase 2).
 - [ ] Landline phones: interact at an idle phone to dial (other phones ring with display/sound cues, ~15 s unanswered ends LineBusy then cools down); answer at a second phone and talk both ways while standing at phones far apart (voice audible through the phone speaker, and directly only when near the speaker); walk away — the call auto-hangs after ~5 s unused and the last survivor of a two-phone call drops too; join an active call from an idle phone; hang up by interacting while alone at the phone (with two users at one phone the interact is a no-op); third phone joining keeps a three-way conference alive when one leaves; phone displays show the suffixed names (checkpoint pair `UNNAMED PHONE ALPHA/BRAVO`, repeated `THREE WAY` phones suffix in order). Submerged SCP-106 standing at a phone hears a human at another phone, but SCP-106 itself never transmits through a phone; SCP-079 uses a phone from its camera (join/leave overcon, pickup from a ringing phone, leaving by switching camera away). Late join during an active call: phone displays and the landline chat icon reflect the ongoing call. Disconnect/reconnect and round restart leave no stuck ringing or phantom registrations.
 - [ ] Radio two ranges, effects, representative roles/abilities, warhead, decontamination, escape and respawn; test changed behaviours in 15.0 first.
+- [ ] Shotgun damage: one close blast on a single target must not exceed the base pattern damage (MaxHits 9 of 13 pellets at 91/9 each); hitmarker size by hits/misses. Disruptor rapid fire on SCP-049-2 deals double and ignores armor; single shot through two aligned enemies divides both by the per-target divisor. A7 burns only players inside the forward sphere, capped at 20 s total.
+- [ ] COM-45 triple barrel: one trigger pull fires three parallel rays from the left/centre/right barrels (±2 cm horizontal) sharing one spread direction; tracers start at the offset barrels; a target narrow enough for only one barrel takes a single bullet's damage.
+- [ ] SCP-079 spawns with empty aux and must recharge before acting; at max tier with another SCP alive on the Surface it survives the warhead, loses signal for a few seconds and lands on a Surface camera; below max tier or without a safe SCP it dies to the detonation. SCP-049-2 bloodlust ramps within ~4 s of continuous sight.
+- [ ] Disconnect while alive: the character dies, leaves a ragdoll and drops its inventory (`disconnect_drop: false` disables this). Stay still 90 s (or `afk_time`) without AFKImmunity: kicked with the AFK message; moving resets the timer only via constantly-check semantics.
+- [ ] Fresh NTF/Chaos spawns are spawn-protected for 12 s by default (no damage from others or the environment; shooting while protected is blocked unless `spawn_protect_can_shoot`).
 - [ ] Server restart/reload, multi-client lifecycle, disabled CLR baseline and trusted plugin fixture if enabled; repeat affected cases on Linux when matching build exists.
 
 Do not reopen previously accepted 14.2.9 cases unless changed or needed for a 15.0 acceptance scenario. Server tests and Oracle traces complement, not replace, these checks. Conversely client appearance does not replace strict server checks or the missing SCP-953 authoritative pose.

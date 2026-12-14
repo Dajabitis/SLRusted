@@ -9,7 +9,7 @@ use sl_plugin_api::{
     BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed, ConnectionOpened,
     ConnectionOpening, EffectStateChanged, EventBus, PlayerAdded, PlayerDied, PlayerHealed,
     PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
-    RegistrationExhausted, RoleChangeCompleted,
+    RegistrationExhausted, RoleChangeCompleted, RoundStarted,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -78,6 +78,13 @@ struct NativeEffectStateChanged {
 type ManagedAbiFingerprint = unsafe extern "system" fn(*mut u8, i32, *mut i32) -> i32;
 type ManagedPlayerDied = unsafe extern "system" fn(*const NativePlayerDied) -> i32;
 type ManagedPlayerHealed = unsafe extern "system" fn(*const NativePlayerHealed) -> i32;
+
+#[repr(C)]
+struct NativeRoundStarted {
+    started_at: f64,
+}
+
+type ManagedRoundStarted = unsafe extern "system" fn(*const NativeRoundStarted) -> i32;
 type ManagedEffectStateChanged = unsafe extern "system" fn(*const NativeEffectStateChanged) -> i32;
 
 #[repr(C)]
@@ -187,6 +194,45 @@ unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
 
 type InterestSinkFn = unsafe extern "C" fn(*mut (), u32);
 type SetEventInterest = unsafe extern "C" fn(*mut (), InterestSinkFn) -> i32;
+
+/// Interest-mask capacity: 512 independently gated events, eight `u64` words.
+/// Bit assignment is stable: word 0 bits 0/1 mirror the legacy damage and
+/// before-role-change bits, later events take the next free bits in order.
+pub const INTEREST_BITS: usize = 512;
+pub const INTEREST_WORDS: usize = INTEREST_BITS / 64;
+/// Interest bit for the damage virtual (legacy bit 1).
+pub const INTEREST_DAMAGE_BIT: usize = 0;
+/// Interest bit for the before-role-change virtual (legacy bit 2).
+pub const INTEREST_BEFORE_ROLE_BIT: usize = 1;
+/// Interest bit for the round-started event.
+pub const INTEREST_ROUND_STARTED_BIT: usize = 2;
+static EVENT_INTEREST_512: [std::sync::atomic::AtomicU64; INTEREST_WORDS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; INTEREST_WORDS];
+
+unsafe extern "C" fn interest_sink512(ctx: *mut (), words: *const u64, count: u32) {
+    // SAFETY: ctx is the address of EVENT_INTEREST_512, registered by Host::start;
+    // the caller guarantees `count` readable words (or a null/short buffer).
+    unsafe {
+        let arr = &*(ctx as *const [std::sync::atomic::AtomicU64; INTEREST_WORDS]);
+        for (i, slot) in arr.iter().enumerate() {
+            let value = if (i as u32) < count && !words.is_null() {
+                *words.add(i)
+            } else {
+                0
+            };
+            slot.store(value, Ordering::Relaxed);
+        }
+    }
+}
+
+fn clear_interest512() {
+    for slot in &EVENT_INTEREST_512 {
+        slot.store(0, Ordering::Relaxed);
+    }
+}
+
+type InterestSink512Fn = unsafe extern "C" fn(*mut (), *const u64, u32);
+type SetEventInterest512 = unsafe extern "C" fn(*mut (), InterestSink512Fn) -> i32;
 
 extern "C" fn no_cost_sink(
     _token: usize,
@@ -381,6 +427,7 @@ pub struct Host {
     before_role_change: Option<ManagedFunction<ManagedBeforeRoleChange>>,
     player_died: Option<ManagedFunction<ManagedPlayerDied>>,
     player_healed: Option<ManagedFunction<ManagedPlayerHealed>>,
+    round_started: Option<ManagedFunction<ManagedRoundStarted>>,
     effect_changed: Option<ManagedFunction<ManagedEffectStateChanged>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
@@ -394,6 +441,8 @@ pub struct Host {
     managed_service_call: ManagedFunction<ManagedManagedServiceCall>,
     set_cost_sink: Option<ManagedFunction<ManagedSetCostSink>>,
     interest_gated: bool,
+    /// The host took the 512-bit interest sink (preferred over the legacy u32 one).
+    interest512: bool,
     cost_sink_token: usize,
     costs: Arc<CostRegistry>,
 }
@@ -476,6 +525,12 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<ManagedPlayerHealed>(
                 name,
                 pdcstr!("HostPlayerHealed"),
+            )
+            .ok();
+        let round_started = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundStarted>(
+                name,
+                pdcstr!("HostRoundStarted"),
             )
             .ok();
         let effect_changed = loader
@@ -575,31 +630,60 @@ impl Host {
         }
         // Optional interest sink: lets the managed host tell us nobody overrides the
         // damage virtual, so the hottest event never crosses into the CLR. Absent on
-        // legacy hosts, which keep the always-cross behaviour.
-        let set_interest = loader
-            .get_function_with_unmanaged_callers_only::<SetEventInterest>(
+        // legacy hosts, which keep the always-cross behaviour. The 512-bit sink is
+        // preferred when exported; the legacy u32 sink remains the fallback.
+        let set_interest512 = loader
+            .get_function_with_unmanaged_callers_only::<SetEventInterest512>(
                 name,
-                pdcstr!("SetEventInterestSink"),
+                pdcstr!("SetEventInterestSink512"),
             )
             .ok();
         let mut interest_gated = false;
-        if let Some(setter) = &set_interest {
-            EVENT_INTEREST.store(0, Ordering::Relaxed);
-            // SAFETY: ctx is the address of the static EVENT_INTEREST atomic.
+        let mut interest512 = false;
+        if let Some(setter) = &set_interest512 {
+            clear_interest512();
+            // SAFETY: ctx is the address of the static EVENT_INTEREST_512 array.
             let status = unsafe {
                 (setter)(
-                    std::ptr::addr_of!(EVENT_INTEREST) as *mut (),
-                    interest_sink as InterestSinkFn,
+                    std::ptr::addr_of!(EVENT_INTEREST_512) as *mut (),
+                    interest_sink512 as InterestSink512Fn,
                 )
             };
             if status != 0 {
                 let stop_status = unsafe { stop() };
                 cost::release_sink(cost_sink_token);
                 return Err(format!(
-                    "managed interest sink setup failed: {status}; cleanup: {stop_status}"
+                    "managed interest512 sink setup failed: {status}; cleanup: {stop_status}"
                 ));
             }
             interest_gated = true;
+            interest512 = true;
+        }
+        if !interest512 {
+            let set_interest = loader
+                .get_function_with_unmanaged_callers_only::<SetEventInterest>(
+                    name,
+                    pdcstr!("SetEventInterestSink"),
+                )
+                .ok();
+            if let Some(setter) = &set_interest {
+                EVENT_INTEREST.store(0, Ordering::Relaxed);
+                // SAFETY: ctx is the address of the static EVENT_INTEREST atomic.
+                let status = unsafe {
+                    (setter)(
+                        std::ptr::addr_of!(EVENT_INTEREST) as *mut (),
+                        interest_sink as InterestSinkFn,
+                    )
+                };
+                if status != 0 {
+                    let stop_status = unsafe { stop() };
+                    cost::release_sink(cost_sink_token);
+                    return Err(format!(
+                        "managed interest sink setup failed: {status}; cleanup: {stop_status}"
+                    ));
+                }
+                interest_gated = true;
+            }
         }
         if let Some((call, drain, ctx)) = service_call {
             // SAFETY: caller guarantees the function pointer and context remain valid.
@@ -661,6 +745,7 @@ impl Host {
             before_role_change,
             player_died,
             player_healed,
+            round_started,
             effect_changed,
             connection,
             connection_opening,
@@ -674,6 +759,7 @@ impl Host {
             managed_service_call,
             set_cost_sink,
             interest_gated,
+            interest512,
             cost_sink_token,
             costs,
         }))
@@ -683,6 +769,19 @@ impl Host {
     /// so a stopped `Host` held by another `Arc` is skipped without entering the CLR.
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    /// One relaxed load of the relevant interest word: the cheap subscriber check
+    /// that keeps unsubscribed events from crossing into the CLR. On a legacy
+    /// host (u32 sink only), bits at or above 32 never report interest.
+    fn has_interest(&self, bit: usize) -> bool {
+        if self.interest512 {
+            EVENT_INTEREST_512[bit / 64].load(Ordering::Relaxed) >> (bit % 64) & 1 == 1
+        } else if bit < 32 {
+            EVENT_INTEREST.load(Ordering::Relaxed) >> bit & 1 == 1
+        } else {
+            false
+        }
     }
 
     /// Lifetime token for event subscriptions. Dropping the host's strong token on shutdown
@@ -885,8 +984,7 @@ impl Host {
         let Some(callback) = &self.before_role_change else {
             return Ok(());
         };
-        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_BEFORE_ROLE == 0
-        {
+        if self.interest_gated && !self.has_interest(INTEREST_BEFORE_ROLE_BIT) {
             return Ok(());
         }
         let reason = event.change_reason();
@@ -969,6 +1067,25 @@ impl Host {
         Ok(())
     }
 
+    fn round_started(&self, event: &RoundStarted) -> Result<(), String> {
+        if self.interest_gated && !self.has_interest(INTEREST_ROUND_STARTED_BIT) {
+            return Ok(());
+        }
+        let Some(callback) = &self.round_started else {
+            return Ok(());
+        };
+        let value = NativeRoundStarted {
+            started_at: event.started_at,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed round-started event failed: {status}"));
+        }
+        Ok(())
+    }
+
     fn effect_changed(&self, event: &EffectStateChanged) -> Result<(), String> {
         let Some(callback) = &self.effect_changed else {
             return Ok(());
@@ -1020,7 +1137,7 @@ impl Host {
     }
 
     fn damage(&self, event: &mut BeforeDamage) -> Result<(), String> {
-        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_DAMAGE == 0 {
+        if self.interest_gated && !self.has_interest(INTEREST_DAMAGE_BIT) {
             return Ok(());
         }
         let _guard = self.enter_callback()?;
@@ -1192,6 +1309,7 @@ impl Host {
             let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
         }
         EVENT_INTEREST.store(0, Ordering::Relaxed);
+        clear_interest512();
         cost::release_sink(self.cost_sink_token);
         self.active.store(false, Ordering::Release);
         *self
@@ -1207,6 +1325,7 @@ impl Host {
     /// via `active=false` before tokens are dropped.
     pub fn force_detach(&self) {
         EVENT_INTEREST.store(0, Ordering::Relaxed);
+        clear_interest512();
         self.active.store(false, Ordering::Release);
         if let Some(setter) = &self.set_cost_sink {
             // SAFETY: zero context forgets the sink; the managed side may already be gone.
@@ -1286,6 +1405,10 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
     if host.player_healed.is_some() {
         subscribe!(PlayerHealed, |h: &Host, e: &mut PlayerHealed| h
             .player_healed(e));
+    }
+    if host.round_started.is_some() {
+        subscribe!(RoundStarted, |h: &Host, e: &mut RoundStarted| h
+            .round_started(e));
     }
     if host.effect_changed.is_some() {
         subscribe!(
@@ -1377,6 +1500,28 @@ mod tests {
             std::mem::offset_of!(NativePlayerDied, attacker_incarnation),
             56
         );
+        assert_eq!(std::mem::size_of::<NativeRoundStarted>(), 8);
+        assert_eq!(std::mem::offset_of!(NativeRoundStarted, started_at), 0);
+    }
+
+    #[test]
+    fn interest_sink512_stores_words_and_zeroes_the_rest() {
+        clear_interest512();
+        let ctx = std::ptr::addr_of!(EVENT_INTEREST_512) as *mut ();
+        let words = [0b101u64, 0, 0, 0, 0, 0, 0, 1u64 << 63];
+        // SAFETY: ctx is the static interest array; words outlive the call.
+        unsafe { interest_sink512(ctx, words.as_ptr(), words.len() as u32) };
+        assert_eq!(EVENT_INTEREST_512[0].load(Ordering::Relaxed), 0b101);
+        assert_eq!(
+            EVENT_INTEREST_512[7].load(Ordering::Relaxed),
+            1u64 << 63,
+            "the last word is stored too (bit 511)"
+        );
+        // A short buffer zeroes the words it does not cover.
+        unsafe { interest_sink512(ctx, words.as_ptr(), 1) };
+        assert_eq!(EVENT_INTEREST_512[0].load(Ordering::Relaxed), 0b101);
+        assert_eq!(EVENT_INTEREST_512[7].load(Ordering::Relaxed), 0);
+        clear_interest512();
     }
 
     /// Sizes/offsets mirrored by SLForge.SDK VerifyLayout (x64 C layout).

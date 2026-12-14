@@ -157,6 +157,15 @@ impl Session {
         self.resurrections.get(&conn).copied().unwrap_or(0)
     }
 
+    /// `ZombieConfirmationBox.ServerReceiveMessage`: a previously resurrected player
+    /// registers two more resurrections, putting them at/over the limit so SCP-049
+    /// cannot revive them again.
+    pub fn on_scp_revive_block(&mut self, conn: ConnectionId) {
+        if self.scp049_resurrections(conn) != 0 {
+            *self.resurrections.entry(conn).or_default() += 2;
+        }
+    }
+
     /// `SubroutineMessage.ServerApplyTrigger` for SCP-049's subroutines.
     pub(crate) fn on_scp049_subroutine(
         &mut self,

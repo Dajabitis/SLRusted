@@ -916,6 +916,9 @@ fn scp244_forgets_a_jar_whose_object_vanished() {
 #[test]
 fn scp244_rejoin_starts_without_the_previous_cold() {
     let Some(mut s) = setup() else { return };
+    // The guard would otherwise be spawn-protected (vanilla default) and immune
+    // to the fog for the first seconds this test measures.
+    s.session.config.spawn_protect.enabled = false;
     s.session.set_role(
         2,
         role::FACILITY_GUARD,

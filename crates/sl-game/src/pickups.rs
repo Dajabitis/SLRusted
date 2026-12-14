@@ -1491,14 +1491,14 @@ impl Searches {
             if let Some(index) = p.ammo_index {
                 let component = p.component;
                 let item = p.item;
-                let amount = NetworkReader::new(
-                    world.get(s.target).unwrap().components[component]
-                        .state()
-                        .sync_vars
-                        .get(index),
-                )
-                .read_u16()
-                .unwrap_or(0);
+                let Some(object) = world.get(s.target) else {
+                    self.cancel(conn, world, server, now);
+                    continue;
+                };
+                let amount =
+                    NetworkReader::new(object.components[component].state().sync_vars.get(index))
+                        .read_u16()
+                        .unwrap_or(0);
                 if amount == 0 {
                     // `AmmoSearchCompletor.Complete`: an empty pickup is destroyed even though
                     // it transfers no rounds.
@@ -1517,8 +1517,8 @@ impl Searches {
                 if take == amount {
                     self.remove_tracked(s.target);
                     world.destroy(server, s.target, now);
-                } else {
-                    world.get_mut(s.target).unwrap().components[component]
+                } else if let Some(object) = world.get_mut(s.target) {
+                    object.components[component]
                         .state_mut()
                         .sync_vars
                         .set(index, (amount - take).to_le_bytes().to_vec());

@@ -38,9 +38,10 @@ impl Movement {
         let length = inverse_lerp(self.length.0, self.length.1, table.total_length_in(code));
         let running = (self.min + (self.max - self.min) * (weight + length) * 0.5)
             * table.value_for_owner(code, param::RUNNING_INACCURACY_MULTIPLIER, ctx);
-        // `MovementInaccuracyModule`: airborne users receive a flat addition to the running value.
+        // `MovementInaccuracyModule.JumpingPenalty` (7f): airborne users receive a flat
+        // addition to the running value.
         if !ctx.grounded {
-            return running + 3.0;
+            return running + 7.0;
         }
         let [x, _, z] = ctx.velocity;
         let mut speed = (x * x + z * z).sqrt();
@@ -421,17 +422,18 @@ mod tests {
         };
         let angle = |state: &State| state.effective_inaccuracy(&template, 0.0, &table, 0, &ctx);
         let mut state = State::default();
-        assert_eq!(angle(&state), 4.0);
+        // Airborne: running penalty 1.0 + `JumpingPenalty` 7f.
+        assert_eq!(angle(&state), 8.0);
         state.on_shot_fired(&template, 0.1);
         state.update_burst(&template, 0.05);
-        assert_eq!(angle(&state), 4.0);
+        assert_eq!(angle(&state), 8.0);
         state.update_burst(&template, 0.05);
-        assert!((angle(&state) - 4.16).abs() < 1e-6);
+        assert!((angle(&state) - 8.16).abs() < 1e-6);
         state.on_holstered(&template, &mut Vec::new());
-        assert!((angle(&state) - 4.16).abs() < 1e-6);
+        assert!((angle(&state) - 8.16).abs() < 1e-6);
         for _ in 0..20 {
             state.update_burst(&template, 0.05);
         }
-        assert_eq!(angle(&state), 4.0);
+        assert_eq!(angle(&state), 8.0);
     }
 }

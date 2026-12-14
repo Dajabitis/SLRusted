@@ -291,7 +291,17 @@ impl Session {
                 (room, z, main)
             };
             let camera_before = s.camera;
-            let mut actions = s.cmd_camera(p, &cameras, place, target, state, now, spectators);
+            let warhead_detonated = self.warhead().is_some_and(|w| w.detonated());
+            let mut actions = s.cmd_camera(
+                p,
+                &cameras,
+                place,
+                target,
+                state,
+                now,
+                spectators,
+                warhead_detonated,
+            );
             // `Scp079LandlinePhoneAbility.Awake`: a camera *change* that
             // breaks the interaction clears `CurPhone` (without a
             // ServerInteract); echoes and failed switches never reach the
@@ -784,6 +794,15 @@ impl Session {
                 },
                 player_of: &|c| player_ids.get(&c).copied().unwrap_or(0),
                 relative: &|p| waypoints.relative(p),
+                warhead_detonated: self.warhead().is_some_and(|w| w.detonated()),
+                camera_is_surface: camera_room
+                    .is_some_and(|r| self.rooms.room_zone(r) == zone::SURFACE),
+                first_surface_camera: self
+                    .scp079_cameras
+                    .cameras()
+                    .iter()
+                    .find(|c| self.rooms.room_zone(c.room) == zone::SURFACE)
+                    .map(|c| c.id),
             };
             let actions = s.update(&p, &ctx);
             self.scp079.insert(owner, s);
@@ -793,6 +812,56 @@ impl Session {
         }
         logs.extend(self.update_scp079_recontainer(players, world, server, now));
         logs
+    }
+
+    /// `Scp079LostSignalHandler.Awake` (the `AlphaWarheadController.OnDetonated`
+    /// subscription): every non-pooled 079 not already on a Surface camera loses
+    /// signal for `_warheadDetonatedSwitchDuration`.
+    pub(crate) fn scp079_on_warhead_detonated(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let Some(p) = self.scp079_params.clone() else {
+            return Vec::new();
+        };
+        let owners: Vec<ConnectionId> = self.scp079.keys().copied().collect();
+        let mut logs = Vec::new();
+        for owner in owners {
+            let on_surface = self.scp079.get(&owner).is_some_and(|s| {
+                self.scp079_camera_room(s.camera)
+                    .is_some_and(|r| self.rooms.room_zone(r) == zone::SURFACE)
+            });
+            if on_surface {
+                continue;
+            }
+            if let Some(mut s) = self.scp079.remove(&owner) {
+                let action = s.lose_signal_duration(&p, now, p.warhead_switch);
+                self.scp079.insert(owner, s);
+                logs.extend(self.run_scp079_action(owner, action, players, world, server, now));
+            }
+        }
+        logs
+    }
+
+    /// `Scp079Role.IsImmuneToWarhead`: max tier, and another SCP alive outside the
+    /// facility (not detonatable: Surface zone and outside every elevator chamber).
+    pub fn scp079_warhead_immune(&self, conn: ConnectionId) -> bool {
+        let (Some(s), Some(p)) = (self.scp079.get(&conn), self.scp079_params.as_ref()) else {
+            return false;
+        };
+        if !s.at_max_tier(p) {
+            return false;
+        }
+        self.roles.values().any(|r| {
+            r.is_alive()
+                && r.role != role::SCP_079
+                && crate::roles::team_of(r.role) == team::SCPS
+                && self.rooms.zone_at(r.position, self.physics.as_ref()) == zone::SURFACE
+                && !self.waypoints.inside_elevator(r.position)
+        })
     }
 
     /// `Scp079Recontainer.Update`.
@@ -1143,7 +1212,21 @@ impl Session {
                 if let Some(s) = self.scp079.get(&owner) {
                     self.set_tesla_079_camera(owner, self.scp079_cameras.position_of(s.camera));
                 }
-                Vec::new()
+                // `Scp079LandlinePhoneAbility`: a camera change that breaks the
+                // phone interaction drops CurPhone (also on update-driven moves).
+                let mut logs = Vec::new();
+                if let Some(p) = self.scp079_params.clone()
+                    && let Some(mut s) = self.scp079.remove(&owner)
+                {
+                    let cleared = self.scp079_phone_camera_cleared(&p, &mut s);
+                    self.scp079.insert(owner, s);
+                    if let Some(action) = cleared {
+                        logs.extend(
+                            self.run_scp079_action(owner, action, players, world, server, now),
+                        );
+                    }
+                }
+                logs
             }
         }
     }

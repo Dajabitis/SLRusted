@@ -20,8 +20,8 @@ use super::attachments::{AttachmentTable, param};
 use super::audio_penalty;
 use super::inaccuracy;
 use super::types::{
-    AddReason, AmmoBank, Backtrack, DropAction, Effect, OwnerContext, RawFirearm, Shot, ShotKind,
-    To, field, float, sub,
+    AddReason, AmmoBank, Backtrack, BarrelOffset, DropAction, Effect, OwnerContext, RawFirearm,
+    Shot, ShotKind, To, field, float, sub,
 };
 
 /// `FullAutoShotsQueue.NetworkShootRequestTimeout`.
@@ -44,6 +44,15 @@ struct ShotRequest {
     backtrack: Backtrack,
 }
 
+/// `A7BurnEffectModule` serialized settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BurnEffect {
+    pub max_duration: f32,
+    pub per_shot_duration: f32,
+    pub forward_offset: f32,
+    pub radius: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Template {
     pub action: u8,
@@ -62,6 +71,10 @@ pub struct Template {
     pub full_damage_distance: f32,
     pub falloff_distance: f32,
     pub inaccuracy: f32,
+    /// `MultiBarrelHitscan._barrels` when the hitreg module carries one (COM-45);
+    /// `None` for `SingleBulletHitscan`. An empty list keeps the multibarrel
+    /// fallback: every bullet takes the unoffset shared ray.
+    pub barrels: Option<Vec<BarrelOffset>>,
     pub(crate) reload_tactical: Option<Sequence>,
     pub(crate) reload_empty: Option<Sequence>,
     pub(crate) reload_selector: Option<RawFirearm>,
@@ -76,6 +89,8 @@ pub struct Template {
     /// `AudioModule` registry: gunshot definitions and the dry-fire clip.
     pub(crate) audio: Option<super::audio::AudioTemplate>,
     pub(crate) dry_fire_clip: Option<u8>,
+    /// `A7BurnEffectModule` when the prefab carries one (A7 only in 15.0).
+    pub(crate) burn: Option<BurnEffect>,
 }
 
 impl Template {
@@ -152,6 +167,32 @@ impl Template {
                 .get(&a["_dryfireSound"]["path_id"].as_i64()?)
                 .copied()
         });
+        // `MultiBarrelHitscan._barrels`: absent on `SingleBulletHitscan` prefabs.
+        // A malformed entry discards the whole list (the unoffset-ray fallback).
+        let barrels = h["_barrels"].as_array().map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    let value = |name: &str| float(field(entry, name)).filter(|v| v.is_finite());
+                    Some(BarrelOffset {
+                        right_position: value("RightPosition")?,
+                        top_position: value("TopPosition")?,
+                        right_direction: value("RightDirection")?,
+                        top_direction: value("TopDirection")?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        });
+        let burn = raw.subcomponent_index(".A7BurnEffectModule").and_then(|i| {
+            let f = &raw.subcomponents[i].fields;
+            Some(BurnEffect {
+                max_duration: float(field(f, "_maxDuration"))?,
+                per_shot_duration: float(field(f, "_perShotDuration"))?,
+                forward_offset: float(field(f, "_forwardOffset"))?,
+                radius: float(field(f, "_radius"))?,
+            })
+        });
 
         Some(Self {
             action: action as u8,
@@ -170,6 +211,7 @@ impl Template {
             full_damage_distance: float(field(h, "FullDamageDistance")).unwrap_or(0.0),
             falloff_distance: float(field(h, "DamageFalloffDistance")).unwrap_or(1.0),
             inaccuracy: float(field(h, "BaseBulletInaccuracy")).unwrap_or(0.0),
+            barrels,
             reload_empty: find(&|s| s.has(remove) && s.has(insert) && s.has(cycle)),
             reload_tactical: find(&|s| s.has(remove) && s.has(insert) && !s.has(cycle)),
             reload_selector: raw.animator.as_ref().and_then(|animator| {
@@ -220,6 +262,7 @@ impl Template {
             draw: DrawAnimation::parse(raw),
             audio,
             dry_fire_clip,
+            burn,
         })
     }
 
@@ -1041,8 +1084,27 @@ impl State {
                 full_damage_distance: tmpl.full_damage_distance,
                 falloff_distance: tmpl.falloff_distance,
                 inaccuracy: inaccuracy_deg,
-                kind: ShotKind::default(),
+                // The original `AutomaticActionModule` fires the hitreg module once
+                // per bullet with `BarrelId` = the bullet index; `barrel_rays`
+                // indexes `barrels` the same way.
+                kind: match &tmpl.barrels {
+                    Some(barrels) => ShotKind::MultiBarrel {
+                        use_hitbox_multipliers: true,
+                        barrels: barrels.clone(),
+                    },
+                    None => ShotKind::default(),
+                },
             }));
+            // `A7BurnEffectModule.OnFired` (subscribed to the hitreg module's
+            // `ServerOnFired`): one burn application per trigger shot.
+            if let Some(burn) = &tmpl.burn {
+                out.push(Effect::BurnNearby {
+                    forward_offset: burn.forward_offset,
+                    radius: burn.radius,
+                    per_shot_duration: burn.per_shot_duration,
+                    max_duration: burn.max_duration,
+                });
+            }
         } else {
             self.cocked = false;
             out.push(tmpl.action_sync(self));

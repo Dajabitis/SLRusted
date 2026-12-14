@@ -242,6 +242,8 @@ pub struct Params {
     pub aux_regen: Vec<f32>,
     /// `Scp079LostSignalHandler._ghostlightLockoutDuration`.
     pub ghostlight_lockout: f32,
+    /// `Scp079LostSignalHandler._warheadDetonatedSwitchDuration`.
+    pub warhead_switch: f32,
 
     /// `Scp079DoorStateChanger._defaultCost` and `_doorCostsheet`.
     pub door_default_cost: i32,
@@ -368,6 +370,7 @@ impl Params {
             aux_max: floats(&aux["_maxPerTier"])?,
             aux_regen: floats(&aux["_regenerationPerTier"])?,
             ghostlight_lockout: float(&lost["_ghostlightLockoutDuration"])?,
+            warhead_switch: float(&lost["_warheadDetonatedSwitchDuration"])?,
             door_default_cost: int(&door["_defaultCost"])?,
             door_costsheet: costsheet,
             lock_min_tier: int(&lock["_minTierIndex"])?,
@@ -712,6 +715,8 @@ pub struct Scp079 {
     aux_sent: u16,
     /// `Scp079LostSignalHandler._recoveryTime`.
     recovery_time: f64,
+    /// `Scp079LostSignalHandler._prevLost` (the `StatusChanged` transition edge).
+    prev_lost: bool,
     /// `Scp079DoorLockChanger`: the locked door, when the lock started, the cooldown.
     pub locked_door: Option<u32>,
     lock_time: f64,
@@ -743,7 +748,8 @@ pub struct Scp079 {
 }
 
 impl Scp079 {
-    /// `SpawnObject` of every subroutine: full tier-0 aux, no exp, the default camera.
+    /// `SpawnObject` of every subroutine (`Scp079AuxManager.SpawnObject` zeroes the
+    /// aux: `CurrentAux = 0f`), no exp, the default camera.
     pub fn spawn(p: &Params, default_camera: u16) -> Self {
         Self {
             camera: default_camera,
@@ -751,9 +757,10 @@ impl Scp079 {
             tier: 0,
             exp_queue: VecDeque::new(),
             exp_dirty: true,
-            aux: p.aux_max(0),
+            aux: 0.0,
             aux_sent: u16::MAX,
             recovery_time: 0.0,
+            prev_lost: false,
             locked_door: None,
             lock_time: 0.0,
             lock_cooldown: AbilityCooldown::default(),
@@ -915,12 +922,21 @@ impl Scp079 {
 
     /// `Scp079LostSignalHandler.ServerLoseSignal`.
     pub fn lose_signal(&mut self, p: &Params, now: f64) -> Action {
-        self.recovery_time = now
-            + f64::from(if self.lost(now) {
+        self.lose_signal_duration(
+            p,
+            now,
+            if self.lost(now) {
                 0.0
             } else {
                 p.ghostlight_lockout
-            });
+            },
+        )
+    }
+
+    /// `ServerLoseSignal(duration)` with an explicit duration (the warhead path
+    /// passes `_warheadDetonatedSwitchDuration` unconditionally).
+    pub fn lose_signal_duration(&mut self, p: &Params, now: f64, duration: f32) -> Action {
+        self.recovery_time = now + f64::from(duration);
         let mut w = NetworkWriter::new();
         w.write_f64(self.recovery_time);
         Action::Rpc {
@@ -928,6 +944,12 @@ impl Scp079 {
             payload: w.into_bytes(),
             to: Recipients::All,
         }
+    }
+
+    /// Whether the tier manager is at its maximum tier (`NextLevelThreshold == -1`),
+    /// the gate of `Scp079Role.IsImmuneToWarhead`.
+    pub fn at_max_tier(&self, p: &Params) -> bool {
+        self.tier >= p.levelup_thresholds.len()
     }
 
     /// The RPCs a newly ready client needs (`OnPlayerAdded` of the subroutines).
@@ -1110,6 +1132,29 @@ impl Scp079 {
         let now = ctx.now;
         let dt = ctx.dt;
         let mut out = Vec::new();
+        // Scp079LostSignalHandler.Update + StatusChanged: on a lost-state transition
+        // after detonation, a non-Surface camera is forced to the first Surface one.
+        let lost_now = self.lost(now);
+        if lost_now != self.prev_lost {
+            self.prev_lost = lost_now;
+            if ctx.warhead_detonated
+                && !ctx.camera_is_surface
+                && let Some(surface_camera) = ctx.first_surface_camera
+                && surface_camera != self.camera
+            {
+                self.camera = surface_camera;
+                let mut w = NetworkWriter::new();
+                w.write_u8(switch_state::NONE)
+                    .write_u16(self.camera)
+                    .write_u8(hud::NONE);
+                out.push(Action::Rpc {
+                    index: p.camera,
+                    payload: w.into_bytes(),
+                    to: Recipients::All,
+                });
+                out.push(Action::CameraChanged);
+            }
+        }
         // Scp079LostSignalHandler.Update: aux is forced to zero while lost.
         if self.lost(now) {
             self.set_aux(p, 0.0);
@@ -1324,6 +1369,7 @@ impl Scp079 {
         state: u8,
         now: f64,
         spectators: Vec<ConnectionId>,
+        warhead_detonated: bool,
     ) -> Vec<Action> {
         let mut out = Vec::new();
         if state != switch_state::NONE {
@@ -1340,6 +1386,12 @@ impl Scp079 {
         let error = if cameras.any_camera(target).is_none() {
             hud::INVALID_CAMERA
         } else if self.lost(now) {
+            hud::SIGNAL_LOST
+        } else if warhead_detonated
+            && !matches!(room_of(target), (Some(_), crate::zones::zone::SURFACE, _))
+        {
+            // `Scp079CurrentCameraSync.ServerProcessCmd`: after detonation only
+            // Surface-zone cameras in a real room may be switched to.
             hud::SIGNAL_LOST
         } else {
             let (_, from_zone, from_coords) = room_of(self.camera);
@@ -2081,6 +2133,12 @@ pub struct UpdateContext<'a> {
     pub player_of: &'a dyn Fn(ConnectionId) -> i32,
     /// `Waypoints.relative` for the scan result position.
     pub relative: &'a dyn Fn(Vec3) -> RelativePosition,
+    /// `AlphaWarheadController.Detonated` (the lost-signal `StatusChanged` gate).
+    pub warhead_detonated: bool,
+    /// The current camera is on the Surface zone.
+    pub camera_is_surface: bool,
+    /// `Scp079Camera.GetZoneCameras(FacilityZone.Surface).First()`.
+    pub first_surface_camera: Option<u16>,
 }
 
 /// A `DoorView` with its rooms.
@@ -2136,6 +2194,7 @@ mod tests {
             aux_max: vec![100.0, 110.0, 125.0, 150.0, 200.0],
             aux_regen: vec![1.9, 2.5, 4.1, 5.1, 6.9],
             ghostlight_lockout: 10.0,
+            warhead_switch: 3.0,
             door_default_cost: 5,
             door_costsheet: vec![
                 (1, 10),
@@ -2206,11 +2265,102 @@ mod tests {
             room_center: &|p| p,
             player_of: &|_| 0,
             relative: &|_| RelativePosition::NONE,
+            warhead_detonated: false,
+            camera_is_surface: false,
+            first_surface_camera: None,
         };
         s.update(&p, &context(10.0));
         assert_eq!(s.aux, 0.0);
         s.update(&p, &context(10.0 + f64::from(p.ghostlight_lockout) + 1.0));
         assert!(s.aux > 0.0);
+    }
+
+    #[test]
+    fn warhead_detonation_signal_loss_moves_to_the_surface_camera() {
+        // `Scp079LostSignalHandler`: detonation loses signal for the switch
+        // duration, and the lost-state transition (`StatusChanged`) forces the
+        // first Surface camera.
+        let p = params();
+        let mut s = Scp079::spawn(&p, 1);
+        let _ = s.lose_signal_duration(&p, 10.0, p.warhead_switch);
+        assert!(s.lost(10.0));
+        let ctx = UpdateContext {
+            now: 10.0,
+            dt: 0.0,
+            camera_room: Some(0),
+            locked_door: None,
+            lockdown_doors: &[],
+            speaking: false,
+            humans: &[],
+            room_center: &|p| p,
+            player_of: &|_| 0,
+            relative: &|_| RelativePosition::NONE,
+            warhead_detonated: true,
+            camera_is_surface: false,
+            first_surface_camera: Some(9),
+        };
+        let out = s.update(&p, &ctx);
+        assert_eq!(s.camera, 9);
+        assert!(out.iter().any(|a| matches!(a, Action::CameraChanged)));
+        let camera_rpc = out.iter().find_map(|a| match a {
+            Action::Rpc { index, payload, .. } if *index == p.camera => Some(payload.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            camera_rpc.as_deref(),
+            Some(&[switch_state::NONE, 9, 0, hud::NONE][..])
+        );
+    }
+
+    #[test]
+    fn camera_switch_after_detonation_is_denied_off_surface() {
+        // `Scp079CurrentCameraSync.ServerProcessCmd`: after detonation a switch to
+        // a non-Surface target fails with SignalLost and spends no aux.
+        let p = params();
+        let mut cameras = Cameras::default();
+        cameras.add_toy(
+            10,
+            [5.0, 5.0, 5.0],
+            "toy".into(),
+            (0.0, 180.0),
+            (0.0, 180.0),
+            (0.0, 1.0),
+        );
+        let room_of = |_id: u16| (Some(0), crate::zones::zone::HEAVY_CONTAINMENT, [0, 0, 0]);
+        let mut s = Scp079::spawn(&p, 1);
+        s.aux = 80.0;
+        let out = s.cmd_camera(
+            &p,
+            &cameras,
+            room_of,
+            10,
+            switch_state::NONE,
+            5.0,
+            vec![],
+            true,
+        );
+        assert_eq!(s.camera, 1);
+        assert_eq!(s.aux, 80.0);
+        let payload = out.iter().find_map(|a| match a {
+            Action::Rpc { index, payload, .. } if *index == p.camera => Some(payload.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            payload.as_deref(),
+            Some(&[switch_state::NONE, 1, 0, hud::SIGNAL_LOST][..])
+        );
+        let out = s.cmd_camera(
+            &p,
+            &cameras,
+            room_of,
+            10,
+            switch_state::NONE,
+            5.0,
+            vec![],
+            false,
+        );
+        assert_eq!(s.camera, 10);
+        assert!(out.iter().any(|a| matches!(a, Action::CameraChanged)));
     }
 
     #[test]
@@ -2237,6 +2387,9 @@ mod tests {
             room_center: &|p| p,
             player_of: &|_| 0,
             relative: &|_| RelativePosition::NONE,
+            warhead_detonated: false,
+            camera_is_surface: false,
+            first_surface_camera: None,
         };
 
         s.update_scanner(&p, &context(0.0));
@@ -2458,7 +2611,7 @@ mod tests {
     fn aux_clamps_and_regen_stops_while_a_door_is_locked() {
         let p = params();
         let mut s = Scp079::spawn(&p, 1);
-        assert_eq!(s.aux(), 100.0);
+        s.aux = 100.0;
         s.locked_door = Some(7);
         s.lock_time = 100.0;
         let ctx = UpdateContext {
@@ -2479,6 +2632,9 @@ mod tests {
             room_center: &|p| p,
             player_of: &|_| 0,
             relative: &|_| RelativePosition::NONE,
+            warhead_detonated: false,
+            camera_is_surface: false,
+            first_surface_camera: None,
         };
         s.update(&p, &ctx);
         assert_eq!(s.aux(), 100.0, "no regen while locked");
@@ -2601,7 +2757,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_rpcs_carry_the_camera_and_full_aux() {
+    fn initial_rpcs_carry_the_camera_and_zero_aux() {
         let p = params();
         let s = Scp079::spawn(&p, 42);
         let rpcs = s.initial_rpcs(&p);
@@ -2620,6 +2776,7 @@ mod tests {
                 _ => None,
             })
             .expect("aux rpc");
-        assert_eq!(aux, &100u16.to_le_bytes());
+        // `Scp079AuxManager.SpawnObject`: `CurrentAux = 0f` at spawn.
+        assert_eq!(aux, &0u16.to_le_bytes());
     }
 }

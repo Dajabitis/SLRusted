@@ -297,6 +297,20 @@ pub struct Gameplay {
     pub spawn_protect_prevent_all: bool,
     /// `spawn_protect_team` (`ProtectedTeams`); empty means NTF and Chaos.
     pub spawn_protect_team: Vec<i32>,
+    /// `afk_time` (`AFKManager._kickTime`); zero or less disables AFK kicking.
+    pub afk_time: f32,
+    /// `constantly_check_afk` (`AFKManager._constantlyCheck`).
+    pub afk_constantly_check: bool,
+    /// `afk_kick_message` (`AFKManager._kickMessage`).
+    pub afk_kick_message: String,
+    /// `intercom_cooldown` (`Intercom._cooldownTime`).
+    pub intercom_cooldown: f32,
+    /// `intercom_max_speech_time` (`Intercom._speechTime`).
+    pub intercom_max_speech_time: f32,
+    /// `disconnect_drop` (`CustomNetworkManager._disconnectDrop`).
+    pub disconnect_drop: bool,
+    /// `914_mode` (`Scp914Mode` flags); the shipped default is DroppedAndHeld (7).
+    pub scp914_mode: u8,
 }
 
 impl Default for Gameplay {
@@ -319,11 +333,18 @@ impl Default for Gameplay {
             stamina_balance_regen_speed: 1.0,
             pd_exit_count: 2,
             active_holiday: 0,
-            spawn_protect_enabled: false,
-            spawn_protect_time: 8.0,
+            spawn_protect_enabled: true,
+            spawn_protect_time: 12.0,
             spawn_protect_can_shoot: false,
-            spawn_protect_prevent_all: false,
+            spawn_protect_prevent_all: true,
             spawn_protect_team: Vec::new(),
+            afk_time: 90.0,
+            afk_constantly_check: false,
+            afk_kick_message: "AFK".into(),
+            intercom_cooldown: 120.0,
+            intercom_max_speech_time: 20.0,
+            disconnect_drop: true,
+            scp914_mode: 7,
         }
     }
 }

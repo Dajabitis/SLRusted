@@ -602,6 +602,14 @@ impl Effect {
             }
             // `Hexed.StaminaUsageMultiplier = 1.2`.
             Self::Hexed => modifiers.stamina_usage_multiplier = 1.2,
+            // `Sinkhole`: speed multiplier `1 - _slowAmount * 0.01`, sprinting disabled.
+            // `_slowAmount` is a serialized prefab field the extractor does not dump;
+            // the shipped config template's `sinkhole_slow_amount: 30` is the only
+            // installed-game evidence for its value.
+            Self::Sinkhole => {
+                modifiers.movement_speed_multiplier = 0.7;
+                modifiers.sprinting_disabled = true;
+            }
             // `Grappled` (interaction blocker) and `MouseLock` (camera lock) have
             // no server-side mobility modifier; their application paths belong to
             // the SCP-953 / hazard work.
@@ -700,6 +708,9 @@ struct Ticks {
 #[derive(Default)]
 pub(crate) struct Effects {
     expires: HashMap<(ConnectionId, Effect), f64>,
+    /// `StatusEffectBase.Duration`: the last total duration, kept across disables
+    /// (only `ServerSetState` overwrites it; `ServerChangeDuration(add)` adds to it).
+    durations: HashMap<(ConnectionId, Effect), f32>,
     /// The current intensity of every enabled effect (`StatusEffectBase._intensity`).
     intensities: HashMap<(ConnectionId, Effect), u8>,
     ticks: HashMap<(ConnectionId, Effect), Ticks>,
@@ -799,29 +810,16 @@ impl Effects {
         players: &Players,
         world: &mut World,
     ) {
-        let expires = self.expires.get(&(conn, effect)).copied().unwrap_or(now);
-        // `ServerSetState` assigns `Intensity` before `ServerChangeDuration(addDuration: true)`.
-        // `Flashed.IntensityChanged` resets `TimeLeft` to `intensity * 0.1f` whenever the byte
-        // really changes, so only that case discards the previous remaining time.
-        let flashed_change = effect == Effect::Flashed && self.intensity(conn, effect) != intensity;
-        // `ServerChangeDuration(addDuration: true)` with `Duration = 0` and `TimeLeft = 0`
-        // still makes the effect timed: it adds to both fields.
-        let remaining = if flashed_change {
-            f32::from(intensity.min(effect.max_intensity())) * 0.1
-        } else if expires.is_infinite() {
-            0.0
+        // `ServerSetState` assigns `Intensity` before `ServerChangeDuration(addDuration: true)`,
+        // which sets `TimeLeft = Duration = Duration + duration` (only for a positive
+        // addition). `Flashed.IntensityChanged` writes `TimeLeft` in between, but the
+        // change-duration call right after overwrites it with the new `Duration`.
+        let new_duration = if duration > 0.0 {
+            self.durations.get(&(conn, effect)).copied().unwrap_or(0.0) + duration
         } else {
-            (expires - now).max(0.0) as f32
+            duration
         };
-        self.set_state(
-            conn,
-            effect,
-            intensity,
-            remaining + duration,
-            now,
-            players,
-            world,
-        );
+        self.set_state(conn, effect, intensity, new_duration, now, players, world);
     }
 
     /// `PlayerEffectsController.EnableEffect(duration, addDuration: false)`: a re-enable
@@ -925,6 +923,7 @@ impl Effects {
             f64::INFINITY
         };
         self.expires.insert((conn, effect), expires);
+        self.durations.insert((conn, effect), duration);
         // `ServerSetState` sets `Intensity` first; `Enabled()` and the tick reset only run when the
         // gate lets a zero intensity rise, and the intensity byte is clamped by `MaxIntensity`.
         if self.set_intensity(conn, effect, intensity, now, players, world) {
@@ -1431,6 +1430,7 @@ impl Effects {
         self.pending_changes.retain(|&(owner, _, _)| owner != conn);
         self.marshmallow_holsters.retain(|&owner| owner != conn);
         self.expires.retain(|&(owner, _), _| owner != conn);
+        self.durations.retain(|&(owner, _), _| owner != conn);
         self.intensities.retain(|&(owner, _), _| owner != conn);
         self.ticks.retain(|&(owner, _), _| owner != conn);
         self.bleed_damage.retain(|&owner, _| owner != conn);
@@ -1614,18 +1614,19 @@ mod tests {
         };
         let mut effects = Effects::default();
         effects.enable(1, Effect::Invigorated, 3.0, 0.0, &players, &mut world);
-        // `EnableEffect(2f, addDuration: true)` adds to the remaining time, not to the start.
+        // `ServerChangeDuration(2f, addDuration: true)` accumulates into `Duration`
+        // (3 + 2) and resets `TimeLeft` to it, refilling the elapsed second.
         effects.extend_state(1, Effect::Invigorated, 1, 2.0, 1.0, &players, &mut world);
-        assert_eq!(effects.time_left(1, Effect::Invigorated, 1.0), Some(4.0));
-        assert_eq!(effects.time_left(1, Effect::Invigorated, 4.5), Some(0.5));
+        assert_eq!(effects.time_left(1, Effect::Invigorated, 1.0), Some(5.0));
+        assert_eq!(effects.time_left(1, Effect::Invigorated, 4.5), Some(1.5));
         // A plain re-enable replaces the whole duration again.
         effects.enable(1, Effect::Invigorated, 1.0, 5.0, &players, &mut world);
         assert_eq!(effects.time_left(1, Effect::Invigorated, 5.0), Some(1.0));
     }
 
-    /// `Flashed.IntensityChanged` sets `TimeLeft = intensity * 0.1f` before
-    /// `ServerChangeDuration` runs, so an additive enable with a changed byte keeps that
-    /// value; a repeated byte only adds the requested duration.
+    /// `Flashed.IntensityChanged` writes `TimeLeft = intensity * 0.1f`, but the
+    /// `ServerChangeDuration` that `ServerSetState` runs right after assigns
+    /// `TimeLeft = Duration` (accumulated), overwriting it.
     #[test]
     fn flashed_additive_duration_starts_from_the_intensity_byte() {
         let Some((players, mut world, _)) = player_harness() else {
@@ -1633,7 +1634,7 @@ mod tests {
         };
         let mut effects = Effects::default();
         effects.extend_state(1, Effect::Flashed, 1, 0.5, 0.0, &players, &mut world);
-        assert_eq!(effects.time_left(1, Effect::Flashed, 0.0), Some(0.6));
+        assert_eq!(effects.time_left(1, Effect::Flashed, 0.0), Some(0.5));
         effects.extend_state(1, Effect::Flashed, 1, 0.5, 0.1, &players, &mut world);
         assert_eq!(effects.time_left(1, Effect::Flashed, 0.1), Some(1.0));
         // A non-additive state change overwrites TimeLeft with Duration after the byte changes.
@@ -2129,7 +2130,8 @@ mod tests {
         // `addDuration: true` on an already active candy must not re-run `Enabled()`.
         effects.extend_state(1, Effect::WhiteCandy, 1, 2.0, 2.0, &players, &mut world);
         assert_eq!(effects.intensity(1, Effect::WhiteCandy), 1);
-        assert_eq!(effects.time_left(1, Effect::WhiteCandy, 2.0), Some(26.0));
+        // `Duration` accumulates (25 + 2) and `TimeLeft` resets to it.
+        assert_eq!(effects.time_left(1, Effect::WhiteCandy, 2.0), Some(27.0));
         // `WhiteCandy.Disabled` grants the three-second friendly-fire/door bypass (intensity 2).
         effects.enable(1, Effect::Metal, 30.0, 3.0, &players, &mut world);
         assert_eq!(effects.intensity(1, Effect::WhiteCandy), 0);

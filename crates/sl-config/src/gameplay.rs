@@ -392,6 +392,14 @@ fn supported(key: &str) -> bool {
             | "spawn_protect_can_shoot"
             | "spawn_protect_prevent_all"
             | "spawn_protect_team"
+            | "afk_time"
+            | "constantly_check_afk"
+            | "afk_kick_message"
+            | "intercom_cooldown"
+            | "intercom_max_speech_time"
+            | "disconnect_drop"
+            | "914_mode"
+            | "pd_exit_count"
             | "auto_round_restart_time"
             | "friendly_fire"
             | "friendly_fire_multiplier"
@@ -462,6 +470,37 @@ fn supported(key: &str) -> bool {
                 | "ntfspawnwave_size_percentage"
                 | "chaosspawnwave_size_percentage"
         )
+}
+
+/// `Enum.TryParse<Scp914Mode>` as the game's `YamlConfig` applies it: case-sensitive
+/// names or numbers, comma-separated flags allowed, `default`/unparseable keeps 7
+/// (`Scp914Mode.DroppedAndHeld`). Numbers wrap into the flags byte like the C#
+/// enum cast (only the named bits are ever tested downstream).
+fn parse_scp914_mode(text: &str) -> u8 {
+    let named = |part: &str| -> Option<u8> {
+        let part = part.trim();
+        let value = match part {
+            "Dropped" => 1,
+            "Inventory" => 2,
+            "Held" => 6,
+            "DroppedAndPlayerTeleport" => 5,
+            "DroppedAndInventory" => 3,
+            "DroppedAndHeld" => 7,
+            _ => part.parse::<i64>().ok().map(|n| n as u8)?,
+        };
+        Some(value)
+    };
+    if text == "default" {
+        return 7;
+    }
+    let mut mode = 0u8;
+    for part in text.split(',') {
+        match named(part) {
+            Some(value) => mode |= value,
+            None => return 7,
+        }
+    }
+    mode
 }
 
 fn read_friendly_fire(yaml: &YamlConfig, ff: &mut crate::FriendlyFire, invalid: &mut Vec<String>) {
@@ -737,13 +776,14 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
         gameplay.stamina_balance_regen_speed,
         yaml.get_float("stamina_balance_regen_speed", 1.0)
     );
+    // SpawnProtected.RefreshConfigs getter defaults: enabled, 12 s, prevent-all.
     set!(
         gameplay.spawn_protect_enabled,
-        yaml.get_bool("spawn_protect_enabled", false)
+        yaml.get_bool("spawn_protect_enabled", true)
     );
     set!(
         gameplay.spawn_protect_time,
-        yaml.get_float("spawn_protect_time", 8.0)
+        yaml.get_float("spawn_protect_time", 12.0)
     );
     set!(
         gameplay.spawn_protect_can_shoot,
@@ -751,12 +791,46 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
     );
     set!(
         gameplay.spawn_protect_prevent_all,
-        yaml.get_bool("spawn_protect_prevent_all", false)
+        yaml.get_bool("spawn_protect_prevent_all", true)
     );
     set!(
         gameplay.spawn_protect_team,
         yaml.get_parsed_list::<i32>("spawn_protect_team")
             .unwrap_or_default()
+    );
+    // AFKManager.Reloaded: afk_time (0 disables), constantly_check_afk, afk_kick_message.
+    set!(gameplay.afk_time, yaml.get_float("afk_time", 90.0));
+    set!(
+        gameplay.afk_constantly_check,
+        yaml.get_bool("constantly_check_afk", false)
+    );
+    set!(
+        gameplay.afk_kick_message,
+        yaml.get_string("afk_kick_message", "AFK")
+    );
+    // Intercom.ReloadConfigs.
+    set!(
+        gameplay.intercom_cooldown,
+        yaml.get_float("intercom_cooldown", 120.0)
+    );
+    set!(
+        gameplay.intercom_max_speech_time,
+        yaml.get_float("intercom_max_speech_time", 20.0)
+    );
+    // CustomNetworkManager.LoadConfigs.
+    set!(
+        gameplay.disconnect_drop,
+        yaml.get_bool("disconnect_drop", true)
+    );
+    // Scp914Controller.ConfigEntry<Scp914Mode>: Enum.TryParse, "default" keeps the default.
+    set!(
+        gameplay.scp914_mode,
+        parse_scp914_mode(&yaml.get_string("914_mode", "default"))
+    );
+    // PocketDimensionGenerator.GenerateScp106: pd_exit_count at map generation.
+    set!(
+        gameplay.pd_exit_count,
+        yaml.get_int("pd_exit_count", 2).max(0) as usize
     );
     set!(
         warhead.warhead_tminus_start_duration,
@@ -1206,11 +1280,17 @@ mod tests {
     #[test]
     fn unknown_and_unsupported_keys_are_diagnosed() {
         let yaml = YamlConfig::from_text(
-            "server_name: X\nmade_up_key: 1\nafk_time: 60\nff_detector_round_enabled: true\n",
+            "server_name: X\nmade_up_key: 1\nafk_time: 60\n914_mode: Dropped\nsinkhole_spawn_chance: 25\nff_detector_round_enabled: true\n",
         );
         let s = overlay(&Config::default(), &yaml, &HashSet::new());
         assert_eq!(s.unknown, ["made_up_key"]);
-        assert!(s.unsupported_used.contains(&"afk_time".to_owned()));
+        assert!(
+            s.unsupported_used
+                .contains(&"sinkhole_spawn_chance".to_owned())
+        );
+        assert_eq!(s.config.gameplay.scp914_mode, 1);
+        assert_eq!(s.config.gameplay.afk_time, 60.0);
+        assert!(!s.unsupported_used.contains(&"afk_time".to_owned()));
         // The friendly fire detector is ported: its keys are applied, not reported.
         assert!(
             !s.unsupported_used

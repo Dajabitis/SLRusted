@@ -2546,6 +2546,7 @@ impl Fixture {
         };
         // Friendly damage is zeroed while `friendly_fire` is off; the detector counts the
         // post-multiplier damage the victim actually takes.
+        self.session.config.spawn_protect.enabled = false;
         self.session.config.friendly_fire = true;
         self.session.config.friendly_fire_multiplier = 1.0;
         self.session.deal_damage(
@@ -2709,6 +2710,7 @@ fn friendly_fire_detector_ignores_marshmallow_and_scp018() {
 #[test]
 fn explosion_after_disconnecting_reports_a_disconnected_attacker() {
     let Some(mut f) = fixture() else { return };
+    f.session.config.spawn_protect.enabled = false;
     f.set_role(2, role::FACILITY_GUARD);
     let mut config = sl_game::friendly_fire::Config::default();
     config.explosion.action = sl_game::friendly_fire::Action::Ban;

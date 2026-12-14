@@ -516,7 +516,7 @@ pub struct RoleSync {
 }
 
 pub fn decode_role_sync(payload: &[u8], receiver_net_id: u32) -> Result<RoleSync, ReadError> {
-    use sl_game::roles::{is_human, is_scp, role, uses_unit_names};
+    use sl_game::roles::{is_flamingo, is_human, is_scp, role, uses_unit_names};
     let mut r = NetworkReader::new(payload);
     let net_id = r.read_u32()?;
     let role_id = r.read_i8()?;
@@ -529,9 +529,22 @@ pub fn decode_role_sync(payload: &[u8], receiver_net_id: u32) -> Result<RoleSync
         private: None,
         death_screen: Vec::new(),
     };
-    if is_human(role_id) || is_scp(role_id) {
+    // `PlayerRoleBase.Serialize(writer, isReceiverOwner)`: the owner alone gets a
+    // spawn-flags byte ahead of the role data (mirrors `write_role_sync`).
+    if net_id == receiver_net_id {
+        let _ = r.read_u8()?;
+    }
+    if is_flamingo(role_id) {
+        let _ = r.read_u8()?; // Scp1507Role spawn reason
+        sync.position = Some(sl_game::waypoints::RelativePosition::read(&mut r)?);
+        sync.yaw = Some(r.read_u16()?);
+    } else if is_human(role_id) || is_scp(role_id) {
         if uses_unit_names(role_id) {
             sync.unit_name_id = Some(r.read_u8()?);
+        }
+        if role_id == role::SCP_049_2 {
+            let _ = r.read_u16()?;
+            let _ = r.read_bool()?;
         }
         sync.position = Some(sl_game::waypoints::RelativePosition::read(&mut r)?);
         sync.yaw = Some(r.read_u16()?);
@@ -559,10 +572,11 @@ pub fn decode_stat(payload: &[u8]) -> Result<StatUpdate, ReadError> {
     let net_id = r.read_u32()?;
     let sync_id = r.read_u8()?;
     let max = r.read_bool()?;
-    // The value's width is the stat module's (`stats::class_changed`): health-like u16,
-    // stamina/flags/vigor u8, hume shield u16 current / f32 max.
+    // The value's width is the stat module's (`stats::class_changed`): health-like u16
+    // (including the 15.0 EssenceStat, sync id 6), stamina/flags/vigor u8,
+    // hume shield u16 current / f32 max.
     let value = match (sync_id, max) {
-        (0 | 1, _) => f64::from(r.read_u16()?),
+        (0 | 1 | 6, _) => f64::from(r.read_u16()?),
         (2 | 3 | 5, _) => f64::from(r.read_u8()?),
         (4, false) => f64::from(r.read_u16()?),
         (4, true) => f64::from(r.read_f32()?),

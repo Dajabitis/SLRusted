@@ -395,6 +395,14 @@ pub struct PlayerHealed {
     pub health_after: f32,
 }
 
+/// A round started (`CharacterClassManager.RoundStarted`): fired once when the
+/// lobby ends and roles are about to be assigned. Informational only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundStarted {
+    /// Simulation time of the round start.
+    pub started_at: f64,
+}
+
 /// An effect's intensity changed through the central effects store
 /// (admin/plugin entry points, SCP/item applications, expiry, role resets).
 #[derive(Clone, Debug, PartialEq)]

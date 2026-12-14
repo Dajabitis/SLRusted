@@ -209,9 +209,10 @@ impl AttachmentTable {
         self.code_bit(sync_id).is_some_and(|bit| code & bit != 0)
     }
 
-    /// Code assigned on `AddReason::MapPickup` (`AttachmentCodeSync`: randomized in Slice 1).
-    pub fn map_pickup_code(&self, preference: u32) -> u32 {
-        self.validate_code(preference)
+    /// `FirearmPickup.OnDistributed`: a map-distributed firearm with no code set yet
+    /// receives a random code (`AttachmentsUtils.GetRandomAttachmentsCode`).
+    pub fn map_pickup_code(&self, rng: &mut impl rand::Rng) -> u32 {
+        self.random_code(rng)
     }
 
     /// `AttachmentsUtils.GetRandomAttachmentsCode`: choose one attachment per slot.

@@ -1,6 +1,9 @@
 //! `BuckshotHitreg` pellet pattern, `SpreadPredictability` / `SpreadMultiplier` blending,
 //! and per-target pellet cap (`MaxHitsPerTarget`).
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use crate::geometry::{Vec3, rotate};
 
 /// Serialized `BuckshotSettings` (`BuckshotHitreg.BasePattern` /
@@ -77,6 +80,39 @@ pub fn pellet_directions(
         .collect()
 }
 
+/// `BuckshotHitreg.DamageAtDistance`: the base hitscan damage divided by the active
+/// pattern's `MaxHits`, applied per pellet.
+pub fn pellet_damage(damage_at_distance: f32, max_hits: usize) -> f32 {
+    damage_at_distance / max_hits.max(1) as f32
+}
+
+/// `BuckshotHitreg.ServerApplyDestructibleDamage`: per-destructible pellet cap. Returns
+/// true (and counts the hit) while fewer than `max_hits` pellets have been applied to
+/// this destructible during the shot; the counter is keyed by the destructible's
+/// network id (for a player, its owner's id — `HitboxIdentity.NetworkId`).
+pub fn count_hit<K: Eq + Hash>(counter: &mut HashMap<K, usize>, key: K, max_hits: usize) -> bool {
+    let count = counter.entry(key).or_default();
+    if *count >= max_hits.max(1) {
+        return false;
+    }
+    *count += 1;
+    true
+}
+
+/// `BuckshotHitreg.HitmarkerSizeAtDamage`: with `_noMissesHitmarker` 1.7 and
+/// `_minHitMarkerSize` 0.4, sized by the pellets that missed out of this shot's
+/// `MaxHits` allowance. No hitmarker when every pellet missed.
+pub fn hitmarker_size(pellets_fired: usize, misses: usize, max_hits: usize) -> f32 {
+    if pellets_fired <= misses {
+        return 0.0;
+    }
+    let ratio = misses as f32 / max_hits.max(1) as f32;
+    if ratio == 0.0 {
+        return 1.7;
+    }
+    1.0 - ratio + 0.4
+}
+
 /// `Quaternion.AngleAxis(angle, axis)` for a unit axis.
 fn axis_angle(axis: Vec3, angle_deg: f32) -> [f32; 4] {
     let half = angle_deg.to_radians() * 0.5;
@@ -138,5 +174,34 @@ mod tests {
             let angle = dir[2].acos().to_degrees();
             assert!(angle <= 1.62 * 1.5);
         }
+    }
+
+    #[test]
+    fn pellet_damage_is_divided_by_max_hits() {
+        // `BuckshotHitreg.DamageAtDistance`: BaseDamage 91 over MaxHits 9.
+        assert!((pellet_damage(91.0, 9) - 91.0 / 9.0).abs() < 1e-5);
+        assert_eq!(
+            pellet_damage(50.0, 0),
+            50.0,
+            "a zero cap never divides by zero"
+        );
+    }
+
+    #[test]
+    fn per_target_cap_allows_exactly_max_hits_pellets() {
+        let mut counter = HashMap::new();
+        let accepted: Vec<bool> = (0..13).map(|_| count_hit(&mut counter, 7u32, 9)).collect();
+        assert_eq!(accepted.iter().filter(|&&a| a).count(), 9);
+        assert!(
+            count_hit(&mut counter, 8u32, 9),
+            "other targets have their own cap"
+        );
+    }
+
+    #[test]
+    fn hitmarker_size_tracks_misses() {
+        assert_eq!(hitmarker_size(13, 0, 9), 1.7);
+        assert!((hitmarker_size(13, 4, 9) - (1.0 - 4.0 / 9.0 + 0.4)).abs() < 1e-6);
+        assert_eq!(hitmarker_size(13, 13, 9), 0.0);
     }
 }

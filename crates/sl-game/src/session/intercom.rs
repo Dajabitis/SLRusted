@@ -35,7 +35,13 @@ pub struct IntercomRuntime {
 }
 
 impl IntercomRuntime {
-    pub fn new(net_id: u32, template: &ObjectTemplate, position: [f32; 3]) -> Option<Self> {
+    pub fn new(
+        net_id: u32,
+        template: &ObjectTemplate,
+        position: [f32; 3],
+        speech_time: f32,
+        cooldown_time: f32,
+    ) -> Option<Self> {
         let component = template.behaviour_index(SCRIPT)?;
         let behavior = &template.behaviours[component];
         let setting = |name: &str| {
@@ -51,8 +57,8 @@ impl IntercomRuntime {
             setting("sustain_time")?,
         );
         let mut machine = Intercom::default();
-        // Intercom.ReloadConfigs defaults: max speech 20s, cooldown 120s.
-        machine.configure(wakeup, sustain, 20.0, 120.0);
+        // Intercom.ReloadConfigs: speech/cooldown from server config (20s/120s defaults).
+        machine.configure(wakeup, sustain, speech_time, cooldown_time);
         Some(Self {
             net_id,
             component,
@@ -66,6 +72,11 @@ impl IntercomRuntime {
 
     pub fn speaker(&self) -> Option<ConnectionId> {
         self.machine.speaker
+    }
+
+    /// `Intercom.ReloadConfigs` on a gameplay config reload.
+    pub fn apply_timings(&mut self, speech_time: f32, cooldown_time: f32) {
+        self.machine.configure_timings(speech_time, cooldown_time);
     }
 
     /// `Intercom.CheckPerms`.
@@ -206,7 +217,13 @@ impl IntercomRuntime {
 
 impl super::Session {
     pub fn add_intercom(&mut self, net_id: u32, template: &ObjectTemplate, position: [f32; 3]) {
-        if let Some(intercom) = IntercomRuntime::new(net_id, template, position) {
+        if let Some(intercom) = IntercomRuntime::new(
+            net_id,
+            template,
+            position,
+            self.config.intercom_max_speech_time,
+            self.config.intercom_cooldown,
+        ) {
             self.intercom = Some(intercom);
         }
     }

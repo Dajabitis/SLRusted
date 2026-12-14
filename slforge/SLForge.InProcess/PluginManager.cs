@@ -35,6 +35,11 @@ sealed unsafe class PluginManager : IDisposable
     delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> costSink;
     IntPtr interestContext;
     delegate* unmanaged[Cdecl]<IntPtr, uint, void> interestSink;
+    IntPtr interest512Context;
+    delegate* unmanaged[Cdecl]<IntPtr, ulong*, uint, void> interestSink512;
+    // Interest capacity: 512 independently gated events (eight u64 words). Word 0
+    // bits 0/1 mirror the legacy u32 mask (damage, before-role-change).
+    internal const int InterestWords = 8;
     string[] idsCache = [];
     long loadSequence;
 
@@ -65,6 +70,22 @@ sealed unsafe class PluginManager : IDisposable
         if (plugins.Values.Any(p => p.BeforeRoleOverride || p.Instance.HasBeforeRoleSubscribers)
             || extra?.HasBeforeRoleSubscribers == true)
             mask |= 2u;
+        // Bit 2 (value 4): round-started handlers.
+        if (plugins.Values.Any(p => p.RoundStartedOverride || p.Instance.HasRoundStartedSubscribers)
+            || extra?.HasRoundStartedSubscribers == true)
+            mask |= 4u;
+        var sink512 = interestSink512;
+        if (sink512 != null)
+        {
+            ulong[] words = new ulong[InterestWords];
+            words[0] = mask;
+            unsafe
+            {
+                fixed (ulong* pinned = words)
+                    sink512(interest512Context, pinned, (uint)words.Length);
+            }
+            return;
+        }
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -94,6 +115,22 @@ sealed unsafe class PluginManager : IDisposable
         CheckThread();
         interestContext = IntPtr.Zero;
         interestSink = null;
+    }
+
+    internal void SetInterestSink512(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, ulong*, uint, void> sink)
+    {
+        CheckThread();
+        if (dispatchDepth != 0) throw new InvalidOperationException("Interest sink setup during a callback is not allowed");
+        interest512Context = context;
+        interestSink512 = sink;
+        RebuildIds();
+    }
+
+    internal void ClearInterestSink512()
+    {
+        CheckThread();
+        interest512Context = IntPtr.Zero;
+        interestSink512 = null;
     }
 
     internal void SetCostSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> sink)
@@ -359,7 +396,7 @@ sealed unsafe class PluginManager : IDisposable
             plugins.Add(manifest.Id,new Loaded(prepared.Context,plugin,scope,manifest.Dependencies??[],dir,prepared.Shadow,manifest,roleChangedOverride,generationTag,
                 Overrides(nameof(Plugin.OnPlayerAdded)),Overrides(nameof(Plugin.OnPlayerJoined)),Overrides(nameof(Plugin.OnPlayerLeaving)),
                 ++loadSequence,Overrides(nameof(Plugin.OnBeforeDamage)),Overrides(nameof(Plugin.OnBeforeRoleChange)),
-                Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged))));
+                Overrides(nameof(Plugin.OnPlayerDied)),Overrides(nameof(Plugin.OnPlayerHealed)),Overrides(nameof(Plugin.OnEffectStateChanged)),Overrides(nameof(Plugin.OnRoundStarted))));
             RebuildIds();
         }
         catch
@@ -797,6 +834,33 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void RoundStarted(NativeRoundStarted value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new RoundStartedEvent(value.StartedAt);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.RoundStartedOverride && !item.Instance.HasRoundStartedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchRoundStartedTyped(args);
+                        if (item.RoundStartedOverride) item.Instance.OnRoundStarted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round started: {error}"); }
+                finally { Measure(id, "round_started", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void EffectStateChanged(NativeEffectStateChanged value, string effectName)
     {
         CheckThread();
@@ -987,7 +1051,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool RoundStartedOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

@@ -122,9 +122,8 @@ impl Config {
         if times.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err("SCP-914 timings must be finite and nonnegative");
         }
-        if self.mode & !mode::DROPPED_AND_HELD != 0 {
-            return Err("SCP-914 mode contains unknown bits");
-        }
+        // `Enum.TryParse<Scp914Mode>` also accepts numeric values with unnamed
+        // bits; the upgrade logic only tests the named flags, so any byte passes.
         Ok(self)
     }
 }
@@ -181,6 +180,11 @@ impl Instance {
             doors,
             chamber,
         })
+    }
+
+    /// `Scp914Controller.ConfigMode` (`914_mode` server config).
+    pub fn set_mode(&mut self, mode: u8) {
+        self.controller.set_mode(mode);
     }
 
     pub fn contains(&self, position: [f32; 3]) -> bool {
@@ -292,6 +296,15 @@ impl Controller {
 
     pub fn setting(&self) -> u8 {
         self.setting
+    }
+
+    /// `Scp914Controller.ConfigMode` (the `914_mode` server config).
+    pub fn set_mode(&mut self, mode: u8) {
+        self.config.mode = mode;
+    }
+
+    pub fn mode(&self) -> u8 {
+        self.config.mode
     }
     pub fn remaining_cooldown(&self) -> f64 {
         self.remaining_cooldown

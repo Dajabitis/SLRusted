@@ -1,0 +1,572 @@
+# Local multiplayer acceptance loop (bots are NOT original-client acceptance):
+# four connections with deterministic roles run connect/spawn -> pickup ->
+# shooting and an in-game reload with real damage -> death, ragdoll and
+# inventory drop -> pickup by another player -> late observer join ->
+# reconnect -> round restart with active players -> the core loop again in
+# the same server process. Tick percentiles and missed deadlines land in the
+# JSON report (metrics = true). Vanilla spawn protection (12 s) is waited out
+# before the first shots instead of being disabled.
+name = "multiplayer-acceptance"
+seed = 424242
+timeout = 900
+
+[server]
+slots = 20
+tickrate = 120
+metrics = true
+# The late observer joins mid-round and still receives a playable role.
+settings = "[roles]\nlate_join_time = 3600\n"
+
+# --- Round 1: connect and spawn, deterministic roles -----------------------
+[[steps]]
+do = "join"
+bot = 0
+nick = "AlphaGuard"
+
+[[steps]]
+do = "join"
+bot = 1
+nick = "VictimD"
+
+[[steps]]
+do = "join"
+bot = 2
+nick = "PickerD"
+
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "forceclass"
+bot = 0
+role = "FacilityGuard"
+timeout = 30
+
+[[steps]]
+do = "forceclass"
+bot = 1
+role = "ClassD"
+timeout = 30
+
+[[steps]]
+do = "forceclass"
+bot = 2
+role = "ClassD"
+timeout = 30
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "all_connected_unique"
+value = 3
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "seed"
+value = 424242
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "health"
+op = "eq"
+value = 100
+timeout = 15
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "inventory_has"
+item = "GunFSP9"
+
+# --- Round 1: floor pickup by the picker -----------------------------------
+# At a door point (solid floor), drop a given medkit and collect it back
+# through the search protocol.
+[[steps]]
+do = "tp_to_door_point"
+bot = 2
+timeout = 15
+
+[[steps]]
+do = "give"
+bot = 2
+item = "Medkit"
+timeout = 15
+
+[[steps]]
+do = "drop"
+bot = 2
+item = "Medkit"
+timeout = 15
+
+[[steps]]
+do = "pickup"
+bot = 2
+timeout = 30
+
+[[steps]]
+do = "assert"
+bot = 2
+check = "inventory_has"
+item = "Medkit"
+
+[[steps]]
+do = "assert"
+bot = 2
+check = "connected"
+
+# --- Round 1: victim carries the distinctive drop item ---------------------
+[[steps]]
+do = "give"
+bot = 1
+item = "SCP500"
+timeout = 15
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "inventory_has"
+item = "SCP500"
+
+[[steps]]
+do = "select"
+bot = 0
+item = "GunFSP9"
+
+# --- Round 1: shooting, game damage, magazine dump, in-game reload ---------
+[[steps]]
+do = "tp_to_door_point"
+bot = 1
+timeout = 15
+
+[[steps]]
+do = "tp_to_bot_facing"
+bot = 0
+target_bot = 1
+dist = 0.9
+timeout = 15
+
+# Park the picker behind the shooter so it cannot wander into the line of fire.
+[[steps]]
+do = "tp_to_bot_facing"
+bot = 2
+target_bot = 0
+dist = 3.0
+timeout = 15
+
+# Vanilla spawn protection lasts 12 s from each forceclass; wait it out.
+[[steps]]
+do = "sleep"
+seconds = 13
+
+[[steps]]
+do = "shoot"
+bot = 0
+target_bot = 1
+item = "GunFSP9"
+shots = 2
+interval = 0.18
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "health"
+op = "lt"
+value = 100
+timeout = 15
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "health"
+op = "gt"
+value = 0
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "role"
+role = "ClassD"
+
+[[steps]]
+do = "shoot"
+bot = 0
+item = "GunFSP9"
+sky = true
+shots = 30
+interval = 0.12
+
+[[steps]]
+do = "sleep"
+seconds = 1
+
+[[steps]]
+do = "reload"
+bot = 0
+item = "GunFSP9"
+
+[[steps]]
+do = "sleep"
+seconds = 5
+
+[[steps]]
+do = "shoot"
+bot = 0
+target_bot = 1
+item = "GunFSP9"
+shots = 8
+interval = 0.18
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "role"
+role = "Spectator"
+timeout = 20
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "health"
+op = "eq"
+value = 100
+timeout = 15
+
+# --- Round 1: picker collects the dead victim's drop -----------------------
+[[steps]]
+do = "tp_to_bot"
+bot = 2
+target_bot = 1
+dy = 0.3
+timeout = 15
+
+# On top of the corpse: the victim's SCP-500 drop is then the nearest pickup.
+[[steps]]
+do = "pickup"
+bot = 2
+timeout = 30
+retry = 2
+
+[[steps]]
+do = "assert"
+bot = 2
+check = "inventory_has"
+item = "SCP500"
+
+[[steps]]
+do = "assert"
+bot = 2
+check = "connected"
+
+# --- Late observer ----------------------------------------------------------
+[[steps]]
+do = "late_join"
+bot = 3
+nick = "LateObserver"
+timeout = 60
+
+[[steps]]
+do = "assert"
+bot = 3
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 3
+check = "objects_min"
+value = 300
+
+[[steps]]
+do = "wait_role"
+bot = 3
+role = "ClassD"
+timeout = 30
+
+[[steps]]
+do = "assert"
+bot = 3
+check = "no_undecodable"
+
+[[steps]]
+do = "assert"
+bot = 3
+check = "no_duplicate_spawns"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "all_connected_unique"
+value = 4
+
+# --- Reconnect --------------------------------------------------------------
+[[steps]]
+do = "reconnect"
+bot = 2
+nick = "PickerBack"
+timeout = 60
+
+[[steps]]
+do = "assert"
+bot = 2
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 2
+check = "objects_min"
+value = 300
+
+[[steps]]
+do = "wait_role"
+bot = 2
+role = "ClassD"
+timeout = 30
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "all_connected_unique"
+value = 4
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "role"
+role = "Spectator"
+
+# --- Round restart with active players --------------------------------------
+[[steps]]
+do = "restart"
+
+[[steps]]
+do = "wait_restarted"
+bot = 0
+timeout = 70
+
+[[steps]]
+do = "wait_restarted"
+bot = 1
+timeout = 70
+
+[[steps]]
+do = "wait_restarted"
+bot = 2
+timeout = 70
+
+[[steps]]
+do = "wait_restarted"
+bot = 3
+timeout = 70
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "no_stale_objects"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "no_duplicate_spawns_all"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "seed"
+value = 424242
+
+# --- Round 2 (same process): deterministic roles again ----------------------
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "forceclass"
+bot = 0
+role = "FacilityGuard"
+timeout = 30
+
+[[steps]]
+do = "forceclass"
+bot = 1
+role = "ClassD"
+timeout = 30
+
+[[steps]]
+do = "forceclass"
+bot = 2
+role = "ClassD"
+timeout = 30
+
+# No state leaks from the previous round: full health, empty hands for Class-D.
+[[steps]]
+do = "assert"
+bot = 1
+check = "health"
+op = "eq"
+value = 100
+timeout = 15
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "inventory_lacks"
+item = "SCP500"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "inventory_has"
+item = "GunFSP9"
+
+[[steps]]
+do = "give"
+bot = 1
+item = "SCP500"
+timeout = 15
+
+[[steps]]
+do = "select"
+bot = 0
+item = "GunFSP9"
+
+[[steps]]
+do = "tp_to_door_point"
+bot = 1
+timeout = 15
+
+[[steps]]
+do = "tp_to_bot_facing"
+bot = 0
+target_bot = 1
+dist = 0.9
+timeout = 15
+
+# Park the picker behind the shooter so it cannot wander into the line of fire.
+[[steps]]
+do = "tp_to_bot_facing"
+bot = 2
+target_bot = 0
+dist = 3.0
+timeout = 15
+
+[[steps]]
+do = "sleep"
+seconds = 13
+
+[[steps]]
+do = "shoot"
+bot = 0
+target_bot = 1
+item = "GunFSP9"
+shots = 3
+interval = 0.18
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "health"
+op = "lt"
+value = 100
+timeout = 15
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "health"
+op = "gt"
+value = 0
+
+[[steps]]
+do = "shoot"
+bot = 0
+item = "GunFSP9"
+sky = true
+shots = 30
+interval = 0.12
+
+[[steps]]
+do = "sleep"
+seconds = 1
+
+[[steps]]
+do = "reload"
+bot = 0
+item = "GunFSP9"
+
+[[steps]]
+do = "sleep"
+seconds = 5
+
+[[steps]]
+do = "shoot"
+bot = 0
+target_bot = 1
+item = "GunFSP9"
+shots = 8
+interval = 0.18
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "role"
+role = "Spectator"
+timeout = 20
+
+[[steps]]
+do = "tp_to_bot"
+bot = 2
+target_bot = 1
+dy = 0.3
+timeout = 15
+
+# On top of the corpse: the victim's SCP-500 drop is then the nearest pickup.
+[[steps]]
+do = "pickup"
+bot = 2
+timeout = 30
+retry = 2
+
+[[steps]]
+do = "assert"
+bot = 2
+check = "inventory_has"
+item = "SCP500"
+
+# --- Final network-state assertions -----------------------------------------
+[[steps]]
+do = "assert"
+bot = 3
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "all_connected_unique"
+value = 4
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "no_duplicate_spawns_all"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "no_undecodable"
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "no_undecodable"
+
+[[steps]]
+do = "assert"
+bot = 2
+check = "no_undecodable"
+
+[[steps]]
+do = "assert"
+bot = 3
+check = "no_undecodable"

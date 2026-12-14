@@ -28,11 +28,12 @@ const ATTACK_TOLERANCE: f64 = 0.2;
 const CONSUME_HEAL: f32 = 100.0;
 const CONSUME_DURATION: f64 = 7.0;
 const CONSUME_RANGE_SQR: f32 = 3.3;
-/// `ZombieBloodlustAbility` / `ZombieMovementModule`.
+/// `ZombieBloodlustAbility` / `ZombieMovementModule` (`MaxTargetTime` 5, `MinTargetTime`
+/// 0.3, `SpeedPerTick` 0.125 up / 0.25 down per one-second tick).
 const BLOODLUST_MAX_TARGET_TIME: f32 = 5.0;
-const BLOODLUST_MIN_TARGET_TIME: f32 = 1.0;
-const BLOODLUST_SPEED_PER_TICK: f32 = 0.05;
-const BLOODLUST_SPEED_DOWN_PER_TICK: f32 = 0.1;
+const BLOODLUST_MIN_TARGET_TIME: f32 = 0.3;
+const BLOODLUST_SPEED_PER_TICK: f32 = 0.125;
+const BLOODLUST_SPEED_DOWN_PER_TICK: f32 = 0.25;
 
 /// `ScpAttackAbilityBase.AttackResult`.
 pub mod attack_result {
@@ -1009,7 +1010,14 @@ mod tests {
             );
         }
         assert!(s.looking_at_target());
-        assert!(s.speed() > p.normal_speed);
+        // `MinTargetTime` 0.3 makes bloodlust active on the first tick; four 1 s
+        // ticks at `SpeedPerTick` 0.125 reach the bloodlust speed exactly.
+        assert!(
+            (s.speed() - p.bloodlust_speed).abs() < 1e-4,
+            "speed {} after 4 s of looking, expected the bloodlust speed {}",
+            s.speed(),
+            p.bloodlust_speed
+        );
         // Looking away for long enough drops the speed back.
         for i in 0..10 {
             s.update(

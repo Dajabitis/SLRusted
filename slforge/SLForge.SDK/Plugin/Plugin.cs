@@ -37,6 +37,7 @@ public abstract class Plugin
     readonly Action<Exception> diedError;
     readonly Action<Exception> healedError;
     readonly Action<Exception> effectError;
+    readonly Action<Exception> roundStartedError;
 
     protected Plugin()
     {
@@ -48,6 +49,7 @@ public abstract class Plugin
         diedError = error => Log.Error($"PlayerDied handler failed: {error}");
         healedError = error => Log.Error($"PlayerHealed handler failed: {error}");
         effectError = error => Log.Error($"EffectStateChanged handler failed: {error}");
+        roundStartedError = error => Log.Error($"RoundStarted handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -60,6 +62,7 @@ public abstract class Plugin
     internal bool HasDiedSubscribers => subscriptions.HasDiedSubscribers;
     internal bool HasHealedSubscribers => subscriptions.HasHealedSubscribers;
     internal bool HasEffectSubscribers => subscriptions.HasEffectSubscribers;
+    internal bool HasRoundStartedSubscribers => subscriptions.HasRoundStartedSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -69,6 +72,9 @@ public abstract class Plugin
 
     internal void DispatchEffectTyped(EffectStateChangedEvent value) =>
         subscriptions.DispatchEffect(value, effectError);
+
+    internal void DispatchRoundStartedTyped(RoundStartedEvent value) =>
+        subscriptions.DispatchRoundStarted(value, roundStartedError);
 
     internal void DispatchBeforeRoleChangeTyped(BeforeRoleChangeEvent value) =>
         subscriptions.DispatchBeforeRoleChange(value, beforeRoleError);
@@ -354,6 +360,9 @@ public abstract class Plugin
     /// <summary>An effect intensity changed in the effects store (after-only).
     /// Runs after this plugin's typed <see cref="IPluginEvents.EffectStateChanged"/> handlers.</summary>
     public virtual void OnEffectStateChanged(EffectStateChangedEvent changed) { }
+    /// <summary>A round started (after-only).
+    /// Runs after this plugin's typed <see cref="IPluginEvents.RoundStarted"/> handlers.</summary>
+    public virtual void OnRoundStarted(RoundStartedEvent started) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

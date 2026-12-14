@@ -24,9 +24,9 @@ use crate::spawnpoints::{HumanRoleData, base_role};
 use crate::subroutines::AbilityCooldown;
 use crate::waypoints::{RelativePosition, Waypoints};
 
-/// `Scp939ClawAbility`.
+/// `Scp939ClawAbility` (`BaseCooldown` 0.72f).
 const CLAW_DAMAGE: f32 = 40.0;
-const CLAW_COOLDOWN: f64 = 0.8;
+const CLAW_COOLDOWN: f64 = 0.72;
 const ATTACK_TOLERANCE: f64 = 0.2;
 /// `Scp939LungeAbility`.
 pub const LUNGE_DAMAGE: f32 = 120.0;
@@ -1301,8 +1301,8 @@ mod tests {
     }
 
     #[test]
-    fn claw_cooldown_is_the_base_eight_tenths() {
-        // `ScpAttackAbilityBase.BaseCooldown` is 0.8 s; the 0.2 s tolerance belongs to the
+    fn claw_cooldown_is_the_base_cooldown() {
+        // `Scp939ClawAbility.BaseCooldown` is 0.72 s; the 0.2 s tolerance belongs to the
         // readiness check (`TolerantIsReady`), not to the triggered duration.
         let p = params();
         let me = me();
@@ -1311,7 +1311,7 @@ mod tests {
         let mut s = Scp939::spawn(0.0);
         s.on_command(&p, &ctx, p.claw, &payload, &me, &[], &[])
             .unwrap();
-        assert!((s.claw_cooldown.next_use - 100.8).abs() < 1e-9);
+        assert!((s.claw_cooldown.next_use - 100.72).abs() < 1e-9);
     }
 
     #[test]

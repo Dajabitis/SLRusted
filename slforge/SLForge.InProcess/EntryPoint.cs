@@ -122,6 +122,12 @@ public struct NativePlayerDied
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeRoundStarted
+{
+    public double StartedAt;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct NativePlayerHealed
 {
     public int ConnectionId;
@@ -316,6 +322,21 @@ public static unsafe class EntryPoint
         catch (Exception) { return 2; }
     }
 
+    /// Optional additive export: the 512-bit form of the interest mask (eight u64
+    /// words; word 0 bits 0/1 mirror the legacy u32 mask). ABI version stays 3.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int SetEventInterestSink512(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, ulong*, uint, void> sink)
+    {
+        try
+        {
+            var host = manager ?? throw new InvalidOperationException("Host is not started");
+            if (context == IntPtr.Zero || sink == null) host.ClearInterestSink512();
+            else host.SetInterestSink512(context, sink);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     /// Optional additive export for per-plugin cost attribution. ABI version stays 2.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe int SetCallCostSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> sink)
@@ -463,6 +484,18 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostRoundStarted(NativeRoundStarted* value)
+    {
+        try
+        {
+            if (value == null || !double.IsFinite(value->StartedAt) || value->StartedAt < 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).RoundStarted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostEffectStateChanged(NativeEffectStateChanged* value)
     {
         try
@@ -588,6 +621,7 @@ public static unsafe class EntryPoint
             host.Dispose();
             host.ClearCostSink();
             host.ClearInterestSink();
+            host.ClearInterestSink512();
             manager = null;
             SLForge.SDK.Plugin.SlForgeNative.Reset();
             SLForge.SDK.Native.SlForgeGame.Reset();

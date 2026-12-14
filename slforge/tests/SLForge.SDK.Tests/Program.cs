@@ -161,6 +161,16 @@ internal static unsafe partial class Program
         Check(order.Count == 0, "cleared subscriptions are not invoked");
         low.Dispose(); mid.Dispose();
 
+        var roundPlugin = new CountingPlugin();
+        Check(!roundPlugin.HasRoundStartedSubscribers, "no round-started subscribers initially");
+        var startedAt = 0.0;
+        var roundSub = roundPlugin.Events.RoundStarted(e => startedAt = e.StartedAt);
+        Check(roundPlugin.HasRoundStartedSubscribers, "round-started subscription registered");
+        roundPlugin.DispatchRoundStartedTyped(new RoundStartedEvent(42.5));
+        Check(startedAt == 42.5, "round-started typed dispatch carries the start time");
+        roundSub.Dispose();
+        Check(!roundPlugin.HasRoundStartedSubscribers, "round-started subscription disposed");
+
         var commandPlugin = new CountingPlugin();
         var registration = commandPlugin.Commands.Register("hello", ["hi"], ctx =>
             ctx.Args.Count == 0 ? "hello" : $"hello {ctx.Args[0]}");

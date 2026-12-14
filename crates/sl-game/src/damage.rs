@@ -318,6 +318,8 @@ pub mod cassie_death {
     /// `TeslaGateController.ServerReceiveMessage` passes this line to `UniversalDamageHandler`.
     /// It is not serialized in the handler's additional data.
     pub const TESLA_ANNOUNCEMENT: &str = "SUCCESSFULLY TERMINATED BY AUTOMATIC SECURITY SYSTEM";
+    /// `Decontaminating.OnTick` passes this announcement to its `UniversalDamageHandler`.
+    pub const DECONTAMINATION_ANNOUNCEMENT: &str = "LOST IN DECONTAMINATION SEQUENCE";
 }
 
 /// A death handler's `CassieAnnouncement`, kept out of the wire payload as in the original.

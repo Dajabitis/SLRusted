@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use sl_game::firearms::{
-    AddReason, AmmoBank, Effect, FirearmTemplates, Firearms, OwnerContext, To,
+    AddReason, AmmoBank, Effect, FirearmTemplates, Firearms, OwnerContext, ShotKind, To,
 };
 use sl_game::inventory::item;
 use sl_game::roles::role;
@@ -261,6 +261,23 @@ fn empty_scp127_chambers_regenerated_ammo_without_re_equipping() {
             events.iter().any(|e| matches!(e, Effect::Shot(_))),
             "shot {shot} was not fired"
         );
+        // `Scp127Hitscan.GetHandler`: every shot carries
+        // `DeathTranslations.Scp127Bullets`.
+        for event in &events {
+            if let Effect::Shot(shot) = event {
+                assert!(
+                    matches!(
+                        &shot.kind,
+                        ShotKind::Single {
+                            custom_death_translation: Some(30),
+                            ..
+                        }
+                    ),
+                    "SCP-127 shot lacks the Scp127Bullets death translation: {:?}",
+                    shot.kind
+                );
+            }
+        }
     }
     assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), 0);
     assert_eq!(firearms.get(serial).unwrap().chambered(), 0);

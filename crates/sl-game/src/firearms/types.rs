@@ -6,6 +6,7 @@ use serde::Deserialize;
 use sl_net::ConnectionId;
 
 use crate::fpc::read_player_id;
+use crate::geometry::{Vec3, add, normalized, scale};
 use crate::waypoints::RelativePosition;
 
 /// `ItemAddReason`.
@@ -135,6 +136,49 @@ pub struct DisruptorExplosion {
     pub door_curve: Option<sl_mapgen::data::AnimationCurveData>,
 }
 
+/// One `MultiBarrelHitscan.BarrelOffset` entry of the serialized `_barrels` array.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarrelOffset {
+    /// `RightPosition`: offset along the player camera's right axis.
+    pub right_position: f32,
+    /// `TopPosition`: offset along the player camera's up axis.
+    pub top_position: f32,
+    /// `RightDirection`: direction offset along world `Vector3.right` (+X).
+    pub right_direction: f32,
+    /// `TopDirection`: direction offset along world `Vector3.up` (+Y).
+    pub top_direction: f32,
+}
+
+/// `MultiBarrelHitscan.ShootOffset`: one `(origin, direction)` ray per bullet from
+/// the single shared randomized ray. Origins offset along the camera axes, while
+/// direction offsets use the world axes (as the original does). A bullet whose
+/// index has no barrel entry falls back to the unoffset shared ray.
+pub fn barrel_rays(
+    origin: Vec3,
+    camera_right: Vec3,
+    camera_up: Vec3,
+    shared_dir: Vec3,
+    bullets: i32,
+    barrels: &[BarrelOffset],
+) -> Vec<(Vec3, Vec3)> {
+    (0..bullets.max(1))
+        .map(|i| match barrels.get(i as usize) {
+            Some(barrel) => {
+                let origin = add(
+                    add(origin, scale(camera_right, barrel.right_position)),
+                    scale(camera_up, barrel.top_position),
+                );
+                let dir = normalized(add(
+                    shared_dir,
+                    [barrel.right_direction, barrel.top_direction, 0.0],
+                ));
+                (origin, dir)
+            }
+            None => (origin, shared_dir),
+        })
+        .collect()
+}
+
 /// Hitreg archetype of an emitted `Shot`.
 #[derive(Clone, Debug)]
 pub enum ShotKind {
@@ -148,13 +192,18 @@ pub enum ShotKind {
     },
     /// `BuckshotHitreg` multi-pellet pattern.
     Buckshot(super::buckshot::ShotSpec),
+    /// `MultiBarrelHitscan`: one shared randomized ray, offset per barrel.
+    MultiBarrel {
+        use_hitbox_multipliers: bool,
+        barrels: Vec<BarrelOffset>,
+    },
     /// `DisruptorHitregModule` penetrating `SphereCastAll` beam.
     Disruptor {
         firing_state: u8,
         radius: f32,
         range: f32,
         explosion: Option<DisruptorExplosion>,
-        /// `_singleShotDivisionPerTarget`: each further target takes damage / this^index.
+        /// `_singleShotDivisionPerTarget`: every target takes damage / this^(targets-1).
         division_per_target: f32,
     },
 }
@@ -234,11 +283,14 @@ pub enum Effect {
     Shot(Shot),
     /// `AudioModule` clip broadcast.
     Audio(AudioRequest),
-    /// `A7BurnEffectModule`: apply `Burned` status effect to enemies in front cone.
+    /// `A7BurnEffectModule.OnFired`: apply `Burned` inside a sphere centred
+    /// `forward_offset` ahead of the shooter, adding at most `per_shot_duration`
+    /// seconds up to the `max_duration` cap.
     BurnNearby {
+        forward_offset: f32,
         radius: f32,
-        angle_deg: f32,
-        duration: f32,
+        per_shot_duration: f32,
+        max_duration: f32,
     },
     /// `ParticleDisruptor`: destroy this firearm instance when its last round finishes firing.
     DestroyItem,
@@ -391,4 +443,66 @@ pub(crate) struct RawBarrelTip {
     pub(crate) local_direction: [f32; 3],
     #[serde(default)]
     pub(crate) baseline_offset: [f32; 3],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BarrelOffset, barrel_rays};
+
+    fn barrel(right_position: f32, top_position: f32) -> BarrelOffset {
+        BarrelOffset {
+            right_position,
+            top_position,
+            right_direction: 0.0,
+            top_direction: 0.0,
+        }
+    }
+
+    #[test]
+    fn barrel_rays_offset_origins_along_camera_axes_and_share_the_direction() {
+        // The COM-45 prefab values: three barrels at -0.02/0/+0.02 m to the right.
+        let barrels = [barrel(-0.02, 0.0), barrel(0.0, 0.0), barrel(0.02, 0.0)];
+        let rays = barrel_rays(
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            3,
+            &barrels,
+        );
+        assert_eq!(rays.len(), 3);
+        for (ray, expected_x) in rays.iter().zip([0.98, 1.0, 1.02]) {
+            assert!((ray.0[0] - expected_x).abs() < 1e-6, "origin {ray:?}");
+            assert_eq!(ray.0[1], 2.0);
+            assert_eq!(ray.0[2], 3.0);
+            assert_eq!(ray.1, [0.0, 0.0, 1.0], "shared direction is kept");
+        }
+    }
+
+    #[test]
+    fn barrel_rays_apply_direction_offsets_on_world_axes_and_fall_back_past_the_end() {
+        let barrels = [BarrelOffset {
+            right_position: 0.25,
+            top_position: 0.5,
+            right_direction: 1.0,
+            top_direction: 0.0,
+        }];
+        // Camera axes deliberately differ from world axes: right = -Z, up = +X.
+        let rays = barrel_rays(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            2,
+            &barrels,
+        );
+        // Origin: 0.25 along camera right (-Z) + 0.5 along camera up (+X);
+        // the direction still turns toward world +X.
+        assert_eq!(rays[0].0, [0.5, 0.0, -0.25]);
+        let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((rays[0].1[0] - inv_sqrt2).abs() < 1e-6);
+        assert!((rays[0].1[2] - inv_sqrt2).abs() < 1e-6);
+        // Bullet index 1 has no barrel: the unoffset shared ray.
+        assert_eq!(rays[1], ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
+    }
 }
