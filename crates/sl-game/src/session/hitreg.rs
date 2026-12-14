@@ -1021,6 +1021,7 @@ impl Session {
         // target by `division^(count - 1)` — so player damage is deferred until the
         // prescan is complete. Glass windows are destructibles and count too.
         let mut pending: Vec<(f32, ConnectionId, Vec3)> = Vec::new();
+        let mut pending_glass: Vec<(u32, f32)> = Vec::new();
         let mut glass_targets = 0i32;
         let mut last_point: Option<Vec3> = None;
         let mut dealt: Vec<(ConnectionId, f32)> = Vec::new();
@@ -1054,17 +1055,9 @@ impl Session {
                     && !self.windows.handles(h.group);
                 if Some(h.layer) == glass && self.windows.handles(h.group) {
                     glass_targets += 1;
-                    let damage = damage_at(h.distance);
-                    if self.windows.apply_damage(
-                        h.group,
-                        damage,
-                        attacker_is_scp,
-                        &self.schema,
-                        world,
-                        self.physics.as_mut(),
-                    ) {
-                        hitmarker += damage;
-                    }
+                    // Deferred like player damage: windows are destructibles and
+                    // take the same final-count divisor in `ServerApplyDamage`.
+                    pending_glass.push((h.group, h.distance));
                     impacts.push(Impact::Surface {
                         point: h.point,
                         glass: true,
@@ -1114,17 +1107,9 @@ impl Session {
                     && !self.windows.handles(h.group);
                 if Some(h.layer) == glass && self.windows.handles(h.group) {
                     glass_targets += 1;
-                    let damage = damage_at(h.distance);
-                    if self.windows.apply_damage(
-                        h.group,
-                        damage,
-                        attacker_is_scp,
-                        &self.schema,
-                        world,
-                        self.physics.as_mut(),
-                    ) {
-                        hitmarker += damage;
-                    }
+                    // Deferred like player damage: windows are destructibles and
+                    // take the same final-count divisor in `ServerApplyDamage`.
+                    pending_glass.push((h.group, h.distance));
                     impacts.push(Impact::Surface {
                         point: h.point,
                         glass: true,
@@ -1154,6 +1139,19 @@ impl Session {
         // `ServerApplyDamage` after the prescan (and its end-of-beam explosion): every
         // validated target takes `division^(count - 1)` of its distance damage.
         let exponent = (pending.len() as i32 + glass_targets - 1).max(0);
+        for (group, distance) in &pending_glass {
+            let damage = damage_at(*distance) / division.max(1e-4).powi(exponent);
+            if self.windows.apply_damage(
+                *group,
+                damage,
+                attacker_is_scp,
+                &self.schema,
+                world,
+                self.physics.as_mut(),
+            ) {
+                hitmarker += damage;
+            }
+        }
         for (distance, victim, _point) in &pending {
             let damage = damage_at(*distance) / division.max(1e-4).powi(exponent);
             let handler = DamageHandler {

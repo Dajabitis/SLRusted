@@ -1495,14 +1495,10 @@ impl Searches {
                     self.cancel(conn, world, server, now);
                     continue;
                 };
-                let amount = NetworkReader::new(
-                    object.components[component]
-                        .state()
-                        .sync_vars
-                        .get(index),
-                )
-                .read_u16()
-                .unwrap_or(0);
+                let amount =
+                    NetworkReader::new(object.components[component].state().sync_vars.get(index))
+                        .read_u16()
+                        .unwrap_or(0);
                 if amount == 0 {
                     // `AmmoSearchCompletor.Complete`: an empty pickup is destroyed even though
                     // it transfers no rounds.

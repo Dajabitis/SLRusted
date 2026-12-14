@@ -714,6 +714,26 @@ fn disconnect_kill_drops_the_leaving_player_unless_disabled() {
             .on_disconnect_kill(2, &f.players, &mut f.world, &mut f.server, 2.0)
     );
     assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+
+    // vanilla `DealDamage` refuses the handler while SpawnProtected is enabled:
+    // a freshly spawned guard disconnecting inside the window does not die.
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role(
+        2,
+        role::FACILITY_GUARD,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut rand::thread_rng(),
+    );
+    f.update(1.0);
+    assert!(
+        !f.session
+            .on_disconnect_kill(2, &f.players, &mut f.world, &mut f.server, 2.0),
+        "spawn-protected players are not killed by the disconnect damage"
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::FACILITY_GUARD);
 }
 
 #[test]

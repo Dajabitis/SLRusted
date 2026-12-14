@@ -2723,10 +2723,8 @@ impl Session {
         self.configure_deadman(config.dms_enabled, config.dms_activation_time);
         // `ConfigFile.ReloadGameConfigs`: PauseDetector survives a reload.
         self.friendly_fire.set_config(config.ff_detector.clone());
-        // `AFKManager.ConfigReloaded`: a non-positive kick time unsubscribes entirely.
-        if config.afk_time <= 0.0 {
-            self.afk_timers.clear();
-        }
+        // `AFKManager.ConfigReloaded`: a non-positive kick time only unsubscribes
+        // the events; the timers themselves are retained (and resume if re-enabled).
         // `Intercom.ReloadConfigs`.
         if let Some(intercom) = &mut self.intercom {
             intercom.apply_timings(config.intercom_max_speech_time, config.intercom_cooldown);
@@ -2919,6 +2917,11 @@ impl Session {
         now: f64,
     ) -> bool {
         if !self.config.disconnect_drop {
+            return false;
+        }
+        // `PlayerStats.DealDamage` refuses the handler entirely for god-mode and
+        // spawn-protected players, so the disconnect damage never lands on them.
+        if self.has_admin_flag(conn, admin::admin_flag::GOD_MODE) || self.spawn_protected(conn) {
             return false;
         }
         let alive = self

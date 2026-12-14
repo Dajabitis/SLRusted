@@ -472,27 +472,25 @@ fn supported(key: &str) -> bool {
         )
 }
 
-/// `Enum.TryParse<Scp914Mode>` as the game's `YamlConfig` applies it: names or
-/// numbers, comma-separated flags allowed, `default`/unparseable keeps 7
-/// (`Scp914Mode.DroppedAndHeld`).
+/// `Enum.TryParse<Scp914Mode>` as the game's `YamlConfig` applies it: case-sensitive
+/// names or numbers, comma-separated flags allowed, `default`/unparseable keeps 7
+/// (`Scp914Mode.DroppedAndHeld`). Numbers wrap into the flags byte like the C#
+/// enum cast (only the named bits are ever tested downstream).
 fn parse_scp914_mode(text: &str) -> u8 {
     let named = |part: &str| -> Option<u8> {
         let part = part.trim();
-        let value = match part.to_ascii_lowercase().as_str() {
-            "dropped" => 1,
-            "inventory" => 2,
-            "held" => 6,
-            "droppedandplayerteleport" => 5,
-            "droppedandinventory" => 3,
-            "droppedandheld" => 7,
-            _ => part
-                .parse::<i64>()
-                .ok()
-                .and_then(|n| u8::try_from(n).ok())?,
+        let value = match part {
+            "Dropped" => 1,
+            "Inventory" => 2,
+            "Held" => 6,
+            "DroppedAndPlayerTeleport" => 5,
+            "DroppedAndInventory" => 3,
+            "DroppedAndHeld" => 7,
+            _ => part.parse::<i64>().ok().map(|n| n as u8)?,
         };
         Some(value)
     };
-    if text.trim().eq_ignore_ascii_case("default") {
+    if text == "default" {
         return 7;
     }
     let mut mode = 0u8;

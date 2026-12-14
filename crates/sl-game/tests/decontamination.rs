@@ -490,6 +490,27 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         now,
         &mut rng,
     );
+    // A spawned 079 has zero aux; charge it without advancing the round clock
+    // (update_with_doors carries its own dt, decontamination runs in update_map).
+    for _ in 0..200 {
+        session.update_with_doors(
+            &players,
+            &mut world,
+            &mut server,
+            &ready,
+            Some(&doors),
+            now,
+            now,
+            0.25,
+        );
+    }
+    session.flush_door_ops_with(
+        &mut world,
+        &mut doors,
+        Some(&mut server),
+        Some(&players),
+        now,
+    );
     let handle = players.get(3).unwrap();
     let mut payload = NetworkWriter::new();
     payload.write_u8(switch_state::NONE).write_u16(camera);
