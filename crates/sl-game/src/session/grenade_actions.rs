@@ -414,6 +414,14 @@ impl Session {
             .get(projectile.owner)
             .filter(|p| p.net_id == projectile.attacker.net_id)
             .map(|_| projectile.owner);
+        if matches!(config.blast, Blast::He(_) | Blast::Flash(_)) {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                    attacker: attacker.filter(|c| *c >= 0),
+                    position: projectile.position,
+                },
+            );
+        }
         if let Blast::He(he) = &config.blast {
             self.explode_blast_prepared(
                 he,

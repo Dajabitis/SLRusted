@@ -577,3 +577,68 @@ public sealed class SpectatingTargetChangedEvent
         return false;
     }
 }
+
+/// <summary>Voice chat channels (`VoiceChat.VoiceChatChannel` wire values).</summary>
+public enum VoiceChannel
+{
+    Proximity = 1,
+    Radio = 2,
+    ScpChat = 3,
+    Spectator = 4,
+    RoundSummary = 5,
+    Intercom = 6,
+    Mimicry = 7,
+    Scp1576 = 8,
+    PreGameLobby = 9,
+    Scp1507 = 10,
+}
+
+/// <summary>A player's transmitting voice channel changed (after-only, edge-triggered per voice frame; resuming speech after an idle gap re-fires even on the same channel).</summary>
+public sealed class VoiceChannelChangedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public VoiceChannel Channel { get; }
+
+    internal VoiceChannelChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        VoiceChannel channel)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Channel = channel;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>A player's voice mute flags changed (after-only).</summary>
+public sealed class MuteFlagsChangedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public VoiceMuteFlags Flags { get; }
+
+    internal MuteFlagsChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        VoiceMuteFlags flags)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Flags = flags;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

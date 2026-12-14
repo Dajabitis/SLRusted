@@ -938,6 +938,65 @@ pub struct GeneratorActivationStopped {
     pub via_cancel_button: bool,
 }
 
+/// A player's transmitting voice channel changed (after-only, edge-triggered
+/// per voice frame; resuming speech after an idle gap re-fires even on the
+/// same channel). `channel` is the `VoiceChatChannel` wire value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceChannelChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub channel: i32,
+}
+
+/// A player's voice mute flags changed (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MuteFlagsChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub flags: i32,
+}
+
+/// A round restart was requested (after-only; queued exactly once per
+/// session — auto and administrative requests dedupe — and delivered by the
+/// pending drain). `automatic` is true for end-of-round auto-restarts,
+/// false for administrative requests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundRestartRequested {
+    pub automatic: bool,
+}
+
+/// The replacement round world was built (after-only; delivered by the new
+/// session's first drain, after the scene is installed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundRestarted;
+
+/// SCP-914's knob setting changed (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scp914KnobChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub previous: i32,
+    pub current: i32,
+}
+
+/// A throwable projectile detonated (after-only). The attacker identity
+/// fields are the projectile owner when resolvable at dispatch
+/// (`attacker_connection_id` -1 when not).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrenadeExploded {
+    pub attacker_connection_id: i32,
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
+    pub position: [f32; 3],
+}
+
 /// Stable subscription-event identifiers for tooling and future compatibility
 /// layers (auto-porting between EXILED/LabAPI-style APIs and SLForge).
 /// Append-only contract: never renumber or reuse a value; the C# mirror is
@@ -1004,11 +1063,17 @@ pub enum EventKind {
     GeneratorUnlocked = 57,
     GeneratorDoorToggled = 58,
     GeneratorActivationStopped = 59,
+    VoiceChannelChanged = 60,
+    MuteFlagsChanged = 61,
+    RoundRestartRequested = 62,
+    RoundRestarted = 63,
+    Scp914KnobChanged = 64,
+    GrenadeExploded = 65,
 }
 
 impl EventKind {
     /// Every assigned kind, in discriminant order.
-    pub const ALL: [EventKind; 59] = [
+    pub const ALL: [EventKind; 65] = [
         EventKind::RoleChanged,
         EventKind::PlayerAdded,
         EventKind::PlayerJoined,
@@ -1068,6 +1133,12 @@ impl EventKind {
         EventKind::GeneratorUnlocked,
         EventKind::GeneratorDoorToggled,
         EventKind::GeneratorActivationStopped,
+        EventKind::VoiceChannelChanged,
+        EventKind::MuteFlagsChanged,
+        EventKind::RoundRestartRequested,
+        EventKind::RoundRestarted,
+        EventKind::Scp914KnobChanged,
+        EventKind::GrenadeExploded,
     ];
 
     /// The stable discriminant.
@@ -1137,6 +1208,12 @@ impl EventKind {
             EventKind::GeneratorUnlocked => "GeneratorUnlocked",
             EventKind::GeneratorDoorToggled => "GeneratorDoorToggled",
             EventKind::GeneratorActivationStopped => "GeneratorActivationStopped",
+            EventKind::VoiceChannelChanged => "VoiceChannelChanged",
+            EventKind::MuteFlagsChanged => "MuteFlagsChanged",
+            EventKind::RoundRestartRequested => "RoundRestartRequested",
+            EventKind::RoundRestarted => "RoundRestarted",
+            EventKind::Scp914KnobChanged => "Scp914KnobChanged",
+            EventKind::GrenadeExploded => "GrenadeExploded",
         }
     }
 }
@@ -1495,7 +1572,7 @@ mod event_kind_tests {
 
     #[test]
     fn registry_is_sequential_and_named() {
-        assert_eq!(EventKind::ALL.len(), 59);
+        assert_eq!(EventKind::ALL.len(), 65);
         for (index, kind) in EventKind::ALL.iter().enumerate() {
             assert_eq!(kind.id(), index as u32 + 1);
             assert_eq!(format!("{kind:?}"), kind.name());

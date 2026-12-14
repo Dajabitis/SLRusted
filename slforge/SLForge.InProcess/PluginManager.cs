@@ -70,7 +70,10 @@ sealed unsafe class PluginManager : IDisposable
         // 34359738368 throwable, 68719476736 warhead-cancelled, 137438953472 handcuffed,
         // 274877906944 handcuffs-removed, 549755813888 cassie-queued, 1099511627776 spectating,
         // 2199023255552 radio, 4398046511104 warhead-lever, 8796093022208 generator-unlocked,
-        // 17592186044416 generator-door, 35184372088832 generator-stopped. Mask is ulong.
+        // 17592186044416 generator-door, 35184372088832 generator-stopped,
+        // 70368744177664 voice-channel, 140737488355328 mute-flags,
+        // 281474976710656 round-restart-requested, 562949953421312 round-restarted,
+        // 1125899906842624 scp914-knob, 2251799813685248 grenade-exploded. Mask is ulong.
         ulong mask = 0;
         if (plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
             || extra?.HasDamageSubscribers == true)
@@ -214,6 +217,24 @@ sealed unsafe class PluginManager : IDisposable
         if (plugins.Values.Any(p => p.GeneratorActivationStoppedOverride || p.Instance.HasGeneratorActivationStoppedSubscribers)
             || extra?.HasGeneratorActivationStoppedSubscribers == true)
             mask |= 35184372088832u;
+        if (plugins.Values.Any(p => p.VoiceChannelChangedOverride || p.Instance.HasVoiceChannelChangedSubscribers)
+            || extra?.HasVoiceChannelChangedSubscribers == true)
+            mask |= 70368744177664u;
+        if (plugins.Values.Any(p => p.MuteFlagsChangedOverride || p.Instance.HasMuteFlagsChangedSubscribers)
+            || extra?.HasMuteFlagsChangedSubscribers == true)
+            mask |= 140737488355328u;
+        if (plugins.Values.Any(p => p.RoundRestartRequestedOverride || p.Instance.HasRoundRestartRequestedSubscribers)
+            || extra?.HasRoundRestartRequestedSubscribers == true)
+            mask |= 281474976710656u;
+        if (plugins.Values.Any(p => p.RoundRestartedOverride || p.Instance.HasRoundRestartedSubscribers)
+            || extra?.HasRoundRestartedSubscribers == true)
+            mask |= 562949953421312u;
+        if (plugins.Values.Any(p => p.Scp914KnobChangedOverride || p.Instance.HasScp914KnobChangedSubscribers)
+            || extra?.HasScp914KnobChangedSubscribers == true)
+            mask |= 1125899906842624u;
+        if (plugins.Values.Any(p => p.GrenadeExplodedOverride || p.Instance.HasGrenadeExplodedSubscribers)
+            || extra?.HasGrenadeExplodedSubscribers == true)
+            mask |= 2251799813685248u;
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -524,7 +545,9 @@ sealed unsafe class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnThrowableThrown)),Overrides(nameof(Plugin.OnWarheadCancelled)),
                 Overrides(nameof(Plugin.OnPlayerHandcuffed)),Overrides(nameof(Plugin.OnPlayerHandcuffsRemoved)),Overrides(nameof(Plugin.OnCassieAnnouncementQueued)),
                 Overrides(nameof(Plugin.OnSpectatingTargetChanged)),Overrides(nameof(Plugin.OnRadioToggled)),Overrides(nameof(Plugin.OnWarheadLeverToggled)),
-                Overrides(nameof(Plugin.OnGeneratorUnlocked)),Overrides(nameof(Plugin.OnGeneratorDoorToggled)),Overrides(nameof(Plugin.OnGeneratorActivationStopped))));
+                Overrides(nameof(Plugin.OnGeneratorUnlocked)),Overrides(nameof(Plugin.OnGeneratorDoorToggled)),Overrides(nameof(Plugin.OnGeneratorActivationStopped)),
+                Overrides(nameof(Plugin.OnVoiceChannelChanged)),Overrides(nameof(Plugin.OnMuteFlagsChanged)),Overrides(nameof(Plugin.OnRoundRestartRequested)),
+                Overrides(nameof(Plugin.OnRoundRestarted)),Overrides(nameof(Plugin.OnScp914KnobChanged)),Overrides(nameof(Plugin.OnGrenadeExploded))));
             RebuildIds();
         }
         catch
@@ -2340,6 +2363,175 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void VoiceChannelChanged(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new VoiceChannelChangedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                (VoiceChannel)value.Chamber);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.VoiceChannelChangedOverride && !item.Instance.HasVoiceChannelChangedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchVoiceChannelChangedTyped(args);
+                        if (item.VoiceChannelChangedOverride) item.Instance.OnVoiceChannelChanged(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} voice channel changed: {error}"); }
+                finally { Measure(id, "voice_channel_changed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void MuteFlagsChanged(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new MuteFlagsChangedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                (VoiceMuteFlags)value.Chamber);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.MuteFlagsChangedOverride && !item.Instance.HasMuteFlagsChangedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchMuteFlagsChangedTyped(args);
+                        if (item.MuteFlagsChangedOverride) item.Instance.OnMuteFlagsChanged(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} mute flags changed: {error}"); }
+                finally { Measure(id, "mute_flags_changed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void RoundRestartRequested(NativeRoundEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new RoundRestartRequestedEvent(value.Automatic != 0);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.RoundRestartRequestedOverride && !item.Instance.HasRoundRestartRequestedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchRoundRestartRequestedTyped(args);
+                        if (item.RoundRestartRequestedOverride) item.Instance.OnRoundRestartRequested(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round restart requested: {error}"); }
+                finally { Measure(id, "round_restart_requested", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void RoundRestarted(NativeRoundEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new RoundRestartedEvent();
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.RoundRestartedOverride && !item.Instance.HasRoundRestartedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchRoundRestartedTyped(args);
+                        if (item.RoundRestartedOverride) item.Instance.OnRoundRestarted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} round restarted: {error}"); }
+                finally { Measure(id, "round_restarted", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void Scp914KnobChanged(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new Scp914KnobChangedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                (Scp914Setting)value.ColliderId, (Scp914Setting)value.Chamber);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.Scp914KnobChangedOverride && !item.Instance.HasScp914KnobChangedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchScp914KnobChangedTyped(args);
+                        if (item.Scp914KnobChangedOverride) item.Instance.OnScp914KnobChanged(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} scp914 knob changed: {error}"); }
+                finally { Measure(id, "scp914_knob_changed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void GrenadeExploded(NativeGrenadeExploded value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            PlayerIncarnationIdentity? attacker = value.AttackerConnectionId >= 0
+                ? new PlayerIncarnationIdentity(value.AttackerConnectionId, value.AttackerNetId, value.AttackerPlayerId, value.AttackerIncarnation)
+                : null;
+            var args = new GrenadeExplodedEvent(attacker,
+                new System.Numerics.Vector3(value.PositionX, value.PositionY, value.PositionZ));
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.GrenadeExplodedOverride && !item.Instance.HasGrenadeExplodedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchGrenadeExplodedTyped(args);
+                        if (item.GrenadeExplodedOverride) item.Instance.OnGrenadeExploded(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} grenade exploded: {error}"); }
+                finally { Measure(id, "grenade_exploded", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -2502,7 +2694,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride, bool VoiceChannelChangedOverride, bool MuteFlagsChangedOverride, bool RoundRestartRequestedOverride, bool RoundRestartedOverride, bool Scp914KnobChangedOverride, bool GrenadeExplodedOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

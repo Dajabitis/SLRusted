@@ -194,6 +194,27 @@ pub(crate) enum PendingWorldEvent {
         generator_net_id: u32,
         via_cancel_button: bool,
     },
+    VoiceChannelChanged {
+        conn: ConnectionId,
+        channel: i32,
+    },
+    MuteFlagsChanged {
+        conn: ConnectionId,
+        flags: i32,
+    },
+    Scp914KnobChanged {
+        conn: ConnectionId,
+        previous: i32,
+        current: i32,
+    },
+    GrenadeExploded {
+        attacker: Option<ConnectionId>,
+        position: [f32; 3],
+    },
+    RoundRestartRequested {
+        automatic: bool,
+    },
+    RoundRestarted,
 }
 
 impl Session {
@@ -805,10 +826,19 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        let flags = flags & 0x0F;
+        let previous_flags = self.mute_flags(conn);
         if flags == 0 {
             self.mute_flags.remove(&conn);
         } else {
             self.mute_flags.insert(conn, flags);
+        }
+        if conn >= 0 && flags != previous_flags {
+            self.pending_world_events
+                .push(PendingWorldEvent::MuteFlagsChanged {
+                    conn,
+                    flags: i32::from(flags),
+                });
         }
         if self.is_muted(conn) {
             for state in self.scp939.values_mut() {
@@ -2006,6 +2036,109 @@ impl Session {
                                 via_cancel_button,
                             },
                         );
+                    }
+                }
+                PendingWorldEvent::VoiceChannelChanged { conn, channel } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::VoiceChannelChanged>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::VoiceChannelChanged {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                channel,
+                            });
+                    }
+                }
+                PendingWorldEvent::MuteFlagsChanged { conn, flags } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::MuteFlagsChanged>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::MuteFlagsChanged {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                flags,
+                            });
+                    }
+                }
+                PendingWorldEvent::Scp914KnobChanged {
+                    conn,
+                    previous,
+                    current,
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::Scp914KnobChanged>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::Scp914KnobChanged {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                previous,
+                                current,
+                            });
+                    }
+                }
+                PendingWorldEvent::RoundRestartRequested { automatic } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::RoundRestartRequested>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::RoundRestartRequested { automatic });
+                    }
+                }
+                PendingWorldEvent::RoundRestarted => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::RoundRestarted>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::RoundRestarted);
+                    }
+                }
+                PendingWorldEvent::GrenadeExploded { attacker, position } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::GrenadeExploded>()
+                    {
+                        let identity = match attacker {
+                            Some(conn) => players.get(conn).map_or((-1, 0, 0, 0), |h| {
+                                (
+                                    conn,
+                                    h.net_id,
+                                    h.player_id,
+                                    self.plugin_player_incarnation(conn),
+                                )
+                            }),
+                            None => (-1, 0, 0, 0),
+                        };
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::GrenadeExploded {
+                                attacker_connection_id: identity.0,
+                                attacker_net_id: identity.1,
+                                attacker_player_id: identity.2,
+                                attacker_incarnation: identity.3,
+                                position,
+                            });
                     }
                 }
             }

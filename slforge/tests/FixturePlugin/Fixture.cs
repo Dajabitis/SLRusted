@@ -154,6 +154,12 @@ public sealed class Fixture : Plugin
     public override void OnGeneratorUnlocked(GeneratorUnlockedEvent generatorUnlocked) => Write("generator-unlocked:" + generatorUnlocked.GeneratorNetId);
     public override void OnGeneratorDoorToggled(GeneratorDoorToggledEvent generatorDoorToggled) => Write("generator-door:" + generatorDoorToggled.Opened);
     public override void OnGeneratorActivationStopped(GeneratorActivationStoppedEvent generatorActivationStopped) => Write("generator-stopped:" + generatorActivationStopped.ViaCancelButton);
+    public override void OnVoiceChannelChanged(VoiceChannelChangedEvent voiceChannelChanged) => Write("voice-channel:" + (int)voiceChannelChanged.Channel);
+    public override void OnMuteFlagsChanged(MuteFlagsChangedEvent muteFlagsChanged) => Write("mute-flags:" + (int)muteFlagsChanged.Flags);
+    public override void OnRoundRestartRequested(RoundRestartRequestedEvent roundRestartRequested) => Write("round-restart-requested:" + roundRestartRequested.Automatic);
+    public override void OnRoundRestarted(RoundRestartedEvent roundRestarted) => Write("round-restarted");
+    public override void OnScp914KnobChanged(Scp914KnobChangedEvent scp914KnobChanged) => Write("scp914-knob:" + (int)scp914KnobChanged.Previous + "->" + (int)scp914KnobChanged.Current);
+    public override void OnGrenadeExploded(GrenadeExplodedEvent grenadeExploded) => Write("grenade-exploded:" + grenadeExploded.Position.X + ":" + (grenadeExploded.AttackerConnectionId?.ToString() ?? "none"));
     public override void OnPlayerLeaving(PlayerEvent player)
     {
         Write("leaving:" + player.ConnectionId);

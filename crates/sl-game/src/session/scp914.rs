@@ -113,7 +113,16 @@ impl Session {
         let event = station.controller.interact(collider, None);
         let Some(event) = event else { return true };
         match event {
-            crate::scp914::Event::KnobChanged { current, .. } => {
+            crate::scp914::Event::KnobChanged { previous, current } => {
+                if conn >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::Scp914KnobChanged {
+                            conn,
+                            previous: i32::from(previous),
+                            current: i32::from(current),
+                        },
+                    );
+                }
                 if let Some(object) = world.get_mut(id) {
                     let _ = set_sync_var(
                         &self.schema,

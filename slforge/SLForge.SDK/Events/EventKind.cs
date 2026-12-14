@@ -67,4 +67,10 @@ public enum EventKind
     GeneratorUnlocked = 57,
     GeneratorDoorToggled = 58,
     GeneratorActivationStopped = 59,
+    VoiceChannelChanged = 60,
+    MuteFlagsChanged = 61,
+    RoundRestartRequested = 62,
+    RoundRestarted = 63,
+    Scp914KnobChanged = 64,
+    GrenadeExploded = 65,
 }

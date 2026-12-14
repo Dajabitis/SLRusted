@@ -339,6 +339,18 @@ public struct NativeSpectatingTargetChanged
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeGrenadeExploded
+{
+    public int AttackerConnectionId;
+    public uint AttackerNetId;
+    public int AttackerPlayerId;
+    public ulong AttackerIncarnation;
+    public float PositionX;
+    public float PositionY;
+    public float PositionZ;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -391,6 +403,7 @@ public static unsafe class EntryPoint
         Pin<NativePocketDimension>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("AttackerConnectionId", 24), ("AttackerNetId", 28), ("AttackerPlayerId", 32), ("AttackerIncarnation", 40));
         Pin<NativeThrowableThrown>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("ProjectileNetId", 32), ("Full", 36), ("Cooked", 40));
         Pin<NativeCassieQueued>(24, ("ContentPtr", 0), ("ContentLen", 8), ("Background", 12), ("SubtitlesMode", 16), ("Priority", 20));
+        Pin<NativeGrenadeExploded>(40, ("AttackerConnectionId", 0), ("AttackerNetId", 4), ("AttackerPlayerId", 8), ("AttackerIncarnation", 16), ("PositionX", 24), ("PositionY", 28), ("PositionZ", 32));
         Pin<NativeSpectatingTargetChanged>(64, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("PreviousTargetNetId", 24), ("NewTargetNetId", 28), ("NewTargetConnectionId", 32), ("NewTargetPlayerId", 36), ("NewTargetIncarnation", 40), ("PreviousTargetConnectionId", 48), ("PreviousTargetPlayerId", 52), ("PreviousTargetIncarnation", 56));
         Pin<NativeEffectStateChanged>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("NamePtr", 24), ("NameLen", 32), ("Intensity", 36), ("Enabled", 40));
         Pin<NativeBeforeRoleChange>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("PreviousRole", 12), ("NewRole", 16), ("Flags", 20), ("Incarnation", 24), ("ReasonPtr", 32), ("ReasonLen", 40), ("Cancelled", 44));
@@ -1311,6 +1324,84 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostVoiceChannelChanged(NativeWorldEvent* value)
+    {
+        try
+        {
+            // Chamber encodes the voice channel for this event.
+            if (!ValidWorld(value) || value->TargetNetId != 0 || value->ColliderId != -1 || value->Chamber is < 1 or > 10 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).VoiceChannelChanged(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostMuteFlagsChanged(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (!ValidWorld(value) || value->TargetNetId != 0 || value->ColliderId != -1 || value->Chamber > 15 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).MuteFlagsChanged(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostRoundRestartRequested(NativeRoundEvent* value)
+    {
+        try
+        {
+            if (value == null || value->PlayersSpawned != 0 || value->Winner != 0 || value->Wave != 0
+                || value->Spawned != 0 || value->Automatic is < 0 or > 1) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).RoundRestartRequested(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostRoundRestarted(NativeRoundEvent* value)
+    {
+        try
+        {
+            if (value == null || value->PlayersSpawned != 0 || value->Winner != 0 || value->Wave != 0
+                || value->Spawned != 0 || value->Automatic != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).RoundRestarted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostScp914KnobChanged(NativeWorldEvent* value)
+    {
+        try
+        {
+            // ColliderId encodes the previous setting, Chamber the current one.
+            if (!ValidWorld(value) || value->TargetNetId != 0 || value->ColliderId is < 0 or > 4 || value->Chamber > 4 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).Scp914KnobChanged(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostGrenadeExploded(NativeGrenadeExploded* value)
+    {
+        try
+        {
+            if (value == null || value->AttackerConnectionId < -1
+                || !float.IsFinite(value->PositionX) || !float.IsFinite(value->PositionY) || !float.IsFinite(value->PositionZ)
+                || (value->AttackerConnectionId == -1 && (value->AttackerNetId != 0 || value->AttackerPlayerId != 0 || value->AttackerIncarnation != 0))) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).GrenadeExploded(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
         try { (manager ?? throw new InvalidOperationException("Host is not started")).Connection(kind, connectionId); return 0; }
@@ -1427,7 +1518,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 14;
+    public static int AbiVersion() => 15;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

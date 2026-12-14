@@ -253,6 +253,12 @@ impl Session {
                         .get(projectile.owner)
                         .filter(|player| player.net_id == projectile.attacker.net_id)
                         .map(|_| projectile.owner);
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                            attacker: attacker.filter(|c| *c >= 0),
+                            position: projectile.position,
+                        },
+                    );
                     self.explode_blast(
                         settings,
                         projectile.position,
@@ -272,6 +278,16 @@ impl Session {
                 let message =
                     projectile.explosion_message(self.waypoints.relative(projectile.position));
                 self.broadcast_grenade(&message, server, now);
+                let attacker = players
+                    .get(projectile.owner)
+                    .filter(|player| player.net_id == projectile.attacker.net_id)
+                    .map(|_| projectile.owner);
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                        attacker: attacker.filter(|c| *c >= 0),
+                        position: projectile.position,
+                    },
+                );
                 self.shatter_scp2176(cfg, projectile.position, world, server, now);
             }
             _ => {}

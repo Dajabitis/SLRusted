@@ -167,6 +167,18 @@ public interface IPluginEvents
     IDisposable GeneratorDoorToggled(Action<GeneratorDoorToggledEvent> handler, int priority = 0);
     /// <summary>Subscribes to GeneratorActivationStopped events. Informational only.</summary>
     IDisposable GeneratorActivationStopped(Action<GeneratorActivationStoppedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to VoiceChannelChanged events. Informational only.</summary>
+    IDisposable VoiceChannelChanged(Action<VoiceChannelChangedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to MuteFlagsChanged events. Informational only.</summary>
+    IDisposable MuteFlagsChanged(Action<MuteFlagsChangedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to RoundRestartRequested events. Informational only.</summary>
+    IDisposable RoundRestartRequested(Action<RoundRestartRequestedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to RoundRestarted events. Informational only.</summary>
+    IDisposable RoundRestarted(Action<RoundRestartedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to Scp914KnobChanged events. Informational only.</summary>
+    IDisposable Scp914KnobChanged(Action<Scp914KnobChangedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to GrenadeExploded events. Informational only.</summary>
+    IDisposable GrenadeExploded(Action<GrenadeExplodedEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -426,6 +438,12 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<GeneratorUnlockedEvent> generatorUnlockedHandlers;
     readonly EventChannel<GeneratorDoorToggledEvent> generatorDoorToggledHandlers;
     readonly EventChannel<GeneratorActivationStoppedEvent> generatorActivationStoppedHandlers;
+    readonly EventChannel<VoiceChannelChangedEvent> voiceChannelChangedHandlers;
+    readonly EventChannel<MuteFlagsChangedEvent> muteFlagsChangedHandlers;
+    readonly EventChannel<RoundRestartRequestedEvent> roundRestartRequestedHandlers;
+    readonly EventChannel<RoundRestartedEvent> roundRestartedHandlers;
+    readonly EventChannel<Scp914KnobChangedEvent> scp914KnobChangedHandlers;
+    readonly EventChannel<GrenadeExplodedEvent> grenadeExplodedHandlers;
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -484,6 +502,12 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         generatorUnlockedHandlers = new EventChannel<GeneratorUnlockedEvent>(() => DamageInterestChanged?.Invoke());
         generatorDoorToggledHandlers = new EventChannel<GeneratorDoorToggledEvent>(() => DamageInterestChanged?.Invoke());
         generatorActivationStoppedHandlers = new EventChannel<GeneratorActivationStoppedEvent>(() => DamageInterestChanged?.Invoke());
+        voiceChannelChangedHandlers = new EventChannel<VoiceChannelChangedEvent>(() => DamageInterestChanged?.Invoke());
+        muteFlagsChangedHandlers = new EventChannel<MuteFlagsChangedEvent>(() => DamageInterestChanged?.Invoke());
+        roundRestartRequestedHandlers = new EventChannel<RoundRestartRequestedEvent>(() => DamageInterestChanged?.Invoke());
+        roundRestartedHandlers = new EventChannel<RoundRestartedEvent>(() => DamageInterestChanged?.Invoke());
+        scp914KnobChangedHandlers = new EventChannel<Scp914KnobChangedEvent>(() => DamageInterestChanged?.Invoke());
+        grenadeExplodedHandlers = new EventChannel<GrenadeExplodedEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -663,6 +687,24 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable GeneratorActivationStopped(Action<GeneratorActivationStoppedEvent> handler, int priority = 0) =>
         generatorActivationStoppedHandlers.Subscribe(handler, priority);
 
+    public IDisposable VoiceChannelChanged(Action<VoiceChannelChangedEvent> handler, int priority = 0) =>
+        voiceChannelChangedHandlers.Subscribe(handler, priority);
+
+    public IDisposable MuteFlagsChanged(Action<MuteFlagsChangedEvent> handler, int priority = 0) =>
+        muteFlagsChangedHandlers.Subscribe(handler, priority);
+
+    public IDisposable RoundRestartRequested(Action<RoundRestartRequestedEvent> handler, int priority = 0) =>
+        roundRestartRequestedHandlers.Subscribe(handler, priority);
+
+    public IDisposable RoundRestarted(Action<RoundRestartedEvent> handler, int priority = 0) =>
+        roundRestartedHandlers.Subscribe(handler, priority);
+
+    public IDisposable Scp914KnobChanged(Action<Scp914KnobChangedEvent> handler, int priority = 0) =>
+        scp914KnobChangedHandlers.Subscribe(handler, priority);
+
+    public IDisposable GrenadeExploded(Action<GrenadeExplodedEvent> handler, int priority = 0) =>
+        grenadeExplodedHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -727,6 +769,12 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasGeneratorUnlockedSubscribers => generatorUnlockedHandlers.HasSubscribers;
     internal bool HasGeneratorDoorToggledSubscribers => generatorDoorToggledHandlers.HasSubscribers;
     internal bool HasGeneratorActivationStoppedSubscribers => generatorActivationStoppedHandlers.HasSubscribers;
+    internal bool HasVoiceChannelChangedSubscribers => voiceChannelChangedHandlers.HasSubscribers;
+    internal bool HasMuteFlagsChangedSubscribers => muteFlagsChangedHandlers.HasSubscribers;
+    internal bool HasRoundRestartRequestedSubscribers => roundRestartRequestedHandlers.HasSubscribers;
+    internal bool HasRoundRestartedSubscribers => roundRestartedHandlers.HasSubscribers;
+    internal bool HasScp914KnobChangedSubscribers => scp914KnobChangedHandlers.HasSubscribers;
+    internal bool HasGrenadeExplodedSubscribers => grenadeExplodedHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -908,6 +956,19 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchGeneratorActivationStopped(GeneratorActivationStoppedEvent value, Action<Exception> onError) =>
         generatorActivationStoppedHandlers.Dispatch(value, onError);
 
+    internal void DispatchVoiceChannelChanged(VoiceChannelChangedEvent value, Action<Exception> onError) =>
+        voiceChannelChangedHandlers.Dispatch(value, onError);
+    internal void DispatchMuteFlagsChanged(MuteFlagsChangedEvent value, Action<Exception> onError) =>
+        muteFlagsChangedHandlers.Dispatch(value, onError);
+    internal void DispatchRoundRestartRequested(RoundRestartRequestedEvent value, Action<Exception> onError) =>
+        roundRestartRequestedHandlers.Dispatch(value, onError);
+    internal void DispatchRoundRestarted(RoundRestartedEvent value, Action<Exception> onError) =>
+        roundRestartedHandlers.Dispatch(value, onError);
+    internal void DispatchScp914KnobChanged(Scp914KnobChangedEvent value, Action<Exception> onError) =>
+        scp914KnobChangedHandlers.Dispatch(value, onError);
+    internal void DispatchGrenadeExploded(GrenadeExplodedEvent value, Action<Exception> onError) =>
+        grenadeExplodedHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -969,5 +1030,11 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         generatorUnlockedHandlers.Clear();
         generatorDoorToggledHandlers.Clear();
         generatorActivationStoppedHandlers.Clear();
+        voiceChannelChangedHandlers.Clear();
+        muteFlagsChangedHandlers.Clear();
+        roundRestartRequestedHandlers.Clear();
+        roundRestartedHandlers.Clear();
+        scp914KnobChangedHandlers.Clear();
+        grenadeExplodedHandlers.Clear();
     }
 }

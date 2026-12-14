@@ -396,3 +396,30 @@ public sealed class GeneratorActivationStoppedEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>SCP-914's knob setting changed (after-only).</summary>
+public sealed class Scp914KnobChangedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public Scp914Setting Previous { get; }
+    public Scp914Setting Current { get; }
+
+    internal Scp914KnobChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        Scp914Setting previous, Scp914Setting current)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Previous = previous;
+        Current = current;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

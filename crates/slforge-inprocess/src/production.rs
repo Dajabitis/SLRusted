@@ -10,15 +10,17 @@ use sl_plugin_api::{
     Cancellable, CassieAnnouncementQueued, ConnectionClosed, ConnectionOpened, ConnectionOpening,
     DecontaminationPhaseChanged, DoorInteracted, EffectStateChanged, ElevatorUsed, EventBus,
     GeneratorActivationStopped, GeneratorDoorToggled, GeneratorEngaged, GeneratorStarted,
-    GeneratorUnlocked, IntercomUsageEnded, IntercomUsageStarted, ItemDropped, ItemPickedUp,
-    ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
-    ItemUseStarted, LandlineUsed, LockerToggled, PlayerAdded, PlayerDied, PlayerEscaped,
-    PlayerHandcuffed, PlayerHandcuffsRemoved, PlayerHealed, PlayerJoined, PlayerLeaving,
-    PlayerTeleported, PluginCommandAttempt, PluginCommandListRequest, PocketDimensionCaptured,
-    PocketDimensionEscaped, PocketDimensionFailed, RadioToggled, RegistrationExhausted,
-    ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted, RoundEnded, RoundStarted,
-    Scp914Activated, ShotFired, SpectatingTargetChanged, TeslaShocked, ThrowableThrown,
-    WarheadCancelled, WarheadDetonated, WarheadLeverToggled, WarheadStarted, WaveSpawned,
+    GeneratorUnlocked, GrenadeExploded, IntercomUsageEnded, IntercomUsageStarted, ItemDropped,
+    ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
+    ItemUseStarted, LandlineUsed, LockerToggled, MuteFlagsChanged, PlayerAdded, PlayerDied,
+    PlayerEscaped, PlayerHandcuffed, PlayerHandcuffsRemoved, PlayerHealed, PlayerJoined,
+    PlayerLeaving, PlayerTeleported, PluginCommandAttempt, PluginCommandListRequest,
+    PocketDimensionCaptured, PocketDimensionEscaped, PocketDimensionFailed, RadioToggled,
+    RegistrationExhausted, ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted,
+    RoundEnded, RoundRestartRequested, RoundRestarted, RoundStarted, Scp914Activated,
+    Scp914KnobChanged, ShotFired, SpectatingTargetChanged, TeslaShocked, ThrowableThrown,
+    VoiceChannelChanged, WarheadCancelled, WarheadDetonated, WarheadLeverToggled, WarheadStarted,
+    WaveSpawned,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -282,6 +284,19 @@ struct NativeSpectatingTargetChanged {
 type ManagedCassieQueued = unsafe extern "system" fn(*const NativeCassieQueued) -> i32;
 type ManagedSpectatingTargetChanged =
     unsafe extern "system" fn(*const NativeSpectatingTargetChanged) -> i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeGrenadeExploded {
+    attacker_connection_id: i32,
+    attacker_net_id: u32,
+    attacker_player_id: i32,
+    attacker_incarnation: u64,
+    position_x: f32,
+    position_y: f32,
+    position_z: f32,
+}
+
+type ManagedGrenadeExploded = unsafe extern "system" fn(*const NativeGrenadeExploded) -> i32;
 type ManagedAbilityUsed = unsafe extern "system" fn(*const NativeAbilityUsed) -> i32;
 type ManagedRoundEvent = unsafe extern "system" fn(*const NativeRoundEvent) -> i32;
 type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
@@ -435,6 +450,12 @@ pub const INTEREST_WARHEAD_LEVER: u64 = 4398046511104;
 pub const INTEREST_GENERATOR_UNLOCKED: u64 = 8796093022208;
 pub const INTEREST_GENERATOR_DOOR: u64 = 17592186044416;
 pub const INTEREST_GENERATOR_STOPPED: u64 = 35184372088832;
+pub const INTEREST_VOICE_CHANNEL: u64 = 70368744177664;
+pub const INTEREST_MUTE_FLAGS: u64 = 140737488355328;
+pub const INTEREST_ROUND_RESTART_REQUESTED: u64 = 281474976710656;
+pub const INTEREST_ROUND_RESTARTED: u64 = 562949953421312;
+pub const INTEREST_SCP914_KNOB: u64 = 1125899906842624;
+pub const INTEREST_GRENADE_EXPLODED: u64 = 2251799813685248;
 /// `Scp079Generator` collider ids: DOOR=0, SWITCH=1, CANCEL_BUTTON=2.
 const GENERATOR_SWITCH_COLLIDER: i32 = 1;
 const GENERATOR_CANCEL_COLLIDER: i32 = 2;
@@ -691,6 +712,12 @@ pub struct Host {
     generator_unlocked: Option<ManagedFunction<ManagedWorldEvent>>,
     generator_door_toggled: Option<ManagedFunction<ManagedWorldEvent>>,
     generator_activation_stopped: Option<ManagedFunction<ManagedWorldEvent>>,
+    voice_channel_changed: Option<ManagedFunction<ManagedWorldEvent>>,
+    mute_flags_changed: Option<ManagedFunction<ManagedWorldEvent>>,
+    round_restart_requested: Option<ManagedFunction<ManagedRoundEvent>>,
+    round_restarted: Option<ManagedFunction<ManagedRoundEvent>>,
+    scp914_knob_changed: Option<ManagedFunction<ManagedWorldEvent>>,
+    grenade_exploded: Option<ManagedFunction<ManagedGrenadeExploded>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -1075,6 +1102,42 @@ impl Host {
                 pdcstr!("HostGeneratorActivationStopped"),
             )
             .map_err(|e| e.to_string())?;
+        let voice_channel_changed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostVoiceChannelChanged"),
+            )
+            .map_err(|e| e.to_string())?;
+        let mute_flags_changed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostMuteFlagsChanged"),
+            )
+            .map_err(|e| e.to_string())?;
+        let round_restart_requested = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
+                name,
+                pdcstr!("HostRoundRestartRequested"),
+            )
+            .map_err(|e| e.to_string())?;
+        let round_restarted = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
+                name,
+                pdcstr!("HostRoundRestarted"),
+            )
+            .map_err(|e| e.to_string())?;
+        let scp914_knob_changed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostScp914KnobChanged"),
+            )
+            .map_err(|e| e.to_string())?;
+        let grenade_exploded = loader
+            .get_function_with_unmanaged_callers_only::<ManagedGrenadeExploded>(
+                name,
+                pdcstr!("HostGrenadeExploded"),
+            )
+            .map_err(|e| e.to_string())?;
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -1300,6 +1363,12 @@ impl Host {
             generator_unlocked: Some(generator_unlocked),
             generator_door_toggled: Some(generator_door_toggled),
             generator_activation_stopped: Some(generator_activation_stopped),
+            voice_channel_changed: Some(voice_channel_changed),
+            mute_flags_changed: Some(mute_flags_changed),
+            round_restart_requested: Some(round_restart_requested),
+            round_restarted: Some(round_restarted),
+            scp914_knob_changed: Some(scp914_knob_changed),
+            grenade_exploded: Some(grenade_exploded),
             connection,
             connection_opening,
             damage,
@@ -2834,6 +2903,123 @@ impl Host {
         )
     }
 
+    fn voice_channel_changed(&self, event: &VoiceChannelChanged) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.voice_channel_changed,
+            INTEREST_VOICE_CHANNEL,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            0,
+            -1,
+            event.channel as u32,
+            0,
+            "voice-channel-changed",
+        )
+    }
+
+    fn mute_flags_changed(&self, event: &MuteFlagsChanged) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.mute_flags_changed,
+            INTEREST_MUTE_FLAGS,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            0,
+            -1,
+            event.flags as u32,
+            0,
+            "mute-flags-changed",
+        )
+    }
+
+    fn round_restart_requested(&self, event: &RoundRestartRequested) -> Result<(), String> {
+        self.round_event(
+            &self.round_restart_requested,
+            INTEREST_ROUND_RESTART_REQUESTED,
+            NativeRoundEvent {
+                players_spawned: 0,
+                winner: 0,
+                wave: 0,
+                spawned: 0,
+                automatic: i32::from(event.automatic),
+            },
+            "round-restart-requested",
+        )
+    }
+
+    fn round_restarted(&self, _event: &RoundRestarted) -> Result<(), String> {
+        self.round_event(
+            &self.round_restarted,
+            INTEREST_ROUND_RESTARTED,
+            NativeRoundEvent {
+                players_spawned: 0,
+                winner: 0,
+                wave: 0,
+                spawned: 0,
+                automatic: 0,
+            },
+            "round-restarted",
+        )
+    }
+
+    fn scp914_knob_changed(&self, event: &Scp914KnobChanged) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.scp914_knob_changed,
+            INTEREST_SCP914_KNOB,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            0,
+            event.previous,
+            event.current as u32,
+            0,
+            "scp914-knob-changed",
+        )
+    }
+
+    fn grenade_exploded(&self, event: &GrenadeExploded) -> Result<(), String> {
+        if !event.position.iter().all(|v| v.is_finite()) {
+            return Ok(());
+        }
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_GRENADE_EXPLODED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.grenade_exploded else {
+            return Ok(());
+        };
+        let value = NativeGrenadeExploded {
+            attacker_connection_id: event.attacker_connection_id,
+            attacker_net_id: event.attacker_net_id,
+            attacker_player_id: event.attacker_player_id,
+            attacker_incarnation: event.attacker_incarnation,
+            position_x: event.position[0],
+            position_y: event.position[1],
+            position_z: event.position[2],
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed grenade-exploded event failed: {status}"));
+        }
+        Ok(())
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -3347,6 +3533,34 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
             |h: &Host, e: &mut GeneratorActivationStopped| h.generator_activation_stopped(e)
         );
     }
+    if host.voice_channel_changed.is_some() {
+        subscribe!(
+            VoiceChannelChanged,
+            |h: &Host, e: &mut VoiceChannelChanged| h.voice_channel_changed(e)
+        );
+    }
+    if host.mute_flags_changed.is_some() {
+        subscribe!(MuteFlagsChanged, |h: &Host, e: &mut MuteFlagsChanged| h
+            .mute_flags_changed(e));
+    }
+    if host.round_restart_requested.is_some() {
+        subscribe!(
+            RoundRestartRequested,
+            |h: &Host, e: &mut RoundRestartRequested| h.round_restart_requested(e)
+        );
+    }
+    if host.round_restarted.is_some() {
+        subscribe!(RoundRestarted, |h: &Host, e: &mut RoundRestarted| h
+            .round_restarted(e));
+    }
+    if host.scp914_knob_changed.is_some() {
+        subscribe!(Scp914KnobChanged, |h: &Host, e: &mut Scp914KnobChanged| h
+            .scp914_knob_changed(e));
+    }
+    if host.grenade_exploded.is_some() {
+        subscribe!(GrenadeExploded, |h: &Host, e: &mut GrenadeExploded| h
+            .grenade_exploded(e));
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -3629,6 +3843,26 @@ mod tests {
             std::mem::offset_of!(NativeSpectatingTargetChanged, previous_target_incarnation),
             56
         );
+        assert_eq!(std::mem::size_of::<NativeGrenadeExploded>(), 40);
+        assert_eq!(
+            std::mem::offset_of!(NativeGrenadeExploded, attacker_connection_id),
+            0
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeGrenadeExploded, attacker_net_id),
+            4
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeGrenadeExploded, attacker_player_id),
+            8
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeGrenadeExploded, attacker_incarnation),
+            16
+        );
+        assert_eq!(std::mem::offset_of!(NativeGrenadeExploded, position_x), 24);
+        assert_eq!(std::mem::offset_of!(NativeGrenadeExploded, position_y), 28);
+        assert_eq!(std::mem::offset_of!(NativeGrenadeExploded, position_z), 32);
         assert_eq!(std::mem::size_of::<NativeEffectStateChanged>(), 48);
         assert_eq!(
             std::mem::offset_of!(NativeEffectStateChanged, incarnation),
@@ -3999,6 +4233,44 @@ mod tests {
             generator_net_id: 66,
             via_cancel_button: true,
         });
+        bus.dispatch(&mut VoiceChannelChanged {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            channel: 6,
+        });
+        bus.dispatch(&mut MuteFlagsChanged {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            flags: 4,
+        });
+        bus.dispatch(&mut RoundRestartRequested { automatic: true });
+        bus.dispatch(&mut RoundRestarted);
+        bus.dispatch(&mut Scp914KnobChanged {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            previous: 1,
+            current: 3,
+        });
+        bus.dispatch(&mut GrenadeExploded {
+            attacker_connection_id: 7,
+            attacker_net_id: 12,
+            attacker_player_id: 3,
+            attacker_incarnation: 0,
+            position: [1.0, 2.0, 3.0],
+        });
+        bus.dispatch(&mut GrenadeExploded {
+            attacker_connection_id: -1,
+            attacker_net_id: 0,
+            attacker_player_id: 0,
+            attacker_incarnation: 0,
+            position: [4.0, 5.0, 6.0],
+        });
         // A later plugin that writes an invalid value must not erase an earlier valid mutation.
         let corrupt_dir =
             std::env::temp_dir().join(format!("slforge-corrupt-{}", std::process::id()));
@@ -4064,6 +4336,13 @@ mod tests {
             "generator-unlocked:66",
             "generator-door:True",
             "generator-stopped:True",
+            "voice-channel:6",
+            "mute-flags:4",
+            "round-restart-requested:True",
+            "round-restarted",
+            "scp914-knob:1->3",
+            "grenade-exploded:1:7",
+            "grenade-exploded:4:none",
         ] {
             assert!(
                 lifecycle_log.contains(expected),
@@ -4108,6 +4387,12 @@ mod tests {
             "generator_unlocked",
             "generator_door_toggled",
             "generator_activation_stopped",
+            "voice_channel_changed",
+            "mute_flags_changed",
+            "round_restart_requested",
+            "round_restarted",
+            "scp914_knob_changed",
+            "grenade_exploded",
         ] {
             assert!(
                 costs.iter().any(|sample| sample.plugin_id == "fixture"

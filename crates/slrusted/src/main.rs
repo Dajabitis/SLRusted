@@ -4213,10 +4213,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                 next.session.carry_role_history(&mut session);
                 next.session.carry_resource_lifecycle(&session);
                 next.session.note_round_restarted();
+                next.session.queue_round_restarted();
                 // RoundSummary.RoundLock and RoundStart.LobbyLock are static: they outlive
                 // the round.
                 next.session.set_round_locked(session.round_locked());
                 next.session.round.lobby_lock = session.round.lobby_lock;
+                session.drain_pending_events(&mut driver.mirror, &players);
                 RoundScene {
                     players,
                     session,
@@ -4668,9 +4670,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             session.note_shutdown();
             return Ok(());
         }
-        if std::mem::take(&mut requests.restart_round) && restart_at.is_none() {
+        if std::mem::take(&mut requests.restart_round)
+            && restart_at.is_none()
+            && session.queue_round_restart_requested(false)
+        {
             restart_by_admin = true;
-            session.note_round_restart_requested();
         }
         if last_logs_flush.elapsed() >= SERVER_LOGS_FLUSH_INTERVAL {
             last_logs_flush = Instant::now();
@@ -4687,9 +4691,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        if (session.take_restart_request() || std::mem::take(&mut restart_by_admin))
-            && restart_at.is_none()
-        {
+        let auto_restart = session.take_restart_request();
+        let admin_restart = std::mem::take(&mut restart_by_admin);
+        if (auto_restart || admin_restart) && restart_at.is_none() {
             // RoundRestart.ChangeLevel: StopNextRound decides whether the server restarts or
             // quits instead of loading a new round.
             if server_info.next_round != NextRoundAction::DoNothing {

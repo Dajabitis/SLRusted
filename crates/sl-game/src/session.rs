@@ -596,6 +596,8 @@ pub struct Session {
     draining_item_events: bool,
     /// Bumped by cassie_clear so in-flight queued events from before the clear are dropped at drain.
     cassie_generation: u64,
+    /// RoundRestartRequested already queued/dispatched for this session (dedup guard).
+    restart_request_queued: bool,
     /// RoundEnded already dispatched for this round (re-armed by start_round).
     round_ended_dispatched: bool,
     /// The movement of every player with a first person role.
@@ -943,6 +945,7 @@ impl Session {
             draining_world_events: false,
             draining_item_events: false,
             cassie_generation: 0,
+            restart_request_queued: false,
             round_ended_dispatched: false,
             fpc: HashMap::new(),
             motors: HashMap::new(),
@@ -1205,6 +1208,32 @@ impl Session {
     /// Marks a successfully rebuilt world. Must be called by the integrator
     /// after the replacement `Session` is ready, before any prepared work is
     /// accepted for the new round.
+    /// Queues the RoundRestartRequested plugin event exactly once per session
+    /// (auto and administrative requests dedupe), after the lifecycle note.
+    /// Returns true when this call queued the event.
+    pub fn queue_round_restart_requested(&mut self, automatic: bool) -> bool {
+        if self.restart_request_queued || !self.note_round_restart_requested() {
+            return false;
+        }
+        self.restart_request_queued = true;
+        self.pending_world_events
+            .push(admin::PendingWorldEvent::RoundRestartRequested { automatic });
+        true
+    }
+
+    /// Flushes pending plugin events (used before this session is replaced at
+    /// round restart so queued events are not lost with the old session).
+    pub fn drain_pending_events(&mut self, server: &mut MirrorServer, players: &Players) {
+        self.drain_effect_changes(server, players);
+    }
+
+    /// Queues the RoundRestarted plugin event on the replacement session; it is
+    /// delivered by that session's first drain (after scene installation).
+    pub fn queue_round_restarted(&mut self) {
+        self.pending_world_events
+            .push(admin::PendingWorldEvent::RoundRestarted);
+    }
+
     pub fn note_round_restarted(&mut self) -> bool {
         self.lifecycle
             .record(crate::resources::LifecycleEvent::RoundRestarted)
@@ -4165,6 +4194,9 @@ impl Session {
         {
             return true;
         }
+        // Capture before the rate-limit refresh so resumption after an idle
+        // gap is a genuine edge (previous expires), not a stored-channel echo.
+        let previous_channel = self.voice.current_channel(conn, now);
         // VoiceTransceiver.ServerReceiveMessage: the rate limit runs before the channel and
         // mute checks.
         if !self.voice.check_rate_limit(conn, now) || self.is_muted(conn) {
@@ -4193,6 +4225,13 @@ impl Session {
             sent
         };
         self.voice.set_channel(conn, sent, now);
+        if conn >= 0 && previous_channel != Some(sent) {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::VoiceChannelChanged {
+                    conn,
+                    channel: sent as i32,
+                });
+        }
         let summary = self.summary.as_ref().is_some_and(|s| s.end.showing());
         let round_started = self.round_started();
         // Intercom.CheckPerms(speaker) is the same for every listener.
@@ -5183,6 +5222,9 @@ impl Session {
                 }
                 | admin::PendingWorldEvent::PlayerHandcuffed {
                     attacker: actor, ..
+                }
+                | admin::PendingWorldEvent::GrenadeExploded {
+                    attacker: actor, ..
                 } if actor.is_some_and(|c| c == conn) => {
                     *actor = None;
                 }
@@ -5218,8 +5260,14 @@ impl Session {
             | admin::PendingWorldEvent::WarheadLeverToggled { conn: c, .. }
             | admin::PendingWorldEvent::GeneratorUnlocked { conn: c, .. }
             | admin::PendingWorldEvent::GeneratorDoorToggled { conn: c, .. }
-            | admin::PendingWorldEvent::GeneratorActivationStopped { conn: c, .. } => *c != conn,
+            | admin::PendingWorldEvent::GeneratorActivationStopped { conn: c, .. }
+            | admin::PendingWorldEvent::VoiceChannelChanged { conn: c, .. }
+            | admin::PendingWorldEvent::MuteFlagsChanged { conn: c, .. }
+            | admin::PendingWorldEvent::Scp914KnobChanged { conn: c, .. } => *c != conn,
             admin::PendingWorldEvent::GeneratorEngaged { .. }
+            | admin::PendingWorldEvent::RoundRestartRequested { .. }
+            | admin::PendingWorldEvent::RoundRestarted
+            | admin::PendingWorldEvent::GrenadeExploded { .. }
             | admin::PendingWorldEvent::CassieAnnouncementQueued { .. }
             | admin::PendingWorldEvent::WarheadCancelled { .. }
             | admin::PendingWorldEvent::DecontaminationPhaseChanged { .. }
@@ -6147,7 +6195,7 @@ impl Session {
             Some(round_end::Action::Dim) => (round_end::DIM, Vec::new()),
             Some(round_end::Action::Restart) => {
                 self.restart_requested = true;
-                self.note_round_restart_requested();
+                self.queue_round_restart_requested(true);
                 return log;
             }
             None => return log,
@@ -10543,10 +10591,41 @@ mod view_yaw_tests {
         session
             .pending_world_events
             .push(crate::session::admin::PendingWorldEvent::IntercomUsageEnded);
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::VoiceChannelChanged { conn, channel: 1 },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::MuteFlagsChanged { conn, flags: 4 });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::Scp914KnobChanged {
+                conn,
+                previous: 0,
+                current: 1,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::VoiceChannelChanged {
+                conn: 8,
+                channel: 2,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                attacker: Some(conn),
+                position: [0.0; 3],
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                attacker: Some(8),
+                position: [1.0; 3],
+            },
+        );
         session.on_disconnected(conn, Some(707));
         // Player-subject events of the departed are dropped; its GeneratorEngaged is
         // retained with the actor unrecorded; other players' events stay.
-        assert_eq!(session.pending_world_events.len(), 5);
+        assert_eq!(session.pending_world_events.len(), 8);
         assert!(matches!(
             session.pending_world_events[0],
             crate::session::admin::PendingWorldEvent::GeneratorEngaged {
@@ -10565,6 +10644,21 @@ mod view_yaw_tests {
         assert!(matches!(
             session.pending_world_events[4],
             crate::session::admin::PendingWorldEvent::IntercomUsageEnded
+        ));
+        assert!(matches!(
+            session.pending_world_events[5],
+            crate::session::admin::PendingWorldEvent::VoiceChannelChanged { conn: 8, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[6],
+            crate::session::admin::PendingWorldEvent::GrenadeExploded { attacker: None, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[7],
+            crate::session::admin::PendingWorldEvent::GrenadeExploded {
+                attacker: Some(8),
+                ..
+            }
         ));
         assert!(!session.motor_trace_last.contains_key(&conn));
         assert!(session.scp018_damaged.is_empty());

@@ -87,6 +87,12 @@ public abstract class Plugin
     readonly Action<Exception> generatorUnlockedError;
     readonly Action<Exception> generatorDoorToggledError;
     readonly Action<Exception> generatorActivationStoppedError;
+    readonly Action<Exception> voiceChannelChangedError;
+    readonly Action<Exception> muteFlagsChangedError;
+    readonly Action<Exception> roundRestartRequestedError;
+    readonly Action<Exception> roundRestartedError;
+    readonly Action<Exception> scp914KnobChangedError;
+    readonly Action<Exception> grenadeExplodedError;
 
     protected Plugin()
     {
@@ -148,6 +154,12 @@ public abstract class Plugin
         generatorUnlockedError = error => Log.Error($"GeneratorUnlocked handler failed: {error}");
         generatorDoorToggledError = error => Log.Error($"GeneratorDoorToggled handler failed: {error}");
         generatorActivationStoppedError = error => Log.Error($"GeneratorActivationStopped handler failed: {error}");
+        voiceChannelChangedError = error => Log.Error($"VoiceChannelChanged handler failed: {error}");
+        muteFlagsChangedError = error => Log.Error($"MuteFlagsChanged handler failed: {error}");
+        roundRestartRequestedError = error => Log.Error($"RoundRestartRequested handler failed: {error}");
+        roundRestartedError = error => Log.Error($"RoundRestarted handler failed: {error}");
+        scp914KnobChangedError = error => Log.Error($"Scp914KnobChanged handler failed: {error}");
+        grenadeExplodedError = error => Log.Error($"GrenadeExploded handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -213,6 +225,12 @@ public abstract class Plugin
     internal bool HasGeneratorUnlockedSubscribers => subscriptions.HasGeneratorUnlockedSubscribers;
     internal bool HasGeneratorDoorToggledSubscribers => subscriptions.HasGeneratorDoorToggledSubscribers;
     internal bool HasGeneratorActivationStoppedSubscribers => subscriptions.HasGeneratorActivationStoppedSubscribers;
+    internal bool HasVoiceChannelChangedSubscribers => subscriptions.HasVoiceChannelChangedSubscribers;
+    internal bool HasMuteFlagsChangedSubscribers => subscriptions.HasMuteFlagsChangedSubscribers;
+    internal bool HasRoundRestartRequestedSubscribers => subscriptions.HasRoundRestartRequestedSubscribers;
+    internal bool HasRoundRestartedSubscribers => subscriptions.HasRoundRestartedSubscribers;
+    internal bool HasScp914KnobChangedSubscribers => subscriptions.HasScp914KnobChangedSubscribers;
+    internal bool HasGrenadeExplodedSubscribers => subscriptions.HasGrenadeExplodedSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -359,6 +377,19 @@ public abstract class Plugin
         subscriptions.DispatchGeneratorDoorToggled(value, generatorDoorToggledError);
     internal void DispatchGeneratorActivationStoppedTyped(GeneratorActivationStoppedEvent value) =>
         subscriptions.DispatchGeneratorActivationStopped(value, generatorActivationStoppedError);
+
+    internal void DispatchVoiceChannelChangedTyped(VoiceChannelChangedEvent value) =>
+        subscriptions.DispatchVoiceChannelChanged(value, voiceChannelChangedError);
+    internal void DispatchMuteFlagsChangedTyped(MuteFlagsChangedEvent value) =>
+        subscriptions.DispatchMuteFlagsChanged(value, muteFlagsChangedError);
+    internal void DispatchRoundRestartRequestedTyped(RoundRestartRequestedEvent value) =>
+        subscriptions.DispatchRoundRestartRequested(value, roundRestartRequestedError);
+    internal void DispatchRoundRestartedTyped(RoundRestartedEvent value) =>
+        subscriptions.DispatchRoundRestarted(value, roundRestartedError);
+    internal void DispatchScp914KnobChangedTyped(Scp914KnobChangedEvent value) =>
+        subscriptions.DispatchScp914KnobChanged(value, scp914KnobChangedError);
+    internal void DispatchGrenadeExplodedTyped(GrenadeExplodedEvent value) =>
+        subscriptions.DispatchGrenadeExploded(value, grenadeExplodedError);
 
     IModuleContext? context;
 
@@ -732,6 +763,18 @@ public abstract class Plugin
     public virtual void OnGeneratorDoorToggled(GeneratorDoorToggledEvent generatorDoorToggled) { }
     /// <summary>GeneratorActivationStopped (after-only). Runs after typed handlers.</summary>
     public virtual void OnGeneratorActivationStopped(GeneratorActivationStoppedEvent generatorActivationStopped) { }
+    /// <summary>VoiceChannelChanged (after-only). Runs after typed handlers.</summary>
+    public virtual void OnVoiceChannelChanged(VoiceChannelChangedEvent voiceChannelChanged) { }
+    /// <summary>MuteFlagsChanged (after-only). Runs after typed handlers.</summary>
+    public virtual void OnMuteFlagsChanged(MuteFlagsChangedEvent muteFlagsChanged) { }
+    /// <summary>RoundRestartRequested (after-only). Runs after typed handlers.</summary>
+    public virtual void OnRoundRestartRequested(RoundRestartRequestedEvent roundRestartRequested) { }
+    /// <summary>RoundRestarted (after-only). Runs after typed handlers.</summary>
+    public virtual void OnRoundRestarted(RoundRestartedEvent roundRestarted) { }
+    /// <summary>Scp914KnobChanged (after-only). Runs after typed handlers.</summary>
+    public virtual void OnScp914KnobChanged(Scp914KnobChangedEvent scp914KnobChanged) { }
+    /// <summary>GrenadeExploded (after-only). Runs after typed handlers.</summary>
+    public virtual void OnGrenadeExploded(GrenadeExplodedEvent grenadeExploded) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

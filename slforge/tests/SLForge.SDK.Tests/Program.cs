@@ -430,13 +430,44 @@ internal static unsafe partial class Program
             && !groupCPlugin.HasGeneratorActivationStoppedSubscribers,
             "group C subscriptions cleared with generation");
         var eventKindValues = Enum.GetValues<EventKind>();
-        Check(eventKindValues.Length == 59
+        Check(eventKindValues.Length == 65
             && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
             && eventKindValues.All(kind => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null),
             "event kind registry complete and sequential");
+
+        // Group E events: typed dispatch for voice/mute/restart/knob/grenade.
+        var groupEPlugin = new CountingPlugin();
+        var groupELog = new List<string>();
+        groupEPlugin.Events.VoiceChannelChanged(e => groupELog.Add($"voice:{e.Channel}"));
+        groupEPlugin.Events.MuteFlagsChanged(e => groupELog.Add($"mute:{e.Flags}"));
+        groupEPlugin.Events.RoundRestartRequested(e => groupELog.Add($"restartreq:{e.Automatic}"));
+        groupEPlugin.Events.RoundRestarted(_ => groupELog.Add("restarted"));
+        groupEPlugin.Events.Scp914KnobChanged(e => groupELog.Add($"knob:{e.Previous}->{e.Current}"));
+        groupEPlugin.Events.GrenadeExploded(e => groupELog.Add($"boom:{e.Position.X}:{e.AttackerConnectionId}"));
+        groupEPlugin.DispatchVoiceChannelChangedTyped(new VoiceChannelChangedEvent(1, NetId, PlayerId, 7, VoiceChannel.Intercom));
+        groupEPlugin.DispatchMuteFlagsChangedTyped(new MuteFlagsChangedEvent(1, NetId, PlayerId, 7, VoiceMuteFlags.GlobalRegular));
+        groupEPlugin.DispatchRoundRestartRequestedTyped(new RoundRestartRequestedEvent(true));
+        groupEPlugin.DispatchRoundRestartedTyped(new RoundRestartedEvent());
+        groupEPlugin.DispatchScp914KnobChangedTyped(new Scp914KnobChangedEvent(1, NetId, PlayerId, 7, Scp914Setting.Coarse, Scp914Setting.Fine));
+        groupEPlugin.DispatchGrenadeExplodedTyped(new GrenadeExplodedEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7), new System.Numerics.Vector3(1, 2, 3)));
+        groupEPlugin.DispatchGrenadeExplodedTyped(new GrenadeExplodedEvent(null, new System.Numerics.Vector3(4, 5, 6)));
+        Check(string.Join(",", groupELog) == "voice:Intercom,mute:GlobalRegular,restartreq:True,restarted,knob:Coarse->Fine,boom:1:1,boom:4:",
+            "group E events typed dispatch");
+        groupEPlugin.ClearEventSubscriptions();
+        Check(!groupEPlugin.HasVoiceChannelChangedSubscribers && !groupEPlugin.HasMuteFlagsChangedSubscribers
+            && !groupEPlugin.HasRoundRestartRequestedSubscribers && !groupEPlugin.HasRoundRestartedSubscribers
+            && !groupEPlugin.HasScp914KnobChangedSubscribers && !groupEPlugin.HasGrenadeExplodedSubscribers,
+            "group E subscriptions cleared with generation");
+        Expect<ArgumentOutOfRangeException>(() => new GrenadeExplodedEvent(null, new System.Numerics.Vector3(float.NaN, 0, 0)));
+        Expect<ArgumentOutOfRangeException>(() => new GrenadeExplodedEvent(null, new System.Numerics.Vector3(0, float.PositiveInfinity, 0)));
+        Expect<ArgumentOutOfRangeException>(() => new GrenadeExplodedEvent(null, new System.Numerics.Vector3(0, 0, float.NaN)));
+        Expect<ArgumentOutOfRangeException>(() => new VoiceChannelChangedEvent(-1, NetId, PlayerId, 7, VoiceChannel.Radio));
+        Expect<ArgumentOutOfRangeException>(() => new MuteFlagsChangedEvent(-1, NetId, PlayerId, 7, VoiceMuteFlags.LocalRegular));
+        Expect<ArgumentOutOfRangeException>(() => new Scp914KnobChangedEvent(-1, NetId, PlayerId, 7, Scp914Setting.Rough, Scp914Setting.Fine));
         Expect<ArgumentOutOfRangeException>(() => new CassieAnnouncementQueuedEvent("X", true, CassieSubtitleMode.None, float.NaN));
         Check((int)EventKind.PlayerHandcuffed == 51 && (int)EventKind.GeneratorActivationStopped == 59
-            && (int)EventKind.RoleChanged == 1 && (int)EventKind.WarheadCancelled == 50,
+            && (int)EventKind.RoleChanged == 1 && (int)EventKind.WarheadCancelled == 50
+            && (int)EventKind.VoiceChannelChanged == 60 && (int)EventKind.GrenadeExploded == 65,
             "event kind stable ids");
 
         // Dispose during dispatch: the disposed handler never starts.

@@ -1,3 +1,4 @@
+using System.Numerics;
 using SLForge.SDK.Features.Items;
 
 namespace SLForge.SDK.Events;
@@ -263,5 +264,35 @@ public sealed class RadioToggledEvent : ItemUseEvent
     {
         Enabled = enabled;
         Range = range;
+    }
+}
+
+/// <summary>
+/// A throwable projectile detonated (after-only). <see cref="AttackerIdentity"/>
+/// is the projectile owner when resolvable at dispatch.
+/// </summary>
+public sealed class GrenadeExplodedEvent
+{
+    /// <summary>Attacker connection ID, when the owner is known. Not durable: prefer <see cref="AttackerIdentity"/>.</summary>
+    public int? AttackerConnectionId { get; }
+    /// <summary>Attacker incarnation resolved at dispatch, when known.</summary>
+    public PlayerIncarnationIdentity? AttackerIdentity { get; }
+    public Vector3 Position { get; }
+
+    internal GrenadeExplodedEvent(PlayerIncarnationIdentity? attackerIdentity, Vector3 position)
+    {
+        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+            throw new ArgumentOutOfRangeException(nameof(position), "Explosion position must be finite");
+        AttackerIdentity = attackerIdentity;
+        AttackerConnectionId = attackerIdentity?.ConnectionId;
+        Position = position;
+    }
+
+    /// <summary>Resolves the projectile owner; false when none or gone/reused.</summary>
+    public bool TryGetAttacker(out Player attacker)
+    {
+        if (AttackerIdentity is { } identity) return identity.TryResolve(out attacker);
+        attacker = default;
+        return false;
     }
 }

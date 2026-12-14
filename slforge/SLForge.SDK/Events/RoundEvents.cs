@@ -179,3 +179,23 @@ public sealed class WarheadLeverToggledEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>
+/// A round restart was requested (after-only; dispatched directly at the
+/// request site because the session is replaced before any pending drain).
+/// </summary>
+public sealed class RoundRestartRequestedEvent
+{
+    internal RoundRestartRequestedEvent(bool automatic) => Automatic = automatic;
+
+    /// <summary>True for end-of-round auto-restarts, false for administrative requests.</summary>
+    public bool Automatic { get; }
+}
+
+/// <summary>The replacement round world was built (after-only; delivered by the new session's first drain, after the scene is installed).</summary>
+public sealed class RoundRestartedEvent
+{
+    internal RoundRestartedEvent()
+    {
+    }
+}
