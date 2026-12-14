@@ -6,6 +6,7 @@ Use a matching client. Record the server build and seed. Keep the normal multipl
 
 - Follow a spectator selected for the primary NTF wave. Compare the arriving player's view with an observer. Record the trigger, role assignment, rope descent and landing separately. The 14.1-second animation timer does not establish the rendered landing time.
 - Check that the selected player receives one loadout, can move after landing and has no lingering Rappelling effect. Check the guard keycard with the card holstered and selected.
+- Compare the Surface panel position and initial emergency generator countdown before and after a late join. Check that the display agrees across both clients.
 - On Surface, verify the helicopter sequence and Gate A elevator doors, then reconnect and check for duplicated or missing objects. Report observations separately from Oracle comparisons.
 
 ## Alpha 5 - local multiplayer check (14 December 2026)

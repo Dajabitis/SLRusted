@@ -280,6 +280,37 @@ pub fn apply_spawn_state(
         for ((index, behaviour), owner) in template.behaviours.iter().enumerate().zip(owners) {
             let script = behaviour.script.as_str();
             let state = o.object.components[index].state_mut();
+            if behaviour.enabled && behaviour.path == template.object {
+                match script {
+                    "AlphaWarheadOutsitePanel" => {
+                        // AlphaWarheadOutsitePanel.Start changes the spawn-local pose only.
+                        o.object.position = [0.0, 0.0, 9.0];
+                    }
+                    "MapGeneration.Distributors.EmergencyGenerator" => {
+                        // GeneratorBase.ServerUpdate publishes the floored time remaining.
+                        // A fresh generator starts with zero elapsed time.
+                        let field = |name: &str| {
+                            behaviour.sync_var_index(name).ok_or_else(|| {
+                                ObjectError::MissingSyncVar(script.into(), name.into())
+                            })
+                        };
+                        let total = field("_totalActivationTime")?;
+                        let remaining = field("_syncTime")?;
+                        if let Ok(seconds) =
+                            NetworkReader::new(state.sync_vars.get(total)).read_f32()
+                            && seconds.is_finite()
+                            && seconds > 0.0
+                            && seconds.floor() <= f32::from(i16::MAX)
+                        {
+                            let initial = seconds.floor() as i16;
+                            state
+                                .sync_vars
+                                .set(remaining, initial.to_le_bytes().to_vec());
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if schema
                 .hierarchy(script)
                 .iter()

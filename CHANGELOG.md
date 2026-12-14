@@ -2,6 +2,7 @@
 
 ## Alpha 5 · Dedicated 15.0 Public Beta 1 reference update
 
+- Match the Surface panel's local spawn position and initialize the emergency generator countdown from its extracted activation duration. Strict map comparison now requires paired captures from the same Dedicated version.
 - Check the primary NTF wave immediately before and at the 14.1-second animation deadline. Keep the guard inventory and keycard assertions.
 - Refresh the private seed 12345 layout and player snapshots from Dedicated 0b66881b. The release adds Rappelling to the initial effect list and a helicopter sequence to Surface identities. The captures stay outside Git.
 

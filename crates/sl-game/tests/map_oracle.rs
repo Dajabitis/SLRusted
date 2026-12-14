@@ -1,6 +1,6 @@
 //! The facility's networked objects against the official server for the oracle's seed
 //! (`data/oracle-spawns`): which objects exist, their asset ids and positions, and the initial
-//! state of every component. Skipped when the data is absent.
+//! state of every component. Strict runs require the paired map and spawn capture.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -42,6 +42,11 @@ fn map_objects_match_the_official_server() {
         })
         .unwrap_or_default();
     if !spawns.exists() || !map.exists() || !root.join("world/mapgen.json").exists() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "strict map comparison requires mapgen.json and paired oracle-spawns data"
+        );
         eprintln!("skipped: oracle spawns or extracted data missing");
         return;
     }
@@ -63,6 +68,12 @@ fn map_objects_match_the_official_server() {
         serde_json::from_str(&std::fs::read_to_string(&map).unwrap()).unwrap();
     let oracle_spawns: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&spawns).unwrap()).unwrap();
+    assert_eq!(oracle_map["seed"].as_i64(), Some(i64::from(seed)));
+    let version = oracle_map["game_version"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .expect("map capture must identify its Dedicated build");
+    assert_eq!(oracle_spawns["game_version"].as_str(), Some(version));
     // net id → (asset id, world position, components)
     let positions: BTreeMap<u64, (u64, [f64; 3])> = oracle_map["identities"]
         .as_array()
