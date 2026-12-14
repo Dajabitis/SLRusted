@@ -127,3 +127,16 @@ Alpha 3: movement 9/9, SCP-127 и проверенные automatic weapons/Logic
 Содержимое RAR осмотрено локально: дерево, манифесты, ключевые исходники, схемы, документация и ссылки из кода. Полный semantic review каждой функции не проводился. В RAR отсутствует `fuzz`, хотя Cargo workspace его требует; `.git` — указатель на внешний Windows worktree, не репозиторий. Приватные данные и build artifacts нельзя считать релизным пакетом. Изменения документации не исправляют gameplay и не закрывают Phase 2. Никаких новых тестов/сборок не заявляется.
 
 Дальше: [PLAN](PLAN.md), [owner QA](CLIENT_QA_REQUIRED.md). Историю и оригинальные отчёты см. [History](docs/HISTORY.md).
+
+## SLForge events expansion — ночная сессия, ветка feature/slforge-events-expansion (HEAD 6cd9e04f + Stage 4 d0057a30)
+
+База: merge codex/alpha5-ds-sync (4fa4bf6) поверх integration e409714. Все коммиты локальные, без push.
+
+- Событий typed: **70** (было 34). Добавлены семейства: генераторы (Started/Engaged/Unlocked/DoorToggled/ActivationStopped), дезактивация (PhaseChanged), TeslaShocked, escape/teleport, pocket (Captured/Escaped/Failed), intercom, SCP-914 (Activated/KnobChanged/CycleCompleted), ThrowableThrown, WarheadCancelled/LeverToggled/PanelUnlocked, inventory (PickedUp/Dropped/Selected/Removed/Use*), firearms (Shot/Attachment/Reload*), двери/лифты/шкафы, раунд/волны/вархед, handcuffs (с причиной снятия), CassieAnnouncementQueued, SpectatingTargetChanged, RadioToggled, voice (ChannelChanged/StartedTransmitting), MuteFlagsChanged, RoundRestartRequested/Restarted, GrenadeExploded, Jailbird (Attacked/Exploded).
+- Стабильный реестр `EventKind` 1..70 (Rust + C# зеркало, append-only) для будущих Compatibility-инструментов. Interest-маска расширена до u64 (57 бит занято), ABI managed 17.
+- GameplayApiV1: 53 слота (+21: warhead ops, elevator send/lock, cassie enqueue/clear/pending, round cancel-ending, intercom state, engage-all-generators, scale/gravity, admin flags, mute flags, disarm/release, drop-by-serial).
+- Консоль: `slforge list/info/status/costs/load/enable/reload/unload/disable/drain` (текстовыеmanaged-запросы HostCommandText, ABI 16).
+- NativePatch: дизайн на базе существующего PatchRegistry зафиксирован в docs/SLFORGE.md §8.2.1 (managed extension points, без переписывания кода; реализация не начиналась).
+- Проверка: каждая группа — целевые тесты + 10 независимых ревьюеров + re-review фиксов. Полный strict workspace на HEAD: 2356 passed / 5 failed / 5 ignored. Пять падений — предсуществующие проблемы данных ds-sync, подтверждено на базовой точке 4fa4bf6: effects schema count и oracle layouts чинятся alpha5sync-данными; rappelling/only_primary требуют регенерированных identities с deployment (нет в локальных снапшотах); guard loadout timing падает и на базе. Ночных регрессий в этих тестах нет.
+- Bench (SLFORGE_BENCH=1, SDK channel): 0/1/10/100 подписчиков ≈ 30/61/317/973 нс/событие best-rep, 0 аллокаций; staged 1/10 ≈ 107/376 нс. p50/p95/p99 печатаются (квантование таймера 100 нс).
+- Не сделано (осознанно): RA-поверхность slforge-команд (только серверная консоль/LocalAdmin stdin), custom items/roles/effects регистрация (требует schema-расширений ядра), NativePatch реализация, Transpiler/Compatibility конвертер, session-level тесты recording-сайтов для части событий (покрыты fixture round-trip + SDK dispatch + prune/unit тесты).
