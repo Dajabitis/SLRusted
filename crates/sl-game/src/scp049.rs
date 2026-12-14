@@ -49,6 +49,11 @@ const INDICATOR_FULL_RESYNC: u8 = 0;
 const INDICATOR_ADD: u8 = 1;
 const INDICATOR_REMOVE: u8 = 2;
 
+/// `ZombieConfirmationBox.ScpReviveBlockMessage`: the empty client->server message a
+/// revived player sends to block further resurrections.
+pub const REVIVE_BLOCK_MESSAGE: &str =
+    "PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox+ScpReviveBlockMessage";
+
 /// `Scp049ResurrectAbility.ResurrectError`.
 pub mod resurrect_error {
     pub const NONE: u8 = 0;

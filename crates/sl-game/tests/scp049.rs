@@ -652,6 +652,70 @@ fn a_second_revival_has_less_health_and_no_confirmation_box() {
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
 }
 
+/// `ZombieConfirmationBox.ScpReviveBlockMessage`: after a first revival the player
+/// blocks further resurrections, so the next revive attempt is refused even though
+/// the two-resurrection limit was never spent.
+#[test]
+fn revive_block_prevents_a_second_revival() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 1.0, 0);
+    place(&mut f.session, 2, 0.0, 0);
+    f.update(1.0);
+    f.kill_victim(1.5);
+    let ragdoll = f.session.ragdoll_ids()[0];
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(ragdoll).write_u8(0);
+    f.command(1, f.params.resurrect, payload.as_bytes(), 2.0);
+    f.update(9.5);
+    assert_eq!(f.session.role(2).unwrap().role, role::SCP_049_2);
+    f.session.on_scp_revive_block(2);
+    place(&mut f.session, 2, 1.0, 0);
+    f.update(10.0);
+    f.kill_victim(10.5);
+    let ragdoll2 = *f.session.ragdoll_ids().last().unwrap();
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(ragdoll2).write_u8(0);
+    f.command(1, f.params.resurrect, payload.as_bytes(), 11.0);
+    f.update(18.5);
+    assert_eq!(
+        f.session.role(2).unwrap().role,
+        role::SPECTATOR,
+        "a blocked player is not revived again"
+    );
+}
+
+/// `disconnect_drop` (default true): an alive player who disconnects dies first
+/// (ragdoll included); with the setting off they simply vanish.
+#[test]
+fn disconnect_kill_drops_the_leaving_player_unless_disabled() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 2, 0.0, 0);
+    f.update(1.0);
+    assert!(
+        f.session
+            .on_disconnect_kill(2, &f.players, &mut f.world, &mut f.server, 2.0)
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert!(
+        !f.session.ragdoll_ids().is_empty(),
+        "a ragdoll remains behind"
+    );
+
+    let Some(mut f) = fixture() else { return };
+    f.session
+        .reload_gameplay_config(sl_game::session::SessionConfig {
+            disconnect_drop: false,
+            ..Default::default()
+        });
+    place(&mut f.session, 2, 0.0, 0);
+    f.update(1.0);
+    assert!(
+        !f.session
+            .on_disconnect_kill(2, &f.players, &mut f.world, &mut f.server, 2.0)
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+}
+
 #[test]
 fn a_disconnected_owner_cannot_be_revived() {
     let Some(mut f) = fixture() else { return };

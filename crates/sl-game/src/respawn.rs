@@ -503,11 +503,15 @@ impl Waves {
         pack(message_id(INFLUENCE_UPDATE), w.as_bytes())
     }
 
-    /// `WaveManager.OnWarheadDetonate`: all four timers reset to 210 seconds.
+    /// `WaveManager.OnWarheadDetonate`: every timer whose `TimeLeft` is under
+    /// `WarheadDetonationTeamTimers` (60 s) gets a 60 s interval and a reset;
+    /// timers with more time left are untouched.
     pub fn on_warhead_detonated(&mut self) {
         for clock in &mut self.clocks {
-            clock.interval = 210.0;
-            clock.elapsed = 0.0;
+            if clock.interval - clock.elapsed < 60.0 {
+                clock.interval = 60.0;
+                clock.elapsed = 0.0;
+            }
         }
         self.dirty = true;
     }
@@ -818,21 +822,34 @@ mod tests {
     }
 
     #[test]
-    fn warhead_resets_every_timer_without_spending_tokens_or_influence() {
+    fn warhead_resets_only_timers_under_sixty_seconds() {
+        // `WaveManager.OnWarheadDetonate`: only timers with `TimeLeft < 60` are
+        // reset to a 60 s interval; tokens and influence are untouched.
         let mut waves = Waves::default();
         waves.begin(1.0);
         waves.reward(Wave::Ntf, 25.0, 7.0);
-        waves.advance(10.0, true);
-        let before = waves.clocks.each_ref().map(|c| (c.tokens, c.influence));
+        // Ntf primary nearly ready (30 s left), Chaos primary fresh, NtfMini has
+        // 100 s left, ChaosMini fresh. Clocks are in Wave order.
+        waves.clocks[Wave::Ntf as usize].elapsed = waves.clocks[Wave::Ntf as usize].interval - 30.0;
+        waves.clocks[Wave::NtfMini as usize].elapsed =
+            waves.clocks[Wave::NtfMini as usize].interval - 100.0;
+        let before = waves
+            .clocks
+            .each_ref()
+            .map(|c| (c.tokens, c.influence, c.interval, c.elapsed));
         waves.on_warhead_detonated();
+        let after = waves
+            .clocks
+            .each_ref()
+            .map(|c| (c.tokens, c.influence, c.interval, c.elapsed));
         assert_eq!(
-            waves.clocks.each_ref().map(|c| (c.interval, c.elapsed)),
-            [(210.0, 0.0); 4]
+            after[0],
+            (before[0].0, before[0].1, 60.0, 0.0),
+            "expiring primary reset"
         );
-        assert_eq!(
-            waves.clocks.each_ref().map(|c| (c.tokens, c.influence)),
-            before
-        );
+        assert_eq!(after[1], before[1], "fresh primary untouched");
+        assert_eq!(after[2], before[2], "mini wave with 100 s left untouched");
+        assert_eq!(after[3], before[3], "fresh mini wave untouched");
         assert!(waves.take_dirty());
     }
 

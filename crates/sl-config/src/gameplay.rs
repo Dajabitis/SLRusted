@@ -392,6 +392,12 @@ fn supported(key: &str) -> bool {
             | "spawn_protect_can_shoot"
             | "spawn_protect_prevent_all"
             | "spawn_protect_team"
+            | "afk_time"
+            | "constantly_check_afk"
+            | "afk_kick_message"
+            | "intercom_cooldown"
+            | "intercom_max_speech_time"
+            | "disconnect_drop"
             | "auto_round_restart_time"
             | "friendly_fire"
             | "friendly_fire_multiplier"
@@ -757,6 +763,30 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
         gameplay.spawn_protect_team,
         yaml.get_parsed_list::<i32>("spawn_protect_team")
             .unwrap_or_default()
+    );
+    // AFKManager.Reloaded: afk_time (0 disables), constantly_check_afk, afk_kick_message.
+    set!(gameplay.afk_time, yaml.get_float("afk_time", 90.0));
+    set!(
+        gameplay.afk_constantly_check,
+        yaml.get_bool("constantly_check_afk", false)
+    );
+    set!(
+        gameplay.afk_kick_message,
+        yaml.get_string("afk_kick_message", "AFK")
+    );
+    // Intercom.ReloadConfigs.
+    set!(
+        gameplay.intercom_cooldown,
+        yaml.get_float("intercom_cooldown", 120.0)
+    );
+    set!(
+        gameplay.intercom_max_speech_time,
+        yaml.get_float("intercom_max_speech_time", 20.0)
+    );
+    // CustomNetworkManager.LoadConfigs.
+    set!(
+        gameplay.disconnect_drop,
+        yaml.get_bool("disconnect_drop", true)
     );
     set!(
         warhead.warhead_tminus_start_duration,
@@ -1206,11 +1236,13 @@ mod tests {
     #[test]
     fn unknown_and_unsupported_keys_are_diagnosed() {
         let yaml = YamlConfig::from_text(
-            "server_name: X\nmade_up_key: 1\nafk_time: 60\nff_detector_round_enabled: true\n",
+            "server_name: X\nmade_up_key: 1\nafk_time: 60\n914_mode: Dropped\nff_detector_round_enabled: true\n",
         );
         let s = overlay(&Config::default(), &yaml, &HashSet::new());
         assert_eq!(s.unknown, ["made_up_key"]);
-        assert!(s.unsupported_used.contains(&"afk_time".to_owned()));
+        assert!(s.unsupported_used.contains(&"914_mode".to_owned()));
+        assert_eq!(s.config.gameplay.afk_time, 60.0);
+        assert!(!s.unsupported_used.contains(&"afk_time".to_owned()));
         // The friendly fire detector is ported: its keys are applied, not reported.
         assert!(
             !s.unsupported_used

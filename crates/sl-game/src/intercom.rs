@@ -46,6 +46,12 @@ impl Intercom {
         self.cooldown_time = cooldown.abs();
     }
 
+    /// `Intercom.ReloadConfigs`: speech and cooldown come from server config.
+    pub fn configure_timings(&mut self, speech: f32, cooldown: f32) {
+        self.speech_time = speech.abs();
+        self.cooldown_time = cooldown.abs();
+    }
+
     /// Updates one server frame. `eligible` preserves ReferenceHub join order.
     pub fn update(&mut self, now: f64, eligible: &[ConnectionId], bypass: bool) -> Transition {
         match self.state {

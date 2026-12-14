@@ -358,6 +358,18 @@ pub struct SessionConfig {
     /// Seasonal content (SCP-3114 spawns, SCP-1507, SCP-956/559/2536) only activates
     /// when this is set to a holiday; the stock build never does.
     pub active_holiday: i32,
+    /// `afk_time` (`AFKManager._kickTime`); zero or less disables AFK kicking.
+    pub afk_time: f64,
+    /// `constantly_check_afk` (`AFKManager._constantlyCheck`).
+    pub afk_constantly_check: bool,
+    /// `afk_kick_message` (`AFKManager._kickMessage`).
+    pub afk_kick_message: String,
+    /// `intercom_cooldown` (`Intercom._cooldownTime`).
+    pub intercom_cooldown: f32,
+    /// `intercom_max_speech_time` (`Intercom._speechTime`).
+    pub intercom_max_speech_time: f32,
+    /// `disconnect_drop` (`CustomNetworkManager._disconnectDrop`).
+    pub disconnect_drop: bool,
 }
 
 impl SessionConfig {
@@ -393,6 +405,12 @@ impl Default for SessionConfig {
             allow_disarmed_interaction: false,
             stamina: Default::default(),
             active_holiday: crate::seasonal::holiday::NONE,
+            afk_time: 90.0,
+            afk_constantly_check: false,
+            afk_kick_message: "AFK".into(),
+            intercom_cooldown: 120.0,
+            intercom_max_speech_time: 20.0,
+            disconnect_drop: true,
         }
     }
 }
@@ -506,6 +524,15 @@ struct ActiveLockerWaypoint {
     frame: crate::waypoints::LockerFrame,
 }
 
+/// `AFKManager`'s per-player `Stopwatch` plus the role's last sampled position
+/// (`FpcStandardRoleBase._lastPos` / `Scp079Role._lastAFKCamPos`).
+#[derive(Clone, Copy)]
+pub(crate) struct AfkTimer {
+    started: f64,
+    running: bool,
+    last_pos: Option<Vec3>,
+}
+
 pub struct Session {
     pub(crate) facility: crate::facility::FacilityObjects,
     pub(crate) windows: crate::windows::BreakableWindows,
@@ -617,6 +644,10 @@ pub struct Session {
     pub(crate) friendly_fire: crate::friendly_fire::FriendlyFire,
     /// The detector actions waiting for the main loop.
     pub(crate) friendly_fire_triggers: Vec<crate::friendly_fire::Trigger>,
+    /// `AFKManager.AFKTimers`: per-player stopwatches for the AFK kick.
+    pub(crate) afk_timers: HashMap<ConnectionId, AfkTimer>,
+    /// Players the AFK manager decided to kick this tick (`AFKManager.OnAFKKick`).
+    pub(crate) afk_kicks: Vec<ConnectionId>,
     /// `Footprint.LogUserID` and `IpAddress` of every connection for the detector's bans.
     /// The identities of players who already left, by net id (`Footprint` keeps them).
     candy: scp330::State,
@@ -944,6 +975,8 @@ impl Session {
             sss_permission_cache: HashMap::new(),
             friendly_fire,
             friendly_fire_triggers: Vec::new(),
+            afk_timers: HashMap::new(),
+            afk_kicks: Vec::new(),
             candy: Default::default(),
             cold: HashMap::new(),
             fog_layout: Default::default(),
@@ -2687,6 +2720,14 @@ impl Session {
         self.configure_deadman(config.dms_enabled, config.dms_activation_time);
         // `ConfigFile.ReloadGameConfigs`: PauseDetector survives a reload.
         self.friendly_fire.set_config(config.ff_detector.clone());
+        // `AFKManager.ConfigReloaded`: a non-positive kick time unsubscribes entirely.
+        if config.afk_time <= 0.0 {
+            self.afk_timers.clear();
+        }
+        // `Intercom.ReloadConfigs`.
+        if let Some(intercom) = &mut self.intercom {
+            intercom.apply_timings(config.intercom_max_speech_time, config.intercom_cooldown);
+        }
         self.config = config;
     }
 
@@ -2739,6 +2780,150 @@ impl Session {
         self.order.push(conn);
         self.pending_pack.push(conn);
         self.pending_firearm_sync.push(conn);
+        // `AFKManager.AddPlayer`: a running stopwatch for every non-host player
+        // without the AFK-immunity permission.
+        if self.config.afk_time > 0.0 && conn != HOST_CONNECTION && !self.afk_immune(conn) {
+            self.afk_timers.insert(
+                conn,
+                AfkTimer {
+                    started: self.simulation_now,
+                    running: true,
+                    last_pos: None,
+                },
+            );
+        }
+    }
+
+    /// `PermissionsHandler.IsPermitted(..., PlayerPermissions.AFKImmunity)` over the
+    /// permission cache the main loop refreshes.
+    fn afk_immune(&self, conn: ConnectionId) -> bool {
+        self.sss_permission_cache.get(&conn).copied().unwrap_or(0)
+            & sl_admin::permissions::perm::AFK_IMMUNITY
+            != 0
+    }
+
+    /// `AFKManager.RoleChange`: immunity (or the host) drops the timer, everyone
+    /// else restarts it. Players without a timer (immune at join) stay untracked.
+    fn afk_on_role_changed(&mut self, conn: ConnectionId) {
+        if conn == HOST_CONNECTION || self.afk_immune(conn) {
+            self.afk_timers.remove(&conn);
+        } else if let Some(timer) = self.afk_timers.get_mut(&conn) {
+            timer.started = self.simulation_now;
+            timer.running = true;
+            timer.last_pos = None;
+        }
+    }
+
+    /// `AFKManager.OnUpdate`: sample each tracked role's `IsAFK`; activity either
+    /// restarts (constantly-check) or stops the stopwatch, and an AFK player whose
+    /// timer ran out is queued for the kick (`BanPlayer.KickUser` in the main loop).
+    fn update_afk(&mut self, now: f64) {
+        if self.config.afk_time <= 0.0 {
+            return;
+        }
+        let kick_time = self.config.afk_time;
+        let constantly = self.config.afk_constantly_check;
+        let conns: Vec<ConnectionId> = self.afk_timers.keys().copied().collect();
+        for conn in conns {
+            if !self.afk_timers.contains_key(&conn) {
+                continue;
+            }
+            if self.afk_immune(conn) {
+                self.afk_timers.remove(&conn);
+                continue;
+            }
+            let Some(state) = self.roles.get(&conn) else {
+                continue;
+            };
+            let role = state.role;
+            let is_afk_role = crate::roles::is_fpc(role) || role == role::SCP_079;
+            if !is_afk_role {
+                continue;
+            }
+            let pos = if role == role::SCP_079 {
+                let Some(s) = self.scp079.get(&conn) else {
+                    continue;
+                };
+                let Some(pos) = self.scp079_cameras.position_of(s.camera) else {
+                    continue;
+                };
+                pos
+            } else {
+                state.position
+            };
+            let Some(timer) = self.afk_timers.get_mut(&conn) else {
+                continue;
+            };
+            if !timer.running {
+                continue;
+            }
+            let is_afk = match timer.last_pos {
+                None => {
+                    timer.last_pos = Some(pos);
+                    true
+                }
+                Some(last) if role == role::SCP_079 => {
+                    if pos == last {
+                        true
+                    } else {
+                        timer.last_pos = Some(pos);
+                        false
+                    }
+                }
+                Some(last) => {
+                    if sqr_distance(last, pos) < 1.25 {
+                        true
+                    } else {
+                        timer.last_pos = Some(pos);
+                        false
+                    }
+                }
+            };
+            if !is_afk {
+                timer.started = now;
+                timer.running = constantly;
+            } else if now - timer.started >= kick_time {
+                timer.started = now;
+                timer.running = false;
+                self.afk_kicks.push(conn);
+            }
+        }
+    }
+
+    /// The players `AFKManager` kicked this tick, drained by the main loop.
+    pub fn take_afk_kicks(&mut self) -> Vec<ConnectionId> {
+        std::mem::take(&mut self.afk_kicks)
+    }
+
+    /// `afk_kick_message`: the reason passed to the kick.
+    pub fn afk_kick_message(&self) -> &str {
+        &self.config.afk_kick_message
+    }
+
+    /// `CustomNetworkManager.OnServerDisconnect` with `disconnect_drop`: an alive
+    /// player leaving takes lethal universal damage (death, ragdoll, drops) before
+    /// the disconnect cleanup runs.
+    pub fn on_disconnect_kill(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !self.config.disconnect_drop {
+            return false;
+        }
+        let alive = self
+            .roles
+            .get(&conn)
+            .is_some_and(|r| r.is_alive() && r.role != role::SPECTATOR);
+        if !alive {
+            return false;
+        }
+        let handler =
+            DamageHandler::universal(crate::damage::KILL, crate::damage::translation::UNKNOWN);
+        self.kill(conn, &handler, players, world, server, now)
     }
 
     /// `ReferenceHub.AllHubs` in insertion order, excluding the dedicated host.
@@ -4982,6 +5167,7 @@ impl Session {
         self.shields.forget(conn);
         self.scp1853.reset(conn);
         self.friendly_fire.forget(conn);
+        self.afk_timers.remove(&conn);
         self.player_meta.forget(conn, net_id);
         self.rooms.forget(conn);
         self.grenades.held.remove(&conn);
@@ -5907,10 +6093,12 @@ impl Session {
                     }
                 }
                 Status::BarbedWire => {
-                    // `BarbedWire.OnTick`: a tenth of the max health, Bleeding translation.
+                    // `BarbedWire.OnTick`: pulse first, then a tenth of the max health
+                    // with the Bleeding translation.
                     let Some(max) = self.health.get(&conn).map(|h| h.max_health) else {
                         continue;
                     };
+                    self.send_effect_pulse(conn, Status::BarbedWire, players, world, server, now);
                     let handler = DamageHandler::universal(max / 10.0, translation::BLEEDING);
                     self.deal_damage(conn, handler, None, players, world, server, now);
                 }
@@ -5920,7 +6108,15 @@ impl Session {
                         continue;
                     };
                     let damage = max / 10.0 + 5.0 * ticks as f32;
-                    let handler = DamageHandler::universal(damage, translation::DECONTAMINATION);
+                    // `Decontaminating.OnTick` passes a Cassie announcement override.
+                    let handler = DamageHandler::universal_with_cassie(
+                        damage,
+                        translation::DECONTAMINATION,
+                        crate::damage::CassieDeathOverride {
+                            announcement: crate::damage::cassie_death::DECONTAMINATION_ANNOUNCEMENT,
+                            subtitle: crate::subtitles::ty::LOST_IN_DECONTAMINATION,
+                        },
+                    );
                     self.deal_damage(conn, handler, None, players, world, server, now);
                 }
                 Status::Scp207 | Status::AntiScp207 => {
@@ -6226,6 +6422,7 @@ impl Session {
         }
         logs.extend(self.update_decontamination(players, world, server, now, simulation_now));
         self.update_effect_ticks(players, world, server, now, simulation_now);
+        self.update_afk(simulation_now);
         logs.extend(self.update_warhead(players, world, server, now));
         self.update_medicines(
             players,
@@ -7028,6 +7225,7 @@ impl Session {
             *self.resurrections.entry(conn).or_default() += 1;
         }
         self.scp079_on_role_changed(conn, r, players, world, server, now);
+        self.afk_on_role_changed(conn);
         self.scp3114.remove(&conn);
         self.scp3114_history.forget(conn);
         if r == crate::scp3114::ROLE
@@ -9692,6 +9890,100 @@ mod view_yaw_tests {
             &mut rand::thread_rng(),
         );
         Session::new(Default::default(), schema, roles, waypoints, None, 20)
+    }
+
+    #[test]
+    fn afk_timer_stops_on_activity_and_kicks_after_a_fresh_role_change() {
+        // `AFKManager`: activity stops the stopwatch (Reset) unless constantly-check
+        // restarts it; a role change restarts it, and expiry queues the kick.
+        let config = SessionConfig {
+            afk_time: 10.0,
+            ..Default::default()
+        };
+        let waypoints = Waypoints::from_net_ids(Vec::new());
+        let schema = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let roles = crate::spawnpoints::RoleSpawnpoints::new(
+            &[],
+            &Default::default(),
+            &mut rand::thread_rng(),
+        );
+        let mut session = Session::new(config, schema, roles, waypoints, None, 20);
+        let conn = 1;
+        session.on_player_added(conn);
+        session.roles.get_mut(&conn).unwrap().role = role::CLASS_D;
+        assert!(session.afk_timers.contains_key(&conn));
+        // Stationary: the first sample seeds the position, the timer keeps running.
+        session.update_afk(0.0);
+        session.update_afk(5.0);
+        assert!(session.take_afk_kicks().is_empty());
+        // Moving stops the timer for good (until the next role change).
+        session.roles.get_mut(&conn).unwrap().position = [3.0, 0.0, 0.0];
+        session.update_afk(6.0);
+        session.update_afk(100.0);
+        assert!(
+            session.take_afk_kicks().is_empty(),
+            "a stopped timer never kicks"
+        );
+        // Role change restarts it; ten stationary seconds later the kick fires.
+        session.simulation_now = 100.0;
+        session.afk_on_role_changed(conn);
+        session.update_afk(100.0);
+        session.update_afk(109.0);
+        assert!(session.take_afk_kicks().is_empty());
+        session.update_afk(110.0);
+        assert_eq!(session.take_afk_kicks(), vec![conn]);
+        // Immunity drops the timer entirely.
+        session
+            .sss_permission_cache
+            .insert(conn, sl_admin::permissions::perm::AFK_IMMUNITY);
+        session.simulation_now = 200.0;
+        session.afk_on_role_changed(conn);
+        assert!(!session.afk_timers.contains_key(&conn));
+    }
+
+    #[test]
+    fn afk_constantly_check_restarts_the_timer_on_activity() {
+        let config = SessionConfig {
+            afk_time: 10.0,
+            afk_constantly_check: true,
+            ..Default::default()
+        };
+        let waypoints = Waypoints::from_net_ids(Vec::new());
+        let schema = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let roles = crate::spawnpoints::RoleSpawnpoints::new(
+            &[],
+            &Default::default(),
+            &mut rand::thread_rng(),
+        );
+        let mut session = Session::new(config, schema, roles, waypoints, None, 20);
+        let conn = 1;
+        session.on_player_added(conn);
+        session.roles.get_mut(&conn).unwrap().role = role::CLASS_D;
+        session.update_afk(0.0);
+        // Activity at t=9 restarts the timer instead of stopping it.
+        session.roles.get_mut(&conn).unwrap().position = [3.0, 0.0, 0.0];
+        session.update_afk(9.0);
+        session.update_afk(18.0);
+        assert!(
+            session.take_afk_kicks().is_empty(),
+            "9 s stationary after moving"
+        );
+        session.update_afk(19.0);
+        assert_eq!(
+            session.take_afk_kicks(),
+            vec![conn],
+            "10 s after the restart"
+        );
     }
 
     #[test]

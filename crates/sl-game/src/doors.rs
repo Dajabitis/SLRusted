@@ -36,9 +36,9 @@ const AIRLOCK_ALARM: &str = "System.Void Interactables.Interobjects.AirlockContr
 const PRY_GATE: &str = "System.Void Interactables.Interobjects.PryableDoor::RpcPryGate()";
 const WALLABLE_CONNECTOR: &str = "MapGeneration.RoomConnectors.WallableSmallNodeRoomConnector";
 
-/// `DoorPermissionFlags`.
+/// `DoorPermissionFlags` (`All = 0x7FF` in 15.0).
 pub mod permission {
-    pub const ALL: u16 = 65535;
+    pub const ALL: u16 = 0x7FF;
     pub const CHECKPOINTS: u16 = 1;
     pub const EXIT_GATES: u16 = 2;
     pub const INTERCOM: u16 = 4;

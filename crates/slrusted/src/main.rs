@@ -1179,6 +1179,12 @@ fn session_config(config: &Config) -> sl_game::session::SessionConfig {
             regen_speed: config.gameplay.stamina_balance_regen_speed,
         },
         active_holiday: config.gameplay.active_holiday,
+        afk_time: f64::from(config.gameplay.afk_time),
+        afk_constantly_check: config.gameplay.afk_constantly_check,
+        afk_kick_message: config.gameplay.afk_kick_message.clone(),
+        intercom_cooldown: config.gameplay.intercom_cooldown,
+        intercom_max_speech_time: config.gameplay.intercom_max_speech_time,
+        disconnect_drop: config.gameplay.disconnect_drop,
     }
 }
 
@@ -3594,6 +3600,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Message { conn, id, .. }
+                    if id == message_id(sl_game::scp049::REVIVE_BLOCK_MESSAGE) =>
+                {
+                    session.on_scp_revive_block(conn);
+                }
                 ServerEvent::Message { conn, id, payload } => {
                     if !auth.message_ids().contains(&id) && seen.insert((conn, id)) {
                         let name = message_names.get(&id).map_or("?", String::as_str);
@@ -4036,6 +4047,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                     let net_id = players.get(conn).map(|handle| handle.net_id);
                     let had_player = net_id.is_some();
+                    // `disconnect_drop`: an alive leaving player dies first (ragdoll
+                    // and drops), then the disconnect cleanup runs.
+                    if had_player {
+                        session.on_disconnect_kill(
+                            conn,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        );
+                    }
                     session.on_disconnected(conn, net_id);
                     players.on_disconnected(&mut world, &mut driver.mirror, conn, now);
                     auth.on_disconnected(conn);
@@ -4524,6 +4546,19 @@ fn run() -> Result<(), Box<dyn Error>> {
         // while the session was counting.
         for trigger in session.take_friendly_fire_triggers() {
             admin::detector::execute(&mut admin_ctx!(now), &trigger);
+        }
+        // `AFKManager.OnAFKKick` -> `BanPlayer.KickUser`.
+        for conn in session.take_afk_kicks() {
+            let reason = session.afk_kick_message().to_owned();
+            auth.kick(
+                &players,
+                &world,
+                &mut driver.mirror,
+                conn,
+                &format!("You have been kicked. Reason: {reason}"),
+                now,
+            );
+            log(format!("connection {conn} kicked for being AFK"));
         }
         for (admin, text) in session.take_admin_toy_console(&players) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);
