@@ -567,13 +567,48 @@ public static unsafe class EntryPoint
         {
             var host = manager ?? throw new InvalidOperationException("Host is not started");
             var arg = Text(text, length);
-            if (command == 4) Console.Error.WriteLine("SLForge plugins: " + string.Join(", ", host.Ids));
-            else if (command == 1) host.Load(arg);
+            if (command == 1) host.Load(arg);
             else if (command == 2) host.Unload(arg);
             else if (command == 3) host.Reload(arg);
             else if (command == 5) host.LoadScopes(arg);
             else if (command == 6) host.DrainOwnerWork();
             else return 1;
+            return 0;
+        }
+        catch (Exception error) { try { Console.Error.WriteLine($"SLForge lifecycle: {error}"); } catch { } return 2; }
+    }
+
+    /// Text-returning lifecycle query: 4=list, 7=info(arg=id), 8=status.
+    /// Returns 0 ok, 1 invalid argument, 2 exception, 3 not found.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int HostCommandText(int command, byte* text, int length, byte* output, int capacity, int* written)
+    {
+        try
+        {
+            var host = manager ?? throw new InvalidOperationException("Host is not started");
+            if (output == null || capacity <= 0 || written == null) return 1;
+            *written = 0;
+            _ = Text(text, length);
+            string result;
+            switch (command)
+            {
+                case 4:
+                    result = host.ListText();
+                    break;
+                case 7:
+                    result = host.InfoText(Text(text, length)) ?? "";
+                    if (result.Length == 0) return 3;
+                    break;
+                case 8:
+                    result = host.StatusText();
+                    break;
+                default:
+                    return 1;
+            }
+            var bytes = StrictUtf8.GetBytes(result);
+            int count = Math.Min(bytes.Length, capacity);
+            new ReadOnlySpan<byte>(bytes, 0, count).CopyTo(new Span<byte>(output, capacity));
+            *written = bytes.Length;
             return 0;
         }
         catch (Exception error) { try { Console.Error.WriteLine($"SLForge lifecycle: {error}"); } catch { } return 2; }
@@ -1518,7 +1553,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 15;
+    public static int AbiVersion() => 16;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

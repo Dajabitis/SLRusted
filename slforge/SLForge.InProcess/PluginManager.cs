@@ -40,6 +40,44 @@ sealed unsafe class PluginManager : IDisposable
 
     internal string[] Ids => idsCache;
 
+    /// <summary>One line per loaded plugin for `slforge list`.</summary>
+    internal string ListText()
+    {
+        CheckThread();
+        if (Ids.Length == 0) return "no plugins loaded";
+        return string.Join("\n", Ids.Select(id =>
+        {
+            var item = plugins[id];
+            return $"{id} api={item.Manifest.ApiVersion} seq={item.Sequence}";
+        }));
+    }
+
+    /// <summary>Detail lines for one plugin (`slforge info`), or null when unknown.</summary>
+    internal string? InfoText(string id)
+    {
+        CheckThread();
+        if (!plugins.TryGetValue(id, out var item)) return null;
+        var manifest = item.Manifest;
+        var lines = new[]
+        {
+            $"id: {manifest.Id}",
+            $"entry: {manifest.EntryAssembly} ({manifest.EntryType})",
+            $"apiVersion: {manifest.ApiVersion}",
+            $"directory: {item.Directory}",
+            $"sequence: {item.Sequence}",
+            $"dependencies: {(manifest.Dependencies is { Length: > 0 } ? string.Join(", ", manifest.Dependencies) : "-")}",
+            $"sharedAssemblies: {(manifest.SharedAssemblies is { Length: > 0 } ? string.Join(", ", manifest.SharedAssemblies) : "-")}",
+        };
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>Host summary for `slforge status`.</summary>
+    internal string StatusText()
+    {
+        CheckThread();
+        return $"plugins={Ids.Length} ids={(Ids.Length == 0 ? "-" : string.Join(",", Ids))} scopes={scopes.Count} pendingWork={HasPendingWork()}";
+    }
+
     readonly Dictionary<Plugin, Action> damageInterestHandlers = new();
 
     volatile bool interestDirty;

@@ -65,8 +65,10 @@ dotnet build MyPlugin.csproj -c Release
 `plugin.json`: `{ "id": "...", "entryAssembly": "MyPlugin.dll", "entryType": "MyPlugin",
 "apiVersion": 1, "dependencies": [], "sharedAssemblies": [] }`.
 
-Server console (also under LocalAdmin): `slforge list`, `slforge load <directory>`,
-`slforge reload <id>`, `slforge unload <id>`, `slforge costs`. Reload stages the new
+Server console (also under LocalAdmin): `slforge list`, `slforge info <id>`, `slforge status`,
+`slforge load <directory>`, `slforge reload <id>`, `slforge unload <id>`, `slforge costs`,
+`slforge drain`. `enable <directory>` / `disable <id>` are aliases for load/unload (no
+persistence across restarts). Reload stages the new
 package first; on activation failure the previous code is re-activated (game state is
 not rolled back). Enable SLForge in `slforge.toml` (`enabled = true`); the host DLL and
 `nethost` paths live there too.

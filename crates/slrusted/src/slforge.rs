@@ -1516,6 +1516,45 @@ impl Runtime {
             return true;
         }
         let subcommand = words.next().map(str::to_ascii_lowercase);
+        // Text-returning queries (list/info/status) log managed output lines directly.
+        {
+            let mut probe = command.split_whitespace();
+            let _ = probe.next();
+            let text_request = match (probe.next(), probe.next(), probe.next()) {
+                (Some(op), None, None) if op.eq_ignore_ascii_case("list") => {
+                    Some((4, ".".to_string()))
+                }
+                (Some(op), None, None) if op.eq_ignore_ascii_case("status") => {
+                    Some((8, ".".to_string()))
+                }
+                (Some(op), Some(id), None) if op.eq_ignore_ascii_case("info") => {
+                    match module_id(id) {
+                        Ok(validated) => Some((7, validated.to_string())),
+                        Err(error) => {
+                            crate::log(format!("SLForge: {error}"));
+                            return true;
+                        }
+                    }
+                }
+                _ => None,
+            };
+            if let Some((operation, arg)) = text_request {
+                let result = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| "runtime is shut down".to_string())
+                    .and_then(|host| host.command_text(operation, &arg));
+                match result {
+                    Ok(text) => {
+                        for line in text.lines() {
+                            crate::log(format!("SLForge: {line}"));
+                        }
+                    }
+                    Err(error) => crate::log(format!("SLForge: {error}")),
+                }
+                return true;
+            }
+        }
         let request = match (subcommand.as_deref(), words.next(), words.next()) {
             (Some("costs"), None, None) => {
                 let costs = self.take_cost_snapshot();
@@ -1536,7 +1575,19 @@ impl Runtime {
                 }
                 return true;
             }
-            (Some("list"), None, None) => Ok((4, ".".to_string())),
+            (Some("disable"), Some(id), None) => module_id(id).map(|id| (2, id.to_string())),
+            // Aliases without persistence: enable == load by directory, disable == unload by id.
+            (Some("enable"), Some(name), None) => self
+                .plugin_roots
+                .iter()
+                .find(|root| root.join(name).join("plugin.json").is_file())
+                .ok_or_else(|| "plugin directory does not exist".to_string())
+                .and_then(|root| plugin_directory(root, name))
+                .and_then(|path| {
+                    path.to_str()
+                        .map(|s| (1, s.to_string()))
+                        .ok_or("plugin path is not UTF-8".into())
+                }),
             (Some("drain"), None, None) => Ok((6, ".".to_string())),
             (Some("reload"), Some(id), None) => module_id(id).map(|id| (3, id.to_string())),
             (Some("unload"), Some(id), None) => module_id(id).map(|id| (2, id.to_string())),
@@ -1552,7 +1603,8 @@ impl Runtime {
                         .ok_or("plugin path is not UTF-8".into())
                 }),
             _ => Err(
-                "Usage: slforge list | costs | load <directory> | reload <id> | unload <id>".into(),
+                "Usage: slforge list | info <id> | status | costs | load <directory> | enable <directory> | disable <id> | reload <id> | unload <id> | drain"
+                    .into(),
             ),
         };
         let result = self

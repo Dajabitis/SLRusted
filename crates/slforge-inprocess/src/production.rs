@@ -317,7 +317,10 @@ struct NativeConnectionOpening {
 type Start = unsafe extern "C" fn() -> i32;
 type ManagedStart = unsafe extern "system" fn() -> i32;
 type Command = unsafe extern "C" fn(i32, *const u8, i32) -> i32;
+type CommandText = unsafe extern "C" fn(i32, *const u8, i32, *mut u8, i32, *mut i32) -> i32;
 type ManagedCommand = unsafe extern "system" fn(i32, *const u8, i32) -> i32;
+type ManagedCommandText =
+    unsafe extern "system" fn(i32, *const u8, i32, *mut u8, i32, *mut i32) -> i32;
 type Player = unsafe extern "C" fn(i32, i32, u32, i32, u64) -> i32;
 type ManagedPlayer = unsafe extern "system" fn(i32, i32, u32, i32, u64) -> i32;
 /// Copied role-change values passed by pointer: the managed-function trait used by the
@@ -658,6 +661,7 @@ pub struct Host {
     depth: std::sync::atomic::AtomicU8,
     subscription_lifetime: Mutex<Option<Arc<()>>>,
     command: ManagedFunction<ManagedCommand>,
+    command_text: ManagedFunction<ManagedCommandText>,
     player: ManagedFunction<ManagedPlayer>,
     role_changed: Option<ManagedFunction<ManagedRoleChanged>>,
     plugin_command: Option<ManagedFunction<ManagedPluginCommand>>,
@@ -780,6 +784,12 @@ impl Host {
             .map_err(|e| e.to_string())?;
         let command = loader
             .get_function_with_unmanaged_callers_only::<Command>(name, pdcstr!("HostCommand"))
+            .map_err(|e| e.to_string())?;
+        let command_text = loader
+            .get_function_with_unmanaged_callers_only::<CommandText>(
+                name,
+                pdcstr!("HostCommandText"),
+            )
             .map_err(|e| e.to_string())?;
         let player = loader
             .get_function_with_unmanaged_callers_only::<Player>(name, pdcstr!("HostPlayer"))
@@ -1309,6 +1319,7 @@ impl Host {
             depth: std::sync::atomic::AtomicU8::new(0),
             subscription_lifetime: Mutex::new(Some(Arc::new(()))),
             command,
+            command_text,
             player,
             role_changed,
             plugin_command,
@@ -1436,7 +1447,8 @@ impl Host {
         unsafe { (probe)() == 1 }
     }
 
-    /// Commands: 1 load directory, 2 unload ID, 3 reload ID.
+    /// Commands: 1 load directory, 2 unload ID, 3 reload ID, 5 scopes layout, 6 drain.
+    /// (List/info/status go through `command_text`.)
     pub fn command(&self, command: i32, text: &str) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         let size = i32::try_from(text.len()).map_err(|e| e.to_string())?;
@@ -1449,6 +1461,41 @@ impl Host {
             return Err(format!("managed command failed: {status}"));
         }
         Ok(())
+    }
+
+    /// Text-returning lifecycle query (4 list, 7 info, 8 status). Status 3 maps to a not-found error.
+    pub fn command_text(&self, command: i32, text: &str) -> Result<String, String> {
+        let _guard = self.enter_callback()?;
+        let size = i32::try_from(text.len()).map_err(|e| e.to_string())?;
+        if size == 0 || size > 32768 {
+            return Err("invalid command argument".into());
+        }
+        let mut buffer = vec![0u8; 65536];
+        let mut written: i32 = 0;
+        // SAFETY: the argument buffer outlives the synchronous call; output is caller-owned.
+        let status = unsafe {
+            (self.command_text)(
+                command,
+                text.as_ptr(),
+                size,
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+                &mut written,
+            )
+        };
+        match status {
+            0 => {
+                let total = written.max(0) as usize;
+                let take = total.min(buffer.len());
+                let mut text = String::from_utf8_lossy(&buffer[..take]).into_owned();
+                if total > take {
+                    text.push_str(&format!("\n… (truncated, {written} bytes total)"));
+                }
+                Ok(text)
+            }
+            3 => Err("not found".into()),
+            other => Err(format!("managed command text failed: {other}")),
+        }
     }
 
     fn player(
@@ -4271,6 +4318,13 @@ mod tests {
             attacker_incarnation: 0,
             position: [4.0, 5.0, 6.0],
         });
+        let status_text = host.command_text(8, ".").unwrap();
+        assert!(status_text.contains("plugins="), "{status_text}");
+        let info_text = host.command_text(7, "fixture").unwrap();
+        assert!(info_text.contains("FixturePlugin.dll"), "{info_text}");
+        assert!(host.command_text(7, "no-such-plugin").is_err());
+        let list_text = host.command_text(4, ".").unwrap();
+        assert!(list_text.contains("fixture"), "{list_text}");
         // A later plugin that writes an invalid value must not erase an earlier valid mutation.
         let corrupt_dir =
             std::env::temp_dir().join(format!("slforge-corrupt-{}", std::process::id()));
