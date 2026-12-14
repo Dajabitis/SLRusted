@@ -29,7 +29,8 @@ fn receive(reports: &mut Reports, payload: &[u8]) -> bool {
     }
     let report = slot.get_or_insert_default();
     report.visual = visual;
-    let mut values = bytes.chunks_exact(2);
+    let (chunks, _) = bytes.as_chunks::<2>();
+    let mut values = chunks.iter();
     for (i, dimension) in report.dimensions.iter_mut().enumerate() {
         if fields & (1 << i) != 0
             && let Some(pair) = values.next()

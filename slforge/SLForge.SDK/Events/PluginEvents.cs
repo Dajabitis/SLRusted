@@ -113,6 +113,18 @@ public interface IPluginEvents
 
     /// <summary>Subscribes when an SCP role ability is invoked. Informational only.</summary>
     IDisposable AbilityUsed(Action<AbilityUsedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a generator's activation starts via its switch. Informational only.</summary>
+    IDisposable GeneratorStarted(Action<GeneratorStartedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a generator reaches the engaged state. Informational only.</summary>
+    IDisposable GeneratorEngaged(Action<GeneratorEngagedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes after a Tesla gate's windup completes against its target. Informational only.</summary>
+    IDisposable TeslaShocked(Action<TeslaShockedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when the decontamination controller crosses a phase boundary. Informational only.</summary>
+    IDisposable DecontaminationPhaseChanged(Action<DecontaminationPhaseChangedEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -347,6 +359,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<WarheadStartedEvent> warheadStartedHandlers;
     readonly EventChannel<WarheadDetonatedEvent> warheadDetonatedHandlers;
     readonly EventChannel<AbilityUsedEvent> abilityUsedHandlers;
+    readonly EventChannel<GeneratorStartedEvent> generatorStartedHandlers;
+    readonly EventChannel<GeneratorEngagedEvent> generatorEngagedHandlers;
+    readonly EventChannel<TeslaShockedEvent> teslaShockedHandlers;
+    readonly EventChannel<DecontaminationPhaseChangedEvent> decontaminationPhaseChangedHandlers;
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -380,6 +396,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         warheadStartedHandlers = new EventChannel<WarheadStartedEvent>(() => DamageInterestChanged?.Invoke());
         warheadDetonatedHandlers = new EventChannel<WarheadDetonatedEvent>(() => DamageInterestChanged?.Invoke());
         abilityUsedHandlers = new EventChannel<AbilityUsedEvent>(() => DamageInterestChanged?.Invoke());
+        generatorStartedHandlers = new EventChannel<GeneratorStartedEvent>(() => DamageInterestChanged?.Invoke());
+        generatorEngagedHandlers = new EventChannel<GeneratorEngagedEvent>(() => DamageInterestChanged?.Invoke());
+        teslaShockedHandlers = new EventChannel<TeslaShockedEvent>(() => DamageInterestChanged?.Invoke());
+        decontaminationPhaseChangedHandlers = new EventChannel<DecontaminationPhaseChangedEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -484,6 +504,18 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable AbilityUsed(Action<AbilityUsedEvent> handler, int priority = 0) =>
         abilityUsedHandlers.Subscribe(handler, priority);
 
+    public IDisposable GeneratorStarted(Action<GeneratorStartedEvent> handler, int priority = 0) =>
+        generatorStartedHandlers.Subscribe(handler, priority);
+
+    public IDisposable GeneratorEngaged(Action<GeneratorEngagedEvent> handler, int priority = 0) =>
+        generatorEngagedHandlers.Subscribe(handler, priority);
+
+    public IDisposable TeslaShocked(Action<TeslaShockedEvent> handler, int priority = 0) =>
+        teslaShockedHandlers.Subscribe(handler, priority);
+
+    public IDisposable DecontaminationPhaseChanged(Action<DecontaminationPhaseChangedEvent> handler, int priority = 0) =>
+        decontaminationPhaseChangedHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -523,6 +555,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasWarheadStartedSubscribers => warheadStartedHandlers.HasSubscribers;
     internal bool HasWarheadDetonatedSubscribers => warheadDetonatedHandlers.HasSubscribers;
     internal bool HasAbilityUsedSubscribers => abilityUsedHandlers.HasSubscribers;
+    internal bool HasGeneratorStartedSubscribers => generatorStartedHandlers.HasSubscribers;
+    internal bool HasGeneratorEngagedSubscribers => generatorEngagedHandlers.HasSubscribers;
+    internal bool HasTeslaShockedSubscribers => teslaShockedHandlers.HasSubscribers;
+    internal bool HasDecontaminationPhaseChangedSubscribers => decontaminationPhaseChangedHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -648,6 +684,18 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchAbilityUsed(AbilityUsedEvent value, Action<Exception> onError) =>
         abilityUsedHandlers.Dispatch(value, onError);
 
+    internal void DispatchGeneratorStarted(GeneratorStartedEvent value, Action<Exception> onError) =>
+        generatorStartedHandlers.Dispatch(value, onError);
+
+    internal void DispatchGeneratorEngaged(GeneratorEngagedEvent value, Action<Exception> onError) =>
+        generatorEngagedHandlers.Dispatch(value, onError);
+
+    internal void DispatchTeslaShocked(TeslaShockedEvent value, Action<Exception> onError) =>
+        teslaShockedHandlers.Dispatch(value, onError);
+
+    internal void DispatchDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent value, Action<Exception> onError) =>
+        decontaminationPhaseChangedHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -684,5 +732,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         warheadStartedHandlers.Clear();
         warheadDetonatedHandlers.Clear();
         abilityUsedHandlers.Clear();
+        generatorStartedHandlers.Clear();
+        generatorEngagedHandlers.Clear();
+        teslaShockedHandlers.Clear();
+        decontaminationPhaseChangedHandlers.Clear();
     }
 }

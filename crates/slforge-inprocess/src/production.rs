@@ -7,12 +7,13 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     AbilityUsed, AttachmentChanged, BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed,
-    ConnectionOpened, ConnectionOpening, DoorInteracted, EffectStateChanged, ElevatorUsed,
-    EventBus, ItemDropped, ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated,
-    ItemUseCancelled, ItemUseCompleted, ItemUseStarted, LockerToggled, PlayerAdded, PlayerDied,
-    PlayerHealed, PlayerJoined, PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest,
-    RegistrationExhausted, ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted,
-    RoundEnded, RoundStarted, ShotFired, WarheadDetonated, WarheadStarted, WaveSpawned,
+    ConnectionOpened, ConnectionOpening, DecontaminationPhaseChanged, DoorInteracted,
+    EffectStateChanged, ElevatorUsed, EventBus, GeneratorEngaged, GeneratorStarted, ItemDropped,
+    ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
+    ItemUseStarted, LockerToggled, PlayerAdded, PlayerDied, PlayerHealed, PlayerJoined,
+    PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest, RegistrationExhausted,
+    ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted, RoundEnded, RoundStarted,
+    ShotFired, TeslaShocked, WarheadDetonated, WarheadStarted, WaveSpawned,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -181,6 +182,15 @@ struct NativeAbilityUsed {
     ability_index: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeDecontaminationPhase {
+    phase_index: i32,
+    elapsed: f32,
+}
+
+type ManagedDecontaminationPhase =
+    unsafe extern "system" fn(*const NativeDecontaminationPhase) -> i32;
 type ManagedAbilityUsed = unsafe extern "system" fn(*const NativeAbilityUsed) -> i32;
 type ManagedRoundEvent = unsafe extern "system" fn(*const NativeRoundEvent) -> i32;
 type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
@@ -309,6 +319,12 @@ pub const INTEREST_ROUND_ENDED: u32 = 131072;
 pub const INTEREST_WAVE_SPAWNED: u32 = 262144;
 pub const INTEREST_WARHEAD: u32 = 524288;
 pub const INTEREST_ABILITY_USED: u32 = 1048576;
+pub const INTEREST_GENERATOR_STARTED: u32 = 2097152;
+pub const INTEREST_GENERATOR_ENGAGED: u32 = 4194304;
+pub const INTEREST_TESLA_SHOCKED: u32 = 8388608;
+pub const INTEREST_DECONTAMINATION_PHASE: u32 = 16777216;
+/// `Scp079Generator` collider ids: DOOR=0, SWITCH=1, CANCEL_BUTTON=2.
+const GENERATOR_SWITCH_COLLIDER: i32 = 1;
 static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
@@ -537,6 +553,10 @@ pub struct Host {
     warhead_started: Option<ManagedFunction<ManagedRoundEvent>>,
     warhead_detonated: Option<ManagedFunction<ManagedRoundEvent>>,
     ability_used: Option<ManagedFunction<ManagedAbilityUsed>>,
+    generator_started: Option<ManagedFunction<ManagedWorldEvent>>,
+    generator_engaged: Option<ManagedFunction<ManagedWorldEvent>>,
+    tesla_shocked: Option<ManagedFunction<ManagedWorldEvent>>,
+    decontamination_phase_changed: Option<ManagedFunction<ManagedDecontaminationPhase>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -771,6 +791,30 @@ impl Host {
                 pdcstr!("HostAbilityUsed"),
             )
             .map_err(|e| e.to_string())?;
+        let generator_started = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostGeneratorStarted"),
+            )
+            .map_err(|e| e.to_string())?;
+        let generator_engaged = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostGeneratorEngaged"),
+            )
+            .map_err(|e| e.to_string())?;
+        let tesla_shocked = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostTeslaShocked"),
+            )
+            .map_err(|e| e.to_string())?;
+        let decontamination_phase_changed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedDecontaminationPhase>(
+                name,
+                pdcstr!("HostDecontaminationPhaseChanged"),
+            )
+            .map_err(|e| e.to_string())?;
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -971,6 +1015,10 @@ impl Host {
             warhead_started: Some(warhead_started),
             warhead_detonated: Some(warhead_detonated),
             ability_used: Some(ability_used),
+            generator_started: Some(generator_started),
+            generator_engaged: Some(generator_engaged),
+            tesla_shocked: Some(tesla_shocked),
+            decontamination_phase_changed: Some(decontamination_phase_changed),
             connection,
             connection_opening,
             damage,
@@ -1880,6 +1928,119 @@ impl Host {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn player_world_event(
+        &self,
+        callback: &Option<ManagedFunction<ManagedWorldEvent>>,
+        bit: u32,
+        connection_id: i32,
+        net_id: u32,
+        player_id: i32,
+        incarnation: u64,
+        target_net_id: u32,
+        collider_id: i32,
+        label: &str,
+    ) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & bit == 0 {
+            return Ok(());
+        }
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let value = NativeWorldEvent {
+            connection_id,
+            net_id,
+            player_id,
+            incarnation,
+            target_net_id,
+            collider_id,
+            chamber: 0,
+            opened: 0,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed {label} event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn generator_started(&self, event: &GeneratorStarted) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.generator_started,
+            INTEREST_GENERATOR_STARTED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.generator_net_id,
+            GENERATOR_SWITCH_COLLIDER,
+            "generator-started",
+        )
+    }
+
+    fn generator_engaged(&self, event: &GeneratorEngaged) -> Result<(), String> {
+        self.player_world_event(
+            &self.generator_engaged,
+            INTEREST_GENERATOR_ENGAGED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.generator_net_id,
+            -1,
+            "generator-engaged",
+        )
+    }
+
+    fn tesla_shocked(&self, event: &TeslaShocked) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.tesla_shocked,
+            INTEREST_TESLA_SHOCKED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.tesla_gate_net_id,
+            -1,
+            "tesla-shocked",
+        )
+    }
+
+    fn decontamination_phase_changed(
+        &self,
+        event: &DecontaminationPhaseChanged,
+    ) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_DECONTAMINATION_PHASE == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.decontamination_phase_changed else {
+            return Ok(());
+        };
+        let value = NativeDecontaminationPhase {
+            phase_index: event.phase_index,
+            elapsed: event.elapsed,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!(
+                "managed decontamination-phase event failed: {status}"
+            ));
+        }
+        Ok(())
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -2267,6 +2428,24 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(AbilityUsed, |h: &Host, e: &mut AbilityUsed| h
             .ability_used(e));
     }
+    if host.generator_started.is_some() {
+        subscribe!(GeneratorStarted, |h: &Host, e: &mut GeneratorStarted| h
+            .generator_started(e));
+    }
+    if host.generator_engaged.is_some() {
+        subscribe!(GeneratorEngaged, |h: &Host, e: &mut GeneratorEngaged| h
+            .generator_engaged(e));
+    }
+    if host.tesla_shocked.is_some() {
+        subscribe!(TeslaShocked, |h: &Host, e: &mut TeslaShocked| h
+            .tesla_shocked(e));
+    }
+    if host.decontamination_phase_changed.is_some() {
+        subscribe!(
+            DecontaminationPhaseChanged,
+            |h: &Host, e: &mut DecontaminationPhaseChanged| h.decontamination_phase_changed(e)
+        );
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -2426,6 +2605,12 @@ mod tests {
         assert_eq!(std::mem::offset_of!(NativeAbilityUsed, incarnation), 16);
         assert_eq!(std::mem::offset_of!(NativeAbilityUsed, role), 24);
         assert_eq!(std::mem::offset_of!(NativeAbilityUsed, ability_index), 28);
+        assert_eq!(std::mem::size_of::<NativeDecontaminationPhase>(), 8);
+        assert_eq!(
+            std::mem::offset_of!(NativeDecontaminationPhase, phase_index),
+            0
+        );
+        assert_eq!(std::mem::offset_of!(NativeDecontaminationPhase, elapsed), 4);
         assert_eq!(std::mem::size_of::<NativeEffectStateChanged>(), 48);
         assert_eq!(
             std::mem::offset_of!(NativeEffectStateChanged, incarnation),
@@ -2584,6 +2769,38 @@ mod tests {
             player_id: 3,
             player_incarnation: 0,
         });
+        bus.dispatch(&mut GeneratorStarted {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            generator_net_id: 55,
+        });
+        bus.dispatch(&mut GeneratorEngaged {
+            generator_net_id: 55,
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+        });
+        bus.dispatch(&mut GeneratorEngaged {
+            generator_net_id: 56,
+            connection_id: -1,
+            net_id: 0,
+            player_id: 0,
+            player_incarnation: 0,
+        });
+        bus.dispatch(&mut TeslaShocked {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            tesla_gate_net_id: 66,
+        });
+        bus.dispatch(&mut DecontaminationPhaseChanged {
+            phase_index: 2,
+            elapsed: 61.5,
+        });
         // A later plugin that writes an invalid value must not erase an earlier valid mutation.
         let corrupt_dir =
             std::env::temp_dir().join(format!("slforge-corrupt-{}", std::process::id()));
@@ -2619,6 +2836,19 @@ mod tests {
             player_id: 3,
             player_incarnation: 0,
         });
+        let lifecycle_log = std::fs::read_to_string(&log).unwrap();
+        for expected in [
+            "generator-started:55:1",
+            "generator-engaged:55:7",
+            "generator-engaged:56:none",
+            "tesla-shocked:66",
+            "decon-phase:2",
+        ] {
+            assert!(
+                lifecycle_log.contains(expected),
+                "fixture log missing {expected}: {lifecycle_log}"
+            );
+        }
         let other = Arc::clone(&host);
         assert!(
             std::thread::spawn(move || other.command(2, "fixture"))
@@ -2632,6 +2862,10 @@ mod tests {
             "player_joined",
             "before_damage",
             "player_leaving",
+            "generator_started",
+            "generator_engaged",
+            "tesla_shocked",
+            "decontamination_phase_changed",
         ] {
             assert!(
                 costs.iter().any(|sample| sample.plugin_id == "fixture"

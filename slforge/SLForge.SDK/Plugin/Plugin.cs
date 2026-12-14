@@ -62,6 +62,10 @@ public abstract class Plugin
     readonly Action<Exception> warheadStartedError;
     readonly Action<Exception> warheadDetonatedError;
     readonly Action<Exception> abilityUsedError;
+    readonly Action<Exception> generatorStartedError;
+    readonly Action<Exception> generatorEngagedError;
+    readonly Action<Exception> teslaShockedError;
+    readonly Action<Exception> decontaminationPhaseChangedError;
 
     protected Plugin()
     {
@@ -98,6 +102,10 @@ public abstract class Plugin
         warheadStartedError = error => Log.Error($"WarheadStarted handler failed: {error}");
         warheadDetonatedError = error => Log.Error($"WarheadDetonated handler failed: {error}");
         abilityUsedError = error => Log.Error($"AbilityUsed handler failed: {error}");
+        generatorStartedError = error => Log.Error($"GeneratorStarted handler failed: {error}");
+        generatorEngagedError = error => Log.Error($"GeneratorEngaged handler failed: {error}");
+        teslaShockedError = error => Log.Error($"TeslaShocked handler failed: {error}");
+        decontaminationPhaseChangedError = error => Log.Error($"DecontaminationPhaseChanged handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -138,6 +146,10 @@ public abstract class Plugin
     internal bool HasWarheadStartedSubscribers => subscriptions.HasWarheadStartedSubscribers;
     internal bool HasWarheadDetonatedSubscribers => subscriptions.HasWarheadDetonatedSubscribers;
     internal bool HasAbilityUsedSubscribers => subscriptions.HasAbilityUsedSubscribers;
+    internal bool HasGeneratorStartedSubscribers => subscriptions.HasGeneratorStartedSubscribers;
+    internal bool HasGeneratorEngagedSubscribers => subscriptions.HasGeneratorEngagedSubscribers;
+    internal bool HasTeslaShockedSubscribers => subscriptions.HasTeslaShockedSubscribers;
+    internal bool HasDecontaminationPhaseChangedSubscribers => subscriptions.HasDecontaminationPhaseChangedSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -228,6 +240,18 @@ public abstract class Plugin
 
     internal void DispatchAbilityUsedTyped(AbilityUsedEvent value) =>
         subscriptions.DispatchAbilityUsed(value, abilityUsedError);
+
+    internal void DispatchGeneratorStartedTyped(GeneratorStartedEvent value) =>
+        subscriptions.DispatchGeneratorStarted(value, generatorStartedError);
+
+    internal void DispatchGeneratorEngagedTyped(GeneratorEngagedEvent value) =>
+        subscriptions.DispatchGeneratorEngaged(value, generatorEngagedError);
+
+    internal void DispatchTeslaShockedTyped(TeslaShockedEvent value) =>
+        subscriptions.DispatchTeslaShocked(value, teslaShockedError);
+
+    internal void DispatchDecontaminationPhaseChangedTyped(DecontaminationPhaseChangedEvent value) =>
+        subscriptions.DispatchDecontaminationPhaseChanged(value, decontaminationPhaseChangedError);
 
     IModuleContext? context;
 
@@ -551,6 +575,14 @@ public abstract class Plugin
     public virtual void OnWarheadDetonated(WarheadDetonatedEvent warheadDetonated) { }
     /// <summary>An SCP role ability was invoked (after-only). Runs after typed handlers.</summary>
     public virtual void OnAbilityUsed(AbilityUsedEvent abilityUsed) { }
+    /// <summary>A generator's activation started via its switch (after-only). Runs after typed handlers.</summary>
+    public virtual void OnGeneratorStarted(GeneratorStartedEvent generatorStarted) { }
+    /// <summary>A generator reached the engaged state (after-only). Runs after typed handlers.</summary>
+    public virtual void OnGeneratorEngaged(GeneratorEngagedEvent generatorEngaged) { }
+    /// <summary>A Tesla gate's windup completed against its target (after-only). Runs after typed handlers.</summary>
+    public virtual void OnTeslaShocked(TeslaShockedEvent teslaShocked) { }
+    /// <summary>The decontamination controller crossed a phase boundary (after-only). Runs after typed handlers.</summary>
+    public virtual void OnDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent decontaminationPhaseChanged) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

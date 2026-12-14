@@ -129,6 +129,10 @@ public sealed class Fixture : Plugin
             System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "current.txt"), $"{player.ConnectionId},{player.NetId}");
     }
     public override void OnPlayerJoined(PlayerEvent player) => Write("joined:" + player.ConnectionId);
+    public override void OnGeneratorStarted(GeneratorStartedEvent generatorStarted) => Write("generator-started:" + generatorStarted.GeneratorNetId + ":" + generatorStarted.ColliderId);
+    public override void OnGeneratorEngaged(GeneratorEngagedEvent generatorEngaged) => Write("generator-engaged:" + generatorEngaged.GeneratorNetId + ":" + (generatorEngaged.ActorConnectionId?.ToString() ?? "none"));
+    public override void OnTeslaShocked(TeslaShockedEvent teslaShocked) => Write("tesla-shocked:" + teslaShocked.TeslaGateNetId);
+    public override void OnDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent decontaminationPhaseChanged) => Write("decon-phase:" + decontaminationPhaseChanged.PhaseIndex);
     public override void OnPlayerLeaving(PlayerEvent player)
     {
         Write("leaving:" + player.ConnectionId);

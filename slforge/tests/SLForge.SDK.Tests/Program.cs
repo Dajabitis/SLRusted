@@ -303,8 +303,27 @@ internal static unsafe partial class Program
         worldPlugin.DispatchLockerToggledTyped(new LockerToggledEvent(1, NetId, PlayerId, 7, 99, 1, 3, false));
         Check(string.Join(",", worldLog) == "door:77:True,elevator:88,locker:1:False",
             "world events typed dispatch");
+        worldPlugin.Events.GeneratorStarted(e => worldLog.Add($"genstarted:{e.GeneratorNetId}"));
+        worldPlugin.Events.GeneratorEngaged(e => worldLog.Add($"genengaged:{e.GeneratorNetId}:{e.ActorConnectionId}"));
+        worldPlugin.Events.TeslaShocked(e => worldLog.Add($"tesla:{e.TeslaGateNetId}"));
+        worldPlugin.DispatchGeneratorStartedTyped(new GeneratorStartedEvent(1, NetId, PlayerId, 7, 55, 1));
+        worldPlugin.DispatchGeneratorEngagedTyped(new GeneratorEngagedEvent(55, new PlayerIncarnationIdentity(1, NetId, PlayerId, 7)));
+        worldPlugin.DispatchGeneratorEngagedTyped(new GeneratorEngagedEvent(56, null));
+        worldPlugin.DispatchTeslaShockedTyped(new TeslaShockedEvent(1, NetId, PlayerId, 7, 66));
+        Check(string.Join(",", worldLog) == "door:77:True,elevator:88,locker:1:False,genstarted:55,genengaged:55:1,genengaged:56:,tesla:66",
+            "generator and tesla events typed dispatch");
         worldPlugin.ClearEventSubscriptions();
+        Check(!worldPlugin.HasGeneratorStartedSubscribers && !worldPlugin.HasGeneratorEngagedSubscribers
+            && !worldPlugin.HasTeslaShockedSubscribers, "generator/tesla subscriptions cleared with generation");
         Check(!worldPlugin.HasDoorInteractedSubscribers, "world subscriptions cleared with generation");
+        int worldLogCount = worldLog.Count;
+        worldPlugin.DispatchGeneratorStartedTyped(new GeneratorStartedEvent(1, NetId, PlayerId, 7, 55, 1));
+        worldPlugin.DispatchTeslaShockedTyped(new TeslaShockedEvent(1, NetId, PlayerId, 7, 66));
+        Check(worldLog.Count == worldLogCount, "dispatch after clear invokes no new-event handlers");
+        Expect<ArgumentOutOfRangeException>(() => new GeneratorStartedEvent(-1, NetId, PlayerId, 7, 55, 1));
+        Expect<ArgumentOutOfRangeException>(() => new TeslaShockedEvent(-1, NetId, PlayerId, 7, 66));
+        Expect<ArgumentOutOfRangeException>(() => new DecontaminationPhaseChangedEvent(-1, 1.0f));
+        Expect<ArgumentOutOfRangeException>(() => new DecontaminationPhaseChangedEvent(0, float.NaN));
 
         // Round + SCP events: typed dispatch.
         var roundPlugin = new CountingPlugin();
@@ -321,7 +340,12 @@ internal static unsafe partial class Program
         roundPlugin.DispatchAbilityUsedTyped(new AbilityUsedEvent(1, NetId, PlayerId, 7, RoleTypeId.Scp106, 3));
         Check(string.Join(",", roundLog) == "started:7,ended:ChaosInsurgency,wave:Ntf:5,warhead:False,ability:Scp106:3",
             "round and ability events typed dispatch");
+        float deconElapsed = -1;
+        roundPlugin.Events.DecontaminationPhaseChanged(e => { roundLog.Add($"decon:{e.PhaseIndex}"); deconElapsed = e.Elapsed; });
+        roundPlugin.DispatchDecontaminationPhaseChangedTyped(new DecontaminationPhaseChangedEvent(2, 61.5f));
+        Check(roundLog[^1] == "decon:2" && Math.Abs(deconElapsed - 61.5f) < 0.001f, "decontamination phase event typed dispatch");
         roundPlugin.ClearEventSubscriptions();
+        Check(!roundPlugin.HasDecontaminationPhaseChangedSubscribers, "decontamination subscriptions cleared with generation");
 
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();

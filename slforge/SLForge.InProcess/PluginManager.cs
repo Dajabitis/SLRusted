@@ -57,8 +57,13 @@ sealed unsafe class PluginManager : IDisposable
             return;
         }
         interestDirty = false;
-        // Bits: 1 damage, 2 before-role, 4 died, 8 healed, 16 effect,
-        // 32 picked-up, 64 dropped, 128 selected, 256 removed, 512 item-use.
+        // Bits mirror the INTEREST_* constants in production.rs (keep in sync):
+        // 1 damage, 2 before-role, 4 died, 8 healed, 16 effect, 32 picked-up,
+        // 64 dropped, 128 selected, 256 removed, 512 item-use, 1024 shot,
+        // 2048 attachment, 4096 reload, 8192 door, 16384 elevator, 32768 locker,
+        // 65536 round-started, 131072 round-ended, 262144 wave, 524288 warhead,
+        // 1048576 ability, 2097152 generator-started, 4194304 generator-engaged,
+        // 8388608 tesla-shocked, 16777216 decontamination-phase.
         uint mask = 0;
         if (plugins.Values.Any(p => p.DamageOverride || p.Instance.HasDamageSubscribers)
             || extra?.HasDamageSubscribers == true)
@@ -127,6 +132,18 @@ sealed unsafe class PluginManager : IDisposable
         if (plugins.Values.Any(p => p.AbilityUsedOverride || p.Instance.HasAbilityUsedSubscribers)
             || extra?.HasAbilityUsedSubscribers == true)
             mask |= 1048576u;
+        if (plugins.Values.Any(p => p.GeneratorStartedOverride || p.Instance.HasGeneratorStartedSubscribers)
+            || extra?.HasGeneratorStartedSubscribers == true)
+            mask |= 2097152u;
+        if (plugins.Values.Any(p => p.GeneratorEngagedOverride || p.Instance.HasGeneratorEngagedSubscribers)
+            || extra?.HasGeneratorEngagedSubscribers == true)
+            mask |= 4194304u;
+        if (plugins.Values.Any(p => p.TeslaShockedOverride || p.Instance.HasTeslaShockedSubscribers)
+            || extra?.HasTeslaShockedSubscribers == true)
+            mask |= 8388608u;
+        if (plugins.Values.Any(p => p.DecontaminationPhaseChangedOverride || p.Instance.HasDecontaminationPhaseChangedSubscribers)
+            || extra?.HasDecontaminationPhaseChangedSubscribers == true)
+            mask |= 16777216u;
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -429,7 +446,8 @@ sealed unsafe class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnReloadStarted)),Overrides(nameof(Plugin.OnReloadCompleted)),Overrides(nameof(Plugin.OnReloadCancelled)),
                 Overrides(nameof(Plugin.OnDoorInteracted)),Overrides(nameof(Plugin.OnElevatorUsed)),Overrides(nameof(Plugin.OnLockerToggled)),
                 Overrides(nameof(Plugin.OnRoundStarted)),Overrides(nameof(Plugin.OnRoundEnded)),Overrides(nameof(Plugin.OnWaveSpawned)),Overrides(nameof(Plugin.OnWarheadStarted)),Overrides(nameof(Plugin.OnWarheadDetonated)),
-                Overrides(nameof(Plugin.OnAbilityUsed))));
+                Overrides(nameof(Plugin.OnAbilityUsed)),
+                Overrides(nameof(Plugin.OnGeneratorStarted)),Overrides(nameof(Plugin.OnGeneratorEngaged)),Overrides(nameof(Plugin.OnTeslaShocked)),Overrides(nameof(Plugin.OnDecontaminationPhaseChanged))));
             RebuildIds();
         }
         catch
@@ -1534,6 +1552,119 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void GeneratorStarted(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new GeneratorStartedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.TargetNetId, value.ColliderId);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.GeneratorStartedOverride && !item.Instance.HasGeneratorStartedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchGeneratorStartedTyped(args);
+                        if (item.GeneratorStartedOverride) item.Instance.OnGeneratorStarted(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator started: {error}"); }
+                finally { Measure(id, "generator_started", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void GeneratorEngaged(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            PlayerIncarnationIdentity? actor = value.ConnectionId >= 0
+                ? new PlayerIncarnationIdentity(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation)
+                : null;
+            var args = new GeneratorEngagedEvent(value.TargetNetId, actor);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.GeneratorEngagedOverride && !item.Instance.HasGeneratorEngagedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchGeneratorEngagedTyped(args);
+                        if (item.GeneratorEngagedOverride) item.Instance.OnGeneratorEngaged(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} generator engaged: {error}"); }
+                finally { Measure(id, "generator_engaged", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void TeslaShocked(NativeWorldEvent value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new TeslaShockedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.TargetNetId);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.TeslaShockedOverride && !item.Instance.HasTeslaShockedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchTeslaShockedTyped(args);
+                        if (item.TeslaShockedOverride) item.Instance.OnTeslaShocked(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} tesla shocked: {error}"); }
+                finally { Measure(id, "tesla_shocked", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void DecontaminationPhaseChanged(NativeDecontaminationPhase value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new DecontaminationPhaseChangedEvent(value.PhaseIndex, value.Elapsed);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.DecontaminationPhaseChangedOverride && !item.Instance.HasDecontaminationPhaseChangedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchDecontaminationPhaseChangedTyped(args);
+                        if (item.DecontaminationPhaseChangedOverride) item.Instance.OnDecontaminationPhaseChanged(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} decontamination phase changed: {error}"); }
+                finally { Measure(id, "decontamination_phase_changed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -1696,7 +1827,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

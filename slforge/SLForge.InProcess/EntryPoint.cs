@@ -241,6 +241,13 @@ public struct NativeRoundEvent
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeDecontaminationPhase
+{
+    public int PhaseIndex;
+    public float Elapsed;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct NativeAbilityUsed
 {
     public int ConnectionId;
@@ -298,6 +305,7 @@ public static unsafe class EntryPoint
         Pin<NativeWorldEvent>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("TargetNetId", 24), ("ColliderId", 28), ("Chamber", 32), ("Opened", 36));
         Pin<NativeRoundEvent>(20, ("PlayersSpawned", 0), ("Winner", 4), ("Wave", 8), ("Spawned", 12), ("Automatic", 16));
         Pin<NativeAbilityUsed>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Role", 24), ("AbilityIndex", 28));
+        Pin<NativeDecontaminationPhase>(8, ("PhaseIndex", 0), ("Elapsed", 4));
         Pin<NativeEffectStateChanged>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("NamePtr", 24), ("NameLen", 32), ("Intensity", 36), ("Enabled", 40));
         Pin<NativeBeforeRoleChange>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("PreviousRole", 12), ("NewRole", 16), ("Flags", 20), ("Incarnation", 24), ("ReasonPtr", 32), ("ReasonLen", 40), ("Cancelled", 44));
         Pin<NativeRoleChanged>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("PreviousRole", 12), ("NewRole", 16), ("Flags", 20), ("Incarnation", 24), ("ReasonPtr", 32), ("ReasonLen", 40));
@@ -880,6 +888,59 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostGeneratorStarted(NativeWorldEvent* value)
+    {
+        try
+        {
+            // ColliderId 1 is the generator SWITCH (the only start trigger).
+            if (!ValidWorld(value) || value->ColliderId != 1 || value->Chamber != 0 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).GeneratorStarted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostGeneratorEngaged(NativeWorldEvent* value)
+    {
+        try
+        {
+            // ConnectionId -1 encodes "no recorded activator" for this event only;
+            // the rest of the identity cluster must then be zeroed.
+            if (value == null || value->ConnectionId < -1 || value->ColliderId != -1 || value->Chamber != 0
+                || value->Opened != 0
+                || (value->ConnectionId == -1 && (value->NetId != 0 || value->PlayerId != 0 || value->Incarnation != 0))) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).GeneratorEngaged(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostTeslaShocked(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (!ValidWorld(value) || value->ColliderId != -1 || value->Chamber != 0 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).TeslaShocked(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostDecontaminationPhaseChanged(NativeDecontaminationPhase* value)
+    {
+        try
+        {
+            if (value == null || value->PhaseIndex < 0 || !float.IsFinite(value->Elapsed) || value->Elapsed < 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).DecontaminationPhaseChanged(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
         try { (manager ?? throw new InvalidOperationException("Host is not started")).Connection(kind, connectionId); return 0; }
@@ -996,7 +1057,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 10;
+    public static int AbiVersion() => 11;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

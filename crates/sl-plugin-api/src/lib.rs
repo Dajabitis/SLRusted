@@ -627,6 +627,50 @@ pub struct AbilityUsed {
     pub ability_index: i32,
 }
 
+/// A generator's activation started via its switch (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorStarted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub generator_net_id: u32,
+}
+
+/// A generator reached the engaged state (after-only). The actor fields are
+/// the activating player when one is known; `connection_id` is -1 and the
+/// other identity fields are zero when the engagement had no recorded actor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorEngaged {
+    pub generator_net_id: u32,
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A Tesla gate's windup completed against the target captured at trigger
+/// time (after-only). The target may have left the lethal radius or died
+/// during the windup; the lethal damage itself still arrives (or not)
+/// through the client's hit message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TeslaShocked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub tesla_gate_net_id: u32,
+}
+
+/// The decontamination controller crossed a phase boundary (after-only).
+/// `phase_index` is the configured phase index; `elapsed` is the controller
+/// elapsed time in seconds at the boundary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecontaminationPhaseChanged {
+    pub phase_index: i32,
+    pub elapsed: f32,
+}
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {

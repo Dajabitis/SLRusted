@@ -121,7 +121,16 @@ impl Session {
                     server,
                     now,
                 ),
-                crate::tesla::Event::Shocked { gate, .. } => {
+                crate::tesla::Event::Shocked { gate, player } => {
+                    // Dummy connections (negative ids) have no managed identity.
+                    if player >= 0 && players.get(player).is_some() {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::TeslaShocked {
+                                conn: player,
+                                tesla_gate_net_id: gate,
+                            },
+                        );
+                    }
                     // `ServerSideWaitForAnimation` destroys tantrums after `windupTime`, before
                     // the cooldown. Lethal damage still waits for the client's hit message.
                     let pos = self

@@ -83,6 +83,22 @@ pub(crate) enum PendingWorldEvent {
         collider_id: i32,
         opened: bool,
     },
+    GeneratorStarted {
+        conn: ConnectionId,
+        generator_net_id: u32,
+    },
+    GeneratorEngaged {
+        actor: Option<ConnectionId>,
+        generator_net_id: u32,
+    },
+    TeslaShocked {
+        conn: ConnectionId,
+        tesla_gate_net_id: u32,
+    },
+    DecontaminationPhaseChanged {
+        phase_index: i32,
+        elapsed: f32,
+    },
 }
 
 impl Session {
@@ -1235,6 +1251,98 @@ impl Session {
                                 collider_id,
                                 opened,
                             });
+                    }
+                }
+                PendingWorldEvent::GeneratorStarted {
+                    conn,
+                    generator_net_id,
+                } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::GeneratorStarted>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::GeneratorStarted {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                generator_net_id,
+                            });
+                    }
+                }
+                PendingWorldEvent::GeneratorEngaged {
+                    actor,
+                    generator_net_id,
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::GeneratorEngaged>()
+                    {
+                        // The engagement happened even if the activator is gone by now:
+                        // deliver it with no recorded actor instead of dropping it.
+                        let identity = match actor {
+                            Some(conn) => players.get(conn).map_or((-1, 0, 0, 0), |handle| {
+                                (
+                                    conn,
+                                    handle.net_id,
+                                    handle.player_id,
+                                    self.plugin_player_incarnation(conn),
+                                )
+                            }),
+                            None => (-1, 0, 0, 0),
+                        };
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::GeneratorEngaged {
+                                generator_net_id,
+                                connection_id: identity.0,
+                                net_id: identity.1,
+                                player_id: identity.2,
+                                player_incarnation: identity.3,
+                            });
+                    }
+                }
+                PendingWorldEvent::TeslaShocked {
+                    conn,
+                    tesla_gate_net_id,
+                } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::TeslaShocked>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::TeslaShocked {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                tesla_gate_net_id,
+                            });
+                    }
+                }
+                PendingWorldEvent::DecontaminationPhaseChanged {
+                    phase_index,
+                    elapsed,
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::DecontaminationPhaseChanged>()
+                    {
+                        server.plugin_events().dispatch(
+                            &mut sl_plugin_api::DecontaminationPhaseChanged {
+                                phase_index,
+                                elapsed,
+                            },
+                        );
                     }
                 }
             }

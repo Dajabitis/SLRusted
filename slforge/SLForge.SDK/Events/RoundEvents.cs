@@ -67,3 +67,23 @@ public sealed class WarheadDetonatedEvent
     {
     }
 }
+
+/// <summary>
+/// The decontamination controller crossed a phase boundary (after-only).
+/// </summary>
+public sealed class DecontaminationPhaseChangedEvent
+{
+    internal DecontaminationPhaseChangedEvent(int phaseIndex, float elapsed)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(phaseIndex);
+        if (!float.IsFinite(elapsed) || elapsed < 0)
+            throw new ArgumentOutOfRangeException(nameof(elapsed), "Decontamination elapsed must be finite and non-negative");
+        PhaseIndex = phaseIndex;
+        Elapsed = elapsed;
+    }
+
+    /// <summary>The configured phase index that was reached.</summary>
+    public int PhaseIndex { get; }
+    /// <summary>Controller elapsed time in seconds at the boundary.</summary>
+    public float Elapsed { get; }
+}

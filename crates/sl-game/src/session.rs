@@ -5057,15 +5057,29 @@ impl Session {
             self.scp1344_synced.remove(&net_id);
         }
         self.medicines.reset(conn);
+        // A departed GeneratorEngaged actor becomes unrecorded (the engagement still
+        // happened); player-subject world events of the departed are dropped.
+        for event in &mut self.pending_world_events {
+            if let admin::PendingWorldEvent::GeneratorEngaged { actor, .. } = event
+                && actor.is_some_and(|c| c == conn)
+            {
+                *actor = None;
+            }
+        }
         self.pending_world_events.retain(|event| match event {
             admin::PendingWorldEvent::ElevatorUsed { conn: c, .. }
             | admin::PendingWorldEvent::LockerToggled { conn: c, .. }
-            | admin::PendingWorldEvent::DoorInteracted { conn: c, .. } => *c != conn,
-            admin::PendingWorldEvent::WarheadStarted { .. }
+            | admin::PendingWorldEvent::DoorInteracted { conn: c, .. }
+            | admin::PendingWorldEvent::GeneratorStarted { conn: c, .. }
+            | admin::PendingWorldEvent::TeslaShocked { conn: c, .. } => *c != conn,
+            admin::PendingWorldEvent::GeneratorEngaged { .. }
+            | admin::PendingWorldEvent::DecontaminationPhaseChanged { .. }
+            | admin::PendingWorldEvent::WarheadStarted { .. }
             | admin::PendingWorldEvent::WarheadDetonated => true,
         });
         self.scp1576.reset(conn);
         self.scp268.reset(conn);
+        self.generators.clear_activator(conn);
         self.effects.forget(conn);
         self.pocket_dimension.forget(conn);
         self.hume_shield.forget(conn);
@@ -10315,7 +10329,51 @@ mod view_yaw_tests {
             .pending_scp049_actions
             .push((conn, crate::scp049::Action::Hitmarker));
         session.scp079_pending_signal_loss.push((conn, 12.0));
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GeneratorStarted {
+                conn,
+                generator_net_id: 7,
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::TeslaShocked {
+                conn,
+                tesla_gate_net_id: 9,
+            });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GeneratorEngaged {
+                actor: Some(conn),
+                generator_net_id: 11,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::GeneratorStarted {
+                conn: 8,
+                generator_net_id: 13,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::DecontaminationPhaseChanged {
+                phase_index: 1,
+                elapsed: 2.0,
+            },
+        );
         session.on_disconnected(conn, Some(707));
+        // Player-subject events of the departed are dropped; its GeneratorEngaged is
+        // retained with the actor unrecorded; other players' events stay.
+        assert_eq!(session.pending_world_events.len(), 3);
+        assert!(matches!(
+            session.pending_world_events[0],
+            crate::session::admin::PendingWorldEvent::GeneratorEngaged {
+                actor: None,
+                generator_net_id: 11
+            }
+        ));
+        assert!(matches!(
+            session.pending_world_events[1],
+            crate::session::admin::PendingWorldEvent::GeneratorStarted { conn: 8, .. }
+        ));
         assert!(!session.motor_trace_last.contains_key(&conn));
         assert!(session.scp018_damaged.is_empty());
         assert!(
