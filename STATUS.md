@@ -4,6 +4,7 @@
 
 Сервер 47ebec8f, gameplay d83ed13d и SLForge b5f232cc объединены в 084cacb6. В d4b78ca0 добавлен шаблон pickup для регрессии выхода с аптечкой. Windows x64, данные alpha5rope из overnight, схема 15.0.0. Локальные журналы в D:/unified-check.
 
+На промежуточном 6a15a342 отработали три прогона multiplayer-acceptance по 92/92 и проверка reload, unload и reconnect с отклонением устаревших ссылок. Проверка run-unified выявила CS0246 в существующем экспорте Counter после переноса Services в SLForge.SDK.Plugin. После добавления импорта пример прошёл с порядком отключения plugin-disabled, module-disabled. Для итогового кандидата требуется отдельный strict workspace.
 Целевые проверки при интеграции — 443 утверждения SDK, 55 тестов SLForge и дополнительный тест маски, 6 сценариев Rust и 6 C# с CoreCLR. Проверены генерация таблиц, отпечаток 7e64d02e966f7de4, отказ старой ABI и один ItemDropped при disconnect_drop. Результаты групп пересекаются. Два опциональных бенчмарка custom_items пропущены. Это не полный strict workspace. Приёмку оригинальным клиентом владелец ещё не подтвердил. Дальнейшие записи относятся к исходным веткам.
 
 ## Alpha 5 · overnight vanilla gameplay parity · 14 декабря 2026 (локально, не опубликовано)

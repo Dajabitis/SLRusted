@@ -267,7 +267,7 @@ fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let mut code = format!(
-        "using System.Text.Json.Serialization;\nusing SLForge.SDK;\nnamespace {};\n",
+        "using System.Text.Json.Serialization;\nusing SLForge.SDK;\nusing SLForge.SDK.Plugin;\nnamespace {};\n",
         contract.namespace
     );
     for item in &contract.enums {
