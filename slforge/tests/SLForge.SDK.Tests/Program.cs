@@ -136,6 +136,21 @@ internal static unsafe partial class Program
             $"{label} subscribers={subscribers} iterations={iterations} best_rep " +
             $"elapsed_ms={bestMs:F2} ns_per_event={bestMs * 1_000_000 / iterations:F1} " +
             $"allocated_bytes_per_event={(double)bestAllocated / iterations:F1}");
+        // Per-dispatch latency percentiles (includes timer overhead; compare shapes, not absolutes).
+        const int samples = 20000;
+        var latencies = new long[samples];
+        double nsPerTick = 1_000_000_000.0 / System.Diagnostics.Stopwatch.Frequency;
+        for (int i = 0; i < samples; i++)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            dispatch();
+            latencies[i] = (long)((System.Diagnostics.Stopwatch.GetTimestamp() - start) * nsPerTick);
+        }
+        Array.Sort(latencies);
+        long Percentile(double p) => latencies[Math.Min(samples - 1, (int)(samples * p))];
+        Console.WriteLine(
+            $"{label} subscribers={subscribers} latency_ns " +
+            $"p50={Percentile(0.50)} p95={Percentile(0.95)} p99={Percentile(0.99)} max={latencies[^1]}");
     }
 
     static void PluginTests()
