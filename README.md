@@ -1,5 +1,11 @@
 # SLRusted
 
+## Alpha 5 unified local candidate
+
+The Windows x64 package pairs the December 15.0 Public Beta server with SLForge ABI 22. Install the .NET 8 x64 runtime for managed plugins. From the package directory run `start-off.cmd` for the baseline or `start-on.cmd` for RoundHooksPlugin. Use `quit` between runs. Both launchers use offline loopback, seed 424242 and the extended late-join window for [client QA](CLIENT_QA_REQUIRED.md). Compare `slrusted.exe --version` with BUILD.txt and check SHA256SUMS.txt before testing. Keep extracted data local.
+
+Rebuild plugins with the bundled SDK. [SLForge](docs/SLFORGE.md) explains the round event migration and [STATUS](STATUS.md) distinguishes automated results from owner acceptance.
+
 The December 12 public beta uses a 14.1 s primary NTF arrival and a 17.95 s miniwave. Primary reinforcements wait for successive rope deployments. The server sends dummy RPCs, updates Rappelling and starts departure after the last dummy returns to idle. The original client renders the animation. Exact native landing times still need a paired capture. Regenerate the schema and run the identities and colliders extractors with SL_SCHEMA pointing to that schema. The identities target now includes rope motion, attachment points and dummy timing.
 
 An experimental independent dedicated server for SCP: Secret Laboratory, written in Rust. The goal is compatibility with the original client and vanilla behaviour, while keeping an independent, maintainable owner-thread runtime. This is not a Northwood Studios product and is not ready for unrestricted production deployment.

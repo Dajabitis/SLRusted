@@ -1,5 +1,11 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 · локальная интеграция · 14 декабря 2026
+
+Сервер 47ebec8f, gameplay d83ed13d и SLForge b5f232cc объединены в 084cacb6. В d4b78ca0 добавлен шаблон pickup для регрессии выхода с аптечкой. Windows x64, данные alpha5rope из overnight, схема 15.0.0. Локальные журналы в D:/unified-check.
+
+Целевые проверки при интеграции — 443 утверждения SDK, 55 тестов SLForge и дополнительный тест маски, 6 сценариев Rust и 6 C# с CoreCLR. Проверены генерация таблиц, отпечаток 7e64d02e966f7de4, отказ старой ABI и один ItemDropped при disconnect_drop. Результаты групп пересекаются. Два опциональных бенчмарка custom_items пропущены. Это не полный strict workspace. Приёмку оригинальным клиентом владелец ещё не подтвердил. Дальнейшие записи относятся к исходным веткам.
+
 ## Alpha 5 · overnight vanilla gameplay parity · 14 декабря 2026 (локально, не опубликовано)
 
 Ветка `feature/alpha5-overnight-gameplay-parity` от фактического HEAD `codex/alpha5-ds-sync` (`47ebec8`, поверх приёмочного `2edab64` + `6c58520` + owner-фиксов сцены/телефонов). Worktree `D:\SLRusted-alpha5-overnight`. Коммиты: `7added5` (firearms), `58c4206` (SCP), `acaa3e0` (config/AFK/disconnect/intercom/warhead timers), `8c5daae` (914_mode/pd_exit/Sinkhole/Decontaminating), `a8ba747` (spawn protection defaults), `a51e16aa` (review fixes), `b1e890f3` (SLForge 512-mask + RoundStarted), `f51efe98` (A7 test), `65a708ed` (COM-45 MultiBarrelHitscan). Клиентская приёмка не заявляется.

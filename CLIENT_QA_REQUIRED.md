@@ -18,32 +18,12 @@ The bots checked roles, health, inventory, reconnect, object counts (at least 30
 
 ### Owner launch (Windows PowerShell)
 
-Use `D:\SLRusted-alpha5-overnight\target\release\slrusted.exe`, embedded build `0.1.0-alpha.5 (67c937a315356f7257952bbe1eaae9d17d9a8987)`. The scenario and this checklist are later commits, **not** new builds. Do not substitute the `dist` or `data` executable or load `data\loopback.toml` (online, all interfaces). Check that UDP port 7777 is free. This creates a fresh local config and AppData per run. The SHA-256 checks below pin the executable and two local data markers, not every asset.
+From the unified release directory, compare `.\slrusted.exe --version` with BUILD.txt and `Get-FileHash .\slrusted.exe` with SHA256SUMS.txt. The schema and world manifest below identify the local data slice.
 
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    Set-Location -LiteralPath 'D:\SLRusted-alpha5-overnight'
-    $exe = '.\target\release\slrusted.exe'
-    $pins = @{
-        $exe = '5D1BAC8553035392B8115B0EE2FE725B56B62E030FE5F81ADA58529AC9C53CFB'
-        '.\data\schema\schema.json' = '07F8D82B084E9A84FAE4D08C60473715FF00B0FB885CEFA1880BA0B0BFF92EFF'
-        '.\data\world\world_manifest.json' = '6CA78453DF91E62147B0FB00FC46B48B85CCBD48A1C90FDC7B57C67002B26F51'
-    }
-    foreach ($file in $pins.Keys) {
-        if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $pins[$file]) { throw "Different baseline: $file" }
-    }
-    $qa = Join-Path $PWD.Path ('target\client-qa-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $qa | Out-Null
-    Write-Host "Keep this run folder: $qa"
-    @(
-        '[network]', 'bind = "127.0.0.1"', 'online = false'
-        '[central_server]', 'listing = false', 'refresh_keys = false'
-        '[roles]', 'late_join_time = 3600'
-    ) | Set-Content -LiteralPath "$qa\slrusted.toml" -Encoding ASCII
-    & $exe --config "$qa\slrusted.toml" --offline --bind 127.0.0.1 --port 7777 --slots 20 --tickrate 120 --seed 424242 --data .\data -appdatapath "$qa\AppData"
-}
-```
+- schema.json — 07F8D82B084E9A84FAE4D08C60473715FF00B0FB885CEFA1880BA0B0BFF92EFF
+- world_manifest.json — 6CA78453DF91E62147B0FB00FC46B48B85CCBD48A1C90FDC7B57C67002B26F51
+
+Run `.\start-off.cmd` first. Finish both rounds and use `quit`. Repeat with `.\start-on.cmd` and verify that example.roundhooks loads. The typed and virtual log lines each appear once per round. During a separate disconnect check, have a living unprotected Class-D holding a medkit leave. Verify a single pickup from the observer client and collect it once. Record the build, mode, player IDs and both viewpoints.
 
 Before joining, check the server console for schema `15.0.0`, `offline mode`, `map seed 424242` and `listening on UDP 127.0.0.1:7777 (20 slots, tickrate 120)`. On mismatch, stop with `quit` and record the discrepancy. Direct-connect locally to `127.0.0.1:7777`. Keep the same server process until both rounds finish.
 

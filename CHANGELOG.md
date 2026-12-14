@@ -1,5 +1,10 @@
 # Changelog
 
+## Alpha 5 unified candidate · local only
+
+- Merged December server sync, gameplay parity and SLForge ABI 22. RoundStarted fires once after assignment and reports PlayersSpawned. The optional eight-word interest sink preserves the ABI 22 family gates.
+- Flush pending item events on disconnect death before inventory teardown. A regression checks one notification for the dropped medkit across cleanup and the next tick.
+
 ## Alpha 5 overnight gameplay parity — unpublished, 2026-12-14
 
 - Firearms: buckshot `MaxHits` damage divisor/per-target cap and miss-sized hitmarker, 7f airborne inaccuracy penalty, Disruptor rapid handler and single-shot final-count divisor, A7 forward-sphere burn with duration cap, SCP-127 `Scp127Bullets` death translation, random map-pickup attachment codes, SCP-item category limit 2, Disruptor/MicroHID unconditional dropping, and no chamber double-count for SCP-914 revolver ammo.
