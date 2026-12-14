@@ -12,7 +12,7 @@
 //! inside it). They replicate nothing by themselves; membership is evaluated on the owner
 //! thread from authoritative positions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sl_net::ConnectionId;
 use sl_net::world::World;
@@ -218,24 +218,25 @@ impl CustomZones {
         effects: &mut Effects,
         players: &Players,
         world: &mut World,
-        positions: impl IntoIterator<Item = (ConnectionId, [f32; 3])>,
+        positions: &[(ConnectionId, [f32; 3])],
         now: f64,
     ) {
         if self.zones.is_empty() && self.applied.is_empty() {
             return;
         }
-        let positions: Vec<(ConnectionId, [f32; 3])> = positions.into_iter().collect();
-        let mut seen: Vec<ConnectionId> = Vec::with_capacity(positions.len());
-        for (conn, position) in &positions {
-            seen.push(*conn);
+        let seen: HashSet<ConnectionId> = positions.iter().map(|(conn, _)| *conn).collect();
+        for (conn, position) in positions {
             let desired = self.desired_fog(*position);
-            if self.applied.get(conn) == desired.as_ref() {
-                continue;
-            }
+            // Self-heal against writers outside this registry (RA commands, C#
+            // Environment, role-change resets, connection-id reuse): reapply when the
+            // tracked state and the actual effect disagree.
+            let actual = effects.intensity(*conn, Effect::FogControl);
             match desired {
                 Some((handle, fog)) => {
-                    set_player_fog(effects, *conn, Some(fog), now, players, world);
-                    self.applied.insert(*conn, (handle, fog));
+                    if self.applied.get(conn) != Some(&(handle, fog)) || actual != fog + 1 {
+                        set_player_fog(effects, *conn, Some(fog), now, players, world);
+                        self.applied.insert(*conn, (handle, fog));
+                    }
                 }
                 None => {
                     if self.applied.remove(conn).is_some() {
@@ -281,6 +282,11 @@ mod tests {
     fn player_harness() -> Option<(Players, World, Effects)> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         if !root.join("world/identities.json").exists() {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
+            );
             return None;
         }
         let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).ok()?);
@@ -375,7 +381,7 @@ mod tests {
             &mut effects,
             &players,
             &mut world,
-            [(1, [0.0, 0.0, 0.0])],
+            &[(1, [0.0, 0.0, 0.0])],
             0.0,
         );
         assert_eq!(
@@ -388,7 +394,7 @@ mod tests {
             &mut effects,
             &players,
             &mut world,
-            [(1, [100.0, 0.0, 0.0])],
+            &[(1, [100.0, 0.0, 0.0])],
             1.0,
         );
         assert_eq!(effects.intensity(1, Effect::FogControl), 0);
@@ -398,7 +404,7 @@ mod tests {
             &mut effects,
             &players,
             &mut world,
-            [(1, [0.0, 0.0, 0.0])],
+            &[(1, [0.0, 0.0, 0.0])],
             2.0,
         );
         assert_eq!(
@@ -410,7 +416,7 @@ mod tests {
             &mut effects,
             &players,
             &mut world,
-            [(1, [0.0, 0.0, 0.0])],
+            &[(1, [0.0, 0.0, 0.0])],
             3.0,
         );
         assert_eq!(effects.intensity(1, Effect::FogControl), 0);

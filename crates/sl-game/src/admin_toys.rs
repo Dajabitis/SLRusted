@@ -376,8 +376,10 @@ pub enum Interact {
 pub type CameraToyInfo = (u32, u16, String, (f32, f32), (f32, f32), (f32, f32));
 
 /// First id of the physics-only collider id space. Net ids are monotonic from small values
-/// and never reuse physics-only ids, so a handle can never alias a replicated object.
-const PHYSICS_ONLY_ID_BASE: u32 = 0x8000_0000;
+/// and never reuse these ids, locker groups grow upward from `0x8000_0000` (bounded by the
+/// locker count, far below 2^30), and the `0x4000_0000 | net_id` collision band stays below
+/// `0x8000_0000` — so a handle can never alias a replicated object or a locker group.
+const PHYSICS_ONLY_ID_BASE: u32 = 0xC000_0000;
 
 /// Handle of a physics-only collider: a server-side collision body with no replicated
 /// NetObject (no template, no spawn message, nothing for late joiners to receive).
@@ -399,6 +401,27 @@ struct PhysicsOnlyCollider {
     rotation: [f32; 4],
     scale: Option<Vec3>,
     attached: bool,
+}
+
+/// Validates a physics-only pose and returns the normalized rotation: finite position,
+/// finite non-zero quaternion, and finite strictly-positive scale components (a zero or
+/// negative scale makes placements singular and silently unplaceable).
+fn valid_collider_pose(
+    position: Vec3,
+    rotation: [f32; 4],
+    scale: Option<Vec3>,
+) -> Option<[f32; 4]> {
+    if !position.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let norm = rotation.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if !norm.is_finite() || norm <= 0.0 {
+        return None;
+    }
+    if scale.is_some_and(|s| !s.iter().all(|v| v.is_finite() && *v > 0.0)) {
+        return None;
+    }
+    Some(rotation.map(|v| v / norm))
 }
 
 #[derive(Default)]
@@ -663,8 +686,9 @@ impl AdminToys {
             .collect()
     }
 
-    /// Applies many private-primitive updates in one call; returns how many applied.
-    /// All updates dirty their objects for the next send tick (one EntityState wave).
+    /// Applies many private-primitive updates in one call; returns how many were
+    /// accepted. Accepted updates stage into their objects and dirty for the next send
+    /// tick when their bytes actually change (one EntityState wave).
     pub fn update_private_primitives_batch(
         &mut self,
         updates: &[(u32, PluginPrimitive)],
@@ -1166,7 +1190,11 @@ impl AdminToys {
             let Some(entry) = self.physics_only.get_mut(&id) else {
                 continue;
             };
-            physics.add_body_placements(id, entry.placements.clone());
+            if physics.add_body_placements(id, entry.placements.clone()) == 0 {
+                // Nothing placeable in this world (e.g. foreign mesh indices): stay
+                // pending instead of reporting a collider that does not exist.
+                continue;
+            }
             physics.set_body_transform(id, entry.position, entry.rotation, entry.scale);
             entry.attached = true;
         }
@@ -1185,11 +1213,8 @@ impl AdminToys {
         scale: Option<Vec3>,
         physics: Option<&mut PhysicsWorld>,
     ) -> Option<PhysicsColliderHandle> {
-        if placements.is_empty()
-            || !position.iter().all(|v| v.is_finite())
-            || !rotation.iter().all(|v| v.is_finite())
-            || scale.is_some_and(|s| !s.iter().all(|v| v.is_finite()))
-        {
+        let rotation = valid_collider_pose(position, rotation, scale)?;
+        if placements.is_empty() {
             return None;
         }
         let id = PHYSICS_ONLY_ID_BASE.checked_add(self.next_physics_only)?;
@@ -1199,7 +1224,11 @@ impl AdminToys {
             .map(|p| p.with_group_owner(id, id))
             .collect();
         let attached = if let Some(physics) = physics {
-            physics.add_body_placements(id, placements.clone());
+            let placed = physics.add_body_placements(id, placements.clone());
+            if placed == 0 {
+                physics.remove_body(id);
+                return None;
+            }
             physics.set_body_transform(id, position, rotation, scale);
             true
         } else {
@@ -1227,6 +1256,10 @@ impl AdminToys {
         scale: Option<Vec3>,
         physics: Option<&mut PhysicsWorld>,
     ) -> bool {
+        let rotation = match valid_collider_pose(position, rotation, scale) {
+            Some(rotation) => rotation,
+            None => return false,
+        };
         let Some(entry) = self.physics_only.get_mut(&handle.id) else {
             return false;
         };

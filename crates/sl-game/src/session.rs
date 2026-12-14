@@ -3992,6 +3992,9 @@ impl Session {
         for conn in self.custom_zones.clear_applied_for(handle) {
             crate::environment::set_player_fog(&mut self.effects, conn, None, now, players, world);
         }
+        // A covering zone underneath may now apply on the next tick; reconcile now so
+        // there is no fog-free gap inside it.
+        self.update_zone_fog(players, world, now);
         true
     }
 
@@ -4076,7 +4079,7 @@ impl Session {
             .map(|(conn, state)| (*conn, state.position))
             .collect();
         self.custom_zones
-            .apply(&mut self.effects, players, world, positions, now);
+            .apply(&mut self.effects, players, world, &positions, now);
     }
 
     /// The `CommandName` of a spawned toy.
@@ -5634,6 +5637,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.custom_zones.forget_applied(conn);
         self.clear_custom_effects_on_disconnect(conn);
         if let Some(d) = &mut self.deployment {
             d.forget(conn);

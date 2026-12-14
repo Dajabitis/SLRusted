@@ -1128,22 +1128,25 @@ impl PhysicsWorld {
     }
 
     /// Adds a body from full placements, preserving per-collider material and convex flags
-    /// (the public form of the crate-private metadata path).
-    pub fn add_body_placements(&mut self, id: u32, local: Vec<ColliderPlacement>) {
-        self.add_body_with_metadata(id, local);
+    /// (the public form of the crate-private metadata path). Returns how many colliders
+    /// were actually placed (unplaceable ones — bad mesh index, singular transform — are
+    /// dropped; zero means the body has no collision at all).
+    pub fn add_body_placements(&mut self, id: u32, local: Vec<ColliderPlacement>) -> usize {
+        self.add_body_with_metadata(id, local)
     }
 
     fn add_body_with_metadata(
         &mut self,
         id: u32,
         local: impl IntoIterator<Item = ColliderPlacement>,
-    ) {
+    ) -> usize {
         self.remove_body(id);
         // Only colliders that can be placed keep a slot.
-        let local = local
+        let local: Vec<ColliderPlacement> = local
             .into_iter()
             .filter(|p| make_instance(&self.meshes, p).is_some())
             .collect();
+        let placed = local.len();
         self.bodies.push(Body {
             id,
             local,
@@ -1163,6 +1166,7 @@ impl PhysicsWorld {
             );
         }
         Self::bump_revision(&mut self.world_id, &mut self.revision);
+        placed
     }
 
     /// Adds a shared triangle mesh (Unity's built-in primitive meshes for admin toys), returning
@@ -2220,6 +2224,17 @@ impl PhysicsWorld {
         rotation: [f32; 4],
         filter: impl Into<Filter>,
     ) -> Vec<Overlap> {
+        self.overlap_box_limited(center, half, rotation, filter, usize::MAX)
+    }
+
+    fn overlap_box_limited(
+        &self,
+        center: Vec3,
+        half: Vec3,
+        rotation: [f32; 4],
+        filter: impl Into<Filter>,
+        limit: usize,
+    ) -> Vec<Overlap> {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
         if half.iter().any(|h| !h.is_finite() || *h < 0.0) {
@@ -2252,6 +2267,7 @@ impl PhysicsWorld {
             }
         }
         let mut out = Vec::new();
+        let completed = std::cell::Cell::new(0usize);
         let mut push = |index: usize, inst: &Instance| {
             if self.active(index, inst, mask)
                 && self.instance_intersects_box(index, center, half, rotation)
@@ -2263,21 +2279,24 @@ impl PhysicsWorld {
                     owner: inst.owner,
                     instance: index,
                 });
+                completed.set(completed.get() + 1);
             }
         };
         self.tlas.overlap(&query, |index| {
             let i = index as usize;
             push(i, &self.instances[i]);
-            true
+            completed.get() < limit
         });
-        self.walk_dynamic(
-            0.0,
-            |bounds, _| bounds.overlaps(&query),
-            |index, inst| {
-                push(index, inst);
-                true
-            },
-        );
+        if completed.get() < limit {
+            self.walk_dynamic(
+                0.0,
+                |bounds, _| bounds.overlaps(&query),
+                |index, inst| {
+                    push(index, inst);
+                    completed.get() < limit
+                },
+            );
+        }
         out.sort_by_key(|o| o.instance);
         out
     }
@@ -2290,15 +2309,20 @@ impl PhysicsWorld {
         rotation: [f32; 4],
         filter: impl Into<Filter>,
     ) -> bool {
-        !self.overlap_box(center, half, rotation, filter).is_empty()
+        !self
+            .overlap_box_limited(center, half, rotation, filter, 1)
+            .is_empty()
     }
 
     /// Sample centers of a swept capsule from `from` to `to` (the batch query's spacing rule).
     fn capsule_sample_centers(from: Vec3, to: Vec3, radius: f32, samples: u8) -> Vec<Vec3> {
         const SPACING: f32 = 0.25;
+        // Same bound the batch validation enforces, applied here too so a direct caller
+        // cannot turn one query into hundreds of sphere casts.
+        let samples = samples.clamp(2, 16);
         let span = length(sub(to, from));
         let needed = (span / SPACING.max(radius)).ceil() as usize;
-        let steps = needed.max(1).min(usize::from(samples.max(2)) - 1);
+        let steps = needed.max(1).min(usize::from(samples) - 1);
         (0..=steps)
             .map(|i| add(from, scale(sub(to, from), i as f32 / steps as f32)))
             .collect()

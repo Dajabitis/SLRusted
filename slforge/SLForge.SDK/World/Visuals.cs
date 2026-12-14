@@ -19,15 +19,26 @@ public static class Visuals
         : throw new GameEntityUnavailableException("Private visual could not be spawned");
 
     /// <summary>Spawns many private primitives for one recipient in one call (the
-    /// per-object spawn in order; failures are skipped and not returned).</summary>
+    /// per-object spawn in order; failures and invalid specs are skipped and not
+    /// returned — flags are forced to <see cref="PrimitiveFlags.Visible"/>).</summary>
     public static IReadOnlyList<ClientVisual> CreatePrimitivesBatch(Player recipient, IEnumerable<PrimitiveSettings> specs)
     {
         var created = new List<ClientVisual>();
         foreach (var spec in specs)
         {
+            if (!Valid(spec)) continue;
             if (recipient.ClientWorld.TrySpawnPrimitive(spec.Shape, spec.Pose, spec.Color, out var visual))
                 created.Add(visual);
         }
         return created;
     }
+
+    static bool Valid(PrimitiveSettings spec) =>
+        float.IsFinite(spec.Pose.Position.X) && float.IsFinite(spec.Pose.Position.Y) && float.IsFinite(spec.Pose.Position.Z)
+        && float.IsFinite(spec.Pose.Scale.X) && float.IsFinite(spec.Pose.Scale.Y) && float.IsFinite(spec.Pose.Scale.Z)
+        && float.IsFinite(spec.Pose.Rotation.X) && float.IsFinite(spec.Pose.Rotation.Y)
+        && float.IsFinite(spec.Pose.Rotation.Z) && float.IsFinite(spec.Pose.Rotation.W)
+        && spec.Pose.Rotation.LengthSquared() > 0
+        && float.IsFinite(spec.Color.X) && float.IsFinite(spec.Color.Y)
+        && float.IsFinite(spec.Color.Z) && float.IsFinite(spec.Color.W);
 }

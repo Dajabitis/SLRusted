@@ -847,6 +847,7 @@ fn apply_config_reload(
     next.network.online = config.network.online;
     next.central_server = config.central_server.clone();
     next.world.data = config.world.data.clone();
+    next.world.generation = config.world.generation;
     next.slforge = config.slforge.clone();
     next.admin.app_folder = config.admin.app_folder.clone();
     candidate.settings.config = next.clone();
@@ -2166,7 +2167,7 @@ fn build_round(
         recontainer_set = true;
         break;
     }
-    if !recontainer_set {
+    if !recontainer_set && !generation_disabled {
         log("WARNING: no SCP-079 recontainer (re-run tools/asset-extract colliders)");
     }
 

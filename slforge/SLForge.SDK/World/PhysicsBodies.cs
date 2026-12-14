@@ -46,17 +46,28 @@ public static class PhysicsBodies
         TryCreateCapsule(position, rotation, size, out var body, flags) ? body
         : throw new GameEntityUnavailableException("Capsule body could not be spawned");
 
-    /// <summary>Spawns many primitive bodies in one call; failures are skipped.</summary>
+    /// <summary>Spawns many primitive bodies in one call; failures and invalid specs
+    /// are skipped (never an exception for a bad entry mid-batch).</summary>
     public static IReadOnlyList<AdminToy> CreatePrimitivesBatch(IEnumerable<PrimitiveSettings> specs)
     {
         var created = new List<AdminToy>();
         foreach (var spec in specs)
         {
+            if (!Valid(spec)) continue;
             if (AdminToys.TrySpawnPrimitive(spec, out var body))
                 created.Add(body);
         }
         return created;
     }
+
+    static bool Valid(PrimitiveSettings spec) =>
+        float.IsFinite(spec.Pose.Position.X) && float.IsFinite(spec.Pose.Position.Y) && float.IsFinite(spec.Pose.Position.Z)
+        && float.IsFinite(spec.Pose.Scale.X) && float.IsFinite(spec.Pose.Scale.Y) && float.IsFinite(spec.Pose.Scale.Z)
+        && float.IsFinite(spec.Pose.Rotation.X) && float.IsFinite(spec.Pose.Rotation.Y)
+        && float.IsFinite(spec.Pose.Rotation.Z) && float.IsFinite(spec.Pose.Rotation.W)
+        && spec.Pose.Rotation.LengthSquared() > 0
+        && float.IsFinite(spec.Color.X) && float.IsFinite(spec.Color.Y)
+        && float.IsFinite(spec.Color.Z) && float.IsFinite(spec.Color.W);
 
     /// <summary>Destroys many primitive bodies; returns how many were removed.</summary>
     public static int DestroyBatch(IEnumerable<AdminToy> bodies)

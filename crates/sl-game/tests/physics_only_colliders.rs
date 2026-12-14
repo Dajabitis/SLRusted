@@ -115,6 +115,79 @@ fn physics_only_collider_spawned_before_physics_attaches_later() {
 }
 
 #[test]
+fn physics_only_collider_rejects_invalid_poses_and_unplaceable_shapes() {
+    let mut toys = AdminToys::default();
+    let mut physics = empty_physics();
+    // Zero/negative scale and non-finite or zero rotation are rejected at spawn and move.
+    for (rotation, scale) in [
+        ([0.0, 0.0, 0.0, 0.0], Some([1.0, 1.0, 1.0])),
+        ([f32::NAN, 0.0, 0.0, 1.0], Some([1.0, 1.0, 1.0])),
+        ([0.0, 0.0, 0.0, 1.0], Some([0.0, 1.0, 1.0])),
+        ([0.0, 0.0, 0.0, 1.0], Some([-1.0, 1.0, 1.0])),
+    ] {
+        assert!(
+            toys.spawn_physics_collider(
+                box_placement(false),
+                [0.0, 0.0, 0.0],
+                rotation,
+                scale,
+                Some(&mut physics),
+            )
+            .is_none(),
+            "pose {rotation:?} scale {scale:?}"
+        );
+    }
+    // A placement referencing a mesh this world does not have places nothing: no handle.
+    let foreign = vec![ColliderPlacement::new((
+        Shape::Mesh(99),
+        Affine::IDENTITY,
+        0,
+        false,
+        0,
+        0,
+    ))];
+    assert!(
+        toys.spawn_physics_collider(
+            foreign,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            None,
+            Some(&mut physics),
+        )
+        .is_none()
+    );
+    assert_eq!(toys.physics_collider_count(), 0);
+
+    let handle = toys
+        .spawn_physics_collider(
+            box_placement(false),
+            [0.0, 0.0, 5.0],
+            [0.0, 0.0, 0.0, 2.0], // non-unit: normalized on the way in
+            Some([1.0, 1.0, 1.0]),
+            Some(&mut physics),
+        )
+        .expect("non-unit rotation normalizes");
+    assert!(
+        physics
+            .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1u32)
+            .is_some()
+    );
+    assert!(!toys.set_physics_collider_transform(
+        handle,
+        [f32::NAN, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+        Some([1.0, 1.0, 1.0]),
+        Some(&mut physics),
+    ));
+    assert!(
+        physics
+            .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1u32)
+            .is_some(),
+        "rejected move keeps the collider in place"
+    );
+}
+
+#[test]
 fn physics_only_collider_rejects_empty_placements() {
     let mut toys = AdminToys::default();
     let mut physics = empty_physics();

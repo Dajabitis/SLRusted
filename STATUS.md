@@ -1,5 +1,15 @@
 # SLRusted — актуальное состояние
 
+## Custom World · feature/slforge-custom-world · 14 декабря 2026 (локально, не опубликовано)
+
+Отдельный worktree `D:\SLRusted-custom-world` от базы `ddcf4352` (Unified). Контрольная Alpha 5 не изменена. Коммиты: `12b72fc1` disabled generation, `cb811492` physics, `751ce77b` zones/fog/batch, `1260c0e2` Rust SDK + demo, `e8dd7c4d` C# facades; этот раздел — документация поверх них, бинарь собран из `e8dd7c4d`.
+
+Реализовано и проверено тестами: `generation = "disabled"` шлёт подтверждённый по Dedicated 15.0 seed −1 и строит пустую facility (сцена-объекты остаются, обязателен `world/custom-spawnpoints.json`, обычный режим не изменён); physics-only коллайдеры без NetObject; `overlap_box`/sampled capsule queries и batch-варианты; trigger в Hit/Overlap; зоны с туманом и per-player FogControl; batch-примитивы; Rust SDK с трекингом объектов плагина (destroy на unload); C# фасады Environment/Visuals/PhysicsBodies без изменения ABI. Демо-карта — интеграционный тест `custom_world_demo` на реальной Session. Полный контракт и ограничения: [Custom World](docs/CUSTOM-WORLD.md).
+
+Главный вывод по погоде: настоящий падающий снег сервером не управляется (частицы `Snowbits` зашиты в рождественский вариант поверхности и выбираются локальным билдом клиента); управляем только туман. C#-зоны и C# physics-only без NetObject отложены до ABI-слотов Native Module Generator (предложение в документе); кастомные двери — отдельный план там же.
+
+Проверки (Windows, `--jobs 2`, target `D:\SLRusted-build-cache\target`): целевые тесты sl-config/sl-game/sl-physics/slrusted (включая 128 тестов физики и демо на реальных данных 15.0), C# mock-тесты 449 утверждений, fmt и Clippy `-D warnings` затронутых пакетов. Release `dist/custom-world-e8dd7c4d/slrusted.exe`, SHA-256 `3A8D02FF1F8C5F85CC15D59EF2DD40149AE011AD8ED39E0A302F2C5CB031D03B`, `--version` = `0.1.0-alpha.5 (e8dd7c4d…)`. Smoke disabled-режима на loopback: seed −1, listening, штатный quit; без spawnpoints — fail-fast с понятной ошибкой. Замеры: admin_toys_bench (spawn mean 362 µs, 300 игрушек/тик 404 µs, RSS 163 MiB с полной facility) и replication_bench (5000 статичных объектов ≈58 µs/тик; все грязные — 3.1 ms/тик). Приёмка оригинальным клиентом **не выполнена** — см. [CLIENT_QA_REQUIRED](CLIENT_QA_REQUIRED.md).
+
 ## Alpha 5 · проверенный кандидат 36a42348 · 14 декабря 2026
 
 Windows x64, сборка и проверки на `36a42348d097e741994ae0eb12bcf7348ded0058`. Комплект `D:/SLRusted-Alpha5-win-x64-36a42348`. SHA-256 slrusted.exe `D4D3BCDF7504BE0C7419E9DD10A9FBC9A2950C94F229855AF1363D243B9D1CEE`. Изменения после этого SHA только документируют результат.

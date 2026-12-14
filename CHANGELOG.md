@@ -1,5 +1,12 @@
 # Changelog
 
+## Custom World infrastructure · unpublished, 2026-12-14
+
+- Opt-in `generation = "disabled"`: sends the verified `SeedSynchronizer` generation-disabled seed (−1), builds no vanilla facility, and requires operator `custom-spawnpoints.json`. Vanilla mode unchanged.
+- Physics-only colliders with no replicated object (Rust SDK + Session), `overlap_box`/`check_box`, sampled capsule cast/overlap queries with batch equivalents, and trigger reporting on hits/overlaps.
+- Custom zones with per-player forced fog (`FogControl`), batch primitive spawning for public and private visuals, and a harness-level demo custom map. Server-controllable falling snow was investigated and does not exist on the stock client; only fog is controllable (see [Custom World](docs/CUSTOM-WORLD.md)).
+- C# facades (`Environment`, `Visuals`, `PhysicsBodies`) on the existing ABI; C# zones and no-NetObject physics colliders await appended WorldApiV1 slots.
+
 ## Alpha 5 · Windows x64 release candidate 36a42348 · 14 December 2026
 
 - Recorded all five corrected regressions in the strict workspace log. The paired capture matched 582/582 map objects with 713 identical components; 45 known component differences remain excluded.

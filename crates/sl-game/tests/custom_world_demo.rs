@@ -86,6 +86,11 @@ fn custom_world_demo_map() {
         "world/colliders.json",
     ];
     if needed.iter().any(|p| !root.join(p).exists()) {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
+        );
         eprintln!("skipped: extracted data missing");
         return;
     }

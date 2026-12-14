@@ -70,9 +70,18 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 /// One object a plugin spawned through this SDK, destroyed when its plugin unloads.
+/// Colliders and zones carry the session scene stamp: their id spaces reset with a
+/// new session, so an entry from an older scene must never destroy a same-id object
+/// in the current one. (Toy/private net ids are monotonic for the process `World`.)
 enum TrackedObject {
-    PhysicsCollider(PhysicsColliderHandle),
-    Zone(ZoneHandle),
+    PhysicsCollider {
+        scene: u64,
+        handle: PhysicsColliderHandle,
+    },
+    Zone {
+        scene: u64,
+        handle: ZoneHandle,
+    },
     PrimitiveToy(u32),
     PrivateVisual {
         net: u32,
@@ -841,7 +850,10 @@ impl Game<'_> {
             .session
             .spawn_physics_collider(placements, position, rotation, scale)
             .ok_or(Error::Rejected)?;
-        self.track(TrackedObject::PhysicsCollider(handle));
+        self.track(TrackedObject::PhysicsCollider {
+            scene: self.session.world_id(),
+            handle,
+        });
         Ok(PhysicsCollider {
             scene: self.session.world_id(),
             handle,
@@ -890,6 +902,33 @@ impl Game<'_> {
         Ok(net)
     }
 
+    /// Updates one of the recipient's private visuals (pose/color; shape is immutable
+    /// on the private path). Fails when the visual is not that player's.
+    pub fn update_private_primitive(
+        &mut self,
+        net_id: u32,
+        spec: PluginPrimitive,
+        recipient: Player,
+    ) -> Result {
+        recipient.check(self)?;
+        if !spec.valid() {
+            return Err(Error::Invalid);
+        }
+        accepted(
+            self.session
+                .plugin_update_private_primitive(net_id, spec, self.world),
+        )
+    }
+
+    /// Destroys one of the recipient's private visuals.
+    pub fn destroy_private_primitive(&mut self, net_id: u32, recipient: Player) -> Result {
+        recipient.check(self)?;
+        accepted(
+            self.world
+                .destroy_private_visual(self.server, net_id, recipient.conn, self.now),
+        )
+    }
+
     /// Destroys one public admin toy by net id.
     pub fn destroy_admin_toy(&mut self, net_id: u32) -> Result {
         accepted(
@@ -906,7 +945,10 @@ impl Game<'_> {
             .session
             .create_zone(bounds, fog)
             .ok_or(Error::Invalid)?;
-        self.track(TrackedObject::Zone(handle));
+        self.track(TrackedObject::Zone {
+            scene: self.session.world_id(),
+            handle,
+        });
         Ok(Zone {
             scene: self.session.world_id(),
             handle,
@@ -1109,9 +1151,16 @@ impl Callback {
             })
             .map(|scope| scope.spawned.clone());
         game.tracked_sink = sink;
-        let result = self.dispatch(game, plugins, lease);
+        // A panicking handler must not leave another plugin's sink attached to the
+        // reused Game: clear first, then resume the unwind for the caller's guard.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.dispatch(game, plugins, lease)
+        }));
         game.tracked_sink = None;
-        result
+        match result {
+            Ok(result) => result,
+            Err(unwind) => std::panic::resume_unwind(unwind),
+        }
     }
 
     fn dispatch(self, game: &mut Game<'_>, plugins: &mut Plugins, lease: &Weak<()>) -> Result {
@@ -1192,12 +1241,16 @@ impl Scope {
     fn retire(self, game: &mut Game<'_>, owner: &str) {
         for object in self.spawned.borrow_mut().drain(..) {
             match object {
-                TrackedObject::PhysicsCollider(handle) => {
-                    game.session.destroy_physics_collider(handle);
+                TrackedObject::PhysicsCollider { scene, handle } => {
+                    if scene == game.session.world_id() {
+                        game.session.destroy_physics_collider(handle);
+                    }
                 }
-                TrackedObject::Zone(handle) => {
-                    game.session
-                        .destroy_zone(handle, game.now, game.players, game.world);
+                TrackedObject::Zone { scene, handle } => {
+                    if scene == game.session.world_id() {
+                        game.session
+                            .destroy_zone(handle, game.now, game.players, game.world);
+                    }
                 }
                 TrackedObject::PrimitiveToy(net) => {
                     game.session

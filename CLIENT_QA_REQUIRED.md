@@ -54,6 +54,17 @@ Use the **server console**. Substitute the current numeric IDs from `players` (i
 
 Use the [record template](#record-template) below, one row per ID and perspective. On failure save the **first** divergent action, exact time/time zone, round, room, role and player IDs, expected vs actual HP/items, repeat count, Windows/client build, EXE SHA-256, seed/TPS and config. Keep console output, `AppData\ServerLogs\7777\Round *.txt` under the printed run folder, each affected client's `Player.log` before relaunch, and synchronized owner/observer clips. Keep evidence private; redact identifiers, keys and tokens before sharing excerpts. These cases do not sign off the separate gates below.
 
+## Custom World · disabled generation (feature/slforge-custom-world, pending)
+
+Server: `dist\custom-world-e8dd7c4d\slrusted.exe` (SHA-256 `3A8D02FF1F8C5F85CC15D59EF2DD40149AE011AD8ED39E0A302F2C5CB031D03B`) with the bundled `slrusted.toml` (`generation = "disabled"`, loopback 7779, 120 TPS) and `data\world\custom-spawnpoints.json`. Automated evidence (wire/codecs, server raycasts, Session harness) does **not** prove rendering. Record build, client build and viewpoints per case; mark unobserved steps NOT TESTED.
+
+- CW1: join a disabled-generation server. PASS only if loading completes, no vanilla rooms render, and your player stands at the custom spawnpoint. Record whether remote players/items appear at their true positions or collapse toward the origin (waypoint-id-0 risk).
+- CW2: with a second client, build/observe the demo objects (physics-only floor and pillar are invisible but solid: walk into the pillar and onto the floor; the visual-only cube is visible but walk-through; the combined wall is both). Record each separately.
+- CW3: a private visual (plugin `spawn_private_primitive` for player A) is visible to A only, never to B; after A disconnects/reconnects it does not reappear.
+- CW4: forced fog (`Environment.SetFog`/zone) changes only the target player's weather; clearing restores it. Confirm no particles fall anywhere (server-controlled snowfall does not exist on the stock client — a FAIL is any claim of controllable snow, record what is actually seen).
+- CW5: late join after round start and one `roundrestart`: the new round again sends seed −1, custom spawnpoints apply, and previous toys/zones/fog do not leak into the new round.
+- CW6: compare the same build in vanilla mode (`generation` unset): normal facility, doors and spawns unchanged.
+
 ## December 12 beta helicopter
 
 - Test a primary NTF wave from a passenger and observer at 120 TPS. Record arrival, per-rope dummy order, wait pose, inventory lock, release of controls, landing positions and departure after the final dummy. Compare times against a matching native run.

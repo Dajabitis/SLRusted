@@ -26,6 +26,11 @@ fn spec(position: [f32; 3], flags: u8) -> PluginPrimitive {
 fn batch_spawns_public_and_private_primitives() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !root.join("world/identities.json").exists() || !root.join("schema/schema.json").exists() {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
+        );
         eprintln!("skipped: extracted data missing");
         return;
     }
