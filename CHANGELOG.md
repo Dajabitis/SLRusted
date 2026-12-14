@@ -1,5 +1,11 @@
 # Changelog
 
+## SLForge SDK stabilization (unpublished, 2026-12-14)
+
+- Keep ABI 22 and public signatures; avoid unused damage snapshots on an empty native bus and redundant stack materialization in optimized handlers.
+- Share immutable identity fields and use borrowed lookup in the warmed timing sink. Keep generation, owner, validation, cancellation and rollback checks.
+- Add [comparative fanout measurements and caveats](docs/SLFORGE-DAMAGE-MEASUREMENTS.md) and a [proposal for generated service wrappers](docs/SLFORGE-NATIVE-WRAPPER-PLAN.md). No runtime migration.
+
 ## SLForge public SDK · unpublished, 2026-12-14
 
 - Add [C# and Rust examples](slforge/README.md) for joins, staged damage decisions, per-item state, stacked effects, permission-gated commands and map interactions. The Rust host explicitly opts in; no dynamic Rust loader is introduced.

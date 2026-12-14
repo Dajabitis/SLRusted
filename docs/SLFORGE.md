@@ -1,5 +1,8 @@
 # SLForge — единая спецификация API, событий и расширений SLRusted
 
+ABI 22: [раздельные замеры Rust, C# и полного моста](SLFORGE-DAMAGE-MEASUREMENTS.md).
+[Обёртки нативных модулей](SLFORGE-NATIVE-WRAPPER-PLAN.md) пока только в плане.
+
 ## Публичный SDK: с чего начать
 
 Для первого плагина откройте [короткую инструкцию](../slforge/README.md) и
