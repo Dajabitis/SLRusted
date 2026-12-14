@@ -56,7 +56,7 @@ Use the [record template](#record-template) below, one row per ID and perspectiv
 
 ## Custom World · disabled generation (feature/slforge-custom-world, pending)
 
-Server: `dist\custom-world-e8dd7c4d\slrusted.exe` (SHA-256 `3A8D02FF1F8C5F85CC15D59EF2DD40149AE011AD8ED39E0A302F2C5CB031D03B`) with the bundled `slrusted.toml` (`generation = "disabled"`, loopback 7779, 120 TPS) and `data\world\custom-spawnpoints.json`. Automated evidence (wire/codecs, server raycasts, Session harness) does **not** prove rendering. Record build, client build and viewpoints per case; mark unobserved steps NOT TESTED.
+Server: `dist\custom-world-100e4a55\slrusted.exe` (SHA-256 `2C9878B25E08A5C7BD10E0EC0EC50C5DBF849AC626B33190668A461F8F051447`) with the bundled `slrusted.toml` (`generation = "disabled"`, loopback 7779, 120 TPS) and `data\world\custom-spawnpoints.json`. Automated evidence (wire/codecs, server raycasts, Session harness) does **not** prove rendering. Record build, client build and viewpoints per case; mark unobserved steps NOT TESTED.
 
 - CW1: join a disabled-generation server. PASS only if loading completes, no vanilla rooms render, and your player stands at the custom spawnpoint. Record whether remote players/items appear at their true positions or collapse toward the origin (waypoint-id-0 risk).
 - CW2: with a second client, build/observe the demo objects (physics-only floor and pillar are invisible but solid: walk into the pillar and onto the floor; the visual-only cube is visible but walk-through; the combined wall is both). Record each separately.
