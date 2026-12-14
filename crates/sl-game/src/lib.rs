@@ -23,6 +23,7 @@ pub mod drawable_lines;
 pub mod dummy_keys;
 mod effects;
 pub mod elevators;
+pub mod environment;
 pub mod escape;
 pub mod facility;
 pub mod firearms;

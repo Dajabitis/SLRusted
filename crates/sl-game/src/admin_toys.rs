@@ -602,6 +602,80 @@ impl AdminToys {
         .ok()
     }
 
+    /// Spawns many public primitives in one call (the per-object path above, in order).
+    /// Invalid specs are skipped; the returned ids are the successful spawns, in order.
+    /// Each spawn still replicates immediately — callers building large worlds should
+    /// batch by tick (one batch per owner drain) rather than one object per callback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_primitives_batch(
+        &mut self,
+        specs: impl IntoIterator<Item = PluginPrimitive>,
+        physics: Option<&mut PhysicsWorld>,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<u32> {
+        let mut physics = physics;
+        specs
+            .into_iter()
+            .filter_map(|spec| {
+                self.spawn_plugin_primitive(
+                    spec,
+                    None,
+                    physics.as_deref_mut(),
+                    world,
+                    waypoints,
+                    server,
+                    now,
+                )
+            })
+            .collect()
+    }
+
+    /// Spawns many private (per-recipient, visual-only) primitives in one call.
+    /// Recipient and capacity policy is the single-spawn one; failures are skipped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_private_primitives_batch(
+        &mut self,
+        specs: impl IntoIterator<Item = PluginPrimitive>,
+        recipient: ConnectionId,
+        physics: Option<&mut PhysicsWorld>,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<u32> {
+        let mut physics = physics;
+        specs
+            .into_iter()
+            .filter_map(|spec| {
+                self.spawn_plugin_primitive(
+                    spec,
+                    Some(recipient),
+                    physics.as_deref_mut(),
+                    world,
+                    waypoints,
+                    server,
+                    now,
+                )
+            })
+            .collect()
+    }
+
+    /// Applies many private-primitive updates in one call; returns how many applied.
+    /// All updates dirty their objects for the next send tick (one EntityState wave).
+    pub fn update_private_primitives_batch(
+        &mut self,
+        updates: &[(u32, PluginPrimitive)],
+        world: &mut World,
+    ) -> usize {
+        updates
+            .iter()
+            .filter(|(id, spec)| self.update_private_primitive(*id, *spec, world))
+            .count()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn spawn_inner(
         &mut self,

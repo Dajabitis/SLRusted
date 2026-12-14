@@ -657,6 +657,8 @@ pub struct Session {
     pub(crate) searches: crate::pickups::Searches,
     /// The admin toys (`spawntoy`): their prefabs, searches and target damage reports.
     pub(crate) admin_toys: crate::admin_toys::AdminToys,
+    /// Custom-world zones and the fog they apply (`environment::CustomZones`).
+    pub(crate) custom_zones: crate::environment::CustomZones,
     /// `ServerSpecificSettingsSync`: the server settings tab and its implementation examples.
     pub(crate) sss: sss::Sss,
     /// The RA permissions of every connection, refreshed by the main loop for the SSS examples
@@ -1002,6 +1004,7 @@ impl Session {
             inventories: None,
             searches: crate::pickups::Searches::with_schema(schema.clone()),
             admin_toys: crate::admin_toys::AdminToys::with_schema(schema),
+            custom_zones: crate::environment::CustomZones::default(),
             sss: sss::Sss::default(),
             sss_permission_cache: HashMap::new(),
             friendly_fire,
@@ -3845,6 +3848,68 @@ impl Session {
         self.admin_toys.update_private_primitive(id, spec, world)
     }
 
+    /// Spawns many public primitives at once (visual-only, physics-only or combined by
+    /// each spec's flags). Invalid specs are skipped; returns the spawned ids in order.
+    pub fn spawn_primitives_batch(
+        &mut self,
+        specs: impl IntoIterator<Item = crate::admin_toys::PluginPrimitive>,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<u32> {
+        self.admin_toys.spawn_primitives_batch(
+            specs,
+            self.physics.as_mut(),
+            world,
+            &mut self.waypoints,
+            server,
+            now,
+        )
+    }
+
+    /// Spawns many private (visual-only, one recipient) primitives at once.
+    pub fn spawn_private_primitives_batch(
+        &mut self,
+        specs: impl IntoIterator<Item = crate::admin_toys::PluginPrimitive>,
+        recipient: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<u32> {
+        self.admin_toys.spawn_private_primitives_batch(
+            specs,
+            recipient,
+            self.physics.as_mut(),
+            world,
+            &mut self.waypoints,
+            server,
+            now,
+        )
+    }
+
+    /// Applies many private-primitive updates; returns how many applied.
+    pub fn update_private_primitives_batch(
+        &mut self,
+        updates: &[(u32, crate::admin_toys::PluginPrimitive)],
+        world: &mut World,
+    ) -> usize {
+        self.admin_toys
+            .update_private_primitives_batch(updates, world)
+    }
+
+    /// Destroys many public admin toys (full per-toy cleanup); returns how many were removed.
+    pub fn destroy_admin_toys_batch(
+        &mut self,
+        ids: &[u32],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        ids.iter()
+            .filter(|id| self.destroy_admin_toy(**id, world, server, now).is_some())
+            .count()
+    }
+
     /// Spawns a physics-only collider: server-side collision with no replicated object,
     /// so nothing is sent to clients whenever they join. `placements` are body-local
     /// colliders; their group and owner become the returned handle's id.
@@ -3897,6 +3962,117 @@ impl Session {
 
     pub fn physics_collider_count(&self) -> usize {
         self.admin_toys.physics_collider_count()
+    }
+
+    /// Creates a custom zone (server-side bounds, optionally forcing fog inside).
+    /// Invalid bounds or fog values return `None`.
+    pub fn create_zone(
+        &mut self,
+        bounds: crate::environment::ZoneBounds,
+        fog: Option<u8>,
+    ) -> Option<crate::environment::ZoneHandle> {
+        self.custom_zones.create(bounds, fog)
+    }
+
+    /// Destroys a zone and clears the fog it applied, immediately.
+    pub fn destroy_zone(
+        &mut self,
+        handle: crate::environment::ZoneHandle,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        if !self.custom_zones.destroy(handle) {
+            return false;
+        }
+        for conn in self.custom_zones.clear_applied_for(handle) {
+            crate::environment::set_player_fog(&mut self.effects, conn, None, now, players, world);
+        }
+        true
+    }
+
+    /// Changes a zone's fog and reapplies zone fog immediately.
+    pub fn set_zone_fog(
+        &mut self,
+        handle: crate::environment::ZoneHandle,
+        fog: Option<u8>,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        if !self.custom_zones.set_fog(handle, fog) {
+            return false;
+        }
+        self.update_zone_fog(players, world, now);
+        true
+    }
+
+    pub fn zone_at(&self, position: [f32; 3]) -> Option<crate::environment::ZoneHandle> {
+        self.custom_zones.zone_at(position)
+    }
+
+    pub fn zone_contains(
+        &self,
+        handle: crate::environment::ZoneHandle,
+        position: [f32; 3],
+    ) -> bool {
+        self.custom_zones.contains(handle, position)
+    }
+
+    pub fn zone(
+        &self,
+        handle: crate::environment::ZoneHandle,
+    ) -> Option<crate::environment::CustomZone> {
+        self.custom_zones.get(handle).copied()
+    }
+
+    pub fn zone_count(&self) -> usize {
+        self.custom_zones.len()
+    }
+
+    /// Removes every custom zone and the fog they applied.
+    pub fn clear_custom_zones(&mut self, now: f64, players: &Players, world: &mut World) -> usize {
+        for conn in self.custom_zones.applied_connections() {
+            crate::environment::set_player_fog(&mut self.effects, conn, None, now, players, world);
+        }
+        self.custom_zones.clear()
+    }
+
+    /// Forces (or with `None`, clears) one player's fog. Zone fog reapplies on the next
+    /// tick for players inside a fog zone, so a manual value there is temporary.
+    pub fn set_player_fog(
+        &mut self,
+        conn: ConnectionId,
+        fog: Option<u8>,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        self.custom_zones.forget_applied(conn);
+        crate::environment::set_player_fog(&mut self.effects, conn, fog, now, players, world)
+    }
+
+    /// The player's current `FogControl` intensity byte (fog type + 1, 0 = none).
+    pub fn player_fog_intensity(&self, conn: ConnectionId) -> u8 {
+        self.effects
+            .intensity(conn, crate::effects::Effect::FogControl)
+    }
+
+    /// Reconciles zone fog against authoritative role positions. Called once per tick;
+    /// with no zones or applied fog it returns immediately.
+    pub fn update_zone_fog(&mut self, players: &Players, world: &mut World, now: f64) {
+        // Still reconcile when the registry is empty but fog remains applied (destroyed
+        // zone); the common no-custom-world case returns before touching roles.
+        if self.custom_zones.is_empty() && !self.custom_zones.has_applied() {
+            return;
+        }
+        let positions: Vec<(ConnectionId, [f32; 3])> = self
+            .roles
+            .iter()
+            .map(|(conn, state)| (*conn, state.position))
+            .collect();
+        self.custom_zones
+            .apply(&mut self.effects, players, world, positions, now);
     }
 
     /// The `CommandName` of a spawned toy.
@@ -6849,6 +7025,7 @@ impl Session {
             );
         }
         self.admin_toys.update(&self.roles, world, server, now);
+        self.update_zone_fog(players, world, now);
         self.sss_update(players, world, server, now, simulation_dt as f32);
         for net_id in self.searches.take_collected_pickups() {
             self.lockers.forget_pickup_in_world(world, net_id);
