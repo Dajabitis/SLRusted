@@ -219,3 +219,185 @@ fn shooter_backtrack_uses_recent_motion_and_requires_visibility_for_forecast() {
     assert!((visible[0] - 0.3).abs() < 1e-5, "forecast {visible:?}");
     assert_eq!(visible[1..], current[1..]);
 }
+
+/// `BuckshotHitreg` damage divisor/cap, `DisruptorHitregModule` single-shot final
+/// penetration divisor, and the rapid Disruptor handler, exercised through
+/// `Session::fire` against extracted player data.
+#[test]
+fn buckshot_and_disruptor_hits_apply_the_original_damage_rules() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let [schema_path, identities_path, roles_path] = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/roles.json",
+    ]
+    .map(|file| root.join(file));
+    if [&schema_path, &identities_path, &roles_path]
+        .iter()
+        .any(|path| !path.exists())
+    {
+        eprintln!("skipped: extracted player data missing");
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &identities_path).unwrap();
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_slice(&std::fs::read(&roles_path).unwrap()).unwrap();
+
+    // Fresh session: conn 1 = Scientist shooter at the origin facing +Z and tilted
+    // down 15 degrees, conn 2/3 = victims downrange at torso height.
+    let build = |victim_roles: [i8; 2]| {
+        let factory =
+            PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+        let mut rng = rand::thread_rng();
+        let mut session = Session::new(
+            Default::default(),
+            schema.clone(),
+            RoleSpawnpoints::new(&roles, &sl_mapgen::Facility::default(), &mut rng),
+            Waypoints::from_net_ids(vec![(1, [0.0; 3])]),
+            None,
+            20,
+        );
+        let mut players = crate::players::Players::new(factory, "salt".into());
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        for (conn, r) in [
+            (1, role::SCIENTIST),
+            (2, victim_roles[0]),
+            (3, victim_roles[1]),
+        ] {
+            server.on_connected(conn, 0.0);
+            players
+                .on_add_player(&mut world, &mut server, conn, 0.0)
+                .unwrap();
+            session.on_player_added(conn);
+            session.set_role(conn, r, &players, &mut world, &mut server, 0.0, &mut rng);
+        }
+        session.roles.get_mut(&1).unwrap().position = [0.0, 0.0, 0.0];
+        session.roles.get_mut(&2).unwrap().position = [0.0, 0.9, 3.0];
+        session.roles.get_mut(&3).unwrap().position = [0.0, 0.9, 5.0];
+        (session, players, world, server)
+    };
+    // Horizontal shot: the camera sits at the shooter's eye height (about 0.63 m
+    // above the role origin in this harness), crossing the victims' capsules.
+    let tilted = [0.0, 0.0, 0.0, 1.0];
+    let shot = |damage: f32, kind: ShotKind| Shot {
+        serial: 1,
+        item_type: item::GUN_COM15,
+        ammo_type: item::AMMO_9,
+        bullets: 1,
+        backtrack: Backtrack {
+            owner_position: crate::waypoints::RelativePosition::NONE,
+            owner_rotation: tilted,
+            target: 0,
+            target_position: crate::waypoints::RelativePosition::NONE,
+            created: 1.0,
+        },
+        damage,
+        penetration: 100.0,
+        full_damage_distance: 10.0,
+        falloff_distance: 10.0,
+        inaccuracy: 0.0,
+        kind,
+    };
+    let health = |session: &Session, conn| session.health(conn).unwrap().health;
+
+    // Buckshot: 90 base damage over MaxHits 2, 13 pellets on one target -> only the
+    // first two pellets land, at 45 each.
+    {
+        let (mut session, players, mut world, mut server) = build([role::CLASS_D, role::CLASS_D]);
+        let spec = crate::firearms::buckshot::ShotSpec {
+            pattern: crate::firearms::buckshot::Pattern {
+                pellets: vec![[0.0, 0.0]; 13],
+                max_hits: 2,
+                randomness: 0.0,
+                overall_scale: 1.0,
+            },
+            spread_multiplier: 1.0,
+            spread_predictability: 1.0,
+        };
+        let before = health(&session, 2);
+        session.fire(
+            1,
+            &shot(90.0, ShotKind::Buckshot(spec)),
+            &players,
+            &mut world,
+            &mut server,
+            1.0,
+        );
+        let after = health(&session, 2);
+        assert!(
+            (before - after - 90.0).abs() < 0.5,
+            "buckshot dealt {} (before {before}, after {after}), expected exactly 90",
+            before - after
+        );
+    }
+
+    // Disruptor single shot through two victims: both take damage/2 (final count),
+    // not full then halved.
+    {
+        let (mut session, players, mut world, mut server) = build([role::CLASS_D, role::CLASS_D]);
+        let before2 = health(&session, 2);
+        let before3 = health(&session, 3);
+        session.fire(
+            1,
+            &shot(
+                100.0,
+                ShotKind::Disruptor {
+                    firing_state: crate::damage::disruptor_firing_state::FIRING_SINGLE,
+                    radius: 1.0,
+                    range: 0.0,
+                    explosion: None,
+                    division_per_target: 2.0,
+                },
+            ),
+            &players,
+            &mut world,
+            &mut server,
+            1.0,
+        );
+        assert!(
+            (before2 - health(&session, 2) - 50.0).abs() < 0.5,
+            "first beam target took {}, expected 50 (100 / 2^(2-1))",
+            before2 - health(&session, 2)
+        );
+        assert!(
+            (before3 - health(&session, 3) - 50.0).abs() < 0.5,
+            "second beam target took {}, expected 50",
+            before3 - health(&session, 3)
+        );
+    }
+
+    // Disruptor rapid shot at SCP-049-2: `DisruptorDamageHandler` doubles zombie
+    // damage (40 -> 80); a plain firearm handler would deal only 40.
+    {
+        let (mut session, players, mut world, mut server) = build([role::SCP_049_2, role::CLASS_D]);
+        // The zombie's origin pose sits lower than a human's; centre it on the ray
+        // and move the bystander out of the lane.
+        session.roles.get_mut(&2).unwrap().position = [0.0, 0.6, 3.0];
+        session.roles.get_mut(&3).unwrap().position = [10.0, 0.9, 5.0];
+        let before = health(&session, 2);
+        session.fire(
+            1,
+            &shot(
+                40.0,
+                ShotKind::Disruptor {
+                    firing_state: crate::damage::disruptor_firing_state::FIRING_RAPID,
+                    radius: 0.0,
+                    range: 0.0,
+                    explosion: None,
+                    division_per_target: 1.0,
+                },
+            ),
+            &players,
+            &mut world,
+            &mut server,
+            1.0,
+        );
+        let dealt = before - health(&session, 2);
+        assert!(
+            (dealt - 80.0).abs() < 0.5,
+            "rapid disruptor dealt {dealt} to SCP-049-2, expected 80 (2x zombie multiplier)"
+        );
+    }
+}

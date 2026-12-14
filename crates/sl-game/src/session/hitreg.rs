@@ -634,11 +634,35 @@ impl Session {
                 .map(|_| spread(forward, shot.inaccuracy, &mut rng))
                 .collect(),
         };
+        // `BuckshotHitreg.DamageAtDistance` divides by the active pattern's `MaxHits`
+        // and its `ServerApplyDestructibleDamage` caps pellets per destructible at
+        // `MaxHits`; both are per-shot, per-target state.
+        let buckshot_max_hits = match &shot.kind {
+            ShotKind::Buckshot(spec) => Some(spec.pattern.max_hits.max(1)),
+            _ => None,
+        };
+        let pellets_fired = dirs.len();
+        let mut buckshot_misses = 0usize;
+        let mut hit_counters_players = HashMap::new();
+        let mut hit_counters_windows = HashMap::new();
+        let mut hit_counters_targets = HashMap::new();
+        let damage_at = |distance: f32| -> f32 {
+            let beyond = distance - shot.full_damage_distance;
+            let raw = if beyond <= 0.0 {
+                shot.damage
+            } else {
+                shot.damage * (1.0 - beyond / shot.falloff_distance.max(1e-4)).clamp(0.0, 1.0)
+            };
+            match buckshot_max_hits {
+                Some(max_hits) => crate::firearms::buckshot::pellet_damage(raw, max_hits),
+                None => raw,
+            }
+        };
 
         // `DisruptorHitregModule.PrescanSingle`: the single shot is a penetrating sphere
-        // cast that damages every target along the beam (each further one divided by
-        // `_singleShotDivisionPerTarget`), passes through intact doors and explodes at the
-        // last hit. The rapid shot is an ordinary single-ray prescan.
+        // cast that damages every target along the beam (each divided by
+        // `_singleShotDivisionPerTarget^(targets - 1)`), passes through intact doors and
+        // explodes at the last hit. The rapid shot is an ordinary single-ray prescan.
         if let ShotKind::Disruptor {
             firing_state: crate::damage::disruptor_firing_state::FIRING_SINGLE,
             radius,
@@ -741,36 +765,43 @@ impl Session {
             let Some((distance, victim, hitbox, hitbox_index)) = best else {
                 // `ShootingTarget` is an `IDestructible`: no decal, only a tracer.
                 if let Some((net_id, distance, point)) = target_hit {
-                    let beyond = distance - shot.full_damage_distance;
-                    let damage = if beyond <= 0.0 {
-                        shot.damage
+                    let damage = damage_at(distance);
+                    let capped = buckshot_max_hits.is_some_and(|max_hits| {
+                        !crate::firearms::buckshot::count_hit(
+                            &mut hit_counters_targets,
+                            net_id,
+                            max_hits,
+                        )
+                    });
+                    if capped {
+                        buckshot_misses += 1;
                     } else {
-                        shot.damage
-                            * (1.0 - beyond / shot.falloff_distance.max(1e-4)).clamp(0.0, 1.0)
-                    };
-                    let handler = crate::admin_toys::firearm_handler(
-                        attacker.clone(),
-                        damage,
-                        shot.item_type,
-                        shot.ammo_type,
-                        direction,
-                        shot.penetration,
-                        use_hitbox_multipliers,
-                        custom_death_translation,
-                    );
-                    if self.admin_toys.damage_target(
-                        net_id,
-                        damage,
-                        point,
-                        state.position,
-                        owner,
-                        &handler,
-                        players,
-                        world,
-                        server,
-                        now,
-                    ) {
-                        hitmarker += damage;
+                        let handler = crate::admin_toys::firearm_handler(
+                            attacker.clone(),
+                            damage,
+                            shot.item_type,
+                            shot.ammo_type,
+                            direction,
+                            shot.penetration,
+                            use_hitbox_multipliers,
+                            custom_death_translation,
+                        );
+                        if self.admin_toys.damage_target(
+                            net_id,
+                            damage,
+                            point,
+                            state.position,
+                            owner,
+                            &handler,
+                            players,
+                            world,
+                            server,
+                            now,
+                        ) {
+                            hitmarker += damage;
+                        } else {
+                            buckshot_misses += 1;
+                        }
                     }
                     impacts.push(Impact::Target { point });
                     continue;
@@ -782,14 +813,17 @@ impl Session {
                     });
                     if Some(h.layer) == glass && self.windows.handles(h.group) {
                         // `ServerApplyDestructibleDamage` on a `BreakableWindow`.
-                        let beyond = h.distance - shot.full_damage_distance;
-                        let damage = if beyond <= 0.0 {
-                            shot.damage
-                        } else {
-                            shot.damage
-                                * (1.0 - beyond / shot.falloff_distance.max(1e-4)).clamp(0.0, 1.0)
-                        };
-                        if self.windows.apply_damage_by(
+                        let damage = damage_at(h.distance);
+                        let capped = buckshot_max_hits.is_some_and(|max_hits| {
+                            !crate::firearms::buckshot::count_hit(
+                                &mut hit_counters_windows,
+                                h.group,
+                                max_hits,
+                            )
+                        });
+                        if capped {
+                            buckshot_misses += 1;
+                        } else if self.windows.apply_damage_by(
                             h.group,
                             damage,
                             attacker_is_scp,
@@ -799,6 +833,8 @@ impl Session {
                             self.physics.as_mut(),
                         ) {
                             hitmarker += damage;
+                        } else {
+                            buckshot_misses += 1;
                         }
                     } else if matches!(shot.kind, ShotKind::Disruptor { .. }) && h.group != 0 {
                         // `DisruptorHitregModule.ServerApplyObstacleDamage`: a door hit takes
@@ -809,6 +845,10 @@ impl Session {
                                 damage: shot.damage,
                                 damage_type: crate::doors::damage_type::PARTICLE_DISRUPTOR,
                             });
+                    } else {
+                        // An obstacle pellet: a buckshot miss (`BuckshotHitreg.
+                        // ServerSendAllIndicators` counts result obstacles).
+                        buckshot_misses += 1;
                     }
                 }
                 continue;
@@ -819,30 +859,40 @@ impl Session {
             {
                 continue;
             }
+            if buckshot_max_hits.is_some_and(|max_hits| {
+                !crate::firearms::buckshot::count_hit(&mut hit_counters_players, victim, max_hits)
+            }) {
+                buckshot_misses += 1;
+                continue;
+            }
             let point = add(camera, scale(dir, distance));
-            let beyond = distance - shot.full_damage_distance;
-            let damage = if beyond <= 0.0 {
-                shot.damage
-            } else {
-                shot.damage * (1.0 - beyond / shot.falloff_distance.max(1e-4)).clamp(0.0, 1.0)
-            };
-            let kind = match custom_death_translation {
-                Some(translation) => Kind::CustomReasonFirearm {
-                    translation,
-                    weapon: shot.item_type,
-                    ammo: shot.ammo_type,
-                    hitbox,
-                    direction,
-                    penetration: shot.penetration,
-                    use_hitbox_multipliers,
+            let damage = damage_at(distance);
+            // `DisruptorHitregModule.ServerApplyDestructibleDamage` builds a
+            // `DisruptorDamageHandler` for both firing states; the single shot is
+            // routed to the beam above, so a Disruptor reaching this loop is rapid.
+            let kind = match &shot.kind {
+                ShotKind::Disruptor { .. } => Kind::Disruptor {
+                    firing_state: crate::damage::disruptor_firing_state::FIRING_RAPID,
+                    fly_direction: dir,
                 },
-                None => Kind::Firearm {
-                    weapon: shot.item_type,
-                    ammo: shot.ammo_type,
-                    hitbox,
-                    direction,
-                    penetration: shot.penetration,
-                    use_hitbox_multipliers,
+                _ => match custom_death_translation {
+                    Some(translation) => Kind::CustomReasonFirearm {
+                        translation,
+                        weapon: shot.item_type,
+                        ammo: shot.ammo_type,
+                        hitbox,
+                        direction,
+                        penetration: shot.penetration,
+                        use_hitbox_multipliers,
+                    },
+                    None => Kind::Firearm {
+                        weapon: shot.item_type,
+                        ammo: shot.ammo_type,
+                        hitbox,
+                        direction,
+                        penetration: shot.penetration,
+                        use_hitbox_multipliers,
+                    },
                 },
             };
             let handler = DamageHandler {
@@ -854,6 +904,7 @@ impl Session {
             let (outcome, applied) =
                 self.deal_damage(victim, handler, Some(owner), players, world, server, now);
             if outcome == Outcome::Nothing {
+                buckshot_misses += 1;
                 continue;
             }
             match dealt.iter_mut().find(|(c, _)| *c == victim) {
@@ -896,9 +947,22 @@ impl Session {
                 now,
             );
         }
-        if hitmarker > 0.0 && shot.damage > 0.0 {
+        // `BuckshotHitreg.HitmarkerSizeAtDamage` sizes by misses, not by damage share.
+        let hitmarker_size = match buckshot_max_hits {
+            Some(max_hits) => {
+                crate::firearms::buckshot::hitmarker_size(pellets_fired, buckshot_misses, max_hits)
+            }
+            None => {
+                if shot.damage > 0.0 {
+                    hitmarker / shot.damage
+                } else {
+                    0.0
+                }
+            }
+        };
+        if hitmarker > 0.0 && hitmarker_size > 0.0 {
             let mut w = NetworkWriter::new();
-            write_hitmarker(&mut w, hitmarker / shot.damage);
+            write_hitmarker(&mut w, hitmarker_size);
             server.send_packed(
                 owner,
                 &pack(self.network.hitmarker_id, w.as_bytes()),
@@ -910,7 +974,7 @@ impl Session {
     }
 
     /// `DisruptorHitregModule.PrescanSingle` + `ServerApplyDamage`: a `SphereCastAll` beam
-    /// through every target (each further one divided by `_singleShotDivisionPerTarget`),
+    /// through every target (each divided by `_singleShotDivisionPerTarget^(targets - 1)`),
     /// intact doors are obstacles that take `BaseDamage` and let the beam pass, any other
     /// wall stops it. The last hit point explodes with the single-shot settings.
     #[allow(clippy::too_many_arguments)]
@@ -952,7 +1016,12 @@ impl Session {
         player_hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Merge walls and players by distance; walls that are intact doors let the beam
         // pass (and take door damage), anything else stops it.
-        let mut penetrations = -1i32;
+        // `PrescanSingle` first collects every validated destructible (`_serverPenetrations`
+        // ends at count - 1) and `ServerApplyDestructibleDamage` then divides *every*
+        // target by `division^(count - 1)` — so player damage is deferred until the
+        // prescan is complete. Glass windows are destructibles and count too.
+        let mut pending: Vec<(f32, ConnectionId, Vec3)> = Vec::new();
+        let mut glass_targets = 0i32;
         let mut last_point: Option<Vec3> = None;
         let mut dealt: Vec<(ConnectionId, f32)> = Vec::new();
         let mut hitmarker = 0.0f32;
@@ -984,6 +1053,7 @@ impl Session {
                     && self.door_targets.contains_key(&h.group)
                     && !self.windows.handles(h.group);
                 if Some(h.layer) == glass && self.windows.handles(h.group) {
+                    glass_targets += 1;
                     let damage = damage_at(h.distance);
                     if self.windows.apply_damage(
                         h.group,
@@ -1032,38 +1102,8 @@ impl Session {
             {
                 continue;
             }
-            penetrations += 1;
-            let damage = damage_at(*distance) / division.max(1e-4).powi(penetrations);
-            let handler = DamageHandler {
-                attacker: Some(attacker.clone()),
-                damage,
-                kind: Kind::Disruptor {
-                    firing_state: crate::damage::disruptor_firing_state::FIRING_SINGLE,
-                    fly_direction: dir,
-                },
-            };
-            let enemy = is_enemy(self.team_of(owner), self.team_of(*victim));
-            let (outcome, applied) =
-                self.deal_damage(*victim, handler, Some(owner), players, world, server, now);
-            if outcome == Outcome::Nothing {
-                continue;
-            }
-            match dealt.iter_mut().find(|(c, _)| *c == *victim) {
-                Some(d) => d.1 += damage,
-                None => dealt.push((*victim, damage)),
-            }
+            pending.push((*distance, *victim, *point));
             last_point = Some(*point);
-            if enemy || self.config.friendly_fire {
-                hitmarker += damage;
-            }
-            logs.push(format!(
-                "connection {owner} disrupted connection {victim} ({applied:.1} damage{})",
-                if outcome == Outcome::Death {
-                    ", killed"
-                } else {
-                    ""
-                }
-            ));
         }
         // Remaining walls after the last player.
         if !stopped {
@@ -1073,6 +1113,7 @@ impl Session {
                     && self.door_targets.contains_key(&h.group)
                     && !self.windows.handles(h.group);
                 if Some(h.layer) == glass && self.windows.handles(h.group) {
+                    glass_targets += 1;
                     let damage = damage_at(h.distance);
                     if self.windows.apply_damage(
                         h.group,
@@ -1109,6 +1150,41 @@ impl Session {
                 });
                 break;
             }
+        }
+        // `ServerApplyDamage` after the prescan (and its end-of-beam explosion): every
+        // validated target takes `division^(count - 1)` of its distance damage.
+        let exponent = (pending.len() as i32 + glass_targets - 1).max(0);
+        for (distance, victim, _point) in &pending {
+            let damage = damage_at(*distance) / division.max(1e-4).powi(exponent);
+            let handler = DamageHandler {
+                attacker: Some(attacker.clone()),
+                damage,
+                kind: Kind::Disruptor {
+                    firing_state: crate::damage::disruptor_firing_state::FIRING_SINGLE,
+                    fly_direction: dir,
+                },
+            };
+            let enemy = is_enemy(self.team_of(owner), self.team_of(*victim));
+            let (outcome, applied) =
+                self.deal_damage(*victim, handler, Some(owner), players, world, server, now);
+            if outcome == Outcome::Nothing {
+                continue;
+            }
+            match dealt.iter_mut().find(|(c, _)| *c == *victim) {
+                Some(d) => d.1 += damage,
+                None => dealt.push((*victim, damage)),
+            }
+            if enemy || self.config.friendly_fire {
+                hitmarker += damage;
+            }
+            logs.push(format!(
+                "connection {owner} disrupted connection {victim} ({applied:.1} damage{})",
+                if outcome == Outcome::Death {
+                    ", killed"
+                } else {
+                    ""
+                }
+            ));
         }
         // `ExplosionGrenade.Explode` at the last hit point minus 0.15 along the ray.
         if let (Some(point), Some(settings)) = (last_point, explosion)

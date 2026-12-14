@@ -1262,7 +1262,17 @@ impl Inventories {
 
     /// `ItemBase.AllowDropping`: an item that cannot be holstered can only be dropped when it is
     /// not equipped. Marshmallow's `ServerDropItem` still destroys it on role death/admin clears.
+    /// `ParticleDisruptor.AllowDropping` and `MicroHIDItem.AllowDropping` are unconditional
+    /// overrides, so those items drop even while firing.
     pub fn allow_dropping(&self, serial: u16) -> bool {
+        if self.microhids.get(serial).is_some()
+            || self
+                .firearms
+                .get(serial)
+                .is_some_and(|f| f.item_type == item::PARTICLE_DISRUPTOR)
+        {
+            return true;
+        }
         if self.allow_holster(serial) {
             return true;
         }
@@ -1571,7 +1581,9 @@ impl Inventories {
         let base: i32 = match self.config_limits.categories.get(&category) {
             Some(&limit) => i32::from(limit),
             None => match category {
-                category::KEYCARD | category::MEDICAL | category::SCP_ITEM => 3,
+                // `InventoryLimits.StandardCategoryLimits`: SCPItem is 2, not 3.
+                category::KEYCARD | category::MEDICAL => 3,
+                category::SCP_ITEM => 2,
                 category::RADIO | category::SPECIAL_WEAPON | category::ARMOR => -1,
                 category::FIREARM => 1,
                 category::GRENADE => 2,

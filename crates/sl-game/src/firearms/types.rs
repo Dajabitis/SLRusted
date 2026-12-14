@@ -154,7 +154,7 @@ pub enum ShotKind {
         radius: f32,
         range: f32,
         explosion: Option<DisruptorExplosion>,
-        /// `_singleShotDivisionPerTarget`: each further target takes damage / this^index.
+        /// `_singleShotDivisionPerTarget`: every target takes damage / this^(targets-1).
         division_per_target: f32,
     },
 }
@@ -234,11 +234,14 @@ pub enum Effect {
     Shot(Shot),
     /// `AudioModule` clip broadcast.
     Audio(AudioRequest),
-    /// `A7BurnEffectModule`: apply `Burned` status effect to enemies in front cone.
+    /// `A7BurnEffectModule.OnFired`: apply `Burned` inside a sphere centred
+    /// `forward_offset` ahead of the shooter, adding at most `per_shot_duration`
+    /// seconds up to the `max_duration` cap.
     BurnNearby {
+        forward_offset: f32,
         radius: f32,
-        angle_deg: f32,
-        duration: f32,
+        per_shot_duration: f32,
+        max_duration: f32,
     },
     /// `ParticleDisruptor`: destroy this firearm instance when its last round finishes firing.
     DestroyItem,

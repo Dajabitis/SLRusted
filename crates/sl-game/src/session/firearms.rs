@@ -1,5 +1,5 @@
 //! `Session` firearm synchronization, `AlwaysUpdate` / `EquipUpdate` driving, outbox routing,
-//! `AudioModule` clip dispatch and `A7BurnEffectModule` cone burn.
+//! `AudioModule` clip dispatch and `A7BurnEffectModule` sphere burn.
 
 use mirror_proto::{NetworkWriter, pack};
 use sl_net::server::RELIABLE;
@@ -9,7 +9,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use super::{Log, Session};
 use crate::effects::Effect as StatusEffect;
 use crate::firearms::{Effect, OwnerContext, To, write_autosync};
-use crate::geometry::{dot, normalized, sqr_distance, sub};
+use crate::geometry::{add, scale, sqr_distance};
 use crate::players::Players;
 use crate::roles::is_enemy;
 
@@ -236,11 +236,21 @@ impl Session {
                     self.scp939_firearm_ripple(o.owner, req.range, players, server, now);
                 }
                 Effect::BurnNearby {
+                    forward_offset,
                     radius,
-                    angle_deg,
-                    duration,
+                    per_shot_duration,
+                    max_duration,
                 } => {
-                    self.apply_cone_burn(o.owner, radius, angle_deg, duration, players, world, now);
+                    self.apply_a7_burn(
+                        o.owner,
+                        forward_offset,
+                        radius,
+                        per_shot_duration,
+                        max_duration,
+                        players,
+                        world,
+                        now,
+                    );
                 }
                 Effect::DestroyItem => {
                     if o.owner != HOST_CONNECTION {
@@ -373,23 +383,26 @@ impl Session {
         }
     }
 
+    /// `A7BurnEffectModule.OnFired`: sphere at the owner's position plus camera forward
+    /// times the forward offset; every damageable FPC player inside gains
+    /// `min(perShotDuration, maxDuration - TimeLeft)` seconds of `Burned` (additive).
     #[allow(clippy::too_many_arguments)]
-    fn apply_cone_burn(
+    fn apply_a7_burn(
         &mut self,
         owner: ConnectionId,
+        forward_offset: f32,
         radius: f32,
-        angle_deg: f32,
-        duration: f32,
+        per_shot_duration: f32,
+        max_duration: f32,
         players: &Players,
         world: &mut World,
-        _now: f64,
+        now: f64,
     ) {
         let Some(state) = self.roles.get(&owner).copied().filter(|r| r.is_alive()) else {
             return;
         };
         let cam = self.camera(owner, &state);
-        let forward = cam.forward();
-        let min_dot = (angle_deg * 0.5).to_radians().cos();
+        let center = add(state.position, scale(cam.forward(), forward_offset));
         let owner_team = self.team_of(owner);
         let targets: Vec<ConnectionId> = self
             .order
@@ -397,21 +410,30 @@ impl Session {
             .copied()
             .filter(|&c| {
                 c != HOST_CONNECTION
-                    && c != owner
+                    && self.fpc.contains_key(&c)
                     && self.roles.get(&c).is_some_and(|r| {
                         r.is_alive()
-                            && sqr_distance(r.position, cam.position) <= radius * radius
+                            && sqr_distance(r.position, center) <= radius * radius
                             && (self.config.friendly_fire || is_enemy(owner_team, self.team_of(c)))
-                            && dot(forward, normalized(sub(r.position, cam.position))) >= min_dot
                     })
             })
             .collect();
         for victim in targets {
-            self.effects.enable(
+            let time_left = self
+                .effects
+                .time_left(victim, StatusEffect::Burned, now)
+                .unwrap_or(0.0);
+            let added = per_shot_duration.min(max_duration - time_left);
+            if added <= 0.0 {
+                continue;
+            }
+            let intensity = self.effects.intensity(victim, StatusEffect::Burned).max(1);
+            self.effects.extend_state(
                 victim,
                 StatusEffect::Burned,
-                duration,
-                self.simulation_now,
+                intensity,
+                added,
+                now,
                 players,
                 world,
             );
@@ -469,5 +491,106 @@ mod tests {
         assert!(!full.near_workstation); // no workstations registered
         assert!(!light.near_workstation);
         assert_eq!(format!("{full:?}"), format!("{light:?}"));
+    }
+
+    /// `A7BurnEffectModule.OnFired`: sphere burn ahead of the shooter with the
+    /// per-shot addition capped so total `Burned` time never exceeds the maximum.
+    #[test]
+    fn a7_burn_applies_in_the_forward_sphere_up_to_the_duration_cap() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let paths = [
+            "schema/schema.json",
+            "world/identities.json",
+            "world/roles.json",
+        ]
+        .map(|name| root.join(name));
+        if paths.iter().any(|path| !path.exists()) {
+            eprintln!("skipped: extracted data missing");
+            return;
+        }
+        let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+        let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+        let roles: Vec<crate::spawnpoints::HumanRoleData> =
+            serde_json::from_slice(&std::fs::read(&paths[2]).unwrap()).unwrap();
+        let spawnpoints = RoleSpawnpoints::new(
+            &roles,
+            &sl_mapgen::Facility::default(),
+            &mut rand::thread_rng(),
+        );
+        let factory = crate::player::PlayerFactory::new(
+            schema.clone(),
+            &templates,
+            crate::player::PlayerConfig::default(),
+            0,
+        )
+        .unwrap();
+        let mut players = crate::players::Players::new(factory, "a7-burn".into());
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            spawnpoints,
+            Waypoints::from_net_ids(vec![(1, [0.0; 3])]),
+            None,
+            20,
+        );
+        for (conn, r) in [
+            (1, role::SCIENTIST),
+            (2, role::CLASS_D),
+            (3, role::CLASS_D),
+            (4, role::CLASS_D),
+        ] {
+            server.on_connected(conn, 0.0);
+            players
+                .on_add_player(&mut world, &mut server, conn, 0.0)
+                .unwrap();
+            session.on_player_added(conn);
+            session.set_role(
+                conn,
+                r,
+                &players,
+                &mut world,
+                &mut server,
+                0.0,
+                &mut rand::thread_rng(),
+            );
+        }
+        // Owner at the origin facing +Z (yaw 0, level pitch); victims in front of,
+        // behind, and far from the burn sphere centred 1.25 m ahead with radius 1.1.
+        session.roles.get_mut(&1).unwrap().position = [0.0, 0.0, 0.0];
+        let owner_fpc = session.fpc.get_mut(&1).unwrap();
+        owner_fpc.rot_h = 0;
+        owner_fpc.rot_v = 32768;
+        session.roles.get_mut(&2).unwrap().position = [0.0, 0.0, 1.25];
+        session.roles.get_mut(&3).unwrap().position = [0.0, 0.0, -1.25];
+        session.roles.get_mut(&4).unwrap().position = [0.0, 0.0, 5.0];
+
+        let mut burn = |session: &mut Session, now: f64| {
+            session.apply_a7_burn(1, 1.25, 1.1, 10.0, 20.0, &players, &mut world, now);
+        };
+        let left = |session: &Session, conn: ConnectionId, now: f64| {
+            session
+                .effects
+                .time_left(conn, StatusEffect::Burned, now)
+                .unwrap_or(0.0)
+        };
+        burn(&mut session, 100.0);
+        assert!(
+            (left(&session, 2, 100.0) - 10.0).abs() < 0.01,
+            "front victim burns"
+        );
+        assert_eq!(left(&session, 3, 100.0), 0.0, "behind the sphere: no burn");
+        assert_eq!(left(&session, 4, 100.0), 0.0, "outside the sphere: no burn");
+        burn(&mut session, 101.0);
+        assert!(
+            (left(&session, 2, 101.0) - 19.0).abs() < 0.01,
+            "second shot adds to the remaining time"
+        );
+        burn(&mut session, 102.0);
+        assert!(
+            (left(&session, 2, 102.0) - 20.0).abs() < 0.01,
+            "total burn time is capped at the module maximum"
+        );
     }
 }

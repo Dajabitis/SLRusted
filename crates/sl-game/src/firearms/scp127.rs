@@ -21,7 +21,8 @@ use super::automatic;
 use super::inaccuracy;
 use super::scp127_voice;
 use super::types::{
-    AddReason, AmmoBank, DropAction, Effect, OwnerContext, RawFirearm, To, field, float, sub,
+    AddReason, AmmoBank, DropAction, Effect, OwnerContext, RawFirearm, ShotKind, To, field, float,
+    sub,
 };
 
 /// `Scp127Tier`.
@@ -689,6 +690,7 @@ impl State {
         tiered.penetration = stats.penetration;
         tiered.inaccuracy = stats.inaccuracy;
         let before = self.automatic.magazine_ammo() + self.automatic.chambered();
+        let effects_before = out.len();
         self.automatic.equip_update(
             &tiered,
             table,
@@ -704,6 +706,18 @@ impl State {
             now,
             out,
         );
+        // `Scp127Hitscan.GetHandler` returns a `CustomReasonFirearmDamageHandler` with
+        // `DeathTranslations.Scp127Bullets` for every SCP-127 shot.
+        for effect in &mut out[effects_before..] {
+            if let Effect::Shot(shot) = effect
+                && let ShotKind::Single {
+                    custom_death_translation,
+                    ..
+                } = &mut shot.kind
+            {
+                *custom_death_translation = Some(crate::damage::translation::SCP127_BULLETS);
+            }
+        }
         let after = self.automatic.magazine_ammo() + self.automatic.chambered();
         for path_id in self.automatic.take_voice_events() {
             self.voice.on_animation(&tmpl.voice, ctx, path_id, now, out);

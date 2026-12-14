@@ -638,7 +638,9 @@ impl Firearms {
             return Vec::new();
         };
         let code = match reason {
-            AddReason::MapPickup => tmpl.attachment_table.map_pickup_code(preference),
+            AddReason::MapPickup => tmpl
+                .attachment_table
+                .map_pickup_code(&mut rand::thread_rng()),
             // `ItemAddReason.Scp2536` behaves like the admin/starting reasons: the prefab's
             // default attachment table, validated.
             AddReason::AdminCommand
@@ -1814,7 +1816,13 @@ impl Firearms {
     pub(crate) fn scp914_ammo(&self, serial: u16) -> Option<(i32, u16)> {
         let firearm = self.get(serial)?;
         let template = self.templates.get(firearm.item_type)?;
-        let amount = firearm.magazine_ammo() + firearm.chambered();
+        // `ModulesUtils.GetTotalStoredAmmo` sums `IAmmoContainerModule` stored ammo: for
+        // the revolver that is the cylinder alone (already counted by `magazine_ammo`),
+        // so adding `chambered` (chamber 0 live) would double-count one round.
+        let amount = match &firearm.state {
+            ArchetypeState::Revolver(_) => firearm.magazine_ammo(),
+            _ => firearm.magazine_ammo() + firearm.chambered(),
+        };
         Some((template.ammo_type, u16::try_from(amount).ok()?))
     }
 
@@ -2004,6 +2012,7 @@ mod tests {
                 draw: None,
                 audio: None,
                 dry_fire_clip: None,
+                burn: None,
             }),
         }
     }
@@ -2215,6 +2224,35 @@ mod tests {
         assert!(read_autosync(&trailing).is_err());
     }
 
+    /// `FirearmPickup.OnDistributed`: map-distributed firearms receive a random
+    /// attachment code (one attachment per slot), not the all-first-options code.
+    #[test]
+    fn map_pickups_get_random_attachment_codes() {
+        let mut firearms = Firearms::new(FirearmTemplates {
+            templates: HashMap::new(),
+        });
+        firearms.templates.templates.insert(23, template());
+        let mut saw_second_slot0 = false;
+        for serial in 100..140u16 {
+            firearms.on_added(
+                serial,
+                23,
+                AddReason::MapPickup,
+                0,
+                &mut Bank(HashMap::new()),
+            );
+            let code = firearms.get(serial).unwrap().code;
+            // Exactly one attachment per slot: slot 0 is bit 0 or 1, slot 1 is bit 2.
+            assert!(
+                code & 0b011 != 0 && code & 0b011 != 0b011,
+                "slot 0 one-of-two: {code:#b}"
+            );
+            assert_ne!(code & 0b100, 0, "slot 1 always selected: {code:#b}");
+            saw_second_slot0 |= code & 0b010 != 0;
+        }
+        assert!(saw_second_slot0, "random codes must vary within slot 0");
+    }
+
     #[test]
     fn snapshots_keep_depleted_magazine_chamber_and_attachments() {
         let mut firearms = Firearms::new(FirearmTemplates {
@@ -2258,7 +2296,13 @@ mod tests {
                 templates: HashMap::new(),
             });
             firearms.templates.templates.insert(23, template());
-            firearms.on_added(23, 23, AddReason::MapPickup, 0, &mut Bank(HashMap::new()));
+            firearms.on_added(
+                23,
+                23,
+                AddReason::AdminCommand,
+                0,
+                &mut Bank(HashMap::new()),
+            );
             firearms
         }
         let ctx = OwnerContext::default();
@@ -2286,7 +2330,7 @@ mod tests {
         firearms.on_added(
             55,
             23,
-            AddReason::MapPickup,
+            AddReason::AdminCommand,
             0b100,
             &mut Bank(HashMap::new()),
         );
@@ -2332,7 +2376,7 @@ mod tests {
         firearms.on_added(
             56,
             23,
-            AddReason::MapPickup,
+            AddReason::AdminCommand,
             0b100,
             &mut Bank(HashMap::new()),
         );
@@ -2409,7 +2453,7 @@ mod tests {
                 templates: HashMap::new(),
             });
             firearms.templates.templates.insert(23, template());
-            firearms.on_added(7, 23, AddReason::MapPickup, 0, &mut Bank(HashMap::new()));
+            firearms.on_added(7, 23, AddReason::AdminCommand, 0, &mut Bank(HashMap::new()));
             firearms.on_equipped(7, 0.0);
             firearms
         }

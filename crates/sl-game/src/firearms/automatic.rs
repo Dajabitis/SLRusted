@@ -44,6 +44,15 @@ struct ShotRequest {
     backtrack: Backtrack,
 }
 
+/// `A7BurnEffectModule` serialized settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BurnEffect {
+    pub max_duration: f32,
+    pub per_shot_duration: f32,
+    pub forward_offset: f32,
+    pub radius: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Template {
     pub action: u8,
@@ -76,6 +85,8 @@ pub struct Template {
     /// `AudioModule` registry: gunshot definitions and the dry-fire clip.
     pub(crate) audio: Option<super::audio::AudioTemplate>,
     pub(crate) dry_fire_clip: Option<u8>,
+    /// `A7BurnEffectModule` when the prefab carries one (A7 only in 15.0).
+    pub(crate) burn: Option<BurnEffect>,
 }
 
 impl Template {
@@ -152,6 +163,15 @@ impl Template {
                 .get(&a["_dryfireSound"]["path_id"].as_i64()?)
                 .copied()
         });
+        let burn = raw.subcomponent_index(".A7BurnEffectModule").and_then(|i| {
+            let f = &raw.subcomponents[i].fields;
+            Some(BurnEffect {
+                max_duration: float(field(f, "_maxDuration"))?,
+                per_shot_duration: float(field(f, "_perShotDuration"))?,
+                forward_offset: float(field(f, "_forwardOffset"))?,
+                radius: float(field(f, "_radius"))?,
+            })
+        });
 
         Some(Self {
             action: action as u8,
@@ -220,6 +240,7 @@ impl Template {
             draw: DrawAnimation::parse(raw),
             audio,
             dry_fire_clip,
+            burn,
         })
     }
 
@@ -1043,6 +1064,16 @@ impl State {
                 inaccuracy: inaccuracy_deg,
                 kind: ShotKind::default(),
             }));
+            // `A7BurnEffectModule.OnFired` (subscribed to the hitreg module's
+            // `ServerOnFired`): one burn application per trigger shot.
+            if let Some(burn) = &tmpl.burn {
+                out.push(Effect::BurnNearby {
+                    forward_offset: burn.forward_offset,
+                    radius: burn.radius,
+                    per_shot_duration: burn.per_shot_duration,
+                    max_duration: burn.max_duration,
+                });
+            }
         } else {
             self.cocked = false;
             out.push(tmpl.action_sync(self));
