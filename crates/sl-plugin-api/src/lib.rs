@@ -810,6 +810,337 @@ pub struct WarheadCancelled {
     pub player_incarnation: u64,
 }
 
+/// A player was handcuffed (disarmed) by another player (after-only). The
+/// identity fields are the victim; the attacker fields are the cuffing
+/// player when resolvable at dispatch (`attacker_connection_id` -1 when not).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerHandcuffed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub attacker_connection_id: i32,
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
+}
+
+/// Why handcuffs were removed (`PlayerHandcuffsRemoved.cause` wire values).
+pub mod handcuffs_removed_cause {
+    /// The target released by the owner/another player request.
+    pub const VOLUNTARY_RELEASE: i32 = 0;
+    /// Custody conditions lapsed (owner distance/weapon/faction checks).
+    pub const CUSTODY_LAPSED: i32 = 1;
+    /// The target's role changed (including death).
+    pub const ROLE_CHANGED: i32 = 2;
+    /// The cuffing owner disconnected.
+    pub const OWNER_DISCONNECTED: i32 = 3;
+    /// An administrative release/re-disarm command.
+    pub const ADMIN_RELEASE: i32 = 4;
+}
+
+/// A player's handcuffs were removed (after-only). `cause` is a
+/// `handcuffs_removed_cause` value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerHandcuffsRemoved {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub cause: i32,
+}
+
+/// A CASSIE announcement was queued (after-only). For SCP-termination
+/// announcements `content` is empty at queue time (the translated line is
+/// built at playback); `subtitles_mode` is the `CassieTtsPayload` mode.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CassieAnnouncementQueued {
+    pub content: String,
+    pub background: bool,
+    pub subtitles_mode: i32,
+    pub priority: f32,
+}
+
+/// A spectator's selected target changed (after-only; client-driven
+/// selections only, automatic resets are silent). The new-target identity
+/// fields are zeroed when the selection has no resolvable target player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpectatingTargetChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub previous_target_net_id: u32,
+    pub new_target_net_id: u32,
+    pub new_target_connection_id: i32,
+    pub new_target_player_id: i32,
+    pub new_target_incarnation: u64,
+    /// Previous target identity when recorded (`previous_target_connection_id`
+    /// -1 and the rest zero when there was no previous target or it is gone).
+    pub previous_target_connection_id: i32,
+    pub previous_target_player_id: i32,
+    pub previous_target_incarnation: u64,
+}
+
+/// A carried radio's enabled/range state changed (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadioToggled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub enabled: bool,
+    pub range: i32,
+}
+
+/// The warhead room lever was toggled (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadLeverToggled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub panel_net_id: u32,
+    pub enabled: bool,
+}
+
+/// A generator's door was unlocked (after-only; locked -> unlocked transition).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorUnlocked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub generator_net_id: u32,
+}
+
+/// A generator's door toggled open/closed (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorDoorToggled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub generator_net_id: u32,
+    pub opened: bool,
+}
+
+/// A started generator activation was stopped before engagement (after-only),
+/// either by toggling the switch off or by the cancel button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneratorActivationStopped {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub generator_net_id: u32,
+    pub via_cancel_button: bool,
+}
+
+/// Stable subscription-event identifiers for tooling and future compatibility
+/// layers (auto-porting between EXILED/LabAPI-style APIs and SLForge).
+/// Append-only contract: never renumber or reuse a value; the C# mirror is
+/// `SLForge.SDK.Events.EventKind` with identical discriminants.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EventKind {
+    RoleChanged = 1,
+    PlayerAdded = 2,
+    PlayerJoined = 3,
+    PlayerLeaving = 4,
+    BeforeDamage = 5,
+    BeforeRoleChange = 6,
+    PlayerDied = 7,
+    PlayerHealed = 8,
+    EffectStateChanged = 9,
+    ConnectionOpening = 10,
+    ConnectionOpened = 11,
+    ConnectionClosed = 12,
+    ItemPickedUp = 13,
+    ItemDropped = 14,
+    ItemSelected = 15,
+    ItemRemoved = 16,
+    ItemUseStarted = 17,
+    ItemUseActivated = 18,
+    ItemUseCompleted = 19,
+    ItemUseCancelled = 20,
+    ShotFired = 21,
+    AttachmentChanged = 22,
+    ReloadStarted = 23,
+    ReloadCompleted = 24,
+    ReloadCancelled = 25,
+    DoorInteracted = 26,
+    ElevatorUsed = 27,
+    LockerToggled = 28,
+    RoundStarted = 29,
+    RoundEnded = 30,
+    WaveSpawned = 31,
+    WarheadStarted = 32,
+    WarheadDetonated = 33,
+    AbilityUsed = 34,
+    GeneratorStarted = 35,
+    GeneratorEngaged = 36,
+    TeslaShocked = 37,
+    DecontaminationPhaseChanged = 38,
+    PlayerEscaped = 39,
+    PlayerTeleported = 40,
+    AdminToyInteracted = 41,
+    LandlineUsed = 42,
+    PocketDimensionCaptured = 43,
+    PocketDimensionEscaped = 44,
+    PocketDimensionFailed = 45,
+    IntercomUsageStarted = 46,
+    IntercomUsageEnded = 47,
+    Scp914Activated = 48,
+    ThrowableThrown = 49,
+    WarheadCancelled = 50,
+    PlayerHandcuffed = 51,
+    PlayerHandcuffsRemoved = 52,
+    CassieAnnouncementQueued = 53,
+    SpectatingTargetChanged = 54,
+    RadioToggled = 55,
+    WarheadLeverToggled = 56,
+    GeneratorUnlocked = 57,
+    GeneratorDoorToggled = 58,
+    GeneratorActivationStopped = 59,
+}
+
+impl EventKind {
+    /// Every assigned kind, in discriminant order.
+    pub const ALL: [EventKind; 59] = [
+        EventKind::RoleChanged,
+        EventKind::PlayerAdded,
+        EventKind::PlayerJoined,
+        EventKind::PlayerLeaving,
+        EventKind::BeforeDamage,
+        EventKind::BeforeRoleChange,
+        EventKind::PlayerDied,
+        EventKind::PlayerHealed,
+        EventKind::EffectStateChanged,
+        EventKind::ConnectionOpening,
+        EventKind::ConnectionOpened,
+        EventKind::ConnectionClosed,
+        EventKind::ItemPickedUp,
+        EventKind::ItemDropped,
+        EventKind::ItemSelected,
+        EventKind::ItemRemoved,
+        EventKind::ItemUseStarted,
+        EventKind::ItemUseActivated,
+        EventKind::ItemUseCompleted,
+        EventKind::ItemUseCancelled,
+        EventKind::ShotFired,
+        EventKind::AttachmentChanged,
+        EventKind::ReloadStarted,
+        EventKind::ReloadCompleted,
+        EventKind::ReloadCancelled,
+        EventKind::DoorInteracted,
+        EventKind::ElevatorUsed,
+        EventKind::LockerToggled,
+        EventKind::RoundStarted,
+        EventKind::RoundEnded,
+        EventKind::WaveSpawned,
+        EventKind::WarheadStarted,
+        EventKind::WarheadDetonated,
+        EventKind::AbilityUsed,
+        EventKind::GeneratorStarted,
+        EventKind::GeneratorEngaged,
+        EventKind::TeslaShocked,
+        EventKind::DecontaminationPhaseChanged,
+        EventKind::PlayerEscaped,
+        EventKind::PlayerTeleported,
+        EventKind::AdminToyInteracted,
+        EventKind::LandlineUsed,
+        EventKind::PocketDimensionCaptured,
+        EventKind::PocketDimensionEscaped,
+        EventKind::PocketDimensionFailed,
+        EventKind::IntercomUsageStarted,
+        EventKind::IntercomUsageEnded,
+        EventKind::Scp914Activated,
+        EventKind::ThrowableThrown,
+        EventKind::WarheadCancelled,
+        EventKind::PlayerHandcuffed,
+        EventKind::PlayerHandcuffsRemoved,
+        EventKind::CassieAnnouncementQueued,
+        EventKind::SpectatingTargetChanged,
+        EventKind::RadioToggled,
+        EventKind::WarheadLeverToggled,
+        EventKind::GeneratorUnlocked,
+        EventKind::GeneratorDoorToggled,
+        EventKind::GeneratorActivationStopped,
+    ];
+
+    /// The stable discriminant.
+    pub const fn id(self) -> u32 {
+        self as u32
+    }
+
+    /// The canonical SLForge subscription name (matches `IPluginEvents`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            EventKind::RoleChanged => "RoleChanged",
+            EventKind::PlayerAdded => "PlayerAdded",
+            EventKind::PlayerJoined => "PlayerJoined",
+            EventKind::PlayerLeaving => "PlayerLeaving",
+            EventKind::BeforeDamage => "BeforeDamage",
+            EventKind::BeforeRoleChange => "BeforeRoleChange",
+            EventKind::PlayerDied => "PlayerDied",
+            EventKind::PlayerHealed => "PlayerHealed",
+            EventKind::EffectStateChanged => "EffectStateChanged",
+            EventKind::ConnectionOpening => "ConnectionOpening",
+            EventKind::ConnectionOpened => "ConnectionOpened",
+            EventKind::ConnectionClosed => "ConnectionClosed",
+            EventKind::ItemPickedUp => "ItemPickedUp",
+            EventKind::ItemDropped => "ItemDropped",
+            EventKind::ItemSelected => "ItemSelected",
+            EventKind::ItemRemoved => "ItemRemoved",
+            EventKind::ItemUseStarted => "ItemUseStarted",
+            EventKind::ItemUseActivated => "ItemUseActivated",
+            EventKind::ItemUseCompleted => "ItemUseCompleted",
+            EventKind::ItemUseCancelled => "ItemUseCancelled",
+            EventKind::ShotFired => "ShotFired",
+            EventKind::AttachmentChanged => "AttachmentChanged",
+            EventKind::ReloadStarted => "ReloadStarted",
+            EventKind::ReloadCompleted => "ReloadCompleted",
+            EventKind::ReloadCancelled => "ReloadCancelled",
+            EventKind::DoorInteracted => "DoorInteracted",
+            EventKind::ElevatorUsed => "ElevatorUsed",
+            EventKind::LockerToggled => "LockerToggled",
+            EventKind::RoundStarted => "RoundStarted",
+            EventKind::RoundEnded => "RoundEnded",
+            EventKind::WaveSpawned => "WaveSpawned",
+            EventKind::WarheadStarted => "WarheadStarted",
+            EventKind::WarheadDetonated => "WarheadDetonated",
+            EventKind::AbilityUsed => "AbilityUsed",
+            EventKind::GeneratorStarted => "GeneratorStarted",
+            EventKind::GeneratorEngaged => "GeneratorEngaged",
+            EventKind::TeslaShocked => "TeslaShocked",
+            EventKind::DecontaminationPhaseChanged => "DecontaminationPhaseChanged",
+            EventKind::PlayerEscaped => "PlayerEscaped",
+            EventKind::PlayerTeleported => "PlayerTeleported",
+            EventKind::AdminToyInteracted => "AdminToyInteracted",
+            EventKind::LandlineUsed => "LandlineUsed",
+            EventKind::PocketDimensionCaptured => "PocketDimensionCaptured",
+            EventKind::PocketDimensionEscaped => "PocketDimensionEscaped",
+            EventKind::PocketDimensionFailed => "PocketDimensionFailed",
+            EventKind::IntercomUsageStarted => "IntercomUsageStarted",
+            EventKind::IntercomUsageEnded => "IntercomUsageEnded",
+            EventKind::Scp914Activated => "Scp914Activated",
+            EventKind::ThrowableThrown => "ThrowableThrown",
+            EventKind::WarheadCancelled => "WarheadCancelled",
+            EventKind::PlayerHandcuffed => "PlayerHandcuffed",
+            EventKind::PlayerHandcuffsRemoved => "PlayerHandcuffsRemoved",
+            EventKind::CassieAnnouncementQueued => "CassieAnnouncementQueued",
+            EventKind::SpectatingTargetChanged => "SpectatingTargetChanged",
+            EventKind::RadioToggled => "RadioToggled",
+            EventKind::WarheadLeverToggled => "WarheadLeverToggled",
+            EventKind::GeneratorUnlocked => "GeneratorUnlocked",
+            EventKind::GeneratorDoorToggled => "GeneratorDoorToggled",
+            EventKind::GeneratorActivationStopped => "GeneratorActivationStopped",
+        }
+    }
+}
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {
@@ -1155,5 +1486,19 @@ mod tests {
         assert_eq!(bus.dispatch(&mut ConnectionOpened { connection_id: 1 }), 2);
         assert_eq!(*calls.lock().unwrap(), [2, 4]);
         assert_eq!(bus.dispatch(&mut ConnectionClosed { connection_id: 1 }), 0);
+    }
+}
+
+#[cfg(test)]
+mod event_kind_tests {
+    use super::EventKind;
+
+    #[test]
+    fn registry_is_sequential_and_named() {
+        assert_eq!(EventKind::ALL.len(), 59);
+        for (index, kind) in EventKind::ALL.iter().enumerate() {
+            assert_eq!(kind.id(), index as u32 + 1);
+            assert_eq!(format!("{kind:?}"), kind.name());
+        }
     }
 }

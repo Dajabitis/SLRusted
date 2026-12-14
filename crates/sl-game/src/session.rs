@@ -592,6 +592,8 @@ pub struct Session {
     pub(crate) pending_world_events: Vec<admin::PendingWorldEvent>,
     /// Reentrancy guard for drain_world_events (nested drains defer to the outer loop).
     draining_world_events: bool,
+    /// Reentrancy guard for drain_item_events (same contract).
+    draining_item_events: bool,
     /// RoundEnded already dispatched for this round (re-armed by start_round).
     round_ended_dispatched: bool,
     /// The movement of every player with a first person role.
@@ -937,6 +939,7 @@ impl Session {
             pending_stats: Vec::new(),
             pending_world_events: Vec::new(),
             draining_world_events: false,
+            draining_item_events: false,
             round_ended_dispatched: false,
             fpc: HashMap::new(),
             motors: HashMap::new(),
@@ -2835,6 +2838,23 @@ impl Session {
             .spectating
             .set_target(conn, observer_role, net_id, target_allowed)
             .unwrap_or(false);
+        if accepted && previous != Some(net_id) && conn >= 0 {
+            let previous_target = previous.and_then(|previous_net_id| {
+                self.order.iter().copied().find(|&candidate| {
+                    players
+                        .get(candidate)
+                        .is_some_and(|handle| handle.net_id == previous_net_id)
+                })
+            });
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::SpectatingTargetChanged {
+                    observer: conn,
+                    previous_net_id: previous.unwrap_or(0),
+                    new_net_id: net_id,
+                    target: target_conn.filter(|c| *c >= 0),
+                    previous_target: previous_target.filter(|c| *c >= 0),
+                });
+        }
         if accepted
             && previous != Some(net_id)
             && let Some(target_conn) = target_conn
@@ -4772,7 +4792,26 @@ impl Session {
 
     /// `CassieAnnouncement.AddToQueue`.
     pub fn cassie_enqueue(&mut self, announcement: crate::cassie::Announcement) {
-        self.cassie.enqueue(announcement);
+        let content = announcement.payload.content.clone().into_boxed_str();
+        let background = announcement.payload.background;
+        let subtitles_mode = match announcement.payload.subtitles {
+            crate::announcements::Subtitles::None => 0,
+            crate::announcements::Subtitles::Automatic => 1,
+            crate::announcements::Subtitles::Custom(_) => 2,
+            crate::announcements::Subtitles::Translation(_) => 3,
+        };
+        let priority = announcement.priority;
+        // Merged termination announcements (same line already queued) do not
+        // produce a second queued event.
+        if self.cassie.enqueue(announcement) {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::CassieAnnouncementQueued {
+                    content,
+                    background,
+                    subtitles_mode,
+                    priority,
+                });
+        }
     }
 
     /// The number of announcements waiting in `CassieAnnouncementDispatcher`'s queue.
@@ -4783,6 +4822,12 @@ impl Session {
     /// `CassieAnnouncementDispatcher.ClearAll`: the empty payload silences the clients; the
     /// caller broadcasts the returned packet to every ready connection.
     pub fn cassie_clear(&mut self) -> Vec<u8> {
+        self.pending_world_events.retain(|event| {
+            !matches!(
+                event,
+                admin::PendingWorldEvent::CassieAnnouncementQueued { .. }
+            )
+        });
         self.cassie.clear_all()
     }
 
@@ -5093,6 +5138,22 @@ impl Session {
         if let Some(net_id) = net_id {
             self.spectating.on_disconnected(conn, net_id);
         }
+        let owned_victims: Vec<ConnectionId> = self
+            .disarming
+            .entries
+            .iter()
+            .filter(|entry| *entry.1 == conn && *entry.0 != conn)
+            .map(|entry| *entry.0)
+            .collect();
+        for target in owned_victims {
+            if target >= 0 {
+                self.pending_world_events
+                    .push(admin::PendingWorldEvent::PlayerHandcuffsRemoved {
+                        target,
+                        cause: sl_plugin_api::handcuffs_removed_cause::OWNER_DISCONNECTED,
+                    });
+            }
+        }
         self.disarming.forget(conn);
         self.searches.forget(conn);
         self.admin_toys.forget(conn);
@@ -5114,6 +5175,16 @@ impl Session {
                 | admin::PendingWorldEvent::WarheadCancelled { actor }
                 | admin::PendingWorldEvent::PocketDimensionCaptured {
                     attacker: actor, ..
+                }
+                | admin::PendingWorldEvent::PlayerHandcuffed {
+                    attacker: actor, ..
+                } if actor.is_some_and(|c| c == conn) => {
+                    *actor = None;
+                }
+                admin::PendingWorldEvent::SpectatingTargetChanged { target: actor, .. }
+                | admin::PendingWorldEvent::SpectatingTargetChanged {
+                    previous_target: actor,
+                    ..
                 } if actor.is_some_and(|c| c == conn) => {
                     *actor = None;
                 }
@@ -5135,8 +5206,16 @@ impl Session {
             | admin::PendingWorldEvent::PocketDimensionFailed { victim: c, .. }
             | admin::PendingWorldEvent::IntercomUsageStarted { conn: c }
             | admin::PendingWorldEvent::Scp914Activated { conn: c, .. }
-            | admin::PendingWorldEvent::ThrowableThrown { conn: c, .. } => *c != conn,
+            | admin::PendingWorldEvent::ThrowableThrown { conn: c, .. }
+            | admin::PendingWorldEvent::PlayerHandcuffed { target: c, .. }
+            | admin::PendingWorldEvent::PlayerHandcuffsRemoved { target: c, .. }
+            | admin::PendingWorldEvent::SpectatingTargetChanged { observer: c, .. }
+            | admin::PendingWorldEvent::WarheadLeverToggled { conn: c, .. }
+            | admin::PendingWorldEvent::GeneratorUnlocked { conn: c, .. }
+            | admin::PendingWorldEvent::GeneratorDoorToggled { conn: c, .. }
+            | admin::PendingWorldEvent::GeneratorActivationStopped { conn: c, .. } => *c != conn,
             admin::PendingWorldEvent::GeneratorEngaged { .. }
+            | admin::PendingWorldEvent::CassieAnnouncementQueued { .. }
             | admin::PendingWorldEvent::WarheadCancelled { .. }
             | admin::PendingWorldEvent::DecontaminationPhaseChanged { .. }
             | admin::PendingWorldEvent::IntercomUsageEnded
@@ -7028,6 +7107,14 @@ impl Session {
         self.player_meta.touch(conn);
         self.facility.forget(conn);
         self.forget_dummy_keys(conn);
+        if self.is_disarmed(conn) && conn >= 0 {
+            self.pending_world_events.push(
+                admin::PendingWorldEvent::PlayerHandcuffsRemoved {
+                    target: conn,
+                    cause: sl_plugin_api::handcuffs_removed_cause::ROLE_CHANGED,
+                },
+            );
+        }
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.admin_toys.cancel(conn, world, server, now);
@@ -8258,15 +8345,14 @@ impl Session {
                 .unwrap_or_default();
             let translated = respawn::unit_name_for_cassie(&unit);
             let announcement = format!("CONTAINEDSUCCESSFULLY CONTAINMENTUNIT {translated}");
-            self.cassie
-                .enqueue(crate::cassie::Announcement::scp_termination(
-                    role,
-                    &announcement,
-                    vec![Part {
-                        kind: ty::CONTAIN_UNIT,
-                        data: vec![unit],
-                    }],
-                ));
+            self.cassie_enqueue(crate::cassie::Announcement::scp_termination(
+                role,
+                &announcement,
+                vec![Part {
+                    kind: ty::CONTAIN_UNIT,
+                    data: vec![unit],
+                }],
+            ));
             return;
         }
         if kill.has_cassie_attacker_handler()
@@ -8275,15 +8361,14 @@ impl Session {
         {
             let (number, spaced) = crate::roles::cassie_scp_number(attacker.role);
             let announcement = format!("TERMINATED BY SCP {spaced}");
-            self.cassie
-                .enqueue(crate::cassie::Announcement::scp_termination(
-                    role,
-                    &announcement,
-                    vec![Part {
-                        kind: ty::TERMINATED_BY_SCP,
-                        data: vec![number.to_owned()],
-                    }],
-                ));
+            self.cassie_enqueue(crate::cassie::Announcement::scp_termination(
+                role,
+                &announcement,
+                vec![Part {
+                    kind: ty::TERMINATED_BY_SCP,
+                    data: vec![number.to_owned()],
+                }],
+            ));
             return;
         }
         let Some((announcement, subtitles)) = (match &kill.kind {
@@ -8365,12 +8450,11 @@ impl Session {
         }) else {
             return;
         };
-        self.cassie
-            .enqueue(crate::cassie::Announcement::scp_termination(
-                role,
-                announcement,
-                subtitles,
-            ));
+        self.cassie_enqueue(crate::cassie::Announcement::scp_termination(
+            role,
+            announcement,
+            subtitles,
+        ));
     }
 
     /// `IDeathRagdollModifier` and `IDeathInventoryModifier` can suppress drops.

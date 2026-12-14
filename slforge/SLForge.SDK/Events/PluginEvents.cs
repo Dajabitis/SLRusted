@@ -149,6 +149,24 @@ public interface IPluginEvents
     IDisposable ThrowableThrown(Action<ThrowableThrownEvent> handler, int priority = 0);
     /// <summary>Subscribes to WarheadCancelled events. Informational only.</summary>
     IDisposable WarheadCancelled(Action<WarheadCancelledEvent> handler, int priority = 0);
+    /// <summary>Subscribes to PlayerHandcuffed events. Informational only.</summary>
+    IDisposable PlayerHandcuffed(Action<PlayerHandcuffedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to PlayerHandcuffsRemoved events. Informational only.</summary>
+    IDisposable PlayerHandcuffsRemoved(Action<PlayerHandcuffsRemovedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to CassieAnnouncementQueued events. Informational only.</summary>
+    IDisposable CassieAnnouncementQueued(Action<CassieAnnouncementQueuedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to SpectatingTargetChanged events. Informational only.</summary>
+    IDisposable SpectatingTargetChanged(Action<SpectatingTargetChangedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to RadioToggled events. Informational only.</summary>
+    IDisposable RadioToggled(Action<RadioToggledEvent> handler, int priority = 0);
+    /// <summary>Subscribes to WarheadLeverToggled events. Informational only.</summary>
+    IDisposable WarheadLeverToggled(Action<WarheadLeverToggledEvent> handler, int priority = 0);
+    /// <summary>Subscribes to GeneratorUnlocked events. Informational only.</summary>
+    IDisposable GeneratorUnlocked(Action<GeneratorUnlockedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to GeneratorDoorToggled events. Informational only.</summary>
+    IDisposable GeneratorDoorToggled(Action<GeneratorDoorToggledEvent> handler, int priority = 0);
+    /// <summary>Subscribes to GeneratorActivationStopped events. Informational only.</summary>
+    IDisposable GeneratorActivationStopped(Action<GeneratorActivationStoppedEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -399,6 +417,15 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<Scp914ActivatedEvent> scp914ActivatedHandlers;
     readonly EventChannel<ThrowableThrownEvent> throwableThrownHandlers;
     readonly EventChannel<WarheadCancelledEvent> warheadCancelledHandlers;
+    readonly EventChannel<PlayerHandcuffedEvent> playerHandcuffedHandlers;
+    readonly EventChannel<PlayerHandcuffsRemovedEvent> playerHandcuffsRemovedHandlers;
+    readonly EventChannel<CassieAnnouncementQueuedEvent> cassieAnnouncementQueuedHandlers;
+    readonly EventChannel<SpectatingTargetChangedEvent> spectatingTargetChangedHandlers;
+    readonly EventChannel<RadioToggledEvent> radioToggledHandlers;
+    readonly EventChannel<WarheadLeverToggledEvent> warheadLeverToggledHandlers;
+    readonly EventChannel<GeneratorUnlockedEvent> generatorUnlockedHandlers;
+    readonly EventChannel<GeneratorDoorToggledEvent> generatorDoorToggledHandlers;
+    readonly EventChannel<GeneratorActivationStoppedEvent> generatorActivationStoppedHandlers;
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -448,6 +475,15 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         scp914ActivatedHandlers = new EventChannel<Scp914ActivatedEvent>(() => DamageInterestChanged?.Invoke());
         throwableThrownHandlers = new EventChannel<ThrowableThrownEvent>(() => DamageInterestChanged?.Invoke());
         warheadCancelledHandlers = new EventChannel<WarheadCancelledEvent>(() => DamageInterestChanged?.Invoke());
+        playerHandcuffedHandlers = new EventChannel<PlayerHandcuffedEvent>(() => DamageInterestChanged?.Invoke());
+        playerHandcuffsRemovedHandlers = new EventChannel<PlayerHandcuffsRemovedEvent>(() => DamageInterestChanged?.Invoke());
+        cassieAnnouncementQueuedHandlers = new EventChannel<CassieAnnouncementQueuedEvent>(() => DamageInterestChanged?.Invoke());
+        spectatingTargetChangedHandlers = new EventChannel<SpectatingTargetChangedEvent>(() => DamageInterestChanged?.Invoke());
+        radioToggledHandlers = new EventChannel<RadioToggledEvent>(() => DamageInterestChanged?.Invoke());
+        warheadLeverToggledHandlers = new EventChannel<WarheadLeverToggledEvent>(() => DamageInterestChanged?.Invoke());
+        generatorUnlockedHandlers = new EventChannel<GeneratorUnlockedEvent>(() => DamageInterestChanged?.Invoke());
+        generatorDoorToggledHandlers = new EventChannel<GeneratorDoorToggledEvent>(() => DamageInterestChanged?.Invoke());
+        generatorActivationStoppedHandlers = new EventChannel<GeneratorActivationStoppedEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -600,6 +636,33 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable WarheadCancelled(Action<WarheadCancelledEvent> handler, int priority = 0) =>
         warheadCancelledHandlers.Subscribe(handler, priority);
 
+    public IDisposable PlayerHandcuffed(Action<PlayerHandcuffedEvent> handler, int priority = 0) =>
+        playerHandcuffedHandlers.Subscribe(handler, priority);
+
+    public IDisposable PlayerHandcuffsRemoved(Action<PlayerHandcuffsRemovedEvent> handler, int priority = 0) =>
+        playerHandcuffsRemovedHandlers.Subscribe(handler, priority);
+
+    public IDisposable CassieAnnouncementQueued(Action<CassieAnnouncementQueuedEvent> handler, int priority = 0) =>
+        cassieAnnouncementQueuedHandlers.Subscribe(handler, priority);
+
+    public IDisposable SpectatingTargetChanged(Action<SpectatingTargetChangedEvent> handler, int priority = 0) =>
+        spectatingTargetChangedHandlers.Subscribe(handler, priority);
+
+    public IDisposable RadioToggled(Action<RadioToggledEvent> handler, int priority = 0) =>
+        radioToggledHandlers.Subscribe(handler, priority);
+
+    public IDisposable WarheadLeverToggled(Action<WarheadLeverToggledEvent> handler, int priority = 0) =>
+        warheadLeverToggledHandlers.Subscribe(handler, priority);
+
+    public IDisposable GeneratorUnlocked(Action<GeneratorUnlockedEvent> handler, int priority = 0) =>
+        generatorUnlockedHandlers.Subscribe(handler, priority);
+
+    public IDisposable GeneratorDoorToggled(Action<GeneratorDoorToggledEvent> handler, int priority = 0) =>
+        generatorDoorToggledHandlers.Subscribe(handler, priority);
+
+    public IDisposable GeneratorActivationStopped(Action<GeneratorActivationStoppedEvent> handler, int priority = 0) =>
+        generatorActivationStoppedHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -655,6 +718,15 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasScp914ActivatedSubscribers => scp914ActivatedHandlers.HasSubscribers;
     internal bool HasThrowableThrownSubscribers => throwableThrownHandlers.HasSubscribers;
     internal bool HasWarheadCancelledSubscribers => warheadCancelledHandlers.HasSubscribers;
+    internal bool HasPlayerHandcuffedSubscribers => playerHandcuffedHandlers.HasSubscribers;
+    internal bool HasPlayerHandcuffsRemovedSubscribers => playerHandcuffsRemovedHandlers.HasSubscribers;
+    internal bool HasCassieAnnouncementQueuedSubscribers => cassieAnnouncementQueuedHandlers.HasSubscribers;
+    internal bool HasSpectatingTargetChangedSubscribers => spectatingTargetChangedHandlers.HasSubscribers;
+    internal bool HasRadioToggledSubscribers => radioToggledHandlers.HasSubscribers;
+    internal bool HasWarheadLeverToggledSubscribers => warheadLeverToggledHandlers.HasSubscribers;
+    internal bool HasGeneratorUnlockedSubscribers => generatorUnlockedHandlers.HasSubscribers;
+    internal bool HasGeneratorDoorToggledSubscribers => generatorDoorToggledHandlers.HasSubscribers;
+    internal bool HasGeneratorActivationStoppedSubscribers => generatorActivationStoppedHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -817,6 +889,25 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchWarheadCancelled(WarheadCancelledEvent value, Action<Exception> onError) =>
         warheadCancelledHandlers.Dispatch(value, onError);
 
+    internal void DispatchPlayerHandcuffed(PlayerHandcuffedEvent value, Action<Exception> onError) =>
+        playerHandcuffedHandlers.Dispatch(value, onError);
+    internal void DispatchPlayerHandcuffsRemoved(PlayerHandcuffsRemovedEvent value, Action<Exception> onError) =>
+        playerHandcuffsRemovedHandlers.Dispatch(value, onError);
+    internal void DispatchCassieAnnouncementQueued(CassieAnnouncementQueuedEvent value, Action<Exception> onError) =>
+        cassieAnnouncementQueuedHandlers.Dispatch(value, onError);
+    internal void DispatchSpectatingTargetChanged(SpectatingTargetChangedEvent value, Action<Exception> onError) =>
+        spectatingTargetChangedHandlers.Dispatch(value, onError);
+    internal void DispatchRadioToggled(RadioToggledEvent value, Action<Exception> onError) =>
+        radioToggledHandlers.Dispatch(value, onError);
+    internal void DispatchWarheadLeverToggled(WarheadLeverToggledEvent value, Action<Exception> onError) =>
+        warheadLeverToggledHandlers.Dispatch(value, onError);
+    internal void DispatchGeneratorUnlocked(GeneratorUnlockedEvent value, Action<Exception> onError) =>
+        generatorUnlockedHandlers.Dispatch(value, onError);
+    internal void DispatchGeneratorDoorToggled(GeneratorDoorToggledEvent value, Action<Exception> onError) =>
+        generatorDoorToggledHandlers.Dispatch(value, onError);
+    internal void DispatchGeneratorActivationStopped(GeneratorActivationStoppedEvent value, Action<Exception> onError) =>
+        generatorActivationStoppedHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -869,5 +960,14 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         scp914ActivatedHandlers.Clear();
         throwableThrownHandlers.Clear();
         warheadCancelledHandlers.Clear();
+        playerHandcuffedHandlers.Clear();
+        playerHandcuffsRemovedHandlers.Clear();
+        cassieAnnouncementQueuedHandlers.Clear();
+        spectatingTargetChangedHandlers.Clear();
+        radioToggledHandlers.Clear();
+        warheadLeverToggledHandlers.Clear();
+        generatorUnlockedHandlers.Clear();
+        generatorDoorToggledHandlers.Clear();
+        generatorActivationStoppedHandlers.Clear();
     }
 }

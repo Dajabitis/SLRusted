@@ -270,9 +270,11 @@ impl Queue {
         self.database.as_ref()
     }
 
-    /// `AddToQueue`. `AddIfNotContains` compares references, and every caller constructs a
-    /// fresh announcement, so this always appends.
-    pub fn enqueue(&mut self, announcement: Announcement) {
+    /// `AddToQueue`. Terminations with identical TTS/subtitles merge into the
+    /// queued entry instead of appending (returns false in that case).
+    /// Returns true when the announcement was appended as its own queue entry
+    /// (false when a termination announcement merged into an existing entry).
+    pub fn enqueue(&mut self, announcement: Announcement) -> bool {
         if let Some(incoming) = announcement.termination.as_ref()
             && let Some(existing) = self.announcements.iter_mut().find(|a| {
                 a.termination
@@ -286,9 +288,10 @@ impl Queue {
                 termination.victims.extend_from_slice(&incoming.victims);
             }
             existing.wait = 1.0;
-            return;
+            return false;
         }
         self.announcements.push(announcement);
+        true
     }
 
     /// `ClearAll`: drop the queue and the timers, then silence the clients with an empty

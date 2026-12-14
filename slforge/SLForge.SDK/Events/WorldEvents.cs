@@ -312,3 +312,87 @@ public sealed class Scp914ActivatedEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>A generator's door was unlocked (after-only; locked to unlocked transition via the door collider).</summary>
+public sealed class GeneratorUnlockedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint GeneratorNetId { get; }
+
+    internal GeneratorUnlockedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint generatorNetId)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        GeneratorNetId = generatorNetId;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>A generator's door toggled open/closed (after-only, via the door collider).</summary>
+public sealed class GeneratorDoorToggledEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint GeneratorNetId { get; }
+    /// <summary>Door state after the toggle.</summary>
+    public bool Opened { get; }
+
+    internal GeneratorDoorToggledEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint generatorNetId, bool opened)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        GeneratorNetId = generatorNetId;
+        Opened = opened;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>
+/// A started generator activation was stopped before engagement (after-only),
+/// either by toggling the switch off or by the cancel button.
+/// </summary>
+public sealed class GeneratorActivationStoppedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint GeneratorNetId { get; }
+    /// <summary>True when stopped via the cancel button, false for a switch toggle-off.</summary>
+    public bool ViaCancelButton { get; }
+
+    internal GeneratorActivationStoppedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint generatorNetId, bool viaCancelButton)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        GeneratorNetId = generatorNetId;
+        ViaCancelButton = viaCancelButton;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

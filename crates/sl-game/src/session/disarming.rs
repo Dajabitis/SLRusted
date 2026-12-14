@@ -46,6 +46,14 @@ impl Session {
                     .is_some_and(|r| crate::roles::is_human(r.role))
             {
                 self.disarming.release(target);
+                if target >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::PlayerHandcuffsRemoved {
+                            target,
+                            cause: sl_plugin_api::handcuffs_removed_cause::VOLUNTARY_RELEASE,
+                        },
+                    );
+                }
             }
         } else if cuff
             && !self.is_disarmed(target)
@@ -56,6 +64,14 @@ impl Session {
         {
             self.disarming.entries.insert(target, conn);
             self.disarming.dirty = true;
+            if target >= 0 {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::PlayerHandcuffed {
+                        target,
+                        attacker: (conn >= 0).then_some(conn),
+                    },
+                );
+            }
         } else {
             server.send_packed(conn, &self.disarming.snapshot(players), RELIABLE, now);
         }
@@ -108,6 +124,14 @@ impl Session {
                         > RELEASE_DISTANCE_SQUARED)
             {
                 self.disarming.release(target);
+                if target >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::PlayerHandcuffsRemoved {
+                            target,
+                            cause: sl_plugin_api::handcuffs_removed_cause::CUSTODY_LAPSED,
+                        },
+                    );
+                }
                 continue;
             }
             self.reset_medicine(target, players, world, server, now);

@@ -96,6 +96,33 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 }
 
 impl Generators {
+    /// One-lookup (open, unlocked, activating) snapshot for transition diffs.
+    pub fn state_flags(&self, net_id: u32) -> (bool, bool, bool) {
+        self.entries
+            .get(&net_id)
+            .map_or((false, false, false), |g| {
+                (
+                    g.flags & OPEN != 0,
+                    g.flags & UNLOCKED != 0,
+                    g.flags & ACTIVATING != 0,
+                )
+            })
+    }
+
+    /// Whether the generator's door is currently open.
+    pub fn is_open(&self, net_id: u32) -> bool {
+        self.entries
+            .get(&net_id)
+            .is_some_and(|g| g.flags & OPEN != 0)
+    }
+
+    /// Whether the generator's door is currently unlocked.
+    pub fn is_unlocked(&self, net_id: u32) -> bool {
+        self.entries
+            .get(&net_id)
+            .is_some_and(|g| g.flags & UNLOCKED != 0)
+    }
+
     /// Whether the generator is currently in the activating (not yet engaged) state.
     pub fn is_activating(&self, net_id: u32) -> bool {
         self.entries

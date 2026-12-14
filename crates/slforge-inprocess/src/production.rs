@@ -7,16 +7,18 @@ use std::thread::ThreadId;
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     AbilityUsed, AdminToyInteracted, AttachmentChanged, BeforeDamage, BeforeRoleChange,
-    Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening,
+    Cancellable, CassieAnnouncementQueued, ConnectionClosed, ConnectionOpened, ConnectionOpening,
     DecontaminationPhaseChanged, DoorInteracted, EffectStateChanged, ElevatorUsed, EventBus,
-    GeneratorEngaged, GeneratorStarted, IntercomUsageEnded, IntercomUsageStarted, ItemDropped,
-    ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
+    GeneratorActivationStopped, GeneratorDoorToggled, GeneratorEngaged, GeneratorStarted,
+    GeneratorUnlocked, IntercomUsageEnded, IntercomUsageStarted, ItemDropped, ItemPickedUp,
+    ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
     ItemUseStarted, LandlineUsed, LockerToggled, PlayerAdded, PlayerDied, PlayerEscaped,
-    PlayerHealed, PlayerJoined, PlayerLeaving, PlayerTeleported, PluginCommandAttempt,
-    PluginCommandListRequest, PocketDimensionCaptured, PocketDimensionEscaped,
-    PocketDimensionFailed, RegistrationExhausted, ReloadCancelled, ReloadCompleted, ReloadStarted,
-    RoleChangeCompleted, RoundEnded, RoundStarted, Scp914Activated, ShotFired, TeslaShocked,
-    ThrowableThrown, WarheadCancelled, WarheadDetonated, WarheadStarted, WaveSpawned,
+    PlayerHandcuffed, PlayerHandcuffsRemoved, PlayerHealed, PlayerJoined, PlayerLeaving,
+    PlayerTeleported, PluginCommandAttempt, PluginCommandListRequest, PocketDimensionCaptured,
+    PocketDimensionEscaped, PocketDimensionFailed, RadioToggled, RegistrationExhausted,
+    ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted, RoundEnded, RoundStarted,
+    Scp914Activated, ShotFired, SpectatingTargetChanged, TeslaShocked, ThrowableThrown,
+    WarheadCancelled, WarheadDetonated, WarheadLeverToggled, WarheadStarted, WaveSpawned,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -251,6 +253,35 @@ type ManagedPlayerEscaped = unsafe extern "system" fn(*const NativePlayerEscaped
 type ManagedPlayerTeleported = unsafe extern "system" fn(*const NativePlayerTeleported) -> i32;
 type ManagedPocketDimension = unsafe extern "system" fn(*const NativePocketDimension) -> i32;
 type ManagedThrowableThrown = unsafe extern "system" fn(*const NativeThrowableThrown) -> i32;
+#[repr(C)]
+struct NativeCassieQueued {
+    content_ptr: *const u8,
+    content_len: i32,
+    background: i32,
+    subtitles_mode: i32,
+    priority: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeSpectatingTargetChanged {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    previous_target_net_id: u32,
+    new_target_net_id: u32,
+    new_target_connection_id: i32,
+    new_target_player_id: i32,
+    new_target_incarnation: u64,
+    previous_target_connection_id: i32,
+    previous_target_player_id: i32,
+    previous_target_incarnation: u64,
+}
+
+type ManagedCassieQueued = unsafe extern "system" fn(*const NativeCassieQueued) -> i32;
+type ManagedSpectatingTargetChanged =
+    unsafe extern "system" fn(*const NativeSpectatingTargetChanged) -> i32;
 type ManagedAbilityUsed = unsafe extern "system" fn(*const NativeAbilityUsed) -> i32;
 type ManagedRoundEvent = unsafe extern "system" fn(*const NativeRoundEvent) -> i32;
 type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
@@ -395,8 +426,18 @@ pub const INTEREST_INTERCOM_ENDED: u64 = 8589934592;
 pub const INTEREST_SCP914_ACTIVATED: u64 = 17179869184;
 pub const INTEREST_THROWABLE: u64 = 34359738368;
 pub const INTEREST_WARHEAD_CANCELLED: u64 = 68719476736;
+pub const INTEREST_PLAYER_HANDCUFFED: u64 = 137438953472;
+pub const INTEREST_PLAYER_HANDCUFFS_REMOVED: u64 = 274877906944;
+pub const INTEREST_CASSIE_QUEUED: u64 = 549755813888;
+pub const INTEREST_SPECTATING_CHANGED: u64 = 1099511627776;
+pub const INTEREST_RADIO_TOGGLED: u64 = 2199023255552;
+pub const INTEREST_WARHEAD_LEVER: u64 = 4398046511104;
+pub const INTEREST_GENERATOR_UNLOCKED: u64 = 8796093022208;
+pub const INTEREST_GENERATOR_DOOR: u64 = 17592186044416;
+pub const INTEREST_GENERATOR_STOPPED: u64 = 35184372088832;
 /// `Scp079Generator` collider ids: DOOR=0, SWITCH=1, CANCEL_BUTTON=2.
 const GENERATOR_SWITCH_COLLIDER: i32 = 1;
+const GENERATOR_CANCEL_COLLIDER: i32 = 2;
 static EVENT_INTEREST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u64) {
@@ -641,6 +682,15 @@ pub struct Host {
     scp914_activated: Option<ManagedFunction<ManagedWorldEvent>>,
     throwable_thrown: Option<ManagedFunction<ManagedThrowableThrown>>,
     warhead_cancelled: Option<ManagedFunction<ManagedWorldEvent>>,
+    player_handcuffed: Option<ManagedFunction<ManagedPocketDimension>>,
+    player_handcuffs_removed: Option<ManagedFunction<ManagedPocketDimension>>,
+    cassie_announcement_queued: Option<ManagedFunction<ManagedCassieQueued>>,
+    spectating_target_changed: Option<ManagedFunction<ManagedSpectatingTargetChanged>>,
+    radio_toggled: Option<ManagedFunction<ManagedWorldEvent>>,
+    warhead_lever_toggled: Option<ManagedFunction<ManagedWorldEvent>>,
+    generator_unlocked: Option<ManagedFunction<ManagedWorldEvent>>,
+    generator_door_toggled: Option<ManagedFunction<ManagedWorldEvent>>,
+    generator_activation_stopped: Option<ManagedFunction<ManagedWorldEvent>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -971,6 +1021,60 @@ impl Host {
                 pdcstr!("HostWarheadCancelled"),
             )
             .map_err(|e| e.to_string())?;
+        let player_handcuffed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPocketDimension>(
+                name,
+                pdcstr!("HostPlayerHandcuffed"),
+            )
+            .map_err(|e| e.to_string())?;
+        let player_handcuffs_removed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPocketDimension>(
+                name,
+                pdcstr!("HostPlayerHandcuffsRemoved"),
+            )
+            .map_err(|e| e.to_string())?;
+        let cassie_announcement_queued = loader
+            .get_function_with_unmanaged_callers_only::<ManagedCassieQueued>(
+                name,
+                pdcstr!("HostCassieAnnouncementQueued"),
+            )
+            .map_err(|e| e.to_string())?;
+        let spectating_target_changed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedSpectatingTargetChanged>(
+                name,
+                pdcstr!("HostSpectatingTargetChanged"),
+            )
+            .map_err(|e| e.to_string())?;
+        let radio_toggled = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostRadioToggled"),
+            )
+            .map_err(|e| e.to_string())?;
+        let warhead_lever_toggled = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostWarheadLeverToggled"),
+            )
+            .map_err(|e| e.to_string())?;
+        let generator_unlocked = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostGeneratorUnlocked"),
+            )
+            .map_err(|e| e.to_string())?;
+        let generator_door_toggled = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostGeneratorDoorToggled"),
+            )
+            .map_err(|e| e.to_string())?;
+        let generator_activation_stopped = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostGeneratorActivationStopped"),
+            )
+            .map_err(|e| e.to_string())?;
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -1187,6 +1291,15 @@ impl Host {
             scp914_activated: Some(scp914_activated),
             throwable_thrown: Some(throwable_thrown),
             warhead_cancelled: Some(warhead_cancelled),
+            player_handcuffed: Some(player_handcuffed),
+            player_handcuffs_removed: Some(player_handcuffs_removed),
+            cassie_announcement_queued: Some(cassie_announcement_queued),
+            spectating_target_changed: Some(spectating_target_changed),
+            radio_toggled: Some(radio_toggled),
+            warhead_lever_toggled: Some(warhead_lever_toggled),
+            generator_unlocked: Some(generator_unlocked),
+            generator_door_toggled: Some(generator_door_toggled),
+            generator_activation_stopped: Some(generator_activation_stopped),
             connection,
             connection_opening,
             damage,
@@ -2513,6 +2626,214 @@ impl Host {
         )
     }
 
+    fn player_handcuffed(&self, event: &PlayerHandcuffed) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.pocket_dimension(
+            &self.player_handcuffed,
+            INTEREST_PLAYER_HANDCUFFED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.attacker_connection_id,
+            event.attacker_net_id,
+            event.attacker_player_id,
+            event.attacker_incarnation,
+            "player-handcuffed",
+        )
+    }
+
+    fn player_handcuffs_removed(&self, event: &PlayerHandcuffsRemoved) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.pocket_dimension(
+            &self.player_handcuffs_removed,
+            INTEREST_PLAYER_HANDCUFFS_REMOVED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            -1,
+            0,
+            // The cause rides in the attacker_player_id slot (see HostPlayerHandcuffsRemoved).
+            event.cause,
+            0,
+            "player-handcuffs-removed",
+        )
+    }
+
+    fn cassie_announcement_queued(&self, event: &CassieAnnouncementQueued) -> Result<(), String> {
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_CASSIE_QUEUED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.cassie_announcement_queued else {
+            return Ok(());
+        };
+        if event.content.len() > 65536 {
+            return Ok(());
+        }
+        let value = NativeCassieQueued {
+            content_ptr: event.content.as_ptr(),
+            content_len: event.content.len() as i32,
+            background: i32::from(event.background),
+            subtitles_mode: event.subtitles_mode,
+            priority: event.priority,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: the content bytes outlive the synchronous call; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!(
+                "managed cassie-announcement-queued event failed: {status}"
+            ));
+        }
+        Ok(())
+    }
+
+    fn spectating_target_changed(&self, event: &SpectatingTargetChanged) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_SPECTATING_CHANGED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.spectating_target_changed else {
+            return Ok(());
+        };
+        let value = NativeSpectatingTargetChanged {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            previous_target_net_id: event.previous_target_net_id,
+            new_target_net_id: event.new_target_net_id,
+            new_target_connection_id: event.new_target_connection_id,
+            new_target_player_id: event.new_target_player_id,
+            new_target_incarnation: event.new_target_incarnation,
+            previous_target_connection_id: event.previous_target_connection_id,
+            previous_target_player_id: event.previous_target_player_id,
+            previous_target_incarnation: event.previous_target_incarnation,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!(
+                "managed spectating-target-changed event failed: {status}"
+            ));
+        }
+        Ok(())
+    }
+
+    fn radio_toggled(&self, event: &RadioToggled) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.radio_toggled,
+            INTEREST_RADIO_TOGGLED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.serial,
+            -1,
+            event.range as u32,
+            i32::from(event.enabled),
+            "radio-toggled",
+        )
+    }
+
+    fn warhead_lever_toggled(&self, event: &WarheadLeverToggled) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.warhead_lever_toggled,
+            INTEREST_WARHEAD_LEVER,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.panel_net_id,
+            -1,
+            0,
+            i32::from(event.enabled),
+            "warhead-lever-toggled",
+        )
+    }
+
+    fn generator_unlocked(&self, event: &GeneratorUnlocked) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.generator_unlocked,
+            INTEREST_GENERATOR_UNLOCKED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.generator_net_id,
+            0,
+            0,
+            0,
+            "generator-unlocked",
+        )
+    }
+
+    fn generator_door_toggled(&self, event: &GeneratorDoorToggled) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.generator_door_toggled,
+            INTEREST_GENERATOR_DOOR,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.generator_net_id,
+            0,
+            0,
+            i32::from(event.opened),
+            "generator-door-toggled",
+        )
+    }
+
+    fn generator_activation_stopped(
+        &self,
+        event: &GeneratorActivationStopped,
+    ) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.generator_activation_stopped,
+            INTEREST_GENERATOR_STOPPED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.generator_net_id,
+            if event.via_cancel_button {
+                GENERATOR_CANCEL_COLLIDER
+            } else {
+                GENERATOR_SWITCH_COLLIDER
+            },
+            0,
+            i32::from(event.via_cancel_button),
+            "generator-activation-stopped",
+        )
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -2978,6 +3299,54 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(WarheadCancelled, |h: &Host, e: &mut WarheadCancelled| h
             .warhead_cancelled(e));
     }
+    if host.player_handcuffed.is_some() {
+        subscribe!(PlayerHandcuffed, |h: &Host, e: &mut PlayerHandcuffed| h
+            .player_handcuffed(e));
+    }
+    if host.player_handcuffs_removed.is_some() {
+        subscribe!(
+            PlayerHandcuffsRemoved,
+            |h: &Host, e: &mut PlayerHandcuffsRemoved| h.player_handcuffs_removed(e)
+        );
+    }
+    if host.cassie_announcement_queued.is_some() {
+        subscribe!(
+            CassieAnnouncementQueued,
+            |h: &Host, e: &mut CassieAnnouncementQueued| h.cassie_announcement_queued(e)
+        );
+    }
+    if host.spectating_target_changed.is_some() {
+        subscribe!(
+            SpectatingTargetChanged,
+            |h: &Host, e: &mut SpectatingTargetChanged| h.spectating_target_changed(e)
+        );
+    }
+    if host.radio_toggled.is_some() {
+        subscribe!(RadioToggled, |h: &Host, e: &mut RadioToggled| h
+            .radio_toggled(e));
+    }
+    if host.warhead_lever_toggled.is_some() {
+        subscribe!(
+            WarheadLeverToggled,
+            |h: &Host, e: &mut WarheadLeverToggled| h.warhead_lever_toggled(e)
+        );
+    }
+    if host.generator_unlocked.is_some() {
+        subscribe!(GeneratorUnlocked, |h: &Host, e: &mut GeneratorUnlocked| h
+            .generator_unlocked(e));
+    }
+    if host.generator_door_toggled.is_some() {
+        subscribe!(
+            GeneratorDoorToggled,
+            |h: &Host, e: &mut GeneratorDoorToggled| h.generator_door_toggled(e)
+        );
+    }
+    if host.generator_activation_stopped.is_some() {
+        subscribe!(
+            GeneratorActivationStopped,
+            |h: &Host, e: &mut GeneratorActivationStopped| h.generator_activation_stopped(e)
+        );
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -3205,6 +3574,61 @@ mod tests {
         );
         assert_eq!(std::mem::offset_of!(NativeThrowableThrown, full), 36);
         assert_eq!(std::mem::offset_of!(NativeThrowableThrown, cooked), 40);
+        assert_eq!(std::mem::size_of::<NativeCassieQueued>(), 24);
+        assert_eq!(std::mem::offset_of!(NativeCassieQueued, content_ptr), 0);
+        assert_eq!(std::mem::offset_of!(NativeCassieQueued, content_len), 8);
+        assert_eq!(std::mem::offset_of!(NativeCassieQueued, background), 12);
+        assert_eq!(std::mem::offset_of!(NativeCassieQueued, subtitles_mode), 16);
+        assert_eq!(std::mem::offset_of!(NativeCassieQueued, priority), 20);
+        assert_eq!(std::mem::size_of::<NativeSpectatingTargetChanged>(), 64);
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, net_id),
+            4
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, player_id),
+            8
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, connection_id),
+            0
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, incarnation),
+            16
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, previous_target_net_id),
+            24
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, new_target_net_id),
+            28
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, new_target_connection_id),
+            32
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, new_target_player_id),
+            36
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, new_target_incarnation),
+            40
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, previous_target_connection_id),
+            48
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, previous_target_player_id),
+            52
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeSpectatingTargetChanged, previous_target_incarnation),
+            56
+        );
         assert_eq!(std::mem::size_of::<NativeEffectStateChanged>(), 48);
         assert_eq!(
             std::mem::offset_of!(NativeEffectStateChanged, incarnation),
@@ -3498,6 +3922,83 @@ mod tests {
             player_id: 0,
             player_incarnation: 0,
         });
+        bus.dispatch(&mut PlayerHandcuffed {
+            connection_id: 8,
+            net_id: 13,
+            player_id: 4,
+            player_incarnation: 0,
+            attacker_connection_id: 7,
+            attacker_net_id: 12,
+            attacker_player_id: 3,
+            attacker_incarnation: 0,
+        });
+        bus.dispatch(&mut PlayerHandcuffsRemoved {
+            connection_id: 8,
+            net_id: 13,
+            player_id: 4,
+            player_incarnation: 0,
+            cause: 1,
+        });
+        bus.dispatch(&mut CassieAnnouncementQueued {
+            content: "HELLO WORLD".to_owned(),
+            background: true,
+            subtitles_mode: 1,
+            priority: 0.0,
+        });
+        bus.dispatch(&mut SpectatingTargetChanged {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            previous_target_net_id: 0,
+            new_target_net_id: 14,
+            new_target_connection_id: 9,
+            new_target_player_id: 5,
+            new_target_incarnation: 0,
+            previous_target_connection_id: -1,
+            previous_target_player_id: 0,
+            previous_target_incarnation: 0,
+        });
+        bus.dispatch(&mut RadioToggled {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            serial: 42,
+            enabled: false,
+            range: 1,
+        });
+        bus.dispatch(&mut WarheadLeverToggled {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            panel_net_id: 55,
+            enabled: true,
+        });
+        bus.dispatch(&mut GeneratorUnlocked {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            generator_net_id: 66,
+        });
+        bus.dispatch(&mut GeneratorDoorToggled {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            generator_net_id: 66,
+            opened: true,
+        });
+        bus.dispatch(&mut GeneratorActivationStopped {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            generator_net_id: 66,
+            via_cancel_button: true,
+        });
         // A later plugin that writes an invalid value must not erase an earlier valid mutation.
         let corrupt_dir =
             std::env::temp_dir().join(format!("slforge-corrupt-{}", std::process::id()));
@@ -3554,6 +4055,15 @@ mod tests {
             "throwable:99",
             "warhead-cancelled:7",
             "warhead-cancelled:none",
+            "handcuffed:7",
+            "handcuffs-removed",
+            "cassie-queued:HELLO WORLD",
+            "spectating:0->14",
+            "radio:42:False",
+            "warhead-lever:55:True",
+            "generator-unlocked:66",
+            "generator-door:True",
+            "generator-stopped:True",
         ] {
             assert!(
                 lifecycle_log.contains(expected),
@@ -3589,6 +4099,15 @@ mod tests {
             "scp914_activated",
             "throwable_thrown",
             "warhead_cancelled",
+            "player_handcuffed",
+            "player_handcuffs_removed",
+            "cassie_announcement_queued",
+            "spectating_target_changed",
+            "radio_toggled",
+            "warhead_lever_toggled",
+            "generator_unlocked",
+            "generator_door_toggled",
+            "generator_activation_stopped",
         ] {
             assert!(
                 costs.iter().any(|sample| sample.plugin_id == "fixture"

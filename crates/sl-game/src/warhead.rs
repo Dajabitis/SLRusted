@@ -117,6 +117,7 @@ pub enum PanelAction {
     None,
     Start,
     Cancel,
+    LeverToggled { panel: u32, enabled: bool },
 }
 
 impl Panels {
@@ -322,6 +323,10 @@ impl Panels {
             if collider_id == LEVER && !(panel.lever_status > 0.0 && panel.lever_status < 1.0) {
                 panel.enabled = !panel.enabled;
                 panel.set(schema, world, id, "enabled", panel.enabled);
+                return PanelAction::LeverToggled {
+                    panel: id,
+                    enabled: panel.enabled,
+                };
             }
         } else if collider_id == panel.activator {
             if armed && panel.unlocked {

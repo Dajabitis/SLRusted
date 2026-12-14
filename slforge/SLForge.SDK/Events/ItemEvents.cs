@@ -242,3 +242,26 @@ public sealed class ThrowableThrownEvent : ItemUseEvent
         Cooked = cooked;
     }
 }
+
+/// <summary>Radio range indices (15.0 ships two ranges).</summary>
+public enum RadioRange
+{
+    Short = 0,
+    Long = 1,
+}
+
+/// <summary>A carried radio's enabled/range state changed (after-only).</summary>
+public sealed class RadioToggledEvent : ItemUseEvent
+{
+    public bool Enabled { get; }
+    /// <summary>Radio range after the change.</summary>
+    public RadioRange Range { get; }
+
+    internal RadioToggledEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, bool enabled, RadioRange range)
+        : base(connectionId, netId, playerId, incarnation, serial, ItemTypeId.Radio)
+    {
+        Enabled = enabled;
+        Range = range;
+    }
+}

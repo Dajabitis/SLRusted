@@ -114,3 +114,68 @@ public sealed class WarheadCancelledEvent
         return false;
     }
 }
+
+/// <summary>CASSIE subtitle modes (`CassieTtsPayload.SubtitleMode` wire values).</summary>
+public enum CassieSubtitleMode
+{
+    None = 0,
+    Automatic = 1,
+    Custom = 2,
+    Translation = 3,
+}
+
+/// <summary>
+/// A CASSIE announcement was queued (after-only). For SCP-termination
+/// announcements <see cref="Content"/> is empty at queue time — the spoken
+/// line is built at playback.
+/// </summary>
+public sealed class CassieAnnouncementQueuedEvent
+{
+    internal CassieAnnouncementQueuedEvent(string content, bool background, CassieSubtitleMode subtitlesMode, float priority)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        if (!float.IsFinite(priority))
+            throw new ArgumentOutOfRangeException(nameof(priority), "Cassie priority must be finite");
+        Content = content;
+        Background = background;
+        SubtitleMode = subtitlesMode;
+        Priority = priority;
+    }
+
+    /// <summary>Announcement text (empty for queued SCP-termination lines; built at playback).</summary>
+    public string Content { get; }
+    /// <summary>True when the background hum plays with the announcement.</summary>
+    public bool Background { get; }
+    /// <summary>Subtitle mode carried by the payload.</summary>
+    public CassieSubtitleMode SubtitleMode { get; }
+    /// <summary>Queue priority: higher plays first; -1 for SCP terminations, 0 for ordinary announcements.</summary>
+    public float Priority { get; }
+}
+
+/// <summary>The warhead room lever was toggled (after-only).</summary>
+public sealed class WarheadLeverToggledEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint PanelNetId { get; }
+    /// <summary>Lever state after the toggle.</summary>
+    public bool Enabled { get; }
+
+    internal WarheadLeverToggledEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint panelNetId, bool enabled)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        PanelNetId = panelNetId;
+        Enabled = enabled;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

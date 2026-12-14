@@ -89,8 +89,9 @@ impl Session {
         let Some(actor) = self.objective_hub(conn) else {
             return GeneratorInteraction::Ignored;
         };
-        let was_activating = collider_id == crate::generators::collider::SWITCH
-            && self.generators.is_activating(net_id);
+        let (was_open, was_unlocked, was_any_activating) = self.generators.state_flags(net_id);
+        let was_activating =
+            collider_id == crate::generators::collider::SWITCH && was_any_activating;
         let (result, feedback) = self.generators.interact_with_feedback(
             net_id,
             collider_id,
@@ -117,6 +118,39 @@ impl Session {
                     generator_net_id: net_id,
                 },
             );
+        }
+        if matches!(result, GeneratorInteraction::Changed(_))
+            && conn >= 0
+            && world.get(net_id).is_some()
+        {
+            let (now_open, now_unlocked, now_activating) = self.generators.state_flags(net_id);
+            if collider_id == crate::generators::collider::DOOR && !was_unlocked && now_unlocked {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::GeneratorUnlocked {
+                        conn,
+                        generator_net_id: net_id,
+                    },
+                );
+            }
+            if collider_id == crate::generators::collider::DOOR && was_open != now_open {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::GeneratorDoorToggled {
+                        conn,
+                        generator_net_id: net_id,
+                        opened: now_open,
+                    },
+                );
+            }
+            if was_any_activating && !now_activating {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::GeneratorActivationStopped {
+                        conn,
+                        generator_net_id: net_id,
+                        via_cancel_button: collider_id
+                            == crate::generators::collider::CANCEL_BUTTON,
+                    },
+                );
+            }
         }
         result
     }

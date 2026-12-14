@@ -1008,6 +1008,12 @@ pub(crate) enum PendingItemEvent {
         old_code: u32,
         new_code: u32,
     },
+    RadioToggled {
+        conn: ConnectionId,
+        serial: u16,
+        enabled: bool,
+        range: i32,
+    },
 }
 
 pub struct Inventories {
@@ -2334,7 +2340,17 @@ impl Inventories {
             len => len,
         };
         if let Some(state) = self.radios.get_mut(&serial) {
+            let before = (state.enabled, state.range);
             state.command(*command, count);
+            if conn >= 0 && (state.enabled, state.range) != before {
+                self.pending_item_events
+                    .push(PendingItemEvent::RadioToggled {
+                        conn,
+                        serial,
+                        enabled: state.enabled,
+                        range: i32::from(state.range),
+                    });
+            }
         }
         true
     }
@@ -3075,6 +3091,7 @@ impl Inventories {
                 self.update_owner.entry(*serial).or_insert(conn);
             }
         }
+        let mut drained_radios: Vec<(ConnectionId, u16, u8)> = Vec::new();
         for (&serial, radio) in &mut self.radios {
             if !radio.enabled {
                 continue;
@@ -3091,7 +3108,21 @@ impl Inventories {
             .max(0.0);
             if radio.battery == 0.0 {
                 radio.enabled = false;
+                if let Some(owner) = owner
+                    && owner >= 0
+                {
+                    drained_radios.push((owner, serial, radio.range));
+                }
             }
+        }
+        for (conn, serial, range) in drained_radios {
+            self.pending_item_events
+                .push(PendingItemEvent::RadioToggled {
+                    conn,
+                    serial,
+                    enabled: false,
+                    range: i32::from(range),
+                });
         }
         self.last_now = now;
         for (&conn, p) in &mut self.players {
@@ -3246,7 +3277,8 @@ impl Inventories {
             | PendingItemEvent::Dropped { conn: c, .. }
             | PendingItemEvent::Selected { conn: c, .. }
             | PendingItemEvent::Removed { conn: c, .. }
-            | PendingItemEvent::AttachmentChanged { conn: c, .. } => *c != conn,
+            | PendingItemEvent::AttachmentChanged { conn: c, .. }
+            | PendingItemEvent::RadioToggled { conn: c, .. } => *c != conn,
         });
         self.pending_item_uses.retain(|event| event.conn != conn);
         if let Some(p) = self.players.remove(&conn) {

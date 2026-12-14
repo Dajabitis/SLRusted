@@ -78,6 +78,15 @@ public abstract class Plugin
     readonly Action<Exception> scp914ActivatedError;
     readonly Action<Exception> throwableThrownError;
     readonly Action<Exception> warheadCancelledError;
+    readonly Action<Exception> playerHandcuffedError;
+    readonly Action<Exception> playerHandcuffsRemovedError;
+    readonly Action<Exception> cassieAnnouncementQueuedError;
+    readonly Action<Exception> spectatingTargetChangedError;
+    readonly Action<Exception> radioToggledError;
+    readonly Action<Exception> warheadLeverToggledError;
+    readonly Action<Exception> generatorUnlockedError;
+    readonly Action<Exception> generatorDoorToggledError;
+    readonly Action<Exception> generatorActivationStoppedError;
 
     protected Plugin()
     {
@@ -130,6 +139,15 @@ public abstract class Plugin
         scp914ActivatedError = error => Log.Error($"Scp914Activated handler failed: {error}");
         throwableThrownError = error => Log.Error($"ThrowableThrown handler failed: {error}");
         warheadCancelledError = error => Log.Error($"WarheadCancelled handler failed: {error}");
+        playerHandcuffedError = error => Log.Error($"PlayerHandcuffed handler failed: {error}");
+        playerHandcuffsRemovedError = error => Log.Error($"PlayerHandcuffsRemoved handler failed: {error}");
+        cassieAnnouncementQueuedError = error => Log.Error($"CassieAnnouncementQueued handler failed: {error}");
+        spectatingTargetChangedError = error => Log.Error($"SpectatingTargetChanged handler failed: {error}");
+        radioToggledError = error => Log.Error($"RadioToggled handler failed: {error}");
+        warheadLeverToggledError = error => Log.Error($"WarheadLeverToggled handler failed: {error}");
+        generatorUnlockedError = error => Log.Error($"GeneratorUnlocked handler failed: {error}");
+        generatorDoorToggledError = error => Log.Error($"GeneratorDoorToggled handler failed: {error}");
+        generatorActivationStoppedError = error => Log.Error($"GeneratorActivationStopped handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -186,6 +204,15 @@ public abstract class Plugin
     internal bool HasScp914ActivatedSubscribers => subscriptions.HasScp914ActivatedSubscribers;
     internal bool HasThrowableThrownSubscribers => subscriptions.HasThrowableThrownSubscribers;
     internal bool HasWarheadCancelledSubscribers => subscriptions.HasWarheadCancelledSubscribers;
+    internal bool HasPlayerHandcuffedSubscribers => subscriptions.HasPlayerHandcuffedSubscribers;
+    internal bool HasPlayerHandcuffsRemovedSubscribers => subscriptions.HasPlayerHandcuffsRemovedSubscribers;
+    internal bool HasCassieAnnouncementQueuedSubscribers => subscriptions.HasCassieAnnouncementQueuedSubscribers;
+    internal bool HasSpectatingTargetChangedSubscribers => subscriptions.HasSpectatingTargetChangedSubscribers;
+    internal bool HasRadioToggledSubscribers => subscriptions.HasRadioToggledSubscribers;
+    internal bool HasWarheadLeverToggledSubscribers => subscriptions.HasWarheadLeverToggledSubscribers;
+    internal bool HasGeneratorUnlockedSubscribers => subscriptions.HasGeneratorUnlockedSubscribers;
+    internal bool HasGeneratorDoorToggledSubscribers => subscriptions.HasGeneratorDoorToggledSubscribers;
+    internal bool HasGeneratorActivationStoppedSubscribers => subscriptions.HasGeneratorActivationStoppedSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -313,6 +340,25 @@ public abstract class Plugin
         subscriptions.DispatchThrowableThrown(value, throwableThrownError);
     internal void DispatchWarheadCancelledTyped(WarheadCancelledEvent value) =>
         subscriptions.DispatchWarheadCancelled(value, warheadCancelledError);
+
+    internal void DispatchPlayerHandcuffedTyped(PlayerHandcuffedEvent value) =>
+        subscriptions.DispatchPlayerHandcuffed(value, playerHandcuffedError);
+    internal void DispatchPlayerHandcuffsRemovedTyped(PlayerHandcuffsRemovedEvent value) =>
+        subscriptions.DispatchPlayerHandcuffsRemoved(value, playerHandcuffsRemovedError);
+    internal void DispatchCassieAnnouncementQueuedTyped(CassieAnnouncementQueuedEvent value) =>
+        subscriptions.DispatchCassieAnnouncementQueued(value, cassieAnnouncementQueuedError);
+    internal void DispatchSpectatingTargetChangedTyped(SpectatingTargetChangedEvent value) =>
+        subscriptions.DispatchSpectatingTargetChanged(value, spectatingTargetChangedError);
+    internal void DispatchRadioToggledTyped(RadioToggledEvent value) =>
+        subscriptions.DispatchRadioToggled(value, radioToggledError);
+    internal void DispatchWarheadLeverToggledTyped(WarheadLeverToggledEvent value) =>
+        subscriptions.DispatchWarheadLeverToggled(value, warheadLeverToggledError);
+    internal void DispatchGeneratorUnlockedTyped(GeneratorUnlockedEvent value) =>
+        subscriptions.DispatchGeneratorUnlocked(value, generatorUnlockedError);
+    internal void DispatchGeneratorDoorToggledTyped(GeneratorDoorToggledEvent value) =>
+        subscriptions.DispatchGeneratorDoorToggled(value, generatorDoorToggledError);
+    internal void DispatchGeneratorActivationStoppedTyped(GeneratorActivationStoppedEvent value) =>
+        subscriptions.DispatchGeneratorActivationStopped(value, generatorActivationStoppedError);
 
     IModuleContext? context;
 
@@ -668,6 +714,24 @@ public abstract class Plugin
     public virtual void OnThrowableThrown(ThrowableThrownEvent throwableThrown) { }
     /// <summary>WarheadCancelled (after-only). Runs after typed handlers.</summary>
     public virtual void OnWarheadCancelled(WarheadCancelledEvent warheadCancelled) { }
+    /// <summary>PlayerHandcuffed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnPlayerHandcuffed(PlayerHandcuffedEvent playerHandcuffed) { }
+    /// <summary>PlayerHandcuffsRemoved (after-only). Runs after typed handlers.</summary>
+    public virtual void OnPlayerHandcuffsRemoved(PlayerHandcuffsRemovedEvent playerHandcuffsRemoved) { }
+    /// <summary>CassieAnnouncementQueued (after-only). Runs after typed handlers.</summary>
+    public virtual void OnCassieAnnouncementQueued(CassieAnnouncementQueuedEvent cassieAnnouncementQueued) { }
+    /// <summary>SpectatingTargetChanged (after-only). Runs after typed handlers.</summary>
+    public virtual void OnSpectatingTargetChanged(SpectatingTargetChangedEvent spectatingTargetChanged) { }
+    /// <summary>RadioToggled (after-only). Runs after typed handlers.</summary>
+    public virtual void OnRadioToggled(RadioToggledEvent radioToggled) { }
+    /// <summary>WarheadLeverToggled (after-only). Runs after typed handlers.</summary>
+    public virtual void OnWarheadLeverToggled(WarheadLeverToggledEvent warheadLeverToggled) { }
+    /// <summary>GeneratorUnlocked (after-only). Runs after typed handlers.</summary>
+    public virtual void OnGeneratorUnlocked(GeneratorUnlockedEvent generatorUnlocked) { }
+    /// <summary>GeneratorDoorToggled (after-only). Runs after typed handlers.</summary>
+    public virtual void OnGeneratorDoorToggled(GeneratorDoorToggledEvent generatorDoorToggled) { }
+    /// <summary>GeneratorActivationStopped (after-only). Runs after typed handlers.</summary>
+    public virtual void OnGeneratorActivationStopped(GeneratorActivationStoppedEvent generatorActivationStopped) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

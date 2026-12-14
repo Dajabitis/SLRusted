@@ -145,6 +145,15 @@ public sealed class Fixture : Plugin
     public override void OnScp914Activated(Scp914ActivatedEvent scp914Activated) => Write("scp914-activated:" + (int)scp914Activated.Setting);
     public override void OnThrowableThrown(ThrowableThrownEvent throwableThrown) => Write("throwable:" + throwableThrown.ProjectileNetId);
     public override void OnWarheadCancelled(WarheadCancelledEvent warheadCancelled) => Write("warhead-cancelled:" + (warheadCancelled.ActorConnectionId?.ToString() ?? "none"));
+    public override void OnPlayerHandcuffed(PlayerHandcuffedEvent playerHandcuffed) => Write("handcuffed:" + (playerHandcuffed.AttackerConnectionId?.ToString() ?? "none"));
+    public override void OnPlayerHandcuffsRemoved(PlayerHandcuffsRemovedEvent playerHandcuffsRemoved) => Write("handcuffs-removed");
+    public override void OnCassieAnnouncementQueued(CassieAnnouncementQueuedEvent cassieAnnouncementQueued) => Write("cassie-queued:" + cassieAnnouncementQueued.Content);
+    public override void OnSpectatingTargetChanged(SpectatingTargetChangedEvent spectatingTargetChanged) => Write("spectating:" + spectatingTargetChanged.PreviousTargetNetId + "->" + spectatingTargetChanged.NewTargetNetId);
+    public override void OnRadioToggled(RadioToggledEvent radioToggled) => Write("radio:" + radioToggled.Serial + ":" + radioToggled.Enabled);
+    public override void OnWarheadLeverToggled(WarheadLeverToggledEvent warheadLeverToggled) => Write("warhead-lever:" + warheadLeverToggled.PanelNetId + ":" + warheadLeverToggled.Enabled);
+    public override void OnGeneratorUnlocked(GeneratorUnlockedEvent generatorUnlocked) => Write("generator-unlocked:" + generatorUnlocked.GeneratorNetId);
+    public override void OnGeneratorDoorToggled(GeneratorDoorToggledEvent generatorDoorToggled) => Write("generator-door:" + generatorDoorToggled.Opened);
+    public override void OnGeneratorActivationStopped(GeneratorActivationStoppedEvent generatorActivationStopped) => Write("generator-stopped:" + generatorActivationStopped.ViaCancelButton);
     public override void OnPlayerLeaving(PlayerEvent player)
     {
         Write("leaving:" + player.ConnectionId);

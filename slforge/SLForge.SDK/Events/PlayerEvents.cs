@@ -444,3 +444,136 @@ public sealed class PlayerTeleportedEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>
+/// A player was handcuffed (disarmed) by another player (after-only).
+/// <see cref="AttackerIdentity"/> is the cuffing player when one is known
+/// and still resolvable at dispatch; administrative cuffs have a null attacker.
+/// </summary>
+public sealed class PlayerHandcuffedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    /// <summary>Attacker connection ID, when the cuffing player is known. Not durable: prefer <see cref="AttackerIdentity"/>.</summary>
+    public int? AttackerConnectionId { get; }
+    /// <summary>Attacker incarnation resolved at dispatch, when known.</summary>
+    public PlayerIncarnationIdentity? AttackerIdentity { get; }
+
+    internal PlayerHandcuffedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        int? attackerConnectionId, uint attackerNetId = 0, int attackerPlayerId = 0, ulong attackerIncarnation = 0)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        AttackerConnectionId = attackerConnectionId;
+        AttackerIdentity = attackerConnectionId is null ? null
+            : new(attackerConnectionId.Value, attackerNetId, attackerPlayerId, attackerIncarnation);
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    /// <summary>Resolves the cuffed player; false when gone or reused (out is default); context errors throw.</summary>
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+
+    /// <summary>Resolves the cuffing player; false when none or gone/reused.</summary>
+    public bool TryGetAttacker(out Player attacker)
+    {
+        if (AttackerIdentity is { } identity) return identity.TryResolve(out attacker);
+        attacker = default;
+        return false;
+    }
+}
+
+/// <summary>Why handcuffs were removed (wire values).</summary>
+public enum HandcuffsRemovedCause
+{
+    VoluntaryRelease = 0,
+    CustodyLapsed = 1,
+    RoleChanged = 2,
+    OwnerDisconnected = 3,
+    AdminRelease = 4,
+}
+
+/// <summary>A player's handcuffs were removed (after-only).</summary>
+public sealed class PlayerHandcuffsRemovedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public HandcuffsRemovedCause Cause { get; }
+
+    internal PlayerHandcuffsRemovedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        HandcuffsRemovedCause cause)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Cause = cause;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>
+/// A spectator's selected target changed (after-only; client-driven
+/// selections only — automatic resets are silent).
+/// </summary>
+public sealed class SpectatingTargetChangedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    /// <summary>Previous target network id, 0 when there was none.</summary>
+    public uint PreviousTargetNetId { get; }
+    /// <summary>New target network id, 0 when the selection cleared.</summary>
+    public uint NewTargetNetId { get; }
+    /// <summary>New target incarnation identity, when the target player is known.</summary>
+    public PlayerIncarnationIdentity? NewTargetIdentity { get; }
+    /// <summary>Previous target incarnation identity, when known and resolvable at dispatch.</summary>
+    public PlayerIncarnationIdentity? PreviousTargetIdentity { get; }
+
+    internal SpectatingTargetChangedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint previousTargetNetId, uint newTargetNetId, PlayerIncarnationIdentity? newTargetIdentity,
+        PlayerIncarnationIdentity? previousTargetIdentity)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        PreviousTargetNetId = previousTargetNetId;
+        NewTargetNetId = newTargetNetId;
+        NewTargetIdentity = newTargetIdentity;
+        PreviousTargetIdentity = previousTargetIdentity;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+
+    /// <summary>Resolves the new target; false when none or gone/reused.</summary>
+    public bool TryGetNewTarget(out Player target)
+    {
+        if (NewTargetIdentity is { } identity) return identity.TryResolve(out target);
+        target = default;
+        return false;
+    }
+
+    /// <summary>Resolves the previous target; false when none or gone/reused.</summary>
+    public bool TryGetPreviousTarget(out Player target)
+    {
+        if (PreviousTargetIdentity is { } identity) return identity.TryResolve(out target);
+        target = default;
+        return false;
+    }
+}

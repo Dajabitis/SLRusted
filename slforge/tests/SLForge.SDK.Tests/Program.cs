@@ -399,6 +399,46 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => new PlayerTeleportedEvent(1, NetId, PlayerId, 7, new System.Numerics.Vector3(0, 0, 0), new System.Numerics.Vector3(0, float.PositiveInfinity, 0)));
         Expect<ArgumentOutOfRangeException>(() => new WarheadCancelledEvent(new PlayerIncarnationIdentity(-1, NetId, PlayerId, 7)));
 
+        // Group C events: typed dispatch for handcuffs/cassie/spectating/radio/lever/generator transitions.
+        var groupCPlugin = new CountingPlugin();
+        var groupCLog = new List<string>();
+        groupCPlugin.Events.PlayerHandcuffed(e => groupCLog.Add($"cuffed:{e.AttackerConnectionId}"));
+        groupCPlugin.Events.PlayerHandcuffsRemoved(_ => groupCLog.Add("uncuffed"));
+        groupCPlugin.Events.CassieAnnouncementQueued(e => groupCLog.Add($"cassie:{e.Content}:{e.SubtitleMode}:{e.Background}"));
+        groupCPlugin.Events.SpectatingTargetChanged(e => groupCLog.Add($"spec:{e.PreviousTargetNetId}->{e.NewTargetNetId}"));
+        groupCPlugin.Events.RadioToggled(e => groupCLog.Add($"radio:{e.Serial}:{e.Enabled}:{e.Range}"));
+        groupCPlugin.Events.WarheadLeverToggled(e => groupCLog.Add($"lever:{e.PanelNetId}:{e.Enabled}"));
+        groupCPlugin.Events.GeneratorUnlocked(e => groupCLog.Add($"genunlock:{e.GeneratorNetId}"));
+        groupCPlugin.Events.GeneratorDoorToggled(e => groupCLog.Add($"gendoor:{e.Opened}"));
+        groupCPlugin.Events.GeneratorActivationStopped(e => groupCLog.Add($"genstop:{e.ViaCancelButton}"));
+        groupCPlugin.DispatchPlayerHandcuffedTyped(new PlayerHandcuffedEvent(2, NetId + 5, PlayerId + 2, 7, 1, NetId, PlayerId, 7));
+        groupCPlugin.DispatchPlayerHandcuffsRemovedTyped(new PlayerHandcuffsRemovedEvent(2, NetId + 5, PlayerId + 2, 7, HandcuffsRemovedCause.CustodyLapsed));
+        groupCPlugin.DispatchCassieAnnouncementQueuedTyped(new CassieAnnouncementQueuedEvent("HELLO", true, CassieSubtitleMode.Automatic, -1.0f));
+        groupCPlugin.DispatchSpectatingTargetChangedTyped(new SpectatingTargetChangedEvent(1, NetId, PlayerId, 7, 0, NetId + 9, new PlayerIncarnationIdentity(3, NetId + 9, PlayerId + 3, 7), null));
+        groupCPlugin.DispatchRadioToggledTyped(new RadioToggledEvent(1, NetId, PlayerId, 7, 42, false, RadioRange.Long));
+        groupCPlugin.DispatchWarheadLeverToggledTyped(new WarheadLeverToggledEvent(1, NetId, PlayerId, 7, 55, true));
+        groupCPlugin.DispatchGeneratorUnlockedTyped(new GeneratorUnlockedEvent(1, NetId, PlayerId, 7, 66));
+        groupCPlugin.DispatchGeneratorDoorToggledTyped(new GeneratorDoorToggledEvent(1, NetId, PlayerId, 7, 66, true));
+        groupCPlugin.DispatchGeneratorActivationStoppedTyped(new GeneratorActivationStoppedEvent(1, NetId, PlayerId, 7, 66, true));
+        Check(string.Join(",", groupCLog) == "cuffed:1,uncuffed,cassie:HELLO:Automatic:True,spec:0->26,radio:42:False:Long,lever:55:True,genunlock:66,gendoor:True,genstop:True",
+            "group C events typed dispatch");
+        groupCPlugin.ClearEventSubscriptions();
+        Check(!groupCPlugin.HasPlayerHandcuffedSubscribers && !groupCPlugin.HasPlayerHandcuffsRemovedSubscribers
+            && !groupCPlugin.HasCassieAnnouncementQueuedSubscribers && !groupCPlugin.HasSpectatingTargetChangedSubscribers
+            && !groupCPlugin.HasRadioToggledSubscribers && !groupCPlugin.HasWarheadLeverToggledSubscribers
+            && !groupCPlugin.HasGeneratorUnlockedSubscribers && !groupCPlugin.HasGeneratorDoorToggledSubscribers
+            && !groupCPlugin.HasGeneratorActivationStoppedSubscribers,
+            "group C subscriptions cleared with generation");
+        var eventKindValues = Enum.GetValues<EventKind>();
+        Check(eventKindValues.Length == 59
+            && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
+            && eventKindValues.All(kind => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null),
+            "event kind registry complete and sequential");
+        Expect<ArgumentOutOfRangeException>(() => new CassieAnnouncementQueuedEvent("X", true, CassieSubtitleMode.None, float.NaN));
+        Check((int)EventKind.PlayerHandcuffed == 51 && (int)EventKind.GeneratorActivationStopped == 59
+            && (int)EventKind.RoleChanged == 1 && (int)EventKind.WarheadCancelled == 50,
+            "event kind stable ids");
+
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();
