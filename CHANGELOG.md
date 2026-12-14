@@ -1,5 +1,11 @@
 # Changelog
 
+## SLForge public SDK · unpublished, 2026-12-14
+
+- Add [C# and Rust examples](slforge/README.md) for joins, staged damage decisions, per-item state, stacked effects, permission-gated commands and map interactions. The Rust host explicitly opts in; no dynamic Rust loader is introduced.
+- Keep gameplay in the existing server registries. Capture custom-item state before consumption; reuse definitions but not instances across round replacement. Reject stale unregister requests.
+- **Rebuild the server, managed host, SDK and plugins together.** Managed ABI 22 changes damage and completed-use payloads and the unregister signature. Plugin manifest `apiVersion` remains 1.
+
 ## SLForge Custom Effects · unpublished, 2026-12-14
 
 - Add server-side, independently timed custom effects for Rust modules and C# plugins, with cancellable application, periodic healing, per-instance state and generation-checked cleanup. Managed ABI 21 requires rebuilding SDK and host together.
