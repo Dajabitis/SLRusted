@@ -38,6 +38,9 @@ public interface IPluginEvents
 
     /// <summary>Subscribes when an effect intensity changes. Informational only.</summary>
     IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0);
+
+    /// <summary>Subscribes when a round starts. Informational only.</summary>
+    IDisposable RoundStarted(Action<RoundStartedEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -247,14 +250,16 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<PlayerDiedEvent> diedHandlers = new();
     readonly EventChannel<PlayerHealedEvent> healedHandlers = new();
     readonly EventChannel<EffectStateChangedEvent> effectHandlers = new();
+    readonly EventChannel<RoundStartedEvent> roundStartedHandlers;
 
-    /// <summary>Notified (outside any channel gate) whenever damage/role-change subscription state changes.</summary>
+    /// <summary>Notified (outside any channel gate) whenever damage/role-change/round-started subscription state changes.</summary>
     internal Action? DamageInterestChanged;
 
     internal PluginEventSubscriptions()
     {
         damageHandlers = new EventChannel<BeforeDamageEvent>(() => DamageInterestChanged?.Invoke());
         roleChangeHandlers = new EventChannel<BeforeRoleChangeEvent>(() => DamageInterestChanged?.Invoke());
+        roundStartedHandlers = new EventChannel<RoundStartedEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -284,12 +289,16 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable EffectStateChanged(Action<EffectStateChangedEvent> handler, int priority = 0) =>
         effectHandlers.Subscribe(handler, priority);
 
+    public IDisposable RoundStarted(Action<RoundStartedEvent> handler, int priority = 0) =>
+        roundStartedHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
     internal bool HasDiedSubscribers => diedHandlers.HasSubscribers;
     internal bool HasHealedSubscribers => healedHandlers.HasSubscribers;
     internal bool HasEffectSubscribers => effectHandlers.HasSubscribers;
+    internal bool HasRoundStartedSubscribers => roundStartedHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -337,6 +346,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchEffect(EffectStateChangedEvent value, Action<Exception> onError) =>
         effectHandlers.Dispatch(value, onError);
 
+    internal void DispatchRoundStarted(RoundStartedEvent value, Action<Exception> onError) =>
+        roundStartedHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -348,5 +360,6 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         diedHandlers.Clear();
         healedHandlers.Clear();
         effectHandlers.Clear();
+        roundStartedHandlers.Clear();
     }
 }

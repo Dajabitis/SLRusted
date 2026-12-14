@@ -6786,6 +6786,11 @@ impl Session {
                 world.send_rpc(server, call, true, RELIABLE, now);
             }
         }
+        // `CharacterClassManager.RoundStarted` plugins see the round after the
+        // host RPC above and before roles are assigned below.
+        server
+            .plugin_events()
+            .dispatch(&mut sl_plugin_api::RoundStarted { started_at: now });
         // RoleAssigner.OnRoundStarted, for players without a living role.
         let eligible: Vec<&(ConnectionId, String)> = ready_clients
             .iter()
