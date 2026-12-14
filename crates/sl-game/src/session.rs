@@ -3006,6 +3006,18 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Result<u32, String> {
+        self.place_pickup_with_serial(pickup, state, world, server, now)
+            .map(|(net_id, _)| net_id)
+    }
+
+    fn place_pickup_with_serial(
+        &mut self,
+        pickup: &sl_mapgen::pickups::SpawnedPickup,
+        state: PickupSpawnState,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<(u32, u16), String> {
         let (template, _) = self
             .searches
             .template(pickup.item_type)
@@ -3071,7 +3083,7 @@ impl Session {
         ) {
             self.searches.mark_from_locker(net_id);
         }
-        Ok(net_id)
+        Ok((net_id, serial))
     }
 
     pub fn lockers(&self) -> &Lockers {

@@ -773,6 +773,14 @@ impl Searches {
     pub(crate) fn pickup_serial(&self, net_id: u32) -> Option<u16> {
         self.pickups.get(&net_id).map(|p| p.serial)
     }
+    /// Reverse lookup for destruction by serial. Linear scan over live
+    /// pickups; only used by explicit destroy operations.
+    pub(crate) fn net_id_for_serial(&self, serial: u16) -> Option<u32> {
+        self.pickups
+            .iter()
+            .find(|(_, pickup)| pickup.serial == serial)
+            .map(|(&net_id, _)| net_id)
+    }
     pub(crate) fn pickup_component(&self, net_id: u32) -> Option<usize> {
         self.pickups.get(&net_id).map(|p| p.component)
     }

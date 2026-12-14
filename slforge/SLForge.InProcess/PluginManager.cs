@@ -624,6 +624,11 @@ sealed unsafe class PluginManager : IDisposable
                 plugin.CancelLifetime();
                 plugin.ClearEventSubscriptions();
                 plugin.ClearCommandRegistrations();
+                if(plugin.ClearCustomItemRegistrations() > 0)
+                {
+                    try { SlForgeGame.CustomItemUnregisterOwner(manifest.Id); }
+                    catch(Exception cleanup) { Console.Error.WriteLine($"Plugin {manifest.Id} custom item cleanup: {cleanup}"); }
+                }
                 if(enabledEntered)
                 {
                     try { WithTag(generationTag,plugin.OnDisabled); }
@@ -672,6 +677,11 @@ sealed unsafe class PluginManager : IDisposable
             SlForgeNative.RemoveHandlersTagged(item.GenerationTag);
             item.Instance.ClearEventSubscriptions();
             item.Instance.ClearCommandRegistrations();
+            if (item.Instance.ClearCustomItemRegistrations() > 0)
+            {
+                try { SlForgeGame.CustomItemUnregisterOwner(id); }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom item cleanup: {error}"); }
+            }
             Remove(item.Scope);
             item.Context.Unload();
             if(!retainShadow) RetireShadow(item.Shadow);

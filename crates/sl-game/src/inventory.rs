@@ -970,6 +970,7 @@ pub mod item_event {
     pub const REMOVED_ADMIN: i32 = 1;
     pub const REMOVED_STRIP: i32 = 2;
     pub const REMOVED_LOADOUT_RESET: i32 = 3;
+    pub const REMOVED_CUSTOM_DESTROY: i32 = 4;
 }
 
 pub(crate) enum PendingItemEvent {
@@ -1025,6 +1026,8 @@ pub struct Inventories {
     pub jailbirds: Jailbirds,
     pub marshmallows: Marshmallows,
     pub scp1509s: Scp1509s,
+    /// Custom item definitions and instances (see `crate::custom_items`).
+    pub custom_items: crate::custom_items::CustomItems,
     /// `AttachmentsServerHandler.PlayerPreferences`: attachment codes by weapon.
     preferences: HashMap<ConnectionId, HashMap<i32, u32>>,
     /// Firearm effects waiting to be sent.
@@ -1129,6 +1132,7 @@ impl Inventories {
             jailbirds,
             marshmallows,
             scp1509s,
+            custom_items: crate::custom_items::CustomItems::default(),
             preferences: HashMap::new(),
             outbox: Vec::new(),
             last_now: 0.0,
@@ -2794,6 +2798,7 @@ impl Inventories {
     }
 
     pub(crate) fn destroy_item_state(&mut self, serial: u16) {
+        self.custom_items.on_item_destroyed(serial);
         self.card_inspections.remove(&serial);
         self.single_use.remove(&serial);
         self.firearms.on_removed(serial);
@@ -3183,10 +3188,17 @@ impl Inventories {
 
     /// `ItemSerialGenerator.GenerateNext`.
     pub fn next_serial(&mut self) -> u16 {
-        if self.serial > 65000 {
-            self.serial = 0;
+        // Skip serials still owned by live custom instances: after wrap, a
+        // reused serial must never alias a live custom handle.
+        for _ in 0..66000 {
+            if self.serial > 65000 {
+                self.serial = 0;
+            }
+            self.serial += 1;
+            if self.custom_items.type_id_of(self.serial).is_none() {
+                return self.serial;
+            }
         }
-        self.serial += 1;
         self.serial
     }
 
@@ -3570,6 +3582,42 @@ impl Inventories {
             serial,
             item_type,
             cause: item_event::REMOVED_ADMIN,
+        });
+        true
+    }
+
+    /// Removes one held item by serial (`ServerRemoveItem` funnel). Used by
+    /// custom-item destruction; the removal reason distinguishes it from
+    /// admin removal in plugin events.
+    pub fn remove_item_by_serial(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(item_type) = self.item_by_serial(conn, serial) else {
+            return false;
+        };
+        let current = self.current(conn).map(|(s, _)| s);
+        let effects = self.holster_effects(conn, serial, item_type);
+        self.push_effects(conn, serial, item_type, effects);
+        self.destroy_item_state(serial);
+        if current == Some(serial) {
+            self.set_current(conn, 0, -1, players, world);
+        }
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.remove_item(serial);
+        }
+        self.dirty_capacity.insert(conn);
+        self.send(conn, players, world, server, now);
+        self.pending_item_events.push(PendingItemEvent::Removed {
+            conn,
+            serial,
+            item_type,
+            cause: item_event::REMOVED_CUSTOM_DESTROY,
         });
         true
     }

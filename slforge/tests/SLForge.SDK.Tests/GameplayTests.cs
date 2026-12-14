@@ -26,7 +26,7 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNative) == 57 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 66 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -58,6 +58,11 @@ internal static unsafe partial class Program
             PlayerDisarm = &GSimple, PlayerRelease = &GSimple, DropItem = &GDrop,
             PlayerScale = &GScaleRead, PlayerGravity = &GGravityRead,
             PlayerAdminFlags = &GAdminRead, IntercomState = &GIntercomRead,
+            CustomItemRegister = &GCustomRegister, CustomItemUnregisterOwner = &GCustomUnregisterOwner,
+            CustomItemSpawnPlayer = &GCustomSpawnPlayer, CustomItemSpawnWorld = &GCustomSpawnWorld,
+            CustomItemSetState = &GCustomSetState, CustomItemGetState = &GCustomGetState,
+            CustomItemDestroy = &GCustomDestroy, CustomItemTypeOf = &GCustomTypeOf,
+            CustomItemUnregisterType = &GCustomUnregisterType,
         });
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
@@ -137,6 +142,23 @@ internal static unsafe partial class Program
         Check(Intercom.TryGetState(out var intercomState) && intercomState == IntercomState.Cooldown, "intercom state read delegates");
         Check(p.Movement.Scale == new System.Numerics.Vector3(2, 3, 4), "scale property reads through");
         Check(p.Movement.Gravity == new System.Numerics.Vector3(0, -9.8f, 0), "gravity property reads through");
+        var customProbe = new CountingPlugin { Id = "fixture" };
+        var registration = customProbe.CustomItems.Register("fixture:tonic", ItemTypeId.Medkit);
+        Check(registration.Generation == 1, "custom item registration delegates");
+        Check(CustomItems.TrySpawnToPlayer(p, "fixture:tonic", out var customInstance)
+            && customInstance.Serial == 42 && customInstance.Generation == 7 && customInstance.Exists,
+            "custom item spawn delegates");
+        Check(customInstance.TrySetState("charged:1") && customInstance.TryGetState(out var customState) && customState == "charged:1",
+            "custom item state round trip");
+        var staleInstance = new CustomItemInstance(customInstance.Serial, customInstance.Generation + 1, "fixture:tonic");
+        Check(!staleInstance.TryGetState(out _) && !staleInstance.TrySetState("x") && !staleInstance.Exists,
+            "stale custom item handle rejected");
+        Check(CustomItems.TryGetTypeId(customInstance.Serial, out var observedType) && observedType == "fixture:tonic",
+            "custom item type observation");
+        Check(customInstance.TryDestroy() && !customInstance.Exists, "custom item destroy delegates");
+        Expect<InvalidOperationException>(() => customProbe.CustomItems.Register("fixture:tonic", ItemTypeId.Medkit));
+        // (duplicate registration by the same plugin is rejected locally before the host call)
+        registration.Dispose();
         Check(Broadcasts.TrySend("hello all", 2.5f) && lastBroadcastText == "hello all" && lastBroadcastDuration == 3 && lastBroadcastFlags == 0, "broadcast to all with ceiling duration");
         Broadcasts.Send("again", 1f, BroadcastFlags.Truncated);
         Check(lastBroadcastFlags == 1, "broadcast flags pass through");
@@ -274,6 +296,66 @@ internal static unsafe partial class Program
     static int GAdminRead(IntPtr c, EntityHandle h, int* o) { int s = GPlayer(h); if (s == 0) *o = (int)lastAdminFlag; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GIntercomRead(IntPtr c, int* o) { int s = Status(); if (s == 0) *o = lastIntercomState; return s; }
+    static readonly System.Collections.Generic.Dictionary<(ushort, ulong), string> customStates = new();
+    static readonly System.Collections.Generic.HashSet<string> customTypes = new();
+    static int WriteCustomText(string value, byte* o, int cap, int* written)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+        *written = bytes.Length;
+        int take = Math.Min(bytes.Length, cap);
+        for (int i = 0; i < take; i++) o[i] = bytes[i];
+        return 0;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomRegister(IntPtr c, byte* id, int idLen, int appearance, byte* owner, int ownerLen, ulong* generation)
+    {
+        int s = Status(); if (s == 0) { var t = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(id, idLen)); if (!customTypes.Add(t)) return 2; *generation = 1; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomUnregisterOwner(IntPtr c, byte* owner, int ownerLen, int* destroyed) { *destroyed = 0; customTypes.Clear(); customStates.Clear(); return Status(); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomUnregisterType(IntPtr c, byte* type, int typeLen, int* destroyed) { *destroyed = 0; customTypes.Remove(System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(type, typeLen))); return Status(); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomSpawnPlayer(IntPtr c, EntityHandle h, byte* type, int typeLen, uint* serial, ulong* generation)
+    {
+        int s = GPlayer(h); if (s == 0) { *serial = 42; *generation = 7; customStates[(42, 7)] = ""; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomSpawnWorld(IntPtr c, byte* type, int typeLen, float x, float y, float z, float qx, float qy, float qz, float qw, uint* serial, ulong* generation)
+    {
+        int s = Status(); if (s == 0) { *serial = 43; *generation = 8; customStates[(43, 8)] = ""; }
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomSetState(IntPtr c, uint serial, ulong generation, byte* text, int len)
+    {
+        int s = Status(); if (s == 0 && customStates.ContainsKey(((ushort)serial, generation)))
+            customStates[((ushort)serial, generation)] = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(text, len));
+        else if (s == 0) return 2;
+        return s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomGetState(IntPtr c, uint serial, ulong generation, byte* o, int cap, int* written)
+    {
+        int s = Status(); if (s == 0 && customStates.TryGetValue(((ushort)serial, generation), out var state)) return WriteCustomText(state, o, cap, written);
+        return s == 0 ? 2 : s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomDestroy(IntPtr c, uint serial, ulong generation)
+    {
+        int s = Status(); if (s == 0 && customStates.Remove(((ushort)serial, generation))) return 0;
+        return s == 0 ? 2 : s;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCustomTypeOf(IntPtr c, uint serial, ulong generation, byte* o, int cap, int* written)
+    {
+        int s = Status();
+        if (s == 0 && (generation == 0 ? customStates.Keys.Any(k => k.Item1 == serial) : customStates.ContainsKey(((ushort)serial, generation))))
+            return WriteCustomText("fixture:tonic", o, cap, written);
+        return s == 0 ? 2 : s;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCombat(IntPtr c, EntityHandle h, CombatStatsNative* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

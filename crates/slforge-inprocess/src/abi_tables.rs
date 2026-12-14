@@ -67,6 +67,15 @@ game_tables! {
         pub player_gravity: unsafe extern "C" fn(*mut (), Handle, *mut f32, *mut f32, *mut f32) -> i32,
         pub player_admin_flags: unsafe extern "C" fn(*mut (), Handle, *mut i32) -> i32,
         pub intercom_state: unsafe extern "C" fn(*mut (), *mut i32) -> i32,
+        pub custom_item_register: unsafe extern "C" fn(*mut (), *const u8, i32, i32, *const u8, i32, *mut u64) -> i32,
+        pub custom_item_unregister_owner: unsafe extern "C" fn(*mut (), *const u8, i32, *mut i32) -> i32,
+        pub custom_item_spawn_player: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, *mut u32, *mut u64) -> i32,
+        pub custom_item_spawn_world: unsafe extern "C" fn(*mut (), *const u8, i32, f32, f32, f32, f32, f32, f32, f32, *mut u32, *mut u64) -> i32,
+        pub custom_item_set_state: unsafe extern "C" fn(*mut (), u32, u64, *const u8, i32) -> i32,
+        pub custom_item_get_state: unsafe extern "C" fn(*mut (), u32, u64, *mut u8, i32, *mut i32) -> i32,
+        pub custom_item_destroy: unsafe extern "C" fn(*mut (), u32, u64) -> i32,
+        pub custom_item_type_of: unsafe extern "C" fn(*mut (), u32, u64, *mut u8, i32, *mut i32) -> i32,
+        pub custom_item_unregister_type: unsafe extern "C" fn(*mut (), *const u8, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u32, *mut u32) -> i32,

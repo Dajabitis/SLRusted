@@ -1351,6 +1351,276 @@ unsafe extern "C" fn intercom_state(ctx: *mut (), out: *mut i32) -> i32 {
     })
 }
 
+unsafe fn state_text(ptr: *const u8, len: i32) -> Option<String> {
+    if !(0..=16384).contains(&len) || (len > 0 && ptr.is_null()) {
+        return None;
+    }
+    if len == 0 {
+        return Some(String::new());
+    }
+    let value =
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len as usize) }).ok()?;
+    if value.contains('\0') {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+unsafe fn write_text_out(value: &str, out: *mut u8, cap: i32, written: *mut i32) -> i32 {
+    // A null buffer with zero capacity is the count-only probe.
+    if cap < 0 || written.is_null() || (cap > 0 && out.is_null()) {
+        return 3;
+    }
+    let bytes = value.as_bytes();
+    let take = bytes.len().min(cap as usize);
+    // SAFETY: caller guarantees a writable buffer of `cap` bytes for this call.
+    unsafe {
+        if take > 0 {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, take);
+        }
+        *written = bytes.len() as i32;
+    }
+    0
+}
+
+unsafe extern "C" fn custom_item_register(
+    ctx: *mut (),
+    id_ptr: *const u8,
+    id_len: i32,
+    appearance: i32,
+    owner_ptr: *const u8,
+    owner_len: i32,
+    out_generation: *mut u64,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_generation.is_null() {
+            return 3;
+        }
+        let (Some(id), Some(owner)) = (text(id_ptr, id_len), text(owner_ptr, owner_len)) else {
+            return 3;
+        };
+        if id.len() > 128 || owner.len() > 128 {
+            return 3;
+        }
+        match (&mut *api.session).register_custom_item_type(&id, appearance, &owner) {
+            Ok(generation) => {
+                *out_generation = generation;
+                0
+            }
+            Err(sl_game::custom_items::RegisterError::Invalid) => 3,
+            Err(sl_game::custom_items::RegisterError::Conflict) => 2,
+        }
+    })
+}
+
+unsafe extern "C" fn custom_item_unregister_owner(
+    ctx: *mut (),
+    owner_ptr: *const u8,
+    owner_len: i32,
+    out_destroyed: *mut i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_destroyed.is_null() {
+            return 3;
+        }
+        let Some(owner) = text(owner_ptr, owner_len) else {
+            return 3;
+        };
+        *out_destroyed = (&mut *api.session).unregister_custom_item_owner(
+            &owner,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ) as i32;
+        0
+    })
+}
+
+unsafe extern "C" fn custom_item_spawn_player(
+    ctx: *mut (),
+    handle: Handle,
+    type_ptr: *const u8,
+    type_len: i32,
+    out_serial: *mut u32,
+    out_generation: *mut u64,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_serial.is_null() || out_generation.is_null() {
+            return 3;
+        }
+        let Some(type_id) = text(type_ptr, type_len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        match (&mut *api.session).spawn_custom_item_to_player(
+            conn,
+            &type_id,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ) {
+            Some((serial, generation)) => {
+                *out_serial = u32::from(serial);
+                *out_generation = generation;
+                0
+            }
+            None => 2,
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn custom_item_spawn_world(
+    ctx: *mut (),
+    type_ptr: *const u8,
+    type_len: i32,
+    x: f32,
+    y: f32,
+    z: f32,
+    qx: f32,
+    qy: f32,
+    qz: f32,
+    qw: f32,
+    out_serial: *mut u32,
+    out_generation: *mut u64,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_serial.is_null() || out_generation.is_null() {
+            return 3;
+        }
+        let Some(type_id) = text(type_ptr, type_len) else {
+            return 3;
+        };
+        if ![x, y, z, qx, qy, qz, qw].iter().all(|v| v.is_finite()) {
+            return 3;
+        }
+        match (&mut *api.session).spawn_custom_item_world(
+            &type_id,
+            [x, y, z],
+            [qx, qy, qz, qw],
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ) {
+            Some((serial, generation)) => {
+                *out_serial = u32::from(serial);
+                *out_generation = generation;
+                0
+            }
+            None => 2,
+        }
+    })
+}
+
+unsafe extern "C" fn custom_item_set_state(
+    ctx: *mut (),
+    serial: u32,
+    generation: u64,
+    text_ptr: *const u8,
+    text_len: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some(state) = state_text(text_ptr, text_len) else {
+            return 3;
+        };
+        accepted((&mut *api.session).set_custom_item_state(serial, generation, &state))
+    })
+}
+
+unsafe extern "C" fn custom_item_get_state(
+    ctx: *mut (),
+    serial: u32,
+    generation: u64,
+    out: *mut u8,
+    cap: i32,
+    written: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some((_, state)) = (&*api.session).custom_item_info(serial, generation) else {
+            return 2;
+        };
+        write_text_out(&state, out, cap, written)
+    })
+}
+
+unsafe extern "C" fn custom_item_destroy(ctx: *mut (), serial: u32, generation: u64) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        accepted((&mut *api.session).destroy_custom_item(
+            serial,
+            generation,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn custom_item_type_of(
+    ctx: *mut (),
+    serial: u32,
+    generation: u64,
+    out: *mut u8,
+    cap: i32,
+    written: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        // Generation 0 is the observation mode (serial only); a nonzero
+        // generation additionally requires a current handle.
+        let found = if generation == 0 {
+            (&*api.session).custom_item_type_of(serial)
+        } else {
+            (&*api.session)
+                .custom_item_info(serial, generation)
+                .map(|(type_id, _)| type_id)
+        };
+        match found {
+            Some(type_id) => write_text_out(&type_id, out, cap, written),
+            None => 2,
+        }
+    })
+}
+
+unsafe extern "C" fn custom_item_unregister_type(
+    ctx: *mut (),
+    type_ptr: *const u8,
+    type_len: i32,
+    out_destroyed: *mut i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_destroyed.is_null() {
+            return 3;
+        }
+        let Some(type_id) = text(type_ptr, type_len) else {
+            return 3;
+        };
+        *out_destroyed = (&mut *api.session).unregister_custom_item_type(
+            &type_id,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ) as i32;
+        0
+    })
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -1410,6 +1680,15 @@ pub(super) fn table() -> GameplayApiV1 {
         player_gravity,
         player_admin_flags,
         intercom_state,
+        custom_item_register,
+        custom_item_unregister_owner,
+        custom_item_spawn_player,
+        custom_item_spawn_world,
+        custom_item_set_state,
+        custom_item_get_state,
+        custom_item_destroy,
+        custom_item_type_of,
+        custom_item_unregister_type,
     }
 }
 
@@ -1421,7 +1700,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            57 * std::mem::size_of::<usize>()
+            66 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

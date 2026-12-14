@@ -382,6 +382,251 @@ impl Session {
         inv.give(conn, item, ammo, players, world, server, now)
     }
 
+    /// Registers a custom item type owned by `owner` (a plugin/module id).
+    /// `appearance` is a vanilla `ItemType` value clients see; ammo types and
+    /// SCP-330 (whose world pickups require a candy set) are refused.
+    /// Returns the issued owner generation (monotonic per owner per session;
+    /// re-registration after unregister never reissues one).
+    pub fn register_custom_item_type(
+        &mut self,
+        id: &str,
+        appearance: i32,
+        owner: &str,
+    ) -> Result<u64, crate::custom_items::RegisterError> {
+        use crate::custom_items::RegisterError;
+        if self
+            .schema
+            .enum_name("ItemType", i64::from(appearance))
+            .is_none()
+            || appearance == crate::inventory::item::SCP330
+        {
+            return Err(RegisterError::Invalid);
+        }
+        let inv = self.inventories.as_mut().ok_or(RegisterError::Invalid)?;
+        if inv.is_ammo(appearance) {
+            return Err(RegisterError::Invalid);
+        }
+        inv.custom_items.register(id, appearance, owner)
+    }
+
+    /// Unregisters one custom item type, destroying its live instances
+    /// through the normal removal/destroy funnels. Returns how many
+    /// instances were destroyed; unknown ids destroy nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn unregister_custom_item_type(
+        &mut self,
+        id: &str,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        let serials = match &mut self.inventories {
+            Some(inv) => inv.custom_items.unregister_type(id),
+            None => None,
+        };
+        let Some(serials) = serials else {
+            return 0;
+        };
+        let mut destroyed = 0;
+        for serial in serials {
+            if self.destroy_custom_serial(serial, players, world, server, now) {
+                destroyed += 1;
+            }
+        }
+        destroyed
+    }
+
+    /// Unregisters every custom item type of `owner`, destroying their live
+    /// instances through the normal removal/destroy funnels. Returns how
+    /// many instances were destroyed. Vanilla items are never touched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn unregister_custom_item_owner(
+        &mut self,
+        owner: &str,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        let serials = match &mut self.inventories {
+            Some(inv) => inv.custom_items.unregister_owner(owner),
+            None => return 0,
+        };
+        let mut destroyed = 0;
+        for serial in serials {
+            if self.destroy_custom_serial(serial, players, world, server, now) {
+                destroyed += 1;
+            }
+        }
+        destroyed
+    }
+
+    /// Gives a fresh custom instance of a registered type to a player through
+    /// the normal give path, then tags its serial. Returns
+    /// `(serial, instance_generation)` — the stable handle pair.
+    pub fn spawn_custom_item_to_player(
+        &mut self,
+        conn: ConnectionId,
+        type_id: &str,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<(u16, u64)> {
+        let appearance = self
+            .inventories
+            .as_ref()?
+            .custom_items
+            .type_def(type_id)?
+            .appearance;
+        let serial = self.plugin_give_item(conn, appearance, 0, players, world, server, now)?;
+        match self
+            .inventories
+            .as_mut()
+            .and_then(|inv| inv.custom_items.spawn(serial, type_id))
+        {
+            Some(generation) => Some((serial, generation)),
+            None => {
+                // Tagging failed (serial allocator skips live custom serials,
+                // so this is unreachable in practice): never leave an
+                // untagged twin behind for a live custom serial.
+                let _ = self.destroy_custom_serial(serial, players, world, server, now);
+                None
+            }
+        }
+    }
+
+    /// Spawns a fresh custom instance as a world pickup with the vanilla
+    /// appearance type's model/state, then tags its serial.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_custom_item_world(
+        &mut self,
+        type_id: &str,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<(u16, u64)> {
+        if !position.iter().all(|v| v.is_finite()) || !rotation.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let appearance = self
+            .inventories
+            .as_ref()?
+            .custom_items
+            .type_def(type_id)?
+            .appearance;
+        let (_, weight) = self.searches.template(appearance)?;
+        let pickup = sl_mapgen::pickups::SpawnedPickup {
+            item_type: appearance,
+            position,
+            rotation,
+            weight: *weight,
+            locked: false,
+            source: sl_mapgen::pickups::PickupSource::Spawnpoint("SLForge".to_owned()),
+            deferred: None,
+        };
+        let (net_id, serial) = self
+            .place_pickup_with_serial(
+                &pickup,
+                crate::session::PickupSpawnState::Default,
+                world,
+                server,
+                now,
+            )
+            .ok()?;
+        match self
+            .inventories
+            .as_mut()
+            .and_then(|inv| inv.custom_items.spawn(serial, type_id))
+        {
+            Some(generation) => Some((serial, generation)),
+            None => {
+                let _ = self.plugin_destroy_pickup(net_id, world, server, now);
+                None
+            }
+        }
+    }
+
+    /// The `(type_id, state)` behind a custom instance handle, when the
+    /// generation is current. Stale handles (previous plugin generation,
+    /// previous session, destroyed instance) return `None`.
+    pub fn custom_item_info(&self, serial: u16, generation: u64) -> Option<(String, String)> {
+        let instance = self
+            .inventories
+            .as_ref()?
+            .custom_items
+            .lookup(serial, generation)?;
+        Some((instance.type_id.clone(), instance.state.clone()))
+    }
+
+    /// Replaces an instance's opaque state. False for stale handles,
+    /// unknown serials, or oversized payloads.
+    pub fn set_custom_item_state(&mut self, serial: u16, generation: u64, state: &str) -> bool {
+        self.inventories
+            .as_mut()
+            .is_some_and(|inv| inv.custom_items.set_state(serial, generation, state))
+    }
+
+    /// Observation-only type lookup by serial (no generation check).
+    pub fn custom_item_type_of(&self, serial: u16) -> Option<String> {
+        self.inventories
+            .as_ref()?
+            .custom_items
+            .type_id_of(serial)
+            .map(str::to_owned)
+    }
+
+    /// Destroys one custom instance through the normal funnels (inventory
+    /// removal or pickup retirement). False for stale handles or when the
+    /// instance no longer exists as an item.
+    #[allow(clippy::too_many_arguments)]
+    pub fn destroy_custom_item(
+        &mut self,
+        serial: u16,
+        generation: u64,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let valid = self
+            .inventories
+            .as_ref()
+            .is_some_and(|inv| inv.custom_items.lookup(serial, generation).is_some());
+        valid && self.destroy_custom_serial(serial, players, world, server, now)
+    }
+
+    fn destroy_custom_serial(
+        &mut self,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if let Some(owner) = self
+            .inventories
+            .as_ref()
+            .and_then(|inv| inv.owner_of(serial))
+        {
+            return self.inventories.as_mut().is_some_and(|inv| {
+                inv.remove_item_by_serial(owner, serial, players, world, server, now)
+            });
+        }
+        if let Some(net_id) = self.searches.net_id_for_serial(serial) {
+            return self.plugin_destroy_pickup(net_id, world, server, now);
+        }
+        // Orphaned entry (item already gone through another funnel): clear
+        // it so the serial cannot alias a future item.
+        if let Some(inv) = &mut self.inventories {
+            inv.custom_items.on_item_destroyed(serial);
+        }
+        false
+    }
+
     /// Universal damage through the real `PlayerStats.DealDamage` pipeline (god mode,
     /// protections and death handling all apply). `None` when the victim has no health
     /// component. Amount/translation validity is the caller's contract (FFI checks finite).

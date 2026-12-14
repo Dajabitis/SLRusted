@@ -34,6 +34,7 @@ public enum ItemRemovalCause
     AdminRemove = 1,
     Strip = 2,
     LoadoutReset = 3,
+    CustomDestroy = 4,
 }
 
 /// <summary>

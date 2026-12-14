@@ -67,7 +67,16 @@ public static unsafe partial class SlForgeGame
             api.PlayerScale == null ||
             api.PlayerGravity == null ||
             api.PlayerAdminFlags == null ||
-            api.IntercomState == null)
+            api.IntercomState == null ||
+            api.CustomItemRegister == null ||
+            api.CustomItemUnregisterOwner == null ||
+            api.CustomItemSpawnPlayer == null ||
+            api.CustomItemSpawnWorld == null ||
+            api.CustomItemSetState == null ||
+            api.CustomItemGetState == null ||
+            api.CustomItemDestroy == null ||
+            api.CustomItemTypeOf == null ||
+            api.CustomItemUnregisterType == null)
             throw new ArgumentException("Incomplete gameplay extension", nameof(api));
         gameplayApi = api;
         System.Threading.Volatile.Write(ref gameplayApiReady, 1);

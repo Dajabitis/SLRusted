@@ -757,7 +757,7 @@ public static unsafe class EntryPoint
         value != null && value->ConnectionId >= 0 && value->Serial <= ushort.MaxValue
         && value->PreviousSerial <= ushort.MaxValue && value->FromLocker is 0 or 1
         && value->Source is >= 0 and <= 3 && value->Reason is >= 0 and <= 9
-        && value->Cause is >= 0 and <= 3;
+        && value->Cause is >= 0 and <= 4;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostItemPickedUp(NativeItemEvent* value)
@@ -1673,7 +1673,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 19;
+    public static int AbiVersion() => 20;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

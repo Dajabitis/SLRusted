@@ -27,6 +27,7 @@ public abstract class Plugin
 {
     readonly PluginEventSubscriptions subscriptions = new();
     readonly PluginCommandRegistry commands = new();
+    readonly PluginCustomItemRegistry customItems;
 
     // Cached error reporters: allocating one delegate per dispatch would put a
     // closure allocation on every event of every plugin.
@@ -104,6 +105,7 @@ public abstract class Plugin
 
     protected Plugin()
     {
+        customItems = new(() => Id);
         subscriptions.DamageInterestChanged = () => DamageInterestChanged?.Invoke();
         roleChangedError = error => Log.Error($"RoleChanged handler failed: {error}");
         playerError = error => Log.Error($"Player event handler failed: {error}");
@@ -486,6 +488,9 @@ public abstract class Plugin
     /// <summary>Plugin commands bound to this instance/generation. See <see cref="IPluginCommands"/>.</summary>
     public IPluginCommands Commands => commands;
 
+    /// <summary>Custom item types bound to this instance/generation. See <see cref="IPluginCustomItems"/>.</summary>
+    public IPluginCustomItems CustomItems => customItems;
+
     internal bool TryDispatchCommand(PluginCommandContext context, out string? response)
     {
         try
@@ -506,6 +511,8 @@ public abstract class Plugin
     internal string[] CommandNames => commands.PrimaryNames();
 
     internal void ClearCommandRegistrations() => commands.Clear();
+
+    internal int ClearCustomItemRegistrations() => customItems.Clear();
 
     internal bool HasRoleChangedSubscribers => subscriptions.HasRoleChangedSubscribers;
 

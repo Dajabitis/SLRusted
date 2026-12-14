@@ -455,7 +455,8 @@ pub struct ItemSelected {
 }
 
 /// An item was destroyed without a pickup (after-only).
-/// `cause`: 0 consumed (use completed), 1 admin remove, 2 strip.
+/// `cause`: 0 consumed (use completed), 1 admin remove, 2 strip,
+/// 3 loadout reset, 4 custom item destroy.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemRemoved {
     pub connection_id: i32,
