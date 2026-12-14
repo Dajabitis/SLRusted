@@ -1,6 +1,6 @@
 # SLForge — единая спецификация API, событий и расширений SLRusted
 
-## Alpha 5 integration · managed ABI 19
+## Alpha 5 integration · managed ABI 21
 
 Rebuild SDK, host and plugins from this checkout. `HostAbiContract` calls the loaded SDK before `StartHost`. The SDK verifies record and table offsets, including the seven base slots. Rust checks the required number of ordered names and signatures against the compiled declarations for each extension. A larger native table may have a trailing extension. Missing negotiation, invalid sizes and same-size permutations fail before dispatch. The global fingerprint remains diagnostic. Hosts predating this handshake require a rebuild even if they report version 3.
 
@@ -57,7 +57,7 @@ SLRusted-alpha3-documentation-cleaned.zip  03ea8edcf093be387e40cb3ffd1f890e909c1
 | Rust EventBus | EXISTS. `subscribe`, `subscribe_with_priority`, `subscribe_scoped`, `new_group`, `unsubscribe_group`, `dispatch`; scoped Weak lifetime, group cleanup, priority/registration order | `crates/sl-plugin-api/src/lib.rs` |
 | Реальные события | EXISTS: ConnectionOpening (typed, staged/cancellable), ConnectionOpened/Closed (typed), PlayerAdded/Joined/Leaving, BeforeDamage, BeforeRoleChange, RoleChangeCompleted (+change_reason), PlayerDied, PlayerHealed (центральный set_health + прямые heal-записи SCP/item путей), EffectStateChanged (очередь store), ItemPickedUp/ItemDropped/ItemSelected/ItemRemoved, ItemUseStarted/Activated/Completed/Cancelled, ShotFired, AttachmentChanged, ReloadStarted/Completed/Cancelled, DoorInteracted, ElevatorUsed, LockerToggled, RoundStarted/RoundEnded, WaveSpawned, WarheadStarted/WarheadDetonated, AbilityUsed (все SCP-роли через единый диспетчер сабрутин). Все — typed `IPluginEvents` + legacy virtuals, interest-gated без лишних CLR-crossing. Осталось расширить: cancellable Before* для pickup/door/use, reload-детали по механизмам учтены частями, AdminToy/Landline/Generator/Tesla события, per-ability payload сверх индекса | `sl-plugin-api/src/lib.rs`, `sl-game/src/session.rs`, `session/admin.rs`, `effects.rs`, `inventory.rs`, `pickups.rs`, `firearms/*`, `session/firearms.rs`, `slrusted/src/main.rs`, `Events/` |
 | C# dispatch | EXISTS. Единый `EventChannel<T>`: copy-on-write отсортированные снапшоты (перестройка только при смене подписок), dispatch без блокировки и аллокаций в канале, lease на запись (хендлер не стартует после Dispose/Clear ни с одного потока), гард вложенного dispatch. Staged: per-handler capture/validate/restore — бросающий или невалидный хендлер откатывается частично, Cancel липкий и коммитится даже при невалидных полях шага; virtual — аналогично. Бенч канала (1/10/100 подписчиков): ~58/330/965 ns, 0 B/event (SLFORGE_BENCH=1) | `slforge/SLForge.SDK/Events/PluginEvents.cs`, `slforge/SLForge.InProcess/PluginManager.cs` |
-| Game API | EXISTS: база ABI 2 (`EntityHandle`, TryGetPlayer, TryGetObject, Health/SetHealth, Exists) + negotiated расширения PlayerApiV1 (7), GameplayApiV1 (66, включая broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15) — version+size handshake; расширения принимают append-only таблицы большего размера (копируется известный префикс), база — только точно свой размер. 19 ABI-записей / 97 полей генерируются из Rust-источников с автоматической проверкой размеров, alignment и оффсетов каждого поля (`VerifyGeneratedLayout`), плюс манифест+fingerprint контракта (диагностика). Контекст owner-thread только в owner-командах, не в event-dispatch | `slforge/SLForge.SDK/Native/Game.cs`, `crates/slforge-modules/src/bin/slforge-export.rs`, `crates/slrusted/src/slforge.rs`, `slforge/gameplay.rs`, `slforge/world_api.rs` |
+| Game API | EXISTS: база ABI 2 (`EntityHandle`, TryGetPlayer, TryGetObject, Health/SetHealth, Exists) + negotiated расширения PlayerApiV1 (7), GameplayApiV1 (75, включая Custom Effects и broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15) — version+size handshake; расширения принимают append-only таблицы большего размера (копируется известный префикс), база — только точно свой размер. 19 ABI-записей / 97 полей генерируются из Rust-источников с автоматической проверкой размеров, alignment и оффсетов каждого поля (`VerifyGeneratedLayout`), плюс манифест+fingerprint контракта (диагностика). Контекст owner-thread только в owner-командах, не в event-dispatch | `slforge/SLForge.SDK/Native/Game.cs`, `crates/slforge-modules/src/bin/slforge-export.rs`, `crates/slrusted/src/slforge.rs`, `slforge/gameplay.rs`, `slforge/world_api.rs` |
 | Контекст и идентичность | EXISTS: токены, проверка thread/reentry, generation/epoch, `AccessDeclaration`, command graph permit | `slrusted/src/slforge.rs:30–60,146–369`; тесты с 1310 |
 | Hot load/unload/reload | EXISTS. `PluginManager.Load/Unload/Reload`, collectible ALC; reload: shadow-copy + Prepare кандидата при живом старом, затем UnloadCore→Activate; при провале активации — свежая активация старого кода (состояние не откатывается); при активных dependents unload отклоняется | `PluginManager.cs`; console Runtime.command |
 | Пакеты, конфигурации, модули | EXISTS. `plugin.json`, scoped folders, dependency order, shared contracts, `LoadOrCreateConfig<T>`, Rust/managed services | `PluginManager.cs`, `SLForge.SDK/Plugin.cs`, `SLForge.SDK/Services.cs`, `sl-config` |
@@ -324,6 +324,78 @@ Custom role is a server-side logical role attached to valid native role; define 
 
 Proof scenario: 2 players, one custom medkit using stock supported item, pickup/drop/transfer, effect, cancel use, death, 914 policy, reload/unload and round restart, repeated same serial reuse. Second scenario: custom base human role, assign/loadout/health, death/escape/respawn, late join; plugin unload converts/cleans state without unknown client enum. Real stock-client checks before promise.
 
+### 5.3. Custom Effects (implemented server extension, 2026-12-14)
+
+One owner-thread `sl_game::Session` store serves Rust modules and managed
+plugins. This is not a vanilla status slot. A custom type never allocates a
+client effect ID or modifies the client schema. Use the existing health API
+for regeneration; use separate, supported visual APIs if presentation is needed.
+
+* Registration: unique UTF-8 token (same validation as Custom Items), at most
+  1,024 registered types. Register once from owner work; dispose by matching
+  registration generation. Explicit type removal or unloading its owner
+  removes the live stacks. Static Rust modules pair unregister with
+  `Session::unregister_custom_effect_owner`; managed removal is automatic in
+  the owner-context unload/reload command. This is not a dynamic Rust loader.
+* Apply to a living player. Each application adds an independent stack;
+  enumerate by player + type in application order, or refresh one by its
+  generation. Maximum 128 instances per player, 16 KiB UTF-8 state per
+  instance, no NUL. Intensity 0..10,000 is a plugin-defined value, **not**
+  a multiplier for the explicit 0..1,000 HP/s rate. Duration (0, 3,600] s;
+  tick interval [0.05, 60] s. Non-finite or out-of-range values are rejected.
+* Time is the simulation clock. Updating parameters replaces remaining time
+  without resetting the tick cadence or retroactively changing accrued HP.
+  At most one tick callback per stack per update; late frames coalesce, but
+  healing is settled only through the deadline, including any fractional
+  tail. A final due tick precedes expiry. Removal is not an extra heal.
+* Apply dispatches `BeforeCustomEffectApplied` (74, cancellable with validated
+  intensity, duration and rate), then `CustomEffectApplied` (75) only on
+  success. `CustomEffectRemoved` (76) carries the captured player identity and
+  cause; `CustomEffectTicked` (77) carries remaining time. Bits 60..63 exhaust
+  the current 64-bit managed interest word. Further flags need a versioned
+  second word; never wrap or alias a bit.
+* Death/role change, disconnect or identity replacement, manual removal,
+  expiry, owner unload and round replacement invalidate instance handles.
+  Round replacement transfers only effect definitions; old-generation
+  instances and timers are not retained. The ID of a connection alone is
+  insufficient to authorize a deferred action.
+
+C# plugin owner work (e.g. queued from an `ItemUseCompleted` subscription
+after matching the spawned Custom Item serial). Register the type separately,
+once, using `CustomEffects.Register("demo:regen", 0.5f)`. Live API calls are
+not allowed from an event callback; defer and revalidate the captured identity:
+
+```csharp
+var identity = e.IncarnationIdentity;
+_ = RunOnServerAsync(() =>
+{
+    if (!identity.TryResolve(out var player)) return;
+    if (CustomEffects.TryApply(player, "demo:regen", 1, 4, 5, "tonic", out var effect))
+        effect.TryExtend(1);
+});
+```
+
+Rust owner work after validating the queued player's incarnation:
+
+```rust
+// Register once at module activation:
+session.register_custom_effect_type("demo:regen", "demo", 0.5)?;
+// At completion:
+if session.plugin_player_incarnation(conn) == incarnation
+    && let Some(g) = session.apply_custom_effect(
+        conn, "demo:regen", 1.0, 4.0, 5.0, "tonic", players, server)
+{
+    session.update_custom_effect_params(conn, incarnation, g, 1.0, 5.0, 5.0);
+}
+```
+
+Executable examples with real item use, HP assertions and lifecycle checks:
+`crates/sl-game/tests/custom_items.rs` (`RegenProbe`) and
+`slforge/tests/CustomItemsFixture/CustomItemsFixture.cs` with
+`crates/slrusted/src/slforge.rs::managed_custom_items_round_trip`.
+Use the .NET 8 x64 **nethost.dll**, not hostfxr.dll, with
+`slforge/tests/run-gameplay.ps1 -Nethost <path>`. Build SDK and host together.
+
 ## 6. Network API, Fake RPC / SyncVar, ClientWorld
 
 ### 6.1. Current Rust primitives and destination design
@@ -469,7 +541,7 @@ Proposed package workflow (existing global/port installation preserved): build o
 
 | Console command | Status | Expected behavior |
 |---|---|---|
-| `slforge list`, `slforge info <id>`, `slforge status`, `slforge costs` | EXISTS | Detailed list/info/status text queries (managed HostCommandText, ABI 16; текущий managed ABI — 20) and cost attribution |
+| `slforge list`, `slforge info <id>`, `slforge status`, `slforge costs` | EXISTS | Detailed list/info/status text queries (managed HostCommandText, ABI 16; текущий managed ABI — 21) and cost attribution |
 | `slforge load <directory>` / `enable <directory>`, `slforge reload <id>`, `slforge unload <id>` / `disable <id>`, `slforge drain` | EXISTS for C# | Keep syntax; enable/disable are load/unload aliases without persistence; transactional backend for new contracts, native support after its loader qualification |
 | `slforge prepare <directory>` / `slforge activate <request-id>` | DESIGN | Validate candidate without changing live registry; explicit activation after prepare |
 | `slforge reload <id> --cascade` | DESIGN | Explicit validated dependent closure transaction |
@@ -669,11 +741,11 @@ Review checklist before integration: ABI layout/size/version, typed error path, 
 
 ### 10.1. ABI, host and package versions — correction to the old document
 
-Source verification: `crates/slforge-inprocess/src/lib.rs` defines `MANAGED_ABI_VERSION: i32 = 20` (bumped whenever a `Native*` event struct changes size/layout — currently for the victim-identity fields in `NativeDamage`); `SLForge.InProcess/EntryPoint.cs` returns `AbiVersion() => 20`; the host rejects mismatch before dispatch setup. **Host ABI is 19. Manifest `apiVersion` is 1** (`PluginManager.Load` verifies `manifest.ApiVersion != 1`). Service contracts independently carry `version` (`slforge-modules::Contract`). Existing legacy managed ABI fixture is intentionally rejected. The production Host is integrated in `slrusted::slforge::Runtime::start`; `slforge-inprocess/src/lib.rs::Runtime` includes an experimental probe/benchmark, not a second production runtime.
+Source verification: `crates/slforge-inprocess/src/lib.rs` defines `MANAGED_ABI_VERSION: i32 = 21` (Custom Effects callback layouts and expanded gameplay table); `SLForge.InProcess/EntryPoint.cs` returns `AbiVersion() => 21`; the host rejects mismatch before dispatch setup. **Host ABI is 21. Manifest `apiVersion` is 1** (`PluginManager.Load` verifies `manifest.ApiVersion != 1`). Service contracts independently carry `version` (`slforge-modules::Contract`). Existing legacy managed ABI fixture is intentionally rejected. The production Host is integrated in `slrusted::slforge::Runtime::start`; `slforge-inprocess/src/lib.rs::Runtime` includes an experimental probe/benchmark, not a second production runtime.
 
-ABI automation (EXISTS): Rust `abi_records.rs`/`abi_tables.rs` are the single source. `cargo run -p slforge-modules --bin slforge-export -- --game-tables` regenerates `slforge/SLForge.SDK/GameTables.g.cs` (19 records, 3 tables / 75 functions) and `crates/slforge-inprocess/src/abi_fingerprint.rs`. The generator expands the records into real `repr(C)` structs itself, so emitted C# checks (`VerifyGeneratedLayout`, run from `VerifyLayout` at negotiation) use compiler-measured sizes, alignments and per-field offsets — no hand-written layout values for generated records. The deterministic manifest (arch, pointer size, convention, record/table layouts with field types+offsets and function signatures in order) and its FNV-1a fingerprint are emitted to both sides; the host compares fingerprints at startup and only warns (append-only growth must not be blocked by hash alone); the runtime contract check above complements version and size gates. `--game-tables-check` fails on stale/hand-edited generated files (also enforced by the `managed_game_tables_match_host` test, CI step and `run-inprocess.ps1`). Extension setters accept larger append-only tables (known prefix copied) and reject smaller or non-pointer-multiple sizes; base ABI 2 requires exact size. Calling conventions: generated tables are `extern "C"` / `unmanaged[Cdecl]`; managed exports are `CallConvCdecl`; loader `Managed*` aliases stay `extern "system"` because netcorehost requires `Abi::System` — identical to Cdecl on the supported x86-64 targets (Windows x86-64 compile-gated; Linux x64 layouts are identical by construction — fixed-width types only — but no Linux runtime verification has been run). Remaining manual contracts: base `GameApi`/`PlayerInfoNative` (pinned by size/offset checks in `Game.cs`), the `Native*` event callback structs (hand-mirrored, pinned by Rust tests and the EntryPoint static constructor), and extension version literals (1). Not in the fingerprint: base `GameApi` layout and version constants — the base slot order is also pinned by Rust compile-time assertions and managed offset checks.
+ABI automation (EXISTS): Rust `abi_records.rs`/`abi_tables.rs` are the single source. `cargo run -p slforge-modules --bin slforge-export -- --game-tables` regenerates `slforge/SLForge.SDK/GameTables.g.cs` (19 records, 3 tables / 97 functions: 7 player, 75 gameplay, 15 world) and `crates/slforge-inprocess/src/abi_fingerprint.rs`. The generator expands the records into real `repr(C)` structs itself, so emitted C# checks (`VerifyGeneratedLayout`, run from `VerifyLayout` at negotiation) use compiler-measured sizes, alignments and per-field offsets — no hand-written layout values for generated records. The deterministic manifest (arch, pointer size, convention, record/table layouts with field types+offsets and function signatures in order) and its FNV-1a fingerprint are emitted to both sides; the host compares fingerprints at startup and only warns (append-only growth must not be blocked by hash alone); the runtime contract check above complements version and size gates. `--game-tables-check` fails on stale/hand-edited generated files (also enforced by the `managed_game_tables_match_host` test, CI step and `run-inprocess.ps1`). Extension setters accept larger append-only tables (known prefix copied) and reject smaller or non-pointer-multiple sizes; base ABI 2 requires exact size. Calling conventions: generated tables are `extern "C"` / `unmanaged[Cdecl]`; managed exports are `CallConvCdecl`; loader `Managed*` aliases stay `extern "system"` because netcorehost requires `Abi::System` — identical to Cdecl on the supported x86-64 targets (Windows x86-64 compile-gated; Linux x64 layouts are identical by construction — fixed-width types only — but no Linux runtime verification has been run). Remaining manual contracts: base `GameApi`/`PlayerInfoNative` (pinned by size/offset checks in `Game.cs`), the `Native*` event callback structs (hand-mirrored, pinned by Rust tests and the EntryPoint static constructor), and extension version literals (1). Not in the fingerprint: base `GameApi` layout and version constants — the base slot order is also pinned by Rust compile-time assertions and managed offset checks.
 
-Native exports in current production host: `AbiVersion`, `StartHost`, `StopHost`, `HostCommand`, `SetServiceDispatch`, `SetGameApi` (version+exact size), `SetPlayerApiV1`/`SetGameplayApiV1`/`SetWorldApiV1` (version + size ≥ known table, pointer-multiple; append-only prefix accepted), `HostAbiContract` (required), `HostAbiFingerprint` (diagnostic), `HostConnectionOpening`, `HostConnection`, `HostPlayer`, `HostRoleChanged`, `HostBeforeRoleChange`, `HostPlayerDied`, `HostPlayerHealed`, `HostEffectStateChanged`, `HostPluginCommand`, `HostHasPendingWork`, `HostDamage`, `ManagedServiceCall`, optional `SetCallCostSink`, `SetEventInterestSink`. Event payloads C layout, pointers valid only for call. Rust service ABI via `ServiceCallFn`/`ServiceDrainFn` byte buffers with response caching; managed module calls in reverse via `ManagedServiceCall`. `GameApi` table currently has ctx and six function pointers: player_info/get_health/set_health, object_exists, player_handle, object_handle. Never retain borrowed FFI pointers. `GameApiContext::set/clear` around `Runtime::command_with_game_api` is actual current source context; general managed event access is not available in event dispatch, including `BeforeDamage`. `SetHealth` currently uses `Session::set_health` in `session/admin.rs`, clamps to max health and syncs; it is not equivalent to damage/kill pipeline. Preserve existing behavior; design separate explicit operations and event semantics.
+Native exports in current production host: `AbiVersion`, `StartHost`, `StopHost`, `HostCommand`, `SetServiceDispatch`, `SetGameApi` (version+exact size), `SetPlayerApiV1`/`SetGameplayApiV1`/`SetWorldApiV1` (version + size ≥ known table, pointer-multiple; append-only prefix accepted), `HostAbiContract` (required), `HostAbiFingerprint` (diagnostic), `HostConnectionOpening`, `HostConnection`, `HostPlayer`, `HostRoleChanged`, `HostBeforeRoleChange`, `HostPlayerDied`, `HostPlayerHealed`, `HostEffectStateChanged`, `HostBeforeCustomEffectApplied`, `HostCustomEffectApplied`, `HostCustomEffectRemoved`, `HostCustomEffectTicked`, `HostPluginCommand`, `HostHasPendingWork`, `HostDamage`, `ManagedServiceCall`, optional `SetCallCostSink`, `SetEventInterestSink`. Event payloads C layout, pointers valid only for call. Rust service ABI via `ServiceCallFn`/`ServiceDrainFn` byte buffers with response caching; managed module calls in reverse via `ManagedServiceCall`. `GameApi` table currently has ctx and six function pointers: player_info/get_health/set_health, object_exists, player_handle, object_handle. Never retain borrowed FFI pointers. `GameApiContext::set/clear` around `Runtime::command_with_game_api` is actual current source context; general managed event access is not available in event dispatch, including `BeforeDamage`. `SetHealth` currently uses `Session::set_health` in `session/admin.rs`, clamps to max health and syncs; it is not equivalent to damage/kill pipeline. Preserve existing behavior; design separate explicit operations and event semantics.
 
 ### 10.2. Current installation (EXISTS)
 

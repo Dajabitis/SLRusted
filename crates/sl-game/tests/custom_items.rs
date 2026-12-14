@@ -579,3 +579,431 @@ impl Fixture {
             .teleport(conn, target, &mut self.server, self.now)
     }
 }
+
+// A real Rust module subscribes during registration; event handlers queue
+// an identity, not a mutable Session or a bare connection ID.
+#[derive(Default)]
+struct RegenProbe {
+    tonic: u16,
+    completions: Arc<Mutex<Vec<ItemUseCompleted>>>,
+    events: Log,
+}
+
+impl GameModule for RegenProbe {
+    fn id(&self) -> &str {
+        "regen-probe"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn register(&self, context: &mut ModuleContext<'_>) -> Result<(), String> {
+        use sl_plugin_api::{
+            BeforeCustomEffectApplied, Cancellable, CustomEffectApplied, CustomEffectRemoved,
+            CustomEffectTicked,
+        };
+        let tonic = u32::from(self.tonic);
+        let completions = self.completions.clone();
+        context.subscribe::<ItemUseCompleted>(move |e: &mut ItemUseCompleted| {
+            if e.serial == tonic {
+                completions.lock().unwrap().push(*e);
+            }
+        })?;
+        context.subscribe::<BeforeCustomEffectApplied>(|e: &mut BeforeCustomEffectApplied| {
+            if e.intensity == 99.0 {
+                e.cancel();
+            } else if e.intensity == 2.0 {
+                e.intensity = 3.0;
+            } else if e.intensity == 98.0 {
+                e.duration = f32::NAN;
+            }
+        })?;
+        let log = self.events.clone();
+        context.subscribe::<CustomEffectApplied>(move |e: &mut CustomEffectApplied| {
+            record(
+                &log,
+                format!(
+                    "applied:{}:{}:{}",
+                    e.connection_id, e.instance_generation, e.intensity
+                ),
+            );
+        })?;
+        let log = self.events.clone();
+        context.subscribe::<CustomEffectRemoved>(move |e: &mut CustomEffectRemoved| {
+            record(
+                &log,
+                format!(
+                    "removed:{}:{}:{}:{}",
+                    e.connection_id, e.player_incarnation, e.instance_generation, e.cause
+                ),
+            );
+        })?;
+        let log = self.events.clone();
+        context.subscribe::<CustomEffectTicked>(move |e: &mut CustomEffectTicked| {
+            record(
+                &log,
+                format!("tick:{}:{}", e.instance_generation, e.remaining),
+            );
+        })?;
+        Ok(())
+    }
+}
+
+impl Fixture {
+    fn regen(
+        &mut self,
+        conn: ConnectionId,
+        intensity: f32,
+        duration: f32,
+        rate: f32,
+    ) -> Option<u64> {
+        self.session.apply_custom_effect(
+            conn,
+            "probe:regen",
+            intensity,
+            duration,
+            rate,
+            "initial",
+            &self.players,
+            &mut self.server,
+        )
+    }
+
+    fn set_scientist(&mut self, conn: ConnectionId) {
+        self.session.set_role(
+            conn,
+            role::SCIENTIST,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            self.now,
+            &mut rand::thread_rng(),
+        );
+    }
+
+    fn assert_stale_effect(&mut self, conn: ConnectionId, incarnation: u64, generation: u64) {
+        assert!(
+            self.session
+                .custom_effect_info(conn, incarnation, generation)
+                .is_none()
+        );
+        assert!(
+            !self
+                .session
+                .set_custom_effect_state(conn, incarnation, generation, "stale")
+        );
+        assert!(!self.session.update_custom_effect_params(
+            conn,
+            incarnation,
+            generation,
+            2.0,
+            3.0,
+            4.0
+        ));
+        assert!(!self.session.remove_custom_effect(
+            conn,
+            incarnation,
+            generation,
+            &mut self.server
+        ));
+    }
+}
+
+#[test]
+fn custom_effects_real_tonic_stacks_rate_change_and_expiry() {
+    let Some(mut f) = fixture() else { return };
+    f.step(0.0);
+    f.session
+        .register_custom_item_type("probe:tonic", item::MEDKIT, "regen-probe")
+        .unwrap();
+    let (serial, item_generation) = f
+        .session
+        .spawn_custom_item_to_player(
+            1,
+            "probe:tonic",
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            f.now,
+        )
+        .unwrap();
+    let module = RegenProbe {
+        tonic: serial,
+        ..Default::default()
+    };
+    let mut app = GameApp::default();
+    app.register_module_with_bus(&module, Some(f.server.plugin_events()))
+        .unwrap();
+    f.session
+        .register_custom_effect_type("probe:regen", module.id(), 0.5)
+        .unwrap();
+    f.session
+        .set_health(1, 10.0, &f.players, &mut f.server, f.now);
+    f.select(1, serial);
+    f.use_held(1, serial);
+    assert_eq!(f.session.custom_item_info(serial, item_generation), None);
+    let commands = std::mem::take(&mut *module.completions.lock().unwrap());
+    assert_eq!(commands.len(), 1);
+    let e = &commands[0];
+    assert_eq!(e.connection_id, 1);
+    let inc = f.session.plugin_player_incarnation(1);
+    assert_eq!(inc, e.player_incarnation);
+    assert_eq!(f.players.get(1).unwrap().net_id, e.net_id);
+    let baseline = f.session.health(1).unwrap().health;
+    assert!(
+        baseline > 10.0 && baseline <= 94.0,
+        "vanilla medkit already healed: {baseline}"
+    );
+    let a = f.regen(e.connection_id, 2.0, 1.0, 8.0).unwrap();
+    assert_eq!(
+        f.session.custom_effect_info(1, inc, a),
+        Some(("probe:regen".into(), 3.0, 1.0, 8.0, "initial".into()))
+    );
+    assert!(f.regen(1, 99.0, 1.0, 1.0).is_none(), "cancelled by before");
+    assert!(
+        f.regen(1, 98.0, 1.0, 1.0).is_none(),
+        "invalid before mutation"
+    );
+    assert_eq!(
+        module.events.lock().unwrap().as_slice(),
+        [format!("applied:1:{a}:3")]
+    );
+    let other_inc = f.session.plugin_player_incarnation(2);
+    let other = f.regen(2, 1.0, 20.0, 0.0).unwrap();
+    assert!(f.session.set_custom_effect_state(1, inc, a, "charged"));
+    assert_eq!(
+        f.session.custom_effect_info(2, other_inc, other).unwrap().4,
+        "initial"
+    );
+    f.assert_stale_effect(2, other_inc, a);
+    f.assert_stale_effect(1, inc + 1, a);
+    f.step(0.25);
+    assert_eq!(f.session.health(1).unwrap().health, baseline);
+    assert!(
+        f.session
+            .update_custom_effect_params(1, inc, a, 4.0, 0.75, 4.0)
+    );
+    let b = f.regen(1, 1.0, 0.25, 4.0).unwrap();
+    assert_eq!(
+        f.session.custom_effect_generations(1, inc, "probe:regen"),
+        [a, b]
+    );
+    assert_eq!(
+        f.session.custom_effect_info(1, inc, b).unwrap().4,
+        "initial"
+    );
+    assert_eq!(
+        f.session.custom_effect_info(1, inc, a).unwrap().4,
+        "charged"
+    );
+    f.step(0.25);
+    // 0.25*8 + 0.25*4 from A, plus the 0.25*4 partial tail from B.
+    assert_eq!(f.session.health(1).unwrap().health, baseline + 4.0);
+    f.assert_stale_effect(1, inc, b);
+    f.step(0.75); // crosses A's deadline; do not heal for the overshoot
+    assert_eq!(f.session.health(1).unwrap().health, baseline + 6.0);
+    f.assert_stale_effect(1, inc, a);
+    assert_eq!(
+        f.session
+            .custom_effect_generations(2, other_inc, "probe:regen"),
+        [other]
+    );
+    assert!(
+        f.session
+            .remove_custom_effect(2, other_inc, other, &mut f.server)
+    );
+    f.assert_stale_effect(2, other_inc, other);
+    let events = module.events.lock().unwrap();
+    for line in [
+        format!("tick:{a}:0.5"),
+        format!("tick:{a}:0"),
+        format!("removed:1:{inc}:{a}:1"),
+        format!("removed:1:{inc}:{b}:1"),
+        format!("removed:2:{other_inc}:{other}:0"),
+    ] {
+        assert_eq!(
+            events.iter().filter(|e| **e == line).count(),
+            1,
+            "{line} in {events:?}"
+        );
+    }
+}
+
+#[test]
+fn custom_effects_identity_role_death_disconnect_reload_and_round_restart() {
+    let Some(mut f) = fixture() else { return };
+    f.step(0.0);
+    let module = RegenProbe::default();
+    let mut app = GameApp::default();
+    app.register_module_with_bus(&module, Some(f.server.plugin_events()))
+        .unwrap();
+    let ty = f
+        .session
+        .register_custom_effect_type("probe:regen", "regen-plugin", 0.5)
+        .unwrap();
+    let role_inc = f.session.plugin_player_incarnation(1);
+    let role_fx = f.regen(1, 1.0, 60.0, 1.0).unwrap();
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+        &mut rand::thread_rng(),
+    );
+    f.assert_stale_effect(1, role_inc, role_fx);
+    let dead_inc = f.session.plugin_player_incarnation(1);
+    let dead_fx = f.regen(1, 1.0, 60.0, 1.0).unwrap();
+    assert_eq!(
+        f.session.plugin_damage(
+            1,
+            10_000.0,
+            None,
+            0,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            f.now
+        ),
+        Some(true)
+    );
+    f.assert_stale_effect(1, dead_inc, dead_fx);
+    assert!(f.regen(1, 1.0, 1.0, 1.0).is_none());
+    let inc = f.session.plugin_player_incarnation(2);
+    let disconnect = f.regen(2, 1.0, 60.0, 1.0).unwrap();
+    let old_net_id = f.players.get(2).unwrap().net_id;
+    f.session.on_disconnected(2, Some(old_net_id));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 2, f.now);
+    f.server.on_disconnected(2);
+    f.server.on_connected(2, f.now);
+    f.server.set_ready(2);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 2, f.now)
+        .unwrap();
+    f.session.on_player_added(2);
+    f.set_scientist(2);
+    f.session.drain_pending_events(&mut f.server, &f.players);
+    f.assert_stale_effect(2, inc, disconnect);
+    let inc2 = f.session.plugin_player_incarnation(2);
+    assert_ne!(inc, inc2);
+    let identity = f.regen(2, 1.0, 60.0, 1.0).unwrap();
+    f.session.set_player_identity(2, None, String::new());
+    f.session.drain_pending_events(&mut f.server, &f.players);
+    f.assert_stale_effect(2, inc2, identity);
+    let inc3 = f.session.plugin_player_incarnation(2);
+    let unload = f.regen(2, 1.0, 60.0, 1.0).unwrap();
+    assert_eq!(
+        f.session
+            .unregister_custom_effect_owner("regen-plugin", &mut f.server),
+        1
+    );
+    let ty2 = f
+        .session
+        .register_custom_effect_type("probe:regen", "regen-plugin", 0.5)
+        .unwrap();
+    assert_ne!(ty, ty2);
+    assert_eq!(
+        f.session
+            .unregister_custom_effect_type("probe:regen", ty, &mut f.server),
+        None
+    );
+    f.assert_stale_effect(2, inc3, unload);
+    let restart = f.regen(2, 1.0, 60.0, 1.0).unwrap();
+    let mut next = f.fresh_session();
+    next.carry_custom_effect_types(&mut f.session);
+    f.session.drain_pending_events(&mut f.server, &f.players);
+    f.session = next;
+    f.session.on_player_added(2);
+    f.set_scientist(2);
+    let fresh = f.regen(2, 1.0, 60.0, 1.0).unwrap();
+    assert_ne!(fresh, restart);
+    f.assert_stale_effect(2, inc3, restart);
+    assert_eq!(
+        f.session
+            .unregister_custom_effect_type("probe:regen", ty2, &mut f.server),
+        Some(1)
+    );
+    let events = module.events.lock().unwrap();
+    for line in [
+        format!("removed:1:{role_inc}:{role_fx}:2"),
+        format!("removed:1:{dead_inc}:{dead_fx}:2"),
+        format!("removed:2:{inc}:{disconnect}:3"),
+        format!("removed:2:{inc2}:{identity}:3"),
+        format!("removed:2:{inc3}:{unload}:4"),
+        format!("removed:2:{inc3}:{restart}:5"),
+    ] {
+        assert_eq!(
+            events.iter().filter(|e| **e == line).count(),
+            1,
+            "{line} in {events:?}"
+        );
+    }
+}
+
+#[test]
+fn custom_effects_no_subscribers_validates_and_obeys_simulation_time() {
+    let Some(mut f) = fixture() else { return };
+    f.step(0.0);
+    f.session
+        .register_custom_effect_type("probe:regen", "regen-plugin", 0.5)
+        .unwrap();
+    for (intensity, duration, heal) in [
+        (f32::NAN, 1.0, 1.0),
+        (1.0, 0.0, 1.0),
+        (1.0, 3601.0, 1.0),
+        (10001.0, 1.0, 1.0),
+        (1.0, 1.0, f32::INFINITY),
+        (1.0, 1.0, 1001.0),
+    ] {
+        assert!(f.regen(1, intensity, duration, heal).is_none());
+    }
+    assert!(
+        f.session
+            .apply_custom_effect(
+                1,
+                "probe:regen",
+                1.0,
+                1.0,
+                1.0,
+                "bad\0state",
+                &f.players,
+                &mut f.server
+            )
+            .is_none()
+    );
+    let inc = f.session.plugin_player_incarnation(1);
+    let a = f.regen(1, 1.0, 0.5, 6.0).unwrap();
+    assert!(
+        !f.session
+            .set_custom_effect_state(1, inc, a, &"x".repeat(16_385))
+    );
+    assert!(!f.session.set_custom_effect_state(1, inc, a, "x\0y"));
+    assert!(
+        !f.session
+            .update_custom_effect_params(1, inc, a, 1.0, 1.0, -1.0)
+    );
+    f.session
+        .set_health(1, 10.0, &f.players, &mut f.server, f.now);
+    f.session.update_with_simulation(
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        &f.ready,
+        f.now + 2.0,
+        f.now,
+        0.0,
+    );
+    assert_eq!(f.session.health(1).unwrap().health, 10.0);
+    f.session.update_with_simulation(
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        &f.ready,
+        f.now + 2.5,
+        f.now + 0.5,
+        0.5,
+    );
+    assert_eq!(f.session.health(1).unwrap().health, 13.0);
+    f.assert_stale_effect(1, inc, a);
+}

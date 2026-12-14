@@ -297,6 +297,18 @@ sealed unsafe class PluginManager : IDisposable
         if (plugins.Values.Any(p => p.MicroHidWindDownOverride || p.Instance.HasMicroHidWindDownSubscribers)
             || extra?.HasMicroHidWindDownSubscribers == true)
             mask |= 576460752303423488u;
+        if (plugins.Values.Any(p => p.BeforeCustomEffectAppliedOverride || p.Instance.HasBeforeCustomEffectAppliedSubscribers)
+            || extra?.HasBeforeCustomEffectAppliedSubscribers == true)
+            mask |= 1152921504606846976u;
+        if (plugins.Values.Any(p => p.CustomEffectAppliedOverride || p.Instance.HasCustomEffectAppliedSubscribers)
+            || extra?.HasCustomEffectAppliedSubscribers == true)
+            mask |= 2305843009213693952u;
+        if (plugins.Values.Any(p => p.CustomEffectRemovedOverride || p.Instance.HasCustomEffectRemovedSubscribers)
+            || extra?.HasCustomEffectRemovedSubscribers == true)
+            mask |= 4611686018427387904u;
+        if (plugins.Values.Any(p => p.CustomEffectTickedOverride || p.Instance.HasCustomEffectTickedSubscribers)
+            || extra?.HasCustomEffectTickedSubscribers == true)
+            mask |= 9223372036854775808u;
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -612,7 +624,8 @@ sealed unsafe class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnRoundRestarted)),Overrides(nameof(Plugin.OnScp914KnobChanged)),Overrides(nameof(Plugin.OnGrenadeExploded)),
                 Overrides(nameof(Plugin.OnJailbirdAttacked)),Overrides(nameof(Plugin.OnJailbirdExploded)),Overrides(nameof(Plugin.OnScp914CycleCompleted)),
                 Overrides(nameof(Plugin.OnWarheadPanelUnlocked)),Overrides(nameof(Plugin.OnVoiceStartedTransmitting)),
-                Overrides(nameof(Plugin.OnDryFired)),Overrides(nameof(Plugin.OnMicroHidExploded)),Overrides(nameof(Plugin.OnMicroHidWindDown))));
+                Overrides(nameof(Plugin.OnDryFired)),Overrides(nameof(Plugin.OnMicroHidExploded)),Overrides(nameof(Plugin.OnMicroHidWindDown)),
+                Overrides(nameof(Plugin.OnBeforeCustomEffectApplied)),Overrides(nameof(Plugin.OnCustomEffectApplied)),Overrides(nameof(Plugin.OnCustomEffectRemoved)),Overrides(nameof(Plugin.OnCustomEffectTicked))));
             RebuildIds();
         }
         catch
@@ -624,6 +637,11 @@ sealed unsafe class PluginManager : IDisposable
                 plugin.CancelLifetime();
                 plugin.ClearEventSubscriptions();
                 plugin.ClearCommandRegistrations();
+                if(plugin.ClearCustomEffectRegistrations() > 0)
+                {
+                    try { SlForgeGame.CustomEffectUnregisterOwner(manifest.Id); }
+                    catch(Exception cleanup) { Console.Error.WriteLine($"Plugin {manifest.Id} custom effect cleanup: {cleanup}"); }
+                }
                 if(plugin.ClearCustomItemRegistrations() > 0)
                 {
                     try { SlForgeGame.CustomItemUnregisterOwner(manifest.Id); }
@@ -681,6 +699,11 @@ sealed unsafe class PluginManager : IDisposable
             {
                 try { SlForgeGame.CustomItemUnregisterOwner(id); }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom item cleanup: {error}"); }
+            }
+            if (item.Instance.ClearCustomEffectRegistrations() > 0)
+            {
+                try { SlForgeGame.CustomEffectUnregisterOwner(id); }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect cleanup: {error}"); }
             }
             Remove(item.Scope);
             item.Context.Unload();
@@ -2832,6 +2855,145 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void BeforeCustomEffectApplied(ref NativeCustomEffectBefore value, string typeId)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var staged = value;
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.BeforeCustomEffectAppliedOverride && !item.Instance.HasBeforeCustomEffectAppliedSubscribers) continue;
+                var args = new BeforeCustomEffectAppliedEvent(staged.ConnectionId, staged.NetId, staged.PlayerId, staged.Incarnation,
+                    typeId, staged.Intensity, staged.Duration, staged.HealPerSec, staged.Cancelled != 0);
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    var incoming = (args.Intensity, args.DurationSeconds, args.HealPerSecond);
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchBeforeCustomEffectAppliedTyped(args);
+                        if (item.BeforeCustomEffectAppliedOverride)
+                        {
+                            var snapshot = (args.Intensity, args.DurationSeconds, args.HealPerSecond, args.IsCancelled);
+                            try { item.Instance.OnBeforeCustomEffectApplied(args); }
+                            catch (Exception error)
+                            {
+                                args.RestoreState(snapshot.Intensity, snapshot.DurationSeconds, snapshot.HealPerSecond, snapshot.IsCancelled);
+                                Console.Error.WriteLine($"Plugin {id} custom effect virtual: {error}");
+                            }
+                        }
+                    }
+                    // Cancel is sticky and commits even when other values are invalid.
+                    if (args.IsCancelled) staged.Cancelled = 1;
+                    bool unchanged = args.Intensity.Equals(incoming.Intensity)
+                        && args.DurationSeconds.Equals(incoming.DurationSeconds)
+                        && args.HealPerSecond.Equals(incoming.HealPerSecond);
+                    if (!unchanged && (!float.IsFinite(args.Intensity) || args.Intensity < 0
+                            || args.Intensity > BeforeCustomEffectAppliedEvent.MaxIntensity
+                            || !float.IsFinite(args.DurationSeconds) || args.DurationSeconds <= 0
+                            || args.DurationSeconds > BeforeCustomEffectAppliedEvent.MaxDurationSeconds
+                            || !float.IsFinite(args.HealPerSecond) || args.HealPerSecond < 0
+                            || args.HealPerSecond > BeforeCustomEffectAppliedEvent.MaxHealPerSecond))
+                        throw new ArgumentOutOfRangeException(nameof(args.Intensity), "Invalid custom effect parameters");
+                    staged.Intensity = args.Intensity;
+                    staged.Duration = args.DurationSeconds;
+                    staged.HealPerSec = args.HealPerSecond;
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} before custom effect applied: {error}"); }
+                finally { Measure(id, "before_custom_effect_applied", started); }
+            }
+            value = staged;
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void CustomEffectApplied(NativeCustomEffect value, string typeId)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new CustomEffectAppliedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                typeId, value.Generation, value.Intensity, value.Remaining);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.CustomEffectAppliedOverride && !item.Instance.HasCustomEffectAppliedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchCustomEffectAppliedTyped(args);
+                        if (item.CustomEffectAppliedOverride) item.Instance.OnCustomEffectApplied(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect applied: {error}"); }
+                finally { Measure(id, "custom_effect_applied", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void CustomEffectRemoved(NativeCustomEffect value, string typeId)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new CustomEffectRemovedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                typeId, value.Generation, (CustomEffectRemovedCause)value.Cause);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.CustomEffectRemovedOverride && !item.Instance.HasCustomEffectRemovedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchCustomEffectRemovedTyped(args);
+                        if (item.CustomEffectRemovedOverride) item.Instance.OnCustomEffectRemoved(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect removed: {error}"); }
+                finally { Measure(id, "custom_effect_removed", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void CustomEffectTicked(NativeCustomEffect value, string typeId)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new CustomEffectTickedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                typeId, value.Generation, value.Intensity, value.Remaining);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.CustomEffectTickedOverride && !item.Instance.HasCustomEffectTickedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchCustomEffectTickedTyped(args);
+                        if (item.CustomEffectTickedOverride) item.Instance.OnCustomEffectTicked(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} custom effect ticked: {error}"); }
+                finally { Measure(id, "custom_effect_ticked", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -2994,7 +3156,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride, bool VoiceChannelChangedOverride, bool MuteFlagsChangedOverride, bool RoundRestartRequestedOverride, bool RoundRestartedOverride, bool Scp914KnobChangedOverride, bool GrenadeExplodedOverride, bool JailbirdAttackedOverride, bool JailbirdExplodedOverride, bool Scp914CycleCompletedOverride, bool WarheadPanelUnlockedOverride, bool VoiceStartedTransmittingOverride, bool DryFiredOverride, bool MicroHidExplodedOverride, bool MicroHidWindDownOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride, bool VoiceChannelChangedOverride, bool MuteFlagsChangedOverride, bool RoundRestartRequestedOverride, bool RoundRestartedOverride, bool Scp914KnobChangedOverride, bool GrenadeExplodedOverride, bool JailbirdAttackedOverride, bool JailbirdExplodedOverride, bool Scp914CycleCompletedOverride, bool WarheadPanelUnlockedOverride, bool VoiceStartedTransmittingOverride, bool DryFiredOverride, bool MicroHidExplodedOverride, bool MicroHidWindDownOverride, bool BeforeCustomEffectAppliedOverride, bool CustomEffectAppliedOverride, bool CustomEffectRemovedOverride, bool CustomEffectTickedOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

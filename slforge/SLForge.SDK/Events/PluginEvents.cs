@@ -195,6 +195,14 @@ public interface IPluginEvents
     IDisposable MicroHidExploded(Action<MicroHidExplodedEvent> handler, int priority = 0);
     /// <summary>Subscribes to MicroHidWindDown events. Informational only.</summary>
     IDisposable MicroHidWindDown(Action<MicroHidWindDownEvent> handler, int priority = 0);
+    /// <summary>A cancellable proposal; use the event setters to adjust a proposed application.</summary>
+    IDisposable BeforeCustomEffectApplied(Action<BeforeCustomEffectAppliedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to CustomEffectApplied events. Informational only.</summary>
+    IDisposable CustomEffectApplied(Action<CustomEffectAppliedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to CustomEffectRemoved events. Informational only.</summary>
+    IDisposable CustomEffectRemoved(Action<CustomEffectRemovedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to CustomEffectTicked events. Informational only.</summary>
+    IDisposable CustomEffectTicked(Action<CustomEffectTickedEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -468,6 +476,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<DryFiredEvent> dryFiredHandlers;
     readonly EventChannel<MicroHidExplodedEvent> microHidExplodedHandlers;
     readonly EventChannel<MicroHidWindDownEvent> microHidWindDownHandlers;
+    readonly EventChannel<BeforeCustomEffectAppliedEvent> beforeCustomEffectAppliedHandlers;
+    readonly EventChannel<CustomEffectAppliedEvent> customEffectAppliedHandlers;
+    readonly EventChannel<CustomEffectRemovedEvent> customEffectRemovedHandlers;
+    readonly EventChannel<CustomEffectTickedEvent> customEffectTickedHandlers;
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -540,6 +552,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         dryFiredHandlers = new EventChannel<DryFiredEvent>(() => DamageInterestChanged?.Invoke());
         microHidExplodedHandlers = new EventChannel<MicroHidExplodedEvent>(() => DamageInterestChanged?.Invoke());
         microHidWindDownHandlers = new EventChannel<MicroHidWindDownEvent>(() => DamageInterestChanged?.Invoke());
+        beforeCustomEffectAppliedHandlers = new EventChannel<BeforeCustomEffectAppliedEvent>(() => DamageInterestChanged?.Invoke());
+        customEffectAppliedHandlers = new EventChannel<CustomEffectAppliedEvent>(() => DamageInterestChanged?.Invoke());
+        customEffectRemovedHandlers = new EventChannel<CustomEffectRemovedEvent>(() => DamageInterestChanged?.Invoke());
+        customEffectTickedHandlers = new EventChannel<CustomEffectTickedEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -761,6 +777,18 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable MicroHidWindDown(Action<MicroHidWindDownEvent> handler, int priority = 0) =>
         microHidWindDownHandlers.Subscribe(handler, priority);
 
+    public IDisposable BeforeCustomEffectApplied(Action<BeforeCustomEffectAppliedEvent> handler, int priority = 0) =>
+        beforeCustomEffectAppliedHandlers.Subscribe(handler, priority);
+
+    public IDisposable CustomEffectApplied(Action<CustomEffectAppliedEvent> handler, int priority = 0) =>
+        customEffectAppliedHandlers.Subscribe(handler, priority);
+
+    public IDisposable CustomEffectRemoved(Action<CustomEffectRemovedEvent> handler, int priority = 0) =>
+        customEffectRemovedHandlers.Subscribe(handler, priority);
+
+    public IDisposable CustomEffectTicked(Action<CustomEffectTickedEvent> handler, int priority = 0) =>
+        customEffectTickedHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -839,6 +867,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasDryFiredSubscribers => dryFiredHandlers.HasSubscribers;
     internal bool HasMicroHidExplodedSubscribers => microHidExplodedHandlers.HasSubscribers;
     internal bool HasMicroHidWindDownSubscribers => microHidWindDownHandlers.HasSubscribers;
+    internal bool HasBeforeCustomEffectAppliedSubscribers => beforeCustomEffectAppliedHandlers.HasSubscribers;
+    internal bool HasCustomEffectAppliedSubscribers => customEffectAppliedHandlers.HasSubscribers;
+    internal bool HasCustomEffectRemovedSubscribers => customEffectRemovedHandlers.HasSubscribers;
+    internal bool HasCustomEffectTickedSubscribers => customEffectTickedHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -1051,6 +1083,22 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchMicroHidWindDown(MicroHidWindDownEvent value, Action<Exception> onError) =>
         microHidWindDownHandlers.Dispatch(value, onError);
 
+    internal void DispatchBeforeCustomEffectApplied(BeforeCustomEffectAppliedEvent value, Action<Exception> onError) =>
+        beforeCustomEffectAppliedHandlers.DispatchStaged(value,
+            static args => (args.Intensity, args.DurationSeconds, args.HealPerSecond, args.IsCancelled),
+            static (args, state) => args.RestoreState(state.Intensity, state.DurationSeconds, state.HealPerSecond, state.IsCancelled),
+            onError,
+            static (args, _) => float.IsFinite(args.Intensity) && args.Intensity is >= 0 and <= BeforeCustomEffectAppliedEvent.MaxIntensity
+                && float.IsFinite(args.DurationSeconds) && args.DurationSeconds is > 0 and <= BeforeCustomEffectAppliedEvent.MaxDurationSeconds
+                && float.IsFinite(args.HealPerSecond) && args.HealPerSecond is >= 0 and <= BeforeCustomEffectAppliedEvent.MaxHealPerSecond);
+
+    internal void DispatchCustomEffectApplied(CustomEffectAppliedEvent value, Action<Exception> onError) =>
+        customEffectAppliedHandlers.Dispatch(value, onError);
+    internal void DispatchCustomEffectRemoved(CustomEffectRemovedEvent value, Action<Exception> onError) =>
+        customEffectRemovedHandlers.Dispatch(value, onError);
+    internal void DispatchCustomEffectTicked(CustomEffectTickedEvent value, Action<Exception> onError) =>
+        customEffectTickedHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -1126,5 +1174,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         dryFiredHandlers.Clear();
         microHidExplodedHandlers.Clear();
         microHidWindDownHandlers.Clear();
+        beforeCustomEffectAppliedHandlers.Clear();
+        customEffectAppliedHandlers.Clear();
+        customEffectRemovedHandlers.Clear();
+        customEffectTickedHandlers.Clear();
     }
 }

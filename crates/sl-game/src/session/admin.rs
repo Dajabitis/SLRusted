@@ -247,6 +247,16 @@ pub(crate) enum PendingWorldEvent {
         serial: u16,
         readiness: f32,
     },
+    /// Identity captured at disconnect (the connection may be gone at drain).
+    CustomEffectRemoved {
+        connection_id: ConnectionId,
+        net_id: u32,
+        player_id: i32,
+        player_incarnation: u64,
+        type_id: String,
+        instance_generation: u64,
+        cause: i32,
+    },
 }
 
 impl Session {
@@ -2515,6 +2525,32 @@ impl Session {
                                 player_incarnation: self.plugin_player_incarnation(conn),
                                 serial: u32::from(serial),
                                 readiness,
+                            });
+                    }
+                }
+                PendingWorldEvent::CustomEffectRemoved {
+                    connection_id,
+                    net_id,
+                    player_id,
+                    player_incarnation,
+                    type_id,
+                    instance_generation,
+                    cause,
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::CustomEffectRemoved>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::CustomEffectRemoved {
+                                connection_id,
+                                net_id,
+                                player_id,
+                                player_incarnation,
+                                type_id,
+                                instance_generation,
+                                cause,
                             });
                     }
                 }

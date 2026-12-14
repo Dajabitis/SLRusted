@@ -26,7 +26,7 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNative) == 66 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 75 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -63,6 +63,10 @@ internal static unsafe partial class Program
             CustomItemSetState = &GCustomSetState, CustomItemGetState = &GCustomGetState,
             CustomItemDestroy = &GCustomDestroy, CustomItemTypeOf = &GCustomTypeOf,
             CustomItemUnregisterType = &GCustomUnregisterType,
+            CustomEffectRegister = &GEffectRegister, CustomEffectUnregisterOwner = &GEffectUnregisterOwner,
+            CustomEffectUnregisterType = &GEffectUnregisterType, CustomEffectApply = &GEffectApply,
+            CustomEffectRemove = &GEffectRemove, CustomEffectInfo = &GEffectInfo,
+            CustomEffectSetState = &GEffectState, CustomEffectUpdateParams = &GEffectUpdate, CustomEffectList = &GEffectList,
         });
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
@@ -159,6 +163,27 @@ internal static unsafe partial class Program
         Expect<InvalidOperationException>(() => customProbe.CustomItems.Register("fixture:tonic", ItemTypeId.Medkit));
         // (duplicate registration by the same plugin is rejected locally before the host call)
         registration.Dispose();
+        // ExtensionTests reset the player table; effect handles must capture a live incarnation.
+        SlForgeGame.SetPlayerApi(PlayerTable());
+        var regen = customProbe.CustomEffects.Register("fx:regen", 0.5f);
+        Check(regen.Generation == 8, "custom effect registration generation");
+        Expect<InvalidOperationException>(() => customProbe.CustomEffects.Register("fx:regen", 0.5f));
+        Expect<ArgumentOutOfRangeException>(() => customProbe.CustomEffects.Register("fx:bad", float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => CustomEffects.Apply(p, "fx:regen", 1, 3601, 1));
+        Expect<ArgumentException>(() => CustomEffects.Apply(p, "fx:regen", 1, 1, 1, "x\0y"));
+        var fx = customProbe.CustomEffects.Apply(p, "fx:regen", 2, 3, 4, "a");
+        Check(fx.Generation == 9 && fx.ReadSnapshot() == new CustomEffectSnapshot("fx:regen", 2, 3, 4, "a"),
+            "effect fields from ABI");
+        Check(CustomEffects.GetInstances(p, "fx:regen").Single() == fx, "stack list");
+        Check(fx.TrySetState("regen:✓") && fx.TryGetState(out var fxState) && fxState == "regen:✓",
+            "effect state UTF8 round trip");
+        Check(fx.TryUpdateParams(1, 4, 2) && fx.TryExtend(1) && fx.ReadSnapshot().RemainingSeconds == 5,
+            "refresh and extend");
+        Check(fx.TryRemove() && !fx.Exists && !fx.TryRemove(), "removed generation rejected");
+        Check(regen.Unregister() && !regen.Unregister(), "generation-bound type unregister");
+        var oldEffects = customProbe.CustomEffects;
+        customProbe.ClearCustomEffectRegistrations();
+        Expect<ObjectDisposedException>(() => oldEffects.Apply(p, "fx:regen", 1, 1, 1));
         Check(Broadcasts.TrySend("hello all", 2.5f) && lastBroadcastText == "hello all" && lastBroadcastDuration == 3 && lastBroadcastFlags == 0, "broadcast to all with ceiling duration");
         Broadcasts.Send("again", 1f, BroadcastFlags.Truncated);
         Check(lastBroadcastFlags == 1, "broadcast flags pass through");
@@ -362,6 +387,62 @@ internal static unsafe partial class Program
     static int GBroadcast(IntPtr c, byte* p, int len, int duration, uint flags) { int s = Status(); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GBroadcastTarget(IntPtr c, EntityHandle h, byte* p, int len, int duration, uint flags) { int s = GPlayer(h); if (s == 0) { lastBroadcastText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); lastBroadcastDuration = duration; lastBroadcastFlags = flags; } return s; }
+    static CustomEffectSnapshot? mockEffect;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectRegister(IntPtr c, byte* id, int n, byte* owner, int m, float interval, ulong* generation)
+    { *generation = 8; return Status(); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectUnregisterOwner(IntPtr c, byte* id, int n, int* removed)
+    { *removed = 0; return Status(); }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectUnregisterType(IntPtr c, byte* id, int n, ulong generation, int* removed)
+    { *removed = 0; return generation == 8 ? Status() : 2; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectApply(IntPtr c, EntityHandle h, byte* id, int n, float intensity, float duration,
+        float heal, byte* state, int len, ulong* generation)
+    {
+        *generation = 9;
+        mockEffect = new(System.Text.Encoding.UTF8.GetString(id, n), intensity, duration, heal,
+            System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(state, len)));
+        return GPlayer(h);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectRemove(IntPtr c, EntityHandle h, ulong incarnation, ulong generation)
+    {
+        if (generation != 9 || mockEffect is null) return 2;
+        mockEffect = null;
+        return GPlayer(h);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectInfo(IntPtr c, EntityHandle h, ulong incarnation, ulong generation, float* intensity,
+        float* remaining, float* heal, byte* state, int cap, int* written)
+    {
+        if (generation != 9 || mockEffect is not { } fx) return 2;
+        *intensity = fx.Intensity;
+        *remaining = fx.RemainingSeconds;
+        *heal = fx.HealPerSecond;
+        return WriteCustomText(fx.State, state, cap, written);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectState(IntPtr c, EntityHandle h, ulong incarnation, ulong generation, byte* state, int n)
+    {
+        if (generation != 9 || mockEffect is not { } fx) return 2;
+        mockEffect = fx with { State = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(state, n)) };
+        return GPlayer(h);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectUpdate(IntPtr c, EntityHandle h, ulong incarnation, ulong generation,
+        float intensity, float duration, float heal)
+    {
+        if (generation != 9 || mockEffect is not { } fx) return 2;
+        mockEffect = fx with { Intensity = intensity, RemainingSeconds = duration, HealPerSecond = heal };
+        return GPlayer(h);
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GEffectList(IntPtr c, EntityHandle h, ulong incarnation, byte* type, int len,
+        ulong* output, int cap, int* count) =>
+        Copy(mockEffect is null ? Array.Empty<ulong>() : new ulong[] { 9 }, output, cap, count);
+
     static float lastDamageAmount;
     static int lastDamageTranslation;
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

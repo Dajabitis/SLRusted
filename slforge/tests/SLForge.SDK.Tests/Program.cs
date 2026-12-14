@@ -212,7 +212,21 @@ internal static unsafe partial class Program
         stagedPlugin.DispatchDamageTyped(stagedArgs);
         Check(stagedSeen.Count == 1 && stagedSeen[0] == 50 && stagedArgs.Damage == 50 && !stagedArgs.IsCancelled,
             "throwing handler mutations and cancel roll back, earlier mutations stand");
+        stagedPlugin.Events.BeforeCustomEffectApplied(e => e.SetDurationSeconds(3), 5);
+        stagedPlugin.Events.BeforeCustomEffectApplied(e =>
+        {
+            e.SetIntensity(10);
+            e.Cancel();
+            throw new InvalidOperationException("rollback");
+        });
+        var proposed = new BeforeCustomEffectAppliedEvent(1, NetId, PlayerId, 7, "fx:regen", 1, 2, 4);
+        stagedPlugin.DispatchBeforeCustomEffectAppliedTyped(proposed);
+        Check(proposed.DurationSeconds == 3 && proposed.Intensity == 1 && !proposed.IsCancelled,
+            "custom effect throwing handler rolls back its changes and cancellation only");
+        Expect<ArgumentOutOfRangeException>(() => proposed.SetHealPerSecond(float.NaN));
+        Expect<ArgumentOutOfRangeException>(() => proposed.SetDurationSeconds(0));
         stagedPlugin.ClearEventSubscriptions();
+        Check(!stagedPlugin.HasBeforeCustomEffectAppliedSubscribers, "effect interest cleared");
 
         // BeforeDamage validation is identical in the constructor and SetDamage.
         Expect<ArgumentOutOfRangeException>(() => new BeforeDamageEvent(1, null, double.NaN));
@@ -445,7 +459,7 @@ internal static unsafe partial class Program
             && !groupCPlugin.HasGeneratorActivationStoppedSubscribers,
             "group C subscriptions cleared with generation");
         var eventKindValues = Enum.GetValues<EventKind>();
-        Check(eventKindValues.Length == 73
+        Check(eventKindValues.Length == 77
             && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
             && eventKindValues.All(kind => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null),
             "event kind registry complete and sequential");
@@ -536,7 +550,9 @@ internal static unsafe partial class Program
             && (int)EventKind.RoleChanged == 1 && (int)EventKind.WarheadCancelled == 50
             && (int)EventKind.VoiceChannelChanged == 60 && (int)EventKind.GrenadeExploded == 65
             && (int)EventKind.JailbirdAttacked == 66 && (int)EventKind.VoiceStartedTransmitting == 70
-            && (int)EventKind.DryFired == 71 && (int)EventKind.MicroHidWindDown == 73,
+            && (int)EventKind.DryFired == 71 && (int)EventKind.MicroHidWindDown == 73
+            && (int)EventKind.BeforeCustomEffectApplied == 74 && (int)EventKind.CustomEffectApplied == 75
+            && (int)EventKind.CustomEffectRemoved == 76 && (int)EventKind.CustomEffectTicked == 77,
             "event kind stable ids");
 
         // Dispose during dispatch: the disposed handler never starts.
@@ -694,6 +710,12 @@ internal static unsafe partial class Program
     static bool growListOnce;
     static bool invalidListCount;
 
+    static PlayerApiNative PlayerTable() => new()
+    {
+        List = &ListHandles, State = &State, Nickname = &Nickname,
+        Inventory = &Inventory, Ammo = &Ammo, SetMaxHealth = &SetMaxHealth, Teleport = &Teleport,
+    };
+
     static void ExtensionTests()
     {
         Check(sizeof(PlayerApiNative) == 7 * IntPtr.Size, "extension table layout");
@@ -706,12 +728,7 @@ internal static unsafe partial class Program
         Check(!SlForgeGame.HasPlayerApiV1, "old host has no extension");
         Expect<NotSupportedException>(() => _ = Players.List);
         Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
-        var table = new PlayerApiNative
-        {
-            List = &ListHandles, State = &State, Nickname = &Nickname,
-            Inventory = &Inventory, Ammo = &Ammo, SetMaxHealth = &SetMaxHealth, Teleport = &Teleport,
-        };
-        SlForgeGame.SetPlayerApi(table);
+        SlForgeGame.SetPlayerApi(PlayerTable());
         Check(SlForgeGame.HasPlayerApiV1, "extension negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetPlayerApi(default));
         var player = Player.GetByConnectionId(ConnectionId);

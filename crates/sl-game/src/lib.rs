@@ -8,6 +8,7 @@ pub mod cassie;
 pub mod chaoscar;
 pub mod chopper;
 pub mod collision;
+pub mod custom_effects;
 pub mod custom_items;
 pub mod damage;
 pub mod deadman;

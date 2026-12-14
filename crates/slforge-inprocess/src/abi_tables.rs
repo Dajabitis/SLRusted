@@ -76,6 +76,15 @@ game_tables! {
         pub custom_item_destroy: unsafe extern "C" fn(*mut (), u32, u64) -> i32,
         pub custom_item_type_of: unsafe extern "C" fn(*mut (), u32, u64, *mut u8, i32, *mut i32) -> i32,
         pub custom_item_unregister_type: unsafe extern "C" fn(*mut (), *const u8, i32, *mut i32) -> i32,
+        pub custom_effect_register: unsafe extern "C" fn(*mut (), *const u8, i32, *const u8, i32, f32, *mut u64) -> i32,
+        pub custom_effect_unregister_owner: unsafe extern "C" fn(*mut (), *const u8, i32, *mut i32) -> i32,
+        pub custom_effect_unregister_type: unsafe extern "C" fn(*mut (), *const u8, i32, u64, *mut i32) -> i32,
+        pub custom_effect_apply: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, f32, f32, f32, *const u8, i32, *mut u64) -> i32,
+        pub custom_effect_remove: unsafe extern "C" fn(*mut (), Handle, u64, u64) -> i32,
+        pub custom_effect_info: unsafe extern "C" fn(*mut (), Handle, u64, u64, *mut f32, *mut f32, *mut f32, *mut u8, i32, *mut i32) -> i32,
+        pub custom_effect_set_state: unsafe extern "C" fn(*mut (), Handle, u64, u64, *const u8, i32) -> i32,
+        pub custom_effect_update_params: unsafe extern "C" fn(*mut (), Handle, u64, u64, f32, f32, f32) -> i32,
+        pub custom_effect_list: unsafe extern "C" fn(*mut (), Handle, u64, *const u8, i32, *mut u64, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u32, *mut u32) -> i32,

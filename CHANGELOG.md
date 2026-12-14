@@ -1,5 +1,10 @@
 # Changelog
 
+## SLForge Custom Effects · unpublished, 2026-12-14
+
+- Add server-side, independently timed custom effects for Rust modules and C# plugins, with cancellable application, periodic healing, per-instance state and generation-checked cleanup. Managed ABI 21 requires rebuilding SDK and host together.
+- Exercise real custom-item use, ticking, cancellation, reload, restart and unload via the gameplay fixtures. No client schema extension.
+
 ## Alpha 5 December beta sync — unpublished
 
 - Schedule primary NTF rappelling from the extracted helicopter rig and send deployment and cleanup RPCs. Wait for the last dummy before departure.

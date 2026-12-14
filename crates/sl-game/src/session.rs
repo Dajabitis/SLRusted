@@ -273,6 +273,7 @@ enum PickupSpawnState {
 
 pub mod admin;
 pub mod cola;
+mod custom_effects;
 mod deadman;
 mod decontamination;
 mod deployment;
@@ -600,6 +601,8 @@ pub struct Session {
     scp914_activator: Option<ConnectionId>,
     /// Last accepted voice frame time per connection (VoiceStartedTransmitting edge).
     voice_last_accepted: std::collections::HashMap<ConnectionId, f64>,
+    /// Server-only custom effect types/instances (see `crate::custom_effects`).
+    pub(crate) custom_effects: crate::custom_effects::CustomEffects,
     /// RoundRestartRequested already queued/dispatched for this session (dedup guard).
     restart_request_queued: bool,
     /// RoundEnded already dispatched for this round (re-armed by start_round).
@@ -951,6 +954,7 @@ impl Session {
             cassie_generation: 0,
             scp914_activator: None,
             voice_last_accepted: std::collections::HashMap::new(),
+            custom_effects: crate::custom_effects::CustomEffects::default(),
             restart_request_queued: false,
             round_ended_dispatched: false,
             fpc: HashMap::new(),
@@ -2818,6 +2822,7 @@ impl Session {
     pub fn on_player_added(&mut self, conn: ConnectionId) {
         // Connection ids are reused by LiteNetLib's free list; a fresh incarnation
         // prevents prepared work from the previous owner being applied here.
+        self.clear_custom_effects_on_disconnect(conn);
         self.player_meta.touch(conn);
         self.on_landline_player_added(conn);
         self.roles.insert(conn, PlayerRole::default());
@@ -5191,6 +5196,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.clear_custom_effects_on_disconnect(conn);
         if let Some(d) = &mut self.deployment {
             d.forget(conn);
         }
@@ -5304,6 +5310,7 @@ impl Session {
             | admin::PendingWorldEvent::RoundRestarted
             | admin::PendingWorldEvent::GrenadeExploded { .. }
             | admin::PendingWorldEvent::CassieAnnouncementQueued { .. }
+            | admin::PendingWorldEvent::CustomEffectRemoved { .. }
             | admin::PendingWorldEvent::WarheadCancelled { .. }
             | admin::PendingWorldEvent::DecontaminationPhaseChanged { .. }
             | admin::PendingWorldEvent::IntercomUsageEnded
@@ -6598,6 +6605,7 @@ impl Session {
         }
         logs.extend(self.update_decontamination(players, world, server, now, simulation_now));
         self.update_effect_ticks(players, world, server, now, simulation_now);
+        self.update_custom_effects(players, server, now, simulation_now);
         logs.extend(self.update_warhead(players, world, server, now));
         self.update_medicines(
             players,
@@ -7224,6 +7232,7 @@ impl Session {
             d.forget(conn);
         }
         self.effects.reset(conn, players, world, keep);
+        self.clear_custom_effects_on_role_change(conn, server);
         self.pit_contacts.remove(&conn);
         self.pocket_dimension.forget(conn);
         self.rooms.forget(conn);
@@ -9068,6 +9077,7 @@ impl Session {
     pub fn set_player_identity(&mut self, conn: ConnectionId, user_id: Option<String>, ip: String) {
         // The detector footprint and any prepared identity-dependent work both
         // follow the newest identity for this connection id.
+        self.clear_custom_effects_on_disconnect(conn);
         self.player_meta.touch(conn);
         self.player_meta
             .player_identities

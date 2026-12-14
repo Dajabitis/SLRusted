@@ -35,7 +35,7 @@ Get-PSDrive C,D
 
 | Где | Что смотреть |
 |---|---|
-| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 19 структур и 88 функций в PlayerApiV1 (7), GameplayApiV1 (66, включая broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
+| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 19 структур и 97 функций в PlayerApiV1 (7), GameplayApiV1 (75, включая Custom Effects и broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
 | crates/slforge-modules/src/bin/slforge-export.rs | Режим --game-tables создаёт slforge/SLForge.SDK/GameTables.g.cs. Не редактируй результат вручную. Тест managed_game_tables_match_host сверяет текст генерации. Базовые вызовы, часть событий и enum ещё описаны вручную. |
 | crates/slrusted/src/slforge.rs, crates/slrusted/src/slforge/gameplay.rs, crates/slrusted/src/slforge/world_api.rs, main.rs | Runtime, выдача и очистка контекста в command_with_game_api, проверки handles, Rust-операции и обработка очереди. Живой доступ только в разрешённой фазе. |
 | crates/sl-game/src/session.rs, session/admin.rs, admin_toys.rs, pickups.rs, crates/sl-net/src/world.rs | Изменения v4 в игровых операциях и адресной репликации. Отдельно проверить очистку объектов и поведение без плагинов. |
@@ -94,10 +94,11 @@ run-inprocess.ps1 включает дополнительный release-бенч
 
 Не запускай клиент. Не останавливай процессы без согласования. Не меняй main и теги, не делай push без разрешения. При подготовке коммита проверь каждый новый файл, включая сгенерированные привязки и тесты. Не добавляй data/, архивы, игровые DLL, декомпиляты, ключи и результаты локальных запусков.
 
-## Ночная сессия 14.12.2026 (feature/slforge-events-expansion, HEAD d0057a30 + 6cd9e04f)
+## SLForge на 14.12.2026 (feature/slforge-events-expansion, Custom Effects поверх 18625870)
 
-- Typed events: **73** (`IPluginEvents` методов 73; `EventKind` 1..70 append-only, зеркала Rust/C# сверяются тестами). Managed ABI **20**, interest mask u64 (занято 60 бит; при приближении к 64 — второй word через версионированный sink, см. docs/SLFORGE.md §8.2.1).
-- GameplayApiV1: **53** слота (таблицы генерируются `slforge-export --game-tables`; fingerprint в GameTables.g.cs/abi_fingerprint.rs синхронизированы).
+- 77 типизированных событий: ID 74–77 занимают последние четыре бита маски u64. Для следующего события нужен второй блок с версионированием, а не переиспользование существующих битов.
+- Managed ABI **21**, GameplayApiV1 **75** слотов, fingerprint `fnv1a64:25dfe5b38367c677`. Пересобрать SDK и хост вместе.
+- Custom Effects: [контракт и примеры Rust и C#](SLFORGE.md#53-custom-effects-implemented-server-extension-2026-12-14). Одна регистрация типа переживает перезапуск раунда, но живые экземпляры и таймеры не переносятся. Проверка реального использования предмета и регенерации: `sl-game --test custom_items` и `slforge/tests/run-gameplay.ps1`.
 - Консоль: `slforge list | info <id> | status | costs | load <dir> | enable <dir> | disable <id> | reload <id> | unload <id> | drain` (enable/disable — алиасы без персистентности).
 - Известные предсуществующие падения strict workspace (не ночные регрессии, подтверждено на 4fa4bf6): effects schema count 78≠77 и oracle layouts — лечатся alpha5sync-данными; ntf_flight оба теста — нет deployment-настроек в локальных identities.json (нужна регенерация данных владельцем); guard loadout timing (348.94 vs 349.0) — ds-sync timing.
-- Воспроизведение gate: `cargo fmt --all -- --check`, workspace clippy `-D warnings`, strict workspace (env см. выше в файле), `dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests` (336 assertions), `slforge/tests/run-gameplay.ps1 -Nethost <dotnet packs path>`, bench `SLFORGE_BENCH=1 dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests`.
+- Воспроизведение gate: `cargo fmt --all -- --check`, workspace clippy `-D warnings`, strict workspace (env см. выше в файле), `dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests` (375 assertions), `slforge/tests/run-gameplay.ps1 -Nethost <dotnet packs path>`, bench `SLFORGE_BENCH=1 dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests`.

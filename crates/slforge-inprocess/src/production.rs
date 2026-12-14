@@ -6,8 +6,9 @@ use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
-    AbilityUsed, AdminToyInteracted, AttachmentChanged, BeforeDamage, BeforeRoleChange,
-    Cancellable, CassieAnnouncementQueued, ConnectionClosed, ConnectionOpened, ConnectionOpening,
+    AbilityUsed, AdminToyInteracted, AttachmentChanged, BeforeCustomEffectApplied, BeforeDamage,
+    BeforeRoleChange, Cancellable, CassieAnnouncementQueued, ConnectionClosed, ConnectionOpened,
+    ConnectionOpening, CustomEffectApplied, CustomEffectRemoved, CustomEffectTicked,
     DecontaminationPhaseChanged, DoorInteracted, DryFired, EffectStateChanged, ElevatorUsed,
     EventBus, GeneratorActivationStopped, GeneratorDoorToggled, GeneratorEngaged, GeneratorStarted,
     GeneratorUnlocked, GrenadeExploded, IntercomUsageEnded, IntercomUsageStarted, ItemDropped,
@@ -312,6 +313,37 @@ struct NativeJailbirdAttacked {
 }
 
 type ManagedJailbirdAttacked = unsafe extern "system" fn(*const NativeJailbirdAttacked) -> i32;
+#[repr(C)]
+struct NativeCustomEffectBefore {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    type_ptr: *const u8,
+    type_len: i32,
+    intensity: f32,
+    duration: f32,
+    heal_per_sec: f32,
+    cancelled: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeCustomEffect {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    type_ptr: *const u8,
+    type_len: i32,
+    generation: u64,
+    intensity: f32,
+    remaining: f32,
+    cause: i32,
+}
+
+type ManagedCustomEffectBefore = unsafe extern "system" fn(*mut NativeCustomEffectBefore) -> i32;
+type ManagedCustomEffect = unsafe extern "system" fn(*const NativeCustomEffect) -> i32;
 type ManagedAbilityUsed = unsafe extern "system" fn(*const NativeAbilityUsed) -> i32;
 type ManagedRoundEvent = unsafe extern "system" fn(*const NativeRoundEvent) -> i32;
 type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
@@ -482,6 +514,10 @@ pub const INTEREST_VOICE_STARTED: u64 = 72057594037927936;
 pub const INTEREST_DRY_FIRED: u64 = 144115188075855872;
 pub const INTEREST_MICROHID_EXPLODED: u64 = 288230376151711744;
 pub const INTEREST_MICROHID_WIND_DOWN: u64 = 576460752303423488;
+pub const INTEREST_CUSTOM_EFFECT_BEFORE: u64 = 1152921504606846976;
+pub const INTEREST_CUSTOM_EFFECT_APPLIED: u64 = 2305843009213693952;
+pub const INTEREST_CUSTOM_EFFECT_REMOVED: u64 = 4611686018427387904;
+pub const INTEREST_CUSTOM_EFFECT_TICKED: u64 = 9223372036854775808;
 /// `ItemType.MicroHID` schema value (15.0, `inventory::item::MICRO_HID`).
 const MICRO_HID_ITEM_TYPE: i32 = 16;
 /// `Scp079Generator` collider ids: DOOR=0, SWITCH=1, CANCEL_BUTTON=2.
@@ -761,6 +797,10 @@ pub struct Host {
     dry_fired: Option<ManagedFunction<ManagedItemUse>>,
     microhid_exploded: Option<ManagedFunction<ManagedItemUse>>,
     microhid_wind_down: Option<ManagedFunction<ManagedJailbirdAttacked>>,
+    custom_effect_before: ManagedFunction<ManagedCustomEffectBefore>,
+    custom_effect_applied: Option<ManagedFunction<ManagedCustomEffect>>,
+    custom_effect_removed: Option<ManagedFunction<ManagedCustomEffect>>,
+    custom_effect_ticked: Option<ManagedFunction<ManagedCustomEffect>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -1187,6 +1227,30 @@ impl Host {
                 pdcstr!("HostGrenadeExploded"),
             )
             .map_err(|e| e.to_string())?;
+        let custom_effect_before = loader
+            .get_function_with_unmanaged_callers_only::<ManagedCustomEffectBefore>(
+                name,
+                pdcstr!("HostBeforeCustomEffectApplied"),
+            )
+            .map_err(|e| e.to_string())?;
+        let custom_effect_applied = loader
+            .get_function_with_unmanaged_callers_only::<ManagedCustomEffect>(
+                name,
+                pdcstr!("HostCustomEffectApplied"),
+            )
+            .map_err(|e| e.to_string())?;
+        let custom_effect_removed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedCustomEffect>(
+                name,
+                pdcstr!("HostCustomEffectRemoved"),
+            )
+            .map_err(|e| e.to_string())?;
+        let custom_effect_ticked = loader
+            .get_function_with_unmanaged_callers_only::<ManagedCustomEffect>(
+                name,
+                pdcstr!("HostCustomEffectTicked"),
+            )
+            .map_err(|e| e.to_string())?;
         let jailbird_attacked = loader
             .get_function_with_unmanaged_callers_only::<ManagedJailbirdAttacked>(
                 name,
@@ -1475,6 +1539,10 @@ impl Host {
             dry_fired: Some(dry_fired),
             microhid_exploded: Some(microhid_exploded),
             microhid_wind_down: Some(microhid_wind_down),
+            custom_effect_before,
+            custom_effect_applied: Some(custom_effect_applied),
+            custom_effect_removed: Some(custom_effect_removed),
+            custom_effect_ticked: Some(custom_effect_ticked),
             connection,
             connection_opening,
             damage,
@@ -3382,6 +3450,148 @@ impl Host {
         Ok(())
     }
 
+    fn before_custom_effect_applied(
+        &self,
+        event: &mut BeforeCustomEffectApplied,
+    ) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_CUSTOM_EFFECT_BEFORE == 0
+        {
+            return Ok(());
+        }
+        let mut value = NativeCustomEffectBefore {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            type_ptr: event.type_id.as_ptr(),
+            type_len: event.type_id.len() as i32,
+            intensity: event.intensity,
+            duration: event.duration,
+            heal_per_sec: event.heal_per_sec,
+            cancelled: i32::from(event.is_cancelled()),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: the type-id bytes outlive the synchronous call; the struct
+        // is copied scalars plus that borrow, mutated back by the callee.
+        let status = unsafe { (self.custom_effect_before)(&mut value) };
+        if status != 0
+            || !(0..=1).contains(&value.cancelled)
+            || !value.intensity.is_finite()
+            || !value.duration.is_finite()
+            || !value.heal_per_sec.is_finite()
+        {
+            return Err("invalid managed before-custom-effect response".into());
+        }
+        event.intensity = value.intensity;
+        event.duration = value.duration;
+        event.heal_per_sec = value.heal_per_sec;
+        if value.cancelled != 0 {
+            event.cancel();
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn custom_effect_notification(
+        &self,
+        callback: &Option<ManagedFunction<ManagedCustomEffect>>,
+        bit: u64,
+        connection_id: i32,
+        net_id: u32,
+        player_id: i32,
+        incarnation: u64,
+        type_id: &str,
+        generation: u64,
+        intensity: f32,
+        remaining: f32,
+        cause: i32,
+        label: &str,
+    ) -> Result<(), String> {
+        if connection_id < 0 {
+            return Ok(());
+        }
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & bit == 0 {
+            return Ok(());
+        }
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let value = NativeCustomEffect {
+            connection_id,
+            net_id,
+            player_id,
+            incarnation,
+            type_ptr: type_id.as_ptr(),
+            type_len: type_id.len() as i32,
+            generation,
+            intensity,
+            remaining,
+            cause,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: the type-id bytes outlive the synchronous call.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed {label} event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn custom_effect_applied(&self, event: &CustomEffectApplied) -> Result<(), String> {
+        self.custom_effect_notification(
+            &self.custom_effect_applied,
+            INTEREST_CUSTOM_EFFECT_APPLIED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            &event.type_id,
+            event.instance_generation,
+            event.intensity,
+            event.duration,
+            0,
+            "custom-effect-applied",
+        )
+    }
+
+    fn custom_effect_removed(&self, event: &CustomEffectRemoved) -> Result<(), String> {
+        self.custom_effect_notification(
+            &self.custom_effect_removed,
+            INTEREST_CUSTOM_EFFECT_REMOVED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            &event.type_id,
+            event.instance_generation,
+            0.0,
+            0.0,
+            event.cause,
+            "custom-effect-removed",
+        )
+    }
+
+    fn custom_effect_ticked(&self, event: &CustomEffectTicked) -> Result<(), String> {
+        self.custom_effect_notification(
+            &self.custom_effect_ticked,
+            INTEREST_CUSTOM_EFFECT_TICKED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            &event.type_id,
+            event.instance_generation,
+            event.intensity,
+            event.remaining,
+            0,
+            "custom-effect-ticked",
+        )
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -3960,6 +4170,28 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(MicroHidWindDown, |h: &Host, e: &mut MicroHidWindDown| h
             .microhid_wind_down(e));
     }
+    if host.custom_effect_applied.is_some() {
+        subscribe!(
+            CustomEffectApplied,
+            |h: &Host, e: &mut CustomEffectApplied| h.custom_effect_applied(e)
+        );
+    }
+    if host.custom_effect_removed.is_some() {
+        subscribe!(
+            CustomEffectRemoved,
+            |h: &Host, e: &mut CustomEffectRemoved| h.custom_effect_removed(e)
+        );
+    }
+    if host.custom_effect_ticked.is_some() {
+        subscribe!(
+            CustomEffectTicked,
+            |h: &Host, e: &mut CustomEffectTicked| h.custom_effect_ticked(e)
+        );
+    }
+    subscribe!(
+        BeforeCustomEffectApplied,
+        |h: &Host, e: &mut BeforeCustomEffectApplied| h.before_custom_effect_applied(e)
+    );
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -4277,6 +4509,38 @@ mod tests {
         assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, charged), 28);
         assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, hit_player), 32);
         assert_eq!(std::mem::offset_of!(NativeJailbirdAttacked, damage), 36);
+        assert_eq!(std::mem::size_of::<NativeCustomEffectBefore>(), 56);
+        assert_eq!(
+            std::mem::offset_of!(NativeCustomEffectBefore, connection_id),
+            0
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeCustomEffectBefore, incarnation),
+            16
+        );
+        assert_eq!(std::mem::offset_of!(NativeCustomEffectBefore, type_ptr), 24);
+        assert_eq!(std::mem::offset_of!(NativeCustomEffectBefore, type_len), 32);
+        assert_eq!(
+            std::mem::offset_of!(NativeCustomEffectBefore, intensity),
+            36
+        );
+        assert_eq!(std::mem::offset_of!(NativeCustomEffectBefore, duration), 40);
+        assert_eq!(
+            std::mem::offset_of!(NativeCustomEffectBefore, heal_per_sec),
+            44
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeCustomEffectBefore, cancelled),
+            48
+        );
+        assert_eq!(std::mem::size_of::<NativeCustomEffect>(), 64);
+        assert_eq!(std::mem::offset_of!(NativeCustomEffect, incarnation), 16);
+        assert_eq!(std::mem::offset_of!(NativeCustomEffect, type_ptr), 24);
+        assert_eq!(std::mem::offset_of!(NativeCustomEffect, type_len), 32);
+        assert_eq!(std::mem::offset_of!(NativeCustomEffect, generation), 40);
+        assert_eq!(std::mem::offset_of!(NativeCustomEffect, intensity), 48);
+        assert_eq!(std::mem::offset_of!(NativeCustomEffect, remaining), 52);
+        assert_eq!(std::mem::offset_of!(NativeCustomEffect, cause), 56);
         assert_eq!(std::mem::size_of::<NativeEffectStateChanged>(), 48);
         assert_eq!(
             std::mem::offset_of!(NativeEffectStateChanged, incarnation),

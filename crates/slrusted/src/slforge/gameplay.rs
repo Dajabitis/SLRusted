@@ -1621,6 +1621,242 @@ unsafe extern "C" fn custom_item_unregister_type(
     })
 }
 
+unsafe extern "C" fn custom_effect_register(
+    ctx: *mut (),
+    id_ptr: *const u8,
+    id_len: i32,
+    owner_ptr: *const u8,
+    owner_len: i32,
+    tick_interval: f32,
+    out_generation: *mut u64,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_generation.is_null() {
+            return 3;
+        }
+        let (Some(id), Some(owner)) = (text(id_ptr, id_len), text(owner_ptr, owner_len)) else {
+            return 3;
+        };
+        if id.len() > 128 || owner.len() > 128 {
+            return 3;
+        }
+        match (&mut *api.session).register_custom_effect_type(&id, &owner, tick_interval) {
+            Ok(generation) => {
+                *out_generation = generation;
+                0
+            }
+            Err(sl_game::custom_items::RegisterError::Invalid) => 3,
+            Err(sl_game::custom_items::RegisterError::Conflict) => 2,
+        }
+    })
+}
+
+unsafe extern "C" fn custom_effect_unregister_owner(
+    ctx: *mut (),
+    owner_ptr: *const u8,
+    owner_len: i32,
+    out_removed: *mut i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_removed.is_null() {
+            return 3;
+        }
+        let Some(owner) = text(owner_ptr, owner_len) else {
+            return 3;
+        };
+        *out_removed =
+            (&mut *api.session).unregister_custom_effect_owner(&owner, &mut *api.server) as i32;
+        0
+    })
+}
+
+unsafe extern "C" fn custom_effect_unregister_type(
+    ctx: *mut (),
+    type_ptr: *const u8,
+    type_len: i32,
+    generation: u64,
+    out_removed: *mut i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_removed.is_null() {
+            return 3;
+        }
+        let Some(type_id) = text(type_ptr, type_len) else {
+            return 3;
+        };
+        let Some(count) = (&mut *api.session).unregister_custom_effect_type(
+            &type_id,
+            generation,
+            &mut *api.server,
+        ) else {
+            return 2;
+        };
+        *out_removed = count as i32;
+        0
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn custom_effect_apply(
+    ctx: *mut (),
+    handle: Handle,
+    type_ptr: *const u8,
+    type_len: i32,
+    intensity: f32,
+    duration: f32,
+    heal_per_sec: f32,
+    state_ptr: *const u8,
+    state_len: i32,
+    out_generation: *mut u64,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if out_generation.is_null() {
+            return 3;
+        }
+        let Some(type_id) = text(type_ptr, type_len) else {
+            return 3;
+        };
+        let Some(state) = state_text(state_ptr, state_len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        match (&mut *api.session).apply_custom_effect(
+            conn,
+            &type_id,
+            intensity,
+            duration,
+            heal_per_sec,
+            &state,
+            &*api.players,
+            &mut *api.server,
+        ) {
+            Some(generation) => {
+                *out_generation = generation;
+                0
+            }
+            None => 2,
+        }
+    })
+}
+
+unsafe extern "C" fn custom_effect_remove(
+    ctx: *mut (),
+    handle: Handle,
+    incarnation: u64,
+    generation: u64,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).remove_custom_effect(
+            conn,
+            incarnation,
+            generation,
+            &mut *api.server,
+        ))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn custom_effect_info(
+    ctx: *mut (),
+    handle: Handle,
+    incarnation: u64,
+    generation: u64,
+    out_intensity: *mut f32,
+    out_remaining: *mut f32,
+    out_heal: *mut f32,
+    out: *mut u8,
+    cap: i32,
+    written: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out_intensity.is_null() || out_remaining.is_null() || out_heal.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let Some((_, intensity, remaining, heal, state)) =
+            (&*api.session).custom_effect_info(conn, incarnation, generation)
+        else {
+            return 2;
+        };
+        *out_intensity = intensity;
+        *out_remaining = remaining;
+        *out_heal = heal;
+        write_text_out(&state, out, cap, written)
+    })
+}
+
+unsafe extern "C" fn custom_effect_set_state(
+    ctx: *mut (),
+    handle: Handle,
+    incarnation: u64,
+    generation: u64,
+    state_ptr: *const u8,
+    state_len: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(state) = state_text(state_ptr, state_len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).set_custom_effect_state(conn, incarnation, generation, &state))
+    })
+}
+
+unsafe extern "C" fn custom_effect_update_params(
+    ctx: *mut (),
+    handle: Handle,
+    incarnation: u64,
+    generation: u64,
+    intensity: f32,
+    duration: f32,
+    heal_per_sec: f32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).update_custom_effect_params(
+            conn,
+            incarnation,
+            generation,
+            intensity,
+            duration,
+            heal_per_sec,
+        ))
+    })
+}
+
+unsafe extern "C" fn custom_effect_list(
+    ctx: *mut (),
+    handle: Handle,
+    incarnation: u64,
+    type_ptr: *const u8,
+    type_len: i32,
+    out: *mut u64,
+    cap: i32,
+    count: *mut i32,
+) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        let Some(type_id) = text(type_ptr, type_len) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        let values = (&*api.session).custom_effect_generations(conn, incarnation, &type_id);
+        copy_player_buffer(&values, out, cap, count, PLAYER_API_MAX_ENTRIES)
+    })
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -1689,6 +1925,15 @@ pub(super) fn table() -> GameplayApiV1 {
         custom_item_destroy,
         custom_item_type_of,
         custom_item_unregister_type,
+        custom_effect_register,
+        custom_effect_unregister_owner,
+        custom_effect_unregister_type,
+        custom_effect_apply,
+        custom_effect_remove,
+        custom_effect_info,
+        custom_effect_set_state,
+        custom_effect_update_params,
+        custom_effect_list,
     }
 }
 
@@ -1700,7 +1945,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            66 * std::mem::size_of::<usize>()
+            75 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

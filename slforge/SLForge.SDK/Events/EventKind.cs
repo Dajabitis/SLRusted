@@ -81,4 +81,8 @@ public enum EventKind
     DryFired = 71,
     MicroHidExploded = 72,
     MicroHidWindDown = 73,
+    BeforeCustomEffectApplied = 74,
+    CustomEffectApplied = 75,
+    CustomEffectRemoved = 76,
+    CustomEffectTicked = 77,
 }

@@ -364,6 +364,36 @@ public struct NativeJailbirdAttacked
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeCustomEffectBefore
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public byte* TypePtr;
+    public int TypeLen;
+    public float Intensity;
+    public float Duration;
+    public float HealPerSec;
+    public int Cancelled;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeCustomEffect
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public byte* TypePtr;
+    public int TypeLen;
+    public ulong Generation;
+    public float Intensity;
+    public float Remaining;
+    public int Cause;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -416,6 +446,8 @@ public static unsafe class EntryPoint
         Pin<NativePocketDimension>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("AttackerConnectionId", 24), ("AttackerNetId", 28), ("AttackerPlayerId", 32), ("AttackerIncarnation", 40));
         Pin<NativeThrowableThrown>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("ProjectileNetId", 32), ("Full", 36), ("Cooked", 40));
         Pin<NativeCassieQueued>(24, ("ContentPtr", 0), ("ContentLen", 8), ("Background", 12), ("SubtitlesMode", 16), ("Priority", 20));
+        Pin<NativeCustomEffectBefore>(56, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("TypePtr", 24), ("TypeLen", 32), ("Intensity", 36), ("Duration", 40), ("HealPerSec", 44), ("Cancelled", 48));
+        Pin<NativeCustomEffect>(64, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("TypePtr", 24), ("TypeLen", 32), ("Generation", 40), ("Intensity", 48), ("Remaining", 52), ("Cause", 56));
         Pin<NativeJailbirdAttacked>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("Charged", 28), ("HitPlayer", 32), ("Damage", 36));
         Pin<NativeGrenadeExploded>(40, ("AttackerConnectionId", 0), ("AttackerNetId", 4), ("AttackerPlayerId", 8), ("AttackerIncarnation", 16), ("PositionX", 24), ("PositionY", 28), ("PositionZ", 32));
         Pin<NativeSpectatingTargetChanged>(64, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("PreviousTargetNetId", 24), ("NewTargetNetId", 28), ("NewTargetConnectionId", 32), ("NewTargetPlayerId", 36), ("NewTargetIncarnation", 40), ("PreviousTargetConnectionId", 48), ("PreviousTargetPlayerId", 52), ("PreviousTargetIncarnation", 56));
@@ -1556,6 +1588,81 @@ public static unsafe class EntryPoint
         catch (Exception) { return 2; }
     }
 
+    static bool ValidCustomEffect(NativeCustomEffect* value, bool removed)
+    {
+        if (value == null || value->ConnectionId < 0 || value->Generation == 0
+            || value->TypeLen is < 1 or > 128 || value->TypePtr == null
+            || !float.IsFinite(value->Intensity) || !float.IsFinite(value->Remaining)
+            || value->Remaining < 0) return false;
+        if (removed && value->Cause is < 0 or > 5) return false;
+        if (!removed && value->Cause != 0) return false;
+        return true;
+    }
+
+    static string DecodeCustomEffectType(byte* ptr, int len) =>
+        StrictUtf8.GetString(new ReadOnlySpan<byte>(ptr, len));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostBeforeCustomEffectApplied(NativeCustomEffectBefore* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0
+                || value->TypeLen is < 1 or > 128 || value->TypePtr == null
+                || value->Cancelled is < 0 or > 1
+                || !float.IsFinite(value->Intensity) || !float.IsFinite(value->Duration)
+                || !float.IsFinite(value->HealPerSec)) return 1;
+            var typeId = DecodeCustomEffectType(value->TypePtr, value->TypeLen);
+            var staged = *value;
+            (manager ?? throw new InvalidOperationException("Host is not started"))
+                .BeforeCustomEffectApplied(ref staged, typeId);
+            if (staged.Cancelled is < 0 or > 1 || !float.IsFinite(staged.Intensity)
+                || !float.IsFinite(staged.Duration) || !float.IsFinite(staged.HealPerSec)) return 1;
+            *value = staged;
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostCustomEffectApplied(NativeCustomEffect* value)
+    {
+        try
+        {
+            if (!ValidCustomEffect(value, removed: false)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started"))
+                .CustomEffectApplied(*value, DecodeCustomEffectType(value->TypePtr, value->TypeLen));
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostCustomEffectRemoved(NativeCustomEffect* value)
+    {
+        try
+        {
+            if (!ValidCustomEffect(value, removed: true)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started"))
+                .CustomEffectRemoved(*value, DecodeCustomEffectType(value->TypePtr, value->TypeLen));
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostCustomEffectTicked(NativeCustomEffect* value)
+    {
+        try
+        {
+            if (!ValidCustomEffect(value, removed: false)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started"))
+                .CustomEffectTicked(*value, DecodeCustomEffectType(value->TypePtr, value->TypeLen));
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
@@ -1673,7 +1780,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 20;
+    public static int AbiVersion() => 21;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

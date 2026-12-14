@@ -1,5 +1,17 @@
 # SLRusted — актуальное состояние
 
+## SLForge Custom Effects · 14 декабря 2026 · feature/slforge-events-expansion
+
+На базе `18625870` реализован единый серверный реестр эффектов Rust/C#.
+Повторное применение добавляет независимый экземпляр; обновление и
+продление сохраняют состояние и ритм таймера. Смена роли, смерть,
+переподключение, смена раунда и выгрузка плагина гасят старые экземпляры.
+Новые клиентские ID не передаются. [Контракт и примеры](docs/SLFORGE.md#53-custom-effects-implemented-server-extension-2026-12-14).
+
+- Managed ABI 21, 75 слотов GameplayApiV1, 77 типизированных событий; маска интереса u64 заполнена. Проверка сгенерированных таблиц прошла.
+- Windows x64, .NET 8 nethost, локальные данные, строгие фикстуры: `slforge/tests/run-gameplay.ps1` 2/2 (включая реальный Custom Item → регенерация, запрет вложенного доступа, reload/restart/unload), `sl-game --test custom_items` 4/4, `slforge-inprocess` production 7/7 + явная проверка отказа legacy ABI 1/1, `sl-plugin-api --lib` 8/8, регистрация и layout по 1/1. Итого 24 целевые проверки без пропусков. SDK: 375 утверждений на имитации ABI.
+- `cargo fmt --all -- --check` и Clippy `--all-targets -- -D warnings` для sl-game, sl-plugin-api, slforge-inprocess, slrusted прошли. Один существующий Cargo target, 2 задания. Полный workspace, Linux, игровой клиент и релизная сборка в этот прогон не входят.
+
 ## Alpha 5 · телефон и диалоги · 14 декабря 2026
 
 Владелец подтвердил вход на `850a427` штатным клиентом на 7777 при настройке 120 TPS. В 01:55:21 игрок вошёл, в 01:55:26 завершилась авторизация. Для следующего кандидата исправлена повторная попытка регистрации телефона HCZ_Testroom на родителе и добавлен приём отчётов DialogStateMessage. Требуется клиентская проверка звонка TESTROOM.
@@ -128,7 +140,7 @@ Alpha 3: movement 9/9, SCP-127 и проверенные automatic weapons/Logic
 
 Дальше: [PLAN](PLAN.md), [owner QA](CLIENT_QA_REQUIRED.md). Историю и оригинальные отчёты см. [History](docs/HISTORY.md).
 
-## SLForge events expansion — ночная сессия, ветка feature/slforge-events-expansion (HEAD 6cd9e04f + Stage 4 d0057a30)
+## История до Custom Effects: SLForge events expansion — ночная сессия, ветка feature/slforge-events-expansion (HEAD 6cd9e04f + Stage 4 d0057a30)
 
 База: merge codex/alpha5-ds-sync (4fa4bf6) поверх integration e409714. Все коммиты локальные, без push.
 
@@ -140,4 +152,4 @@ Alpha 3: movement 9/9, SCP-127 и проверенные automatic weapons/Logic
 - NativePatch: дизайн на базе существующего PatchRegistry зафиксирован в docs/SLFORGE.md §8.2.1 (managed extension points, без переписывания кода; реализация не начиналась).
 - Проверка: каждая группа — целевые тесты + 10 независимых ревьюеров + re-review фиксов. Полный strict workspace на финальном SHA 36bf30d0: 2357 passed / 5 failed / 5 ignored (один suite в прогоне дал stale-бинарь второго агента из общего target — `strict_release_workspace_fixtures`; изолированный повтор с пересборкой зелёный, 5/5). Пять падений — предсуществующие проблемы данных ds-sync, подтверждено на базовой точке 4fa4bf6: effects schema count и oracle layouts чинятся alpha5sync-данными; rappelling/only_primary требуют регенерированных identities с deployment (нет в локальных снапшотах); guard loadout timing падает и на базе. Ночных регрессий в этих тестах нет.
 - Bench (SLFORGE_BENCH=1, SDK channel): 0/1/10/100 подписчиков ≈ 30/61/317/973 нс/событие best-rep, 0 аллокаций; staged 1/10 ≈ 107/376 нс. p50/p95/p99 печатаются (квантование таймера 100 нс).
-- Не сделано (осознанно): RA-поверхность slforge-команд (только серверная консоль/LocalAdmin stdin), custom items/roles/effects регистрация (требует schema-расширений ядра), NativePatch реализация, Transpiler/Compatibility конвертер, session-level тесты recording-сайтов для части событий (покрыты fixture round-trip + SDK dispatch + prune/unit тесты).
+- Не сделано (осознанно): RA-поверхность slforge-команд (только серверная консоль/LocalAdmin stdin), регистрация custom roles (Custom Items и Custom Effects см. выше), NativePatch реализация, Transpiler/Compatibility конвертер, session-level тесты recording-сайтов для части событий (покрыты fixture round-trip + SDK dispatch + prune/unit тесты).

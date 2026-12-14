@@ -2221,6 +2221,21 @@ mod tests {
             session.custom_item_info(serial_b, generation_b),
             Some(("fixture:tonic".into(), "charged:2".into()))
         );
+        let fx_fields = |lines: &[String], marker: &str| -> Vec<u64> {
+            let rows: Vec<_> = lines
+                .iter()
+                .filter_map(|line| line.strip_prefix(marker))
+                .collect();
+            assert_eq!(rows.len(), 1, "expected exactly one {marker} in {lines:?}");
+            rows[0].split(':').map(|s| s.parse().unwrap()).collect()
+        };
+        let owners = fx_fields(&log, "fx-players:");
+        assert_eq!(log.iter().filter(|l| *l == "fx-cancel").count(), 1);
+        assert!(log.contains(&format!("fx-removed:1:{}:Manual", owners[0])));
+        assert_eq!(
+            log.iter().filter(|l| l.starts_with("fx-applied:")).count(),
+            2
+        );
         // Player 2 picks B up through the real search path.
         let p1_pos = session.role(1).unwrap().position;
         assert!(session.teleport(2, p1_pos, &mut server, now));
@@ -2316,6 +2331,7 @@ mod tests {
             Some(("fixture:tonic".into(), "charged:2".into())),
             "B survives player 2 death"
         );
+        assert!(log1.contains(&format!("fx-removed:2:{}:RoleChanged", owners[1])));
         // Player 1 reclaims B, then really uses (consumes) A.
         assert!(session.teleport(1, p2_pos, &mut server, now));
         search_pickup(
@@ -2367,6 +2383,60 @@ mod tests {
             None,
             "A consumed by real medkit use"
         );
+        // ItemUseCompleted queued owner work. Baseline is after vanilla healing;
+        // the additional HP must come from the two independent custom stacks.
+        let hp = session.health(1).unwrap().health;
+        assert!(
+            hp > 20.0 && hp <= 90.0,
+            "target still wounded after medkit: {hp}"
+        );
+        drain(
+            &mut runtime,
+            &mut session,
+            &mut world,
+            &mut doors,
+            &mut server,
+            &players,
+            now,
+        );
+        let stacks = fx_fields(&read_log(&log_path), "fx-use:");
+        let inc = session.plugin_player_incarnation(1);
+        assert_eq!(
+            session.custom_effect_generations(1, inc, "fixture:regen"),
+            stacks
+        );
+        for (elapsed, healed) in [(0.25, 0.0), (0.50, 6.0), (1.0, 10.0)] {
+            session.update(&players, &mut world, &mut server, &ready, now + elapsed);
+            assert_eq!(
+                session.health(1).unwrap().health,
+                hp + healed,
+                "regen at {elapsed}"
+            );
+        }
+        now += 1.0;
+        assert!(
+            session
+                .custom_effect_generations(1, inc, "fixture:regen")
+                .is_empty()
+        );
+        let tick_log = read_log(&log_path);
+        assert!(tick_log.contains(&"fx-reentry-rejected".to_string()));
+        for (&generation, expected_ticks) in stacks.iter().zip([2, 1]) {
+            assert_eq!(
+                tick_log
+                    .iter()
+                    .filter(|l| **l == format!("fx-tick:1:{generation}"))
+                    .count(),
+                expected_ticks
+            );
+            assert_eq!(
+                tick_log
+                    .iter()
+                    .filter(|l| **l == format!("fx-removed:1:{generation}:Expired"))
+                    .count(),
+                1
+            );
+        }
         // Phase 2 (plugin): stale A rejected, B destroyed, C spawned.
         step_command(&mut server);
         drain(
@@ -2396,6 +2466,12 @@ mod tests {
         assert!(
             log.iter()
                 .any(|l| l == &format!("use-completed:1:{serial_a}"))
+        );
+        let old_fx = fx_fields(&log, "fx-reload:");
+        assert!(
+            session
+                .custom_effect_info(1, old_fx[0], old_fx[1])
+                .is_some()
         );
         // Reload through the production console path (publishes the game API,
         // so unload cleanup destroys C before the new generation activates).
@@ -2428,6 +2504,15 @@ mod tests {
             "reload cleanup destroyed C"
         );
         assert_eq!(session.custom_item_type_of(serial_c), None);
+        assert!(
+            session
+                .custom_effect_info(1, old_fx[0], old_fx[1])
+                .is_none()
+        );
+        let restart_fx = fx_fields(&log3, "fx-restart:");
+        assert_ne!(restart_fx[0], old_fx[1]);
+        assert_ne!(restart_fx[1], old_fx[2]);
+        assert!(session.custom_effect_info(1, inc, restart_fx[0]).is_some());
         // Restart: fresh Session on the same server/bus; old handles die.
         step_command(&mut server);
         let mut restarted = Session::new(
@@ -2439,6 +2524,18 @@ mod tests {
             20,
         );
         restarted.set_inventories(Inventories::new(items_data.clone()));
+        restarted.carry_custom_effect_types(&mut session);
+        session.drain_pending_events(&mut server, &players);
+        restarted.on_player_added(1);
+        restarted.set_role(
+            1,
+            sl_game::roles::role::SCIENTIST,
+            &players,
+            &mut world,
+            &mut server,
+            now,
+            &mut rng,
+        );
         drain(
             &mut runtime,
             &mut restarted,
@@ -2454,6 +2551,54 @@ mod tests {
             "phase4 missing, log: {log4:?}"
         );
         assert_eq!(restarted.custom_item_info(serial_c, generation_c), None);
+        let fresh = fx_fields(&log4, "fx-fresh:");
+        assert_ne!(fresh[0], restart_fx[0]);
+        assert!(log4.contains(&format!("fx-removed:1:{}:RoundRestarted", restart_fx[0])));
+        assert!(log4.contains(&format!("fx-removed:1:{}:OwnerUnloaded", fresh[0])));
+        // Exercise the real unload command while game access is published.
+        let unload = fx_fields(&log4, "fx-unload:");
+        assert!(
+            restarted
+                .custom_effect_info(1, unload[0], unload[1])
+                .is_some()
+        );
+        runtime.command_with_game_api(
+            "slforge unload custom-items-fixture",
+            &mut restarted,
+            &mut world,
+            &mut doors,
+            &mut server,
+            &players,
+            now,
+        );
+        assert!(
+            restarted
+                .custom_effect_info(1, unload[0], unload[1])
+                .is_none()
+        );
+        assert!(
+            restarted
+                .register_custom_effect_type("fixture:regen", "replacement", 0.5)
+                .is_ok()
+        );
+        let before = read_log(&log_path);
+        assert!(
+            restarted
+                .apply_custom_effect(
+                    1,
+                    "fixture:regen",
+                    99.0,
+                    0.5,
+                    0.0,
+                    "",
+                    &players,
+                    &mut server
+                )
+                .is_some(),
+            "unloaded listener no longer cancels"
+        );
+        restarted.update(&players, &mut world, &mut server, &ready, now + 0.5);
+        assert_eq!(read_log(&log_path), before, "no callbacks after unload");
         runtime.shutdown();
     }
 

@@ -1092,6 +1092,113 @@ pub struct MicroHidWindDown {
     pub readiness: f32,
 }
 
+/// Why a custom effect instance ended (`CustomEffectRemoved.cause` wire values).
+pub mod custom_effect_removed_cause {
+    /// Removed manually through the plugin API.
+    pub const MANUAL: i32 = 0;
+    /// Its duration elapsed.
+    pub const EXPIRED: i32 = 1;
+    /// The holder's role changed (including death).
+    pub const ROLE_CHANGED: i32 = 2;
+    /// The holder disconnected.
+    pub const DISCONNECTED: i32 = 3;
+    /// The owning plugin unloaded/reloaded (or its registration was removed).
+    pub const OWNER_UNLOADED: i32 = 4;
+    /// The server replaced the round's Session, retaining registered types.
+    pub const ROUND_RESTARTED: i32 = 5;
+}
+
+/// A custom effect application was proposed (before-only, cancellable).
+/// Handlers may adjust `intensity`/`duration`/`heal_per_sec` (revalidated
+/// by the host after dispatch) or cancel the application.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeforeCustomEffectApplied {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub type_id: String,
+    pub intensity: f32,
+    pub duration: f32,
+    pub heal_per_sec: f32,
+    cancelled: bool,
+}
+
+impl BeforeCustomEffectApplied {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        connection_id: i32,
+        net_id: u32,
+        player_id: i32,
+        player_incarnation: u64,
+        type_id: String,
+        intensity: f32,
+        duration: f32,
+        heal_per_sec: f32,
+    ) -> Self {
+        Self {
+            connection_id,
+            net_id,
+            player_id,
+            player_incarnation,
+            type_id,
+            intensity,
+            duration,
+            heal_per_sec,
+            cancelled: false,
+        }
+    }
+}
+
+impl Cancellable for BeforeCustomEffectApplied {
+    fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+/// A custom effect was applied to a player (after-only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomEffectApplied {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub type_id: String,
+    pub instance_generation: u64,
+    pub intensity: f32,
+    pub duration: f32,
+}
+
+/// A custom effect instance ended (after-only). `cause` is a
+/// `custom_effect_removed_cause` value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomEffectRemoved {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub type_id: String,
+    pub instance_generation: u64,
+    pub cause: i32,
+}
+
+/// A custom effect ticked (after-only, at the type's tick interval; only
+/// dispatched while subscribers are interested).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomEffectTicked {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub type_id: String,
+    pub instance_generation: u64,
+    pub intensity: f32,
+    pub remaining: f32,
+}
+
 /// Stable subscription-event identifiers for tooling and future compatibility
 /// layers (auto-porting between EXILED/LabAPI-style APIs and SLForge).
 /// Append-only contract: never renumber or reuse a value; the C# mirror is
@@ -1172,11 +1279,15 @@ pub enum EventKind {
     DryFired = 71,
     MicroHidExploded = 72,
     MicroHidWindDown = 73,
+    BeforeCustomEffectApplied = 74,
+    CustomEffectApplied = 75,
+    CustomEffectRemoved = 76,
+    CustomEffectTicked = 77,
 }
 
 impl EventKind {
     /// Every assigned kind, in discriminant order.
-    pub const ALL: [EventKind; 73] = [
+    pub const ALL: [EventKind; 77] = [
         EventKind::RoleChanged,
         EventKind::PlayerAdded,
         EventKind::PlayerJoined,
@@ -1250,6 +1361,10 @@ impl EventKind {
         EventKind::DryFired,
         EventKind::MicroHidExploded,
         EventKind::MicroHidWindDown,
+        EventKind::BeforeCustomEffectApplied,
+        EventKind::CustomEffectApplied,
+        EventKind::CustomEffectRemoved,
+        EventKind::CustomEffectTicked,
     ];
 
     /// The stable discriminant.
@@ -1333,6 +1448,10 @@ impl EventKind {
             EventKind::DryFired => "DryFired",
             EventKind::MicroHidExploded => "MicroHidExploded",
             EventKind::MicroHidWindDown => "MicroHidWindDown",
+            EventKind::BeforeCustomEffectApplied => "BeforeCustomEffectApplied",
+            EventKind::CustomEffectApplied => "CustomEffectApplied",
+            EventKind::CustomEffectRemoved => "CustomEffectRemoved",
+            EventKind::CustomEffectTicked => "CustomEffectTicked",
         }
     }
 }
@@ -1691,7 +1810,7 @@ mod event_kind_tests {
 
     #[test]
     fn registry_is_sequential_and_named() {
-        assert_eq!(EventKind::ALL.len(), 73);
+        assert_eq!(EventKind::ALL.len(), 77);
         for (index, kind) in EventKind::ALL.iter().enumerate() {
             assert_eq!(kind.id(), index as u32 + 1);
             assert_eq!(format!("{kind:?}"), kind.name());

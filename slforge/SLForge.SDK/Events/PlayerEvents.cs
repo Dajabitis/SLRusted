@@ -664,3 +664,205 @@ public sealed class VoiceStartedTransmittingEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>
+/// A custom effect application was proposed (before-only, cancellable).
+/// Intensity/duration/heal may be adjusted per handler (staged rules: a
+/// throwing handler's partial mutations, including Cancel, roll back;
+/// <see cref="Cancel"/> is sticky and commits even when other values from
+/// that handler are invalid).
+/// </summary>
+public sealed class BeforeCustomEffectAppliedEvent
+{
+    public const float MaxIntensity = 10000f;
+    public const float MaxDurationSeconds = 3600f;
+    public const float MaxHealPerSecond = 1000f;
+
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public string TypeId { get; }
+    public float Intensity { get; private set; }
+    public float DurationSeconds { get; private set; }
+    public float HealPerSecond { get; private set; }
+    public bool IsCancelled { get; private set; }
+
+    internal BeforeCustomEffectAppliedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        string typeId, float intensity, float durationSeconds, float healPerSecond, bool cancelled = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentException.ThrowIfNullOrEmpty(typeId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        TypeId = typeId;
+        Intensity = intensity;
+        DurationSeconds = durationSeconds;
+        HealPerSecond = healPerSecond;
+        IsCancelled = cancelled;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+
+    public void SetIntensity(float intensity)
+    {
+        if (!float.IsFinite(intensity) || intensity < 0 || intensity > MaxIntensity)
+            throw new ArgumentOutOfRangeException(nameof(intensity));
+        Intensity = intensity;
+    }
+
+    public void SetDurationSeconds(float durationSeconds)
+    {
+        if (!float.IsFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > MaxDurationSeconds)
+            throw new ArgumentOutOfRangeException(nameof(durationSeconds));
+        DurationSeconds = durationSeconds;
+    }
+
+    public void SetHealPerSecond(float healPerSecond)
+    {
+        if (!float.IsFinite(healPerSecond) || healPerSecond < 0 || healPerSecond > MaxHealPerSecond)
+            throw new ArgumentOutOfRangeException(nameof(healPerSecond));
+        HealPerSecond = healPerSecond;
+    }
+
+    public void Cancel() => IsCancelled = true;
+
+    internal void RestoreState(float intensity, float durationSeconds, float healPerSecond, bool cancelled)
+    {
+        Intensity = intensity;
+        DurationSeconds = durationSeconds;
+        HealPerSecond = healPerSecond;
+        IsCancelled = cancelled;
+    }
+}
+
+/// <summary>A custom effect was applied to a player (after-only).</summary>
+public sealed class CustomEffectAppliedEvent
+{
+    /// <summary>Resolve on the owner thread, e.g. in RunOnServerAsync, not inside the callback.</summary>
+    public bool TryGetInstance(out Features.Effects.CustomEffectInstance instance)
+    {
+        instance = default;
+        if (!TryGetPlayer(out var player)) return false;
+        var current = new Features.Effects.CustomEffectInstance(player, PlayerIncarnation, InstanceGeneration, TypeId);
+        if (!current.Exists) return false;
+        instance = current;
+        return true;
+    }
+
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public string TypeId { get; }
+    public ulong InstanceGeneration { get; }
+    public float Intensity { get; }
+    public float DurationSeconds { get; }
+
+    internal CustomEffectAppliedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        string typeId, ulong instanceGeneration, float intensity, float durationSeconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentException.ThrowIfNullOrEmpty(typeId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        TypeId = typeId;
+        InstanceGeneration = instanceGeneration;
+        Intensity = intensity;
+        DurationSeconds = durationSeconds;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>Why a custom effect instance ended (wire values).</summary>
+public enum CustomEffectRemovedCause
+{
+    Manual = 0,
+    Expired = 1,
+    RoleChanged = 2,
+    Disconnected = 3,
+    OwnerUnloaded = 4,
+    RoundRestarted = 5,
+}
+
+/// <summary>A custom effect instance ended (after-only).</summary>
+public sealed class CustomEffectRemovedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public string TypeId { get; }
+    public ulong InstanceGeneration { get; }
+    public CustomEffectRemovedCause Cause { get; }
+
+    internal CustomEffectRemovedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        string typeId, ulong instanceGeneration, CustomEffectRemovedCause cause)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentException.ThrowIfNullOrEmpty(typeId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        TypeId = typeId;
+        InstanceGeneration = instanceGeneration;
+        Cause = cause;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>A custom effect ticked (after-only, at the type's tick interval).</summary>
+public sealed class CustomEffectTickedEvent
+{
+    /// <summary>Resolve on the owner thread, e.g. in RunOnServerAsync, not inside the callback.</summary>
+    public bool TryGetInstance(out Features.Effects.CustomEffectInstance instance)
+    {
+        instance = default;
+        if (!TryGetPlayer(out var player)) return false;
+        var current = new Features.Effects.CustomEffectInstance(player, PlayerIncarnation, InstanceGeneration, TypeId);
+        if (!current.Exists) return false;
+        instance = current;
+        return true;
+    }
+
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public string TypeId { get; }
+    public ulong InstanceGeneration { get; }
+    public float Intensity { get; }
+    public float RemainingSeconds { get; }
+
+    internal CustomEffectTickedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        string typeId, ulong instanceGeneration, float intensity, float remainingSeconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ArgumentException.ThrowIfNullOrEmpty(typeId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        TypeId = typeId;
+        InstanceGeneration = instanceGeneration;
+        Intensity = intensity;
+        RemainingSeconds = remainingSeconds;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

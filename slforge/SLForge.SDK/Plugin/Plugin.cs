@@ -28,6 +28,7 @@ public abstract class Plugin
     readonly PluginEventSubscriptions subscriptions = new();
     readonly PluginCommandRegistry commands = new();
     readonly PluginCustomItemRegistry customItems;
+    readonly PluginCustomEffectRegistry customEffects;
 
     // Cached error reporters: allocating one delegate per dispatch would put a
     // closure allocation on every event of every plugin.
@@ -102,10 +103,15 @@ public abstract class Plugin
     readonly Action<Exception> dryFiredError;
     readonly Action<Exception> microHidExplodedError;
     readonly Action<Exception> microHidWindDownError;
+    readonly Action<Exception> beforeCustomEffectAppliedError;
+    readonly Action<Exception> customEffectAppliedError;
+    readonly Action<Exception> customEffectRemovedError;
+    readonly Action<Exception> customEffectTickedError;
 
     protected Plugin()
     {
         customItems = new(() => Id);
+        customEffects = new(() => Id);
         subscriptions.DamageInterestChanged = () => DamageInterestChanged?.Invoke();
         roleChangedError = error => Log.Error($"RoleChanged handler failed: {error}");
         playerError = error => Log.Error($"Player event handler failed: {error}");
@@ -178,6 +184,10 @@ public abstract class Plugin
         dryFiredError = error => Log.Error($"DryFired handler failed: {error}");
         microHidExplodedError = error => Log.Error($"MicroHidExploded handler failed: {error}");
         microHidWindDownError = error => Log.Error($"MicroHidWindDown handler failed: {error}");
+        beforeCustomEffectAppliedError = error => Log.Error($"BeforeCustomEffectApplied handler failed: {error}");
+        customEffectAppliedError = error => Log.Error($"CustomEffectApplied handler failed: {error}");
+        customEffectRemovedError = error => Log.Error($"CustomEffectRemoved handler failed: {error}");
+        customEffectTickedError = error => Log.Error($"CustomEffectTicked handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -257,6 +267,10 @@ public abstract class Plugin
     internal bool HasDryFiredSubscribers => subscriptions.HasDryFiredSubscribers;
     internal bool HasMicroHidExplodedSubscribers => subscriptions.HasMicroHidExplodedSubscribers;
     internal bool HasMicroHidWindDownSubscribers => subscriptions.HasMicroHidWindDownSubscribers;
+    internal bool HasBeforeCustomEffectAppliedSubscribers => subscriptions.HasBeforeCustomEffectAppliedSubscribers;
+    internal bool HasCustomEffectAppliedSubscribers => subscriptions.HasCustomEffectAppliedSubscribers;
+    internal bool HasCustomEffectRemovedSubscribers => subscriptions.HasCustomEffectRemovedSubscribers;
+    internal bool HasCustomEffectTickedSubscribers => subscriptions.HasCustomEffectTickedSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -435,6 +449,15 @@ public abstract class Plugin
     internal void DispatchMicroHidWindDownTyped(MicroHidWindDownEvent value) =>
         subscriptions.DispatchMicroHidWindDown(value, microHidWindDownError);
 
+    internal void DispatchBeforeCustomEffectAppliedTyped(BeforeCustomEffectAppliedEvent value) =>
+        subscriptions.DispatchBeforeCustomEffectApplied(value, beforeCustomEffectAppliedError);
+    internal void DispatchCustomEffectAppliedTyped(CustomEffectAppliedEvent value) =>
+        subscriptions.DispatchCustomEffectApplied(value, customEffectAppliedError);
+    internal void DispatchCustomEffectRemovedTyped(CustomEffectRemovedEvent value) =>
+        subscriptions.DispatchCustomEffectRemoved(value, customEffectRemovedError);
+    internal void DispatchCustomEffectTickedTyped(CustomEffectTickedEvent value) =>
+        subscriptions.DispatchCustomEffectTicked(value, customEffectTickedError);
+
     IModuleContext? context;
 
     /// <summary>Scoped services, events and commands. Available after the host loads the plugin;
@@ -491,6 +514,9 @@ public abstract class Plugin
     /// <summary>Custom item types bound to this instance/generation. See <see cref="IPluginCustomItems"/>.</summary>
     public IPluginCustomItems CustomItems => customItems;
 
+    /// <summary>Custom effect types bound to this instance/generation. See <see cref="IPluginCustomEffects"/>.</summary>
+    public IPluginCustomEffects CustomEffects => customEffects;
+
     internal bool TryDispatchCommand(PluginCommandContext context, out string? response)
     {
         try
@@ -513,6 +539,8 @@ public abstract class Plugin
     internal void ClearCommandRegistrations() => commands.Clear();
 
     internal int ClearCustomItemRegistrations() => customItems.Clear();
+
+    internal int ClearCustomEffectRegistrations() => customEffects.Clear();
 
     internal bool HasRoleChangedSubscribers => subscriptions.HasRoleChangedSubscribers;
 
@@ -840,6 +868,14 @@ public abstract class Plugin
     public virtual void OnMicroHidExploded(MicroHidExplodedEvent microHidExploded) { }
     /// <summary>MicroHidWindDown (after-only). Runs after typed handlers.</summary>
     public virtual void OnMicroHidWindDown(MicroHidWindDownEvent microHidWindDown) { }
+    /// <summary>BeforeCustomEffectApplied (before-only, cancellable). Runs after typed handlers.</summary>
+    public virtual void OnBeforeCustomEffectApplied(BeforeCustomEffectAppliedEvent beforeCustomEffectApplied) { }
+    /// <summary>CustomEffectApplied (after-only). Runs after typed handlers.</summary>
+    public virtual void OnCustomEffectApplied(CustomEffectAppliedEvent customEffectApplied) { }
+    /// <summary>CustomEffectRemoved (after-only). Runs after typed handlers.</summary>
+    public virtual void OnCustomEffectRemoved(CustomEffectRemovedEvent customEffectRemoved) { }
+    /// <summary>CustomEffectTicked (after-only). Runs after typed handlers.</summary>
+    public virtual void OnCustomEffectTicked(CustomEffectTickedEvent customEffectTicked) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }
