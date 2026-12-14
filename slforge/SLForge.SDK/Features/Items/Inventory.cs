@@ -264,6 +264,15 @@ public readonly struct Inventory : IEquatable<Inventory>
             throw new GameEntityUnavailableException($"Player does not hold an item of type {(int)type} to remove");
     }
 
+    /// <summary>Drops a carried item by serial through the client drop path (jar/primed side effects included).</summary>
+    public bool TryDrop(ushort serial) => SlForgeGame.PlayerDropItem(Handle, serial);
+
+    public void Drop(ushort serial)
+    {
+        if (!TryDrop(serial))
+            throw new GameEntityUnavailableException($"Item serial {serial} cannot be dropped for this player");
+    }
+
     public bool TryClear() => SlForgeGame.Strip(Handle);
 
     public void Clear()

@@ -35,7 +35,7 @@ Get-PSDrive C,D
 
 | Где | Что смотреть |
 |---|---|
-| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 19 структур и 54 функции в PlayerApiV1 (7), GameplayApiV1 (32, включая broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
+| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 19 структур и 75 функции в PlayerApiV1 (7), GameplayApiV1 (53, включая broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
 | crates/slforge-modules/src/bin/slforge-export.rs | Режим --game-tables создаёт slforge/SLForge.SDK/GameTables.g.cs. Не редактируй результат вручную. Тест managed_game_tables_match_host сверяет текст генерации. Базовые вызовы, часть событий и enum ещё описаны вручную. |
 | crates/slrusted/src/slforge.rs, crates/slrusted/src/slforge/gameplay.rs, crates/slrusted/src/slforge/world_api.rs, main.rs | Runtime, выдача и очистка контекста в command_with_game_api, проверки handles, Rust-операции и обработка очереди. Живой доступ только в разрешённой фазе. |
 | crates/sl-game/src/session.rs, session/admin.rs, admin_toys.rs, pickups.rs, crates/sl-net/src/world.rs | Изменения v4 в игровых операциях и адресной репликации. Отдельно проверить очистку объектов и поведение без плагинов. |

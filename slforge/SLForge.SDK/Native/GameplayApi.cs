@@ -255,4 +255,96 @@ public static unsafe partial class SlForgeGame
         state = ok ? WarheadSnapshot.From(raw) : default;
         return ok;
     }
+
+    internal static bool WarheadStart()
+    { EnsureGameplayApi(); return Accepted(gameplayApi.WarheadStart(Api.Ctx)); }
+    internal static bool WarheadCancel()
+    { EnsureGameplayApi(); return Accepted(gameplayApi.WarheadCancel(Api.Ctx)); }
+    internal static bool WarheadForceTime(float seconds)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(seconds) || seconds < 0 || seconds > 3600)
+            throw new ArgumentOutOfRangeException(nameof(seconds));
+        return Accepted(gameplayApi.WarheadForceTime(Api.Ctx, seconds));
+    }
+    internal static bool WarheadSetLocked(bool locked)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.WarheadSetLocked(Api.Ctx, locked ? 1 : 0)); }
+    internal static bool WarheadSetEnabled(bool enabled)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.WarheadSetEnabled(Api.Ctx, enabled ? 1 : 0)); }
+    internal static bool ElevatorSend(int group, uint level)
+    {
+        EnsureGameplayApi();
+        if (!Enum.IsDefined(typeof(ElevatorGroup), group))
+            throw new ArgumentOutOfRangeException(nameof(group));
+        return Accepted(gameplayApi.ElevatorSend(Api.Ctx, group, level));
+    }
+    internal static bool ElevatorSetLock(int group, bool locked)
+    {
+        EnsureGameplayApi();
+        if (!Enum.IsDefined(typeof(ElevatorGroup), group))
+            throw new ArgumentOutOfRangeException(nameof(group));
+        return Accepted(gameplayApi.ElevatorSetLock(Api.Ctx, group, locked ? 1 : 0));
+    }
+    internal static bool CassieEnqueue(string content, bool background, bool automaticSubtitles, float priority)
+    {
+        EnsureGameplayApi();
+        ArgumentException.ThrowIfNullOrWhiteSpace(content);
+        if (content.Contains('\0')) throw new ArgumentException("Cassie content must not contain NUL", nameof(content));
+        if (!float.IsFinite(priority)) throw new ArgumentOutOfRangeException(nameof(priority));
+        var bytes = new UTF8Encoding(false, true).GetBytes(content);
+        if (bytes.Length > 16384) throw new ArgumentOutOfRangeException(nameof(content));
+        fixed (byte* p = bytes)
+            return Accepted(gameplayApi.CassieEnqueue(Api.Ctx, p, bytes.Length, background ? 1 : 0, automaticSubtitles ? 1 : 0, priority));
+    }
+    internal static bool CassieClear()
+    { EnsureGameplayApi(); return Accepted(gameplayApi.CassieClear(Api.Ctx)); }
+    internal static bool TryCassiePendingCount(out int count)
+    {
+        EnsureGameplayApi();
+        int raw = 0;
+        bool ok = Accepted(gameplayApi.CassiePending(Api.Ctx, &raw));
+        count = ok ? raw : 0;
+        return ok;
+    }
+    internal static bool RoundCancelEnding()
+    { EnsureGameplayApi(); return Accepted(gameplayApi.RoundCancelEnding(Api.Ctx)); }
+    internal static bool IntercomSetState(IntercomState state)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.IntercomSetState(Api.Ctx, (int)state)); }
+    internal static bool EngageAllGenerators()
+    { EnsureGameplayApi(); return Accepted(gameplayApi.EngageAllGenerators(Api.Ctx)); }
+    internal static bool PlayerSetScale(EntityHandle h, Vector3 scale)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(scale.X) || !float.IsFinite(scale.Y) || !float.IsFinite(scale.Z)
+            || scale.X <= 0 || scale.Y <= 0 || scale.Z <= 0
+            || scale.X > 1000 || scale.Y > 1000 || scale.Z > 1000)
+            throw new ArgumentOutOfRangeException(nameof(scale));
+        return Accepted(gameplayApi.PlayerSetScale(Api.Ctx, h, scale.X, scale.Y, scale.Z));
+    }
+    internal static bool PlayerSetGravity(EntityHandle h, Vector3 gravity)
+    {
+        EnsureGameplayApi();
+        if (!float.IsFinite(gravity.X) || !float.IsFinite(gravity.Y) || !float.IsFinite(gravity.Z)
+            || Math.Abs(gravity.X) > 100000 || Math.Abs(gravity.Y) > 100000 || Math.Abs(gravity.Z) > 100000)
+            throw new ArgumentOutOfRangeException(nameof(gravity));
+        return Accepted(gameplayApi.PlayerSetGravity(Api.Ctx, h, gravity.X, gravity.Y, gravity.Z));
+    }
+    internal static bool PlayerSetAdminFlag(EntityHandle h, AdminFlag flag, bool on)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.PlayerSetAdminFlag(Api.Ctx, h, (uint)flag, on ? 1 : 0)); }
+    internal static bool TryPlayerMuteFlags(EntityHandle h, out VoiceMuteFlags flags)
+    {
+        EnsureGameplayApi();
+        int raw = 0;
+        bool ok = Accepted(gameplayApi.PlayerMuteFlags(Api.Ctx, h, &raw));
+        flags = ok ? (VoiceMuteFlags)raw : default;
+        return ok;
+    }
+    internal static bool PlayerSetMuteFlags(EntityHandle h, VoiceMuteFlags flags)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.PlayerSetMuteFlags(Api.Ctx, h, (int)flags)); }
+    internal static bool PlayerDisarm(EntityHandle h)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.PlayerDisarm(Api.Ctx, h)); }
+    internal static bool PlayerRelease(EntityHandle h)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.PlayerRelease(Api.Ctx, h)); }
+    internal static bool PlayerDropItem(EntityHandle h, uint serial)
+    { EnsureGameplayApi(); return Accepted(gameplayApi.DropItem(Api.Ctx, h, serial)); }
 }

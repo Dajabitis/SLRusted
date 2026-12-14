@@ -94,4 +94,7 @@ public static class Facility
     public static Room GetRoom(Player player) =>
         TryGetRoom(player, out var room) ? room
         : throw new GameEntityUnavailableException($"Player {player.PlayerId} is not in a resolvable room");
+
+    /// <summary>Forces every generator into the engaged state (SCP-079 recontainer semantics).</summary>
+    public static bool TryEngageAllGenerators() => SlForgeGame.EngageAllGenerators();
 }

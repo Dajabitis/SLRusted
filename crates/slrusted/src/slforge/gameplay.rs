@@ -2,6 +2,7 @@
 //! owner-command call; never retain them across dispatch, ticks or round replacement.
 use super::{GameApiContext, copy_player_buffer, resolve_player_v1, with_player_api};
 use sl_game::{respawn::Wave, session::Session};
+use sl_net::server::RELIABLE;
 use slforge_inprocess::production::{
     CenterOfMassV1, CombatStatsV1, DoorStateV1, FirearmStateV1, GameplayApiV1, Handle,
     HitboxStateV1, PLAYER_API_MAX_ENTRIES, PickupStateV1, PlayerHitV1, RaycastHitV1, RoomStateV1,
@@ -938,6 +939,336 @@ fn object_handle_for_conn(api: &mut GameApiContext, conn: i32) -> Option<Handle>
     }
 }
 
+unsafe extern "C" fn warhead_start(ctx: *mut ()) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        accepted((&mut *api.session).start_warhead(&mut *api.world, api.now))
+    })
+}
+
+unsafe extern "C" fn warhead_cancel(ctx: *mut ()) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        accepted((&mut *api.session).cancel_warhead(&mut *api.world, api.now))
+    })
+}
+
+unsafe extern "C" fn warhead_force_time(ctx: *mut (), seconds: f32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !seconds.is_finite() || seconds < 0.0 || seconds > 3600.0 {
+            return 3;
+        }
+        // The plugin surface must not revive a detonated warhead or bypass the lock.
+        let session = &*api.session;
+        if session.warhead_locked() || session.warhead().is_some_and(|w| w.detonated()) {
+            return 2;
+        }
+        accepted((&mut *api.session).force_warhead_time(
+            &mut *api.world,
+            api.now,
+            f64::from(seconds),
+        ))
+    })
+}
+
+unsafe extern "C" fn warhead_set_locked(ctx: *mut (), locked: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !(0..=1).contains(&locked) {
+            return 3;
+        }
+        accepted((&mut *api.session).set_warhead_locked(locked != 0))
+    })
+}
+
+unsafe extern "C" fn warhead_set_enabled(ctx: *mut (), enabled: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !(0..=1).contains(&enabled) {
+            return 3;
+        }
+        if !(&*api.session).warhead_has_internal_panel() {
+            return 2;
+        }
+        (&mut *api.session).set_warhead_enabled(&mut *api.world, enabled != 0);
+        0
+    })
+}
+
+unsafe extern "C" fn elevator_send(ctx: *mut (), group: i32, level: u32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let session = &mut *api.session;
+        if session.elevators().chamber_index(group).is_none() {
+            return 2;
+        }
+        if (level as usize) >= session.elevators().level_count(group) {
+            return 3;
+        }
+        session.set_elevator_destination(group, level as usize, true, &mut *api.world);
+        0
+    })
+}
+
+unsafe extern "C" fn elevator_set_lock(ctx: *mut (), group: i32, locked: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !(0..=1).contains(&locked) {
+            return 3;
+        }
+        if api.doors.is_null() {
+            return 1;
+        }
+        if (&*api.session).elevators().chamber_index(group).is_none() {
+            return 2;
+        }
+        (&mut *api.session).set_elevator_dynamic_lock(
+            &mut *api.world,
+            &mut *api.doors,
+            group,
+            locked != 0,
+        );
+        0
+    })
+}
+
+unsafe extern "C" fn cassie_enqueue(
+    ctx: *mut (),
+    text_ptr: *const u8,
+    text_len: i32,
+    background: i32,
+    subtitles_mode: i32,
+    priority: f32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if text_ptr.is_null()
+            || !(1..=16384).contains(&text_len)
+            || !(0..=1).contains(&background)
+            || !(0..=1).contains(&subtitles_mode)
+            || !priority.is_finite()
+        {
+            return 3;
+        }
+        let Ok(text) = std::str::from_utf8(std::slice::from_raw_parts(text_ptr, text_len as usize))
+        else {
+            return 3;
+        };
+        if text.contains('\0') {
+            return 3;
+        }
+        if (&*api.session).cassie_pending() >= 256 {
+            return 2;
+        }
+        let payload = sl_game::announcements::Payload::tts(
+            text.to_owned(),
+            subtitles_mode == 1,
+            background != 0,
+        );
+        (&mut *api.session)
+            .cassie_enqueue(sl_game::cassie::Announcement::new(payload, priority, 0.0));
+        0
+    })
+}
+
+unsafe extern "C" fn cassie_clear(ctx: *mut ()) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let packet = (&mut *api.session).cassie_clear();
+        for conn in (&*api.players).connections() {
+            if (&*api.server).is_ready(conn) {
+                (&mut *api.server).send_packed(conn, &packet, RELIABLE, api.now);
+            }
+        }
+        0
+    })
+}
+
+unsafe extern "C" fn cassie_pending(ctx: *mut (), out: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        *out = (&*api.session).cassie_pending() as i32;
+        0
+    })
+}
+
+unsafe extern "C" fn round_cancel_ending(ctx: *mut ()) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        accepted((&mut *api.session).cancel_round_ending(
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn intercom_set_state(ctx: *mut (), state: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        use sl_game::intercom::State;
+        let state = match state {
+            0 => State::Ready,
+            1 => State::Starting,
+            2 => State::InUse,
+            3 => State::Cooldown,
+            _ => return 3,
+        };
+        let session = &mut *api.session;
+        if matches!(state, State::Starting | State::InUse) && session.intercom_speaker().is_none() {
+            return 2;
+        }
+        session.intercom_set_state(state, &mut *api.world, &mut *api.server, api.now);
+        if session.intercom_state() == State::NotFound {
+            2
+        } else {
+            0
+        }
+    })
+}
+
+unsafe extern "C" fn engage_all_generators(ctx: *mut ()) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        accepted((&mut *api.session).engage_all_generators(&mut *api.world))
+    })
+}
+
+unsafe extern "C" fn player_set_scale(ctx: *mut (), handle: Handle, x: f32, y: f32, z: f32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let components = [x, y, z];
+        if !components
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0 && *v <= 1000.0)
+        {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        if !(&*api.session)
+            .role(conn)
+            .is_some_and(|state| sl_game::roles::is_fpc(state.role))
+        {
+            return 2;
+        }
+        (&mut *api.session).set_scale(conn, components, &*api.players, &mut *api.server, api.now);
+        0
+    })
+}
+
+unsafe extern "C" fn player_set_gravity(
+    ctx: *mut (),
+    handle: Handle,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let components = [x, y, z];
+        if !components
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= 100_000.0)
+        {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        (&mut *api.session).set_gravity(conn, components, &*api.players, &mut *api.server, api.now);
+        0
+    })
+}
+
+unsafe extern "C" fn player_set_admin_flag(
+    ctx: *mut (),
+    handle: Handle,
+    flag: u32,
+    on: i32,
+) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !matches!(flag, 1 | 2 | 4) || !(0..=1).contains(&on) {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        (&mut *api.session).set_admin_flag(
+            conn,
+            flag as u8,
+            on != 0,
+            &*api.players,
+            &mut *api.server,
+            api.now,
+        );
+        0
+    })
+}
+
+unsafe extern "C" fn player_mute_flags(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
+    with_player_api(ctx, false, |api| unsafe {
+        if out.is_null() {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        *out = i32::from((&*api.session).mute_flags(conn));
+        0
+    })
+}
+
+unsafe extern "C" fn player_set_mute_flags(ctx: *mut (), handle: Handle, flags: i32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        if !(0..=255).contains(&flags) || flags & !0x0F != 0 {
+            return 3;
+        }
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        (&mut *api.session).set_mute_flags(conn, flags as u8, &mut *api.server, api.now);
+        0
+    })
+}
+
+unsafe extern "C" fn player_disarm(ctx: *mut (), handle: Handle) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).admin_disarm(
+            conn,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
+unsafe extern "C" fn player_release(ctx: *mut (), handle: Handle) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        if !(&*api.session).is_disarmed(conn) {
+            return 2;
+        }
+        (&mut *api.session).admin_release(conn, &*api.players, &mut *api.server, api.now);
+        0
+    })
+}
+
+unsafe extern "C" fn drop_item(ctx: *mut (), handle: Handle, serial: u32) -> i32 {
+    with_player_api(ctx, true, |api| unsafe {
+        let Ok(serial) = u16::try_from(serial) else {
+            return 3;
+        };
+        let Some(conn) = resolve_player_v1(api, handle) else {
+            return 2;
+        };
+        accepted((&mut *api.session).plugin_drop_item(
+            conn,
+            serial,
+            &*api.players,
+            &mut *api.world,
+            &mut *api.server,
+            api.now,
+        ))
+    })
+}
+
 pub(super) fn table() -> GameplayApiV1 {
     GameplayApiV1 {
         set_role,
@@ -972,6 +1303,27 @@ pub(super) fn table() -> GameplayApiV1 {
         hitboxes,
         center_of_mass,
         raycast_players,
+        warhead_start,
+        warhead_cancel,
+        warhead_force_time,
+        warhead_set_locked,
+        warhead_set_enabled,
+        elevator_send,
+        elevator_set_lock,
+        cassie_enqueue,
+        cassie_clear,
+        cassie_pending,
+        round_cancel_ending,
+        intercom_set_state,
+        engage_all_generators,
+        player_set_scale,
+        player_set_gravity,
+        player_set_admin_flag,
+        player_mute_flags,
+        player_set_mute_flags,
+        player_disarm,
+        player_release,
+        drop_item,
     }
 }
 
@@ -983,7 +1335,7 @@ mod tests {
     fn gameplay_layouts_and_null_context() {
         assert_eq!(
             std::mem::size_of::<GameplayApiV1>(),
-            32 * std::mem::size_of::<usize>()
+            53 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<RaycastHitV1>(), 40);
         assert_eq!(std::mem::size_of::<HitboxStateV1>(), 32);

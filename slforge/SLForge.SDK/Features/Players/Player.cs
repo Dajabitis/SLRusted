@@ -124,6 +124,13 @@ public readonly struct Player(EntityHandle handle, int connectionId, uint netId,
     }
 
     public bool TrySetRole(RoleTypeId role, RoleSpawnFlags flags = RoleSpawnFlags.All) => Role.TrySet(role, flags);
+    public bool TrySetAdminFlag(AdminFlag flag, bool on) => SlForgeGame.PlayerSetAdminFlag(Handle, flag, on);
+    public bool TryGetMuteFlags(out VoiceMuteFlags flags) => SlForgeGame.TryPlayerMuteFlags(Handle, out flags);
+    public bool TrySetMuteFlags(VoiceMuteFlags flags) => SlForgeGame.PlayerSetMuteFlags(Handle, flags);
+    /// <summary>Administratively handcuffs this player (HOST-custody admin disarm semantics).</summary>
+    public bool TryDisarm() => SlForgeGame.PlayerDisarm(Handle);
+    /// <summary>Administratively releases this player's handcuffs.</summary>
+    public bool TryRelease() => SlForgeGame.PlayerRelease(Handle);
     public bool TryHeal(float amount, float maxHealthFraction = 1) => Stats.TryHeal(amount, maxHealthFraction);
     public bool TryKill() => Stats.TryKill();
     public Inventory Inventory => new(this);

@@ -38,6 +38,11 @@ public sealed class RoundTrip : Plugin
         player.SetHealth(73);
         if (player.Health != 73 || player.ReadState().Health != 73)
             throw new InvalidOperationException("Inconsistent health after owner command");
+        if (!Cassie.TryGetPendingCount(out var pendingBefore) ||
+            !Cassie.TryEnqueue("HELLO FROM ROUNDTRIP") ||
+            !Cassie.TryGetPendingCount(out var pendingAfter) || pendingAfter != pendingBefore + 1 ||
+            !Cassie.TryClear() || !Cassie.TryGetPendingCount(out var pendingCleared) || pendingCleared != 0)
+            throw new InvalidOperationException("Cassie queue round trip mismatch");
         Directory.CreateDirectory(DataDirectory!);
         File.AppendAllText(Path.Combine(DataDirectory!, "verified"), "verified");
     }

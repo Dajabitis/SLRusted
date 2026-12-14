@@ -225,6 +225,11 @@ impl Panels {
             .any(|p| p.script == INTERNAL_PANEL && p.enabled)
     }
 
+    /// Whether any internal (warhead-room) panel is registered.
+    pub fn has_internal_panel(&self) -> bool {
+        self.entries.values().any(|p| p.script == INTERNAL_PANEL)
+    }
+
     /// `nukeside.Networkenabled = value` (the `warhead enable/disable` commands).
     pub fn set_nukesite_enabled(&mut self, schema: &Schema, world: &mut World, value: bool) {
         for (id, panel) in self

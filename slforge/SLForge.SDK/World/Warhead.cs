@@ -9,4 +9,14 @@ public readonly record struct WarheadSnapshot(bool IsEnabled, bool IsInProgress,
 public static class Warhead
 {
     public static bool TryRead(out WarheadSnapshot snapshot) => SlForgeGame.TryWarhead(out snapshot);
+    /// <summary>Starts the detonation countdown manually (panel/admin semantics). False when locked, on cooldown, or already running.</summary>
+    public static bool TryStart() => SlForgeGame.WarheadStart();
+    /// <summary>Cancels a running countdown. False when locked, inside the inevitable window, or not running.</summary>
+    public static bool TryCancel() => SlForgeGame.WarheadCancel();
+    /// <summary>Forces the countdown clock to the given remaining seconds (0..3600; 0 expires on the next tick, like admin instant). Refused (false) while locked or after detonation.</summary>
+    public static bool TryForceTime(float seconds) => SlForgeGame.WarheadForceTime(seconds);
+    /// <summary>Locks/unlocks manual warhead activation. False without a warhead controller.</summary>
+    public static bool TrySetLocked(bool locked) => SlForgeGame.WarheadSetLocked(locked);
+    /// <summary>Enables/disables the warhead-room lever panel. False when no internal panel exists.</summary>
+    public static bool TrySetEnabled(bool enabled) => SlForgeGame.WarheadSetEnabled(enabled);
 }

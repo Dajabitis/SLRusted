@@ -26,7 +26,7 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
-        Check(sizeof(GameplayApiNative) == 32 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 53 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -47,6 +47,15 @@ internal static unsafe partial class Program
             Broadcast = &GBroadcast, TargetBroadcast = &GBroadcastTarget,
             Damage = &GDamage, Raycast = &GRaycast,
             Hitboxes = &GHitboxes, CenterOfMass = &GCenterOfMass, RaycastPlayers = &GRaycastPlayers,
+            WarheadStart = &GSimple0, WarheadCancel = &GSimple0, WarheadForceTime = &GWarheadForce,
+            WarheadSetLocked = &GSimpleFlag, WarheadSetEnabled = &GSimpleFlag,
+            ElevatorSend = &GElevatorSend, ElevatorSetLock = &GElevatorLock,
+            CassieEnqueue = &GCassieEnqueue, CassieClear = &GCassieClear, CassiePending = &GCassiePending,
+            RoundCancelEnding = &GSimple0, IntercomSetState = &GIntercomState,
+            EngageAllGenerators = &GSimple0,
+            PlayerSetScale = &GVec3, PlayerSetGravity = &GVec3,
+            PlayerSetAdminFlag = &GAdminFlag, PlayerMuteFlags = &GMuteRead, PlayerSetMuteFlags = &GMuteWrite,
+            PlayerDisarm = &GSimple, PlayerRelease = &GSimple, DropItem = &GDrop,
         });
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
@@ -101,6 +110,24 @@ internal static unsafe partial class Program
         Check(Round.TrySetLocked(true) && Round.State.IsLocked && Round.TryForceStart(), "round operations");
         Check(Respawn.Waves.Single().Tokens == 3 && Respawn.TryRequestWave(WaveType.Ntf), "wave observation and request");
         Check(AdminToys.List.Single().Scale.X == 2 && Warhead.TryRead(out var warhead) && warhead.IsEnabled, "toy and warhead observation");
+        Check(Warhead.TryStart() && Warhead.TryCancel() && Warhead.TryForceTime(5f) && Warhead.TrySetLocked(true) && Warhead.TrySetEnabled(false), "warhead operations delegate");
+        Expect<ArgumentOutOfRangeException>(() => Warhead.TryForceTime(float.NaN));
+        Check(Elevator.TrySend(ElevatorGroup.LczA01, 1) && lastElevatorGroup == 2 && lastElevatorLevel == 1, "elevator send arguments");
+        Expect<ArgumentOutOfRangeException>(() => Elevator.TrySend((ElevatorGroup)99, 0));
+        Check(Elevator.TrySetDynamicLock(ElevatorGroup.GateA01, true) && lastElevatorLock == 1, "elevator lock arguments");
+        Check(Cassie.TryEnqueue("HELLO") && lastCassieText == "HELLO" && Cassie.TryGetPendingCount(out var cassiePending) && cassiePending == 1 && Cassie.TryClear() && Cassie.TryGetPendingCount(out var cassieCleared) && cassieCleared == 0, "cassie queue round trip");
+        Expect<ArgumentOutOfRangeException>(() => Cassie.TryEnqueue("X", true, true, float.NaN));
+        Expect<ArgumentException>(() => Cassie.TryEnqueue("   "));
+        Check(Round.TryCancelEnding(), "round cancel ending delegates");
+        Check(Intercom.TrySetState(IntercomState.Cooldown) && lastIntercomState == 3, "intercom state delegates");
+        Check(Facility.TryEngageAllGenerators(), "engage all generators delegates");
+        Check(p.Movement.TrySetScale(new(2, 3, 4)) && lastVec3 == (2f, 3f, 4f), "scale delegates");
+        Expect<ArgumentOutOfRangeException>(() => p.Movement.TrySetScale(default));
+        Check(p.Movement.TrySetGravity(new(0, -9.8f, 0)) && lastVec3 == (0f, -9.8f, 0f), "gravity delegates");
+        Check(p.TrySetAdminFlag(AdminFlag.GodMode, true) && lastAdminFlag == 2u && lastAdminOn == 1, "admin flag delegates");
+        Check(p.TrySetMuteFlags(VoiceMuteFlags.GlobalRegular) && p.TryGetMuteFlags(out var muteFlags) && muteFlags == VoiceMuteFlags.GlobalRegular, "mute flags round trip");
+        Check(p.TryDisarm() && p.TryRelease(), "disarm/release delegate");
+        Check(p.Inventory.TryDrop(42) && lastDropSerial == 42u, "drop item delegates");
         Check(Broadcasts.TrySend("hello all", 2.5f) && lastBroadcastText == "hello all" && lastBroadcastDuration == 3 && lastBroadcastFlags == 0, "broadcast to all with ceiling duration");
         Broadcasts.Send("again", 1f, BroadcastFlags.Truncated);
         Check(lastBroadcastFlags == 1, "broadcast flags pass through");
@@ -186,6 +213,41 @@ internal static unsafe partial class Program
     static int GToys(IntPtr c, ToyStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new ToyStateNative { Handle = new(100, 10), ScaleX = 2 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GWarhead(IntPtr c, WarheadStateNative* o) { int s = Status(); if (s == 0) *o = new() { Enabled = 1 }; return s; }
+    static int lastElevatorGroup, lastElevatorLock;
+    static uint lastElevatorLevel, lastAdminFlag, lastDropSerial;
+    static int lastAdminOn, lastIntercomState, cassieCount;
+    static string? lastCassieText;
+    static float lastVecX, lastVecY, lastVecZ;
+    static (float, float, float) lastVec3 => (lastVecX, lastVecY, lastVecZ);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSimple0(IntPtr c) => Status();
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWarheadForce(IntPtr c, float s) => Status();
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GSimpleFlag(IntPtr c, int v) => Status();
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GElevatorSend(IntPtr c, int group, uint level) { int s = Status(); if (s == 0) { lastElevatorGroup = group; lastElevatorLevel = level; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GElevatorLock(IntPtr c, int group, int locked) { int s = Status(); if (s == 0) lastElevatorLock = locked; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCassieEnqueue(IntPtr c, byte* p, int len, int bg, int mode, float pr) { int s = Status(); if (s == 0) { lastCassieText = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)); cassieCount++; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCassieClear(IntPtr c) { int s = Status(); if (s == 0) cassieCount = 0; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GCassiePending(IntPtr c, int* o) { int s = Status(); if (s == 0) *o = cassieCount; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GIntercomState(IntPtr c, int state) { int s = Status(); if (s == 0) lastIntercomState = state; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GVec3(IntPtr c, EntityHandle h, float x, float y, float z) { int s = GPlayer(h); if (s == 0) { lastVecX = x; lastVecY = y; lastVecZ = z; } return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GAdminFlag(IntPtr c, EntityHandle h, uint flag, int on) { int s = GPlayer(h); if (s == 0) { lastAdminFlag = flag; lastAdminOn = on; } return s; }
+    static int muteValue;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GMuteRead(IntPtr c, EntityHandle h, int* o) { int s = GPlayer(h); if (s == 0) *o = muteValue; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GMuteWrite(IntPtr c, EntityHandle h, int flags) { int s = GPlayer(h); if (s == 0) muteValue = flags; return s; }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GDrop(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); if (s == 0) lastDropSerial = serial; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCombat(IntPtr c, EntityHandle h, CombatStatsNative* o) { int s = GPlayer(h); if (s == 0) *o = new() { Health = health, MaxHealth = maxHealth, HumeShield = 35, ArtificialHealth = 20 }; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

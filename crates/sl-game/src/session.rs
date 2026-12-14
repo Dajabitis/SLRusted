@@ -594,6 +594,8 @@ pub struct Session {
     draining_world_events: bool,
     /// Reentrancy guard for drain_item_events (same contract).
     draining_item_events: bool,
+    /// Bumped by cassie_clear so in-flight queued events from before the clear are dropped at drain.
+    cassie_generation: u64,
     /// RoundEnded already dispatched for this round (re-armed by start_round).
     round_ended_dispatched: bool,
     /// The movement of every player with a first person role.
@@ -940,6 +942,7 @@ impl Session {
             pending_world_events: Vec::new(),
             draining_world_events: false,
             draining_item_events: false,
+            cassie_generation: 0,
             round_ended_dispatched: false,
             fpc: HashMap::new(),
             motors: HashMap::new(),
@@ -4810,6 +4813,7 @@ impl Session {
                     background,
                     subtitles_mode,
                     priority,
+                    generation: self.cassie_generation,
                 });
         }
     }
@@ -4822,6 +4826,7 @@ impl Session {
     /// `CassieAnnouncementDispatcher.ClearAll`: the empty payload silences the clients; the
     /// caller broadcasts the returned packet to every ready connection.
     pub fn cassie_clear(&mut self) -> Vec<u8> {
+        self.cassie_generation = self.cassie_generation.wrapping_add(1);
         self.pending_world_events.retain(|event| {
             !matches!(
                 event,
@@ -7108,12 +7113,11 @@ impl Session {
         self.facility.forget(conn);
         self.forget_dummy_keys(conn);
         if self.is_disarmed(conn) && conn >= 0 {
-            self.pending_world_events.push(
-                admin::PendingWorldEvent::PlayerHandcuffsRemoved {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::PlayerHandcuffsRemoved {
                     target: conn,
                     cause: sl_plugin_api::handcuffs_removed_cause::ROLE_CHANGED,
-                },
-            );
+                });
         }
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);

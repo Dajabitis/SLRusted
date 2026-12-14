@@ -265,6 +265,11 @@ impl super::Session {
         intercom.set_display_text(text, &self.schema, world)
     }
 
+    /// The current intercom speaker, if any.
+    pub fn intercom_speaker(&self) -> Option<ConnectionId> {
+        self.intercom.as_ref().and_then(|i| i.speaker())
+    }
+
     /// `Intercom.State` (or `NotFound` when the scene has no intercom).
     pub fn intercom_state(&self) -> State {
         self.intercom

@@ -52,7 +52,9 @@ impl Session {
     }
 
     /// `Scp079Recontainer.OnServerRoleChanged`: force every generator's `Engaged` flag.
-    pub fn engage_all_generators(&mut self, world: &mut World) {
+    /// Returns false when no generators are registered.
+    pub fn engage_all_generators(&mut self, world: &mut World) -> bool {
+        let had_any = self.generators.has_any();
         for generator_net_id in self.generators.engage_all(world) {
             self.pending_world_events.push(
                 crate::session::admin::PendingWorldEvent::GeneratorEngaged {
@@ -61,6 +63,7 @@ impl Session {
                 },
             );
         }
+        had_any
     }
 
     #[allow(clippy::too_many_arguments)]

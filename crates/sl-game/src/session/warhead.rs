@@ -181,6 +181,16 @@ impl Session {
         self.warhead_panels.nukesite_enabled()
     }
 
+    /// Whether any internal (warhead-room) panel is registered.
+    pub fn warhead_has_internal_panel(&self) -> bool {
+        self.warhead_panels.has_internal_panel()
+    }
+
+    /// `AlphaWarheadController.IsLocked` (false without a controller).
+    pub fn warhead_locked(&self) -> bool {
+        self.warhead.as_ref().is_some_and(|w| w.locked)
+    }
+
     pub fn set_warhead_enabled(&mut self, world: &mut World, enabled: bool) {
         self.warhead_panels
             .set_nukesite_enabled(&self.schema, world, enabled);

@@ -96,6 +96,11 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 }
 
 impl Generators {
+    /// Whether any generator is registered.
+    pub fn has_any(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
     /// One-lookup (open, unlocked, activating) snapshot for transition diffs.
     pub fn state_flags(&self, net_id: u32) -> (bool, bool, bool) {
         self.entries

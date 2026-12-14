@@ -56,6 +56,21 @@ public readonly struct Movement : IEquatable<Movement>
     public static bool operator ==(Movement left, Movement right) => left.Handle == right.Handle;
     public static bool operator !=(Movement left, Movement right) => left.Handle != right.Handle;
 
+    /// <summary>Every component must be finite and in (0, 1000]. FPC roles only.</summary>
+    public bool TrySetScale(Vector3 scale) => SlForgeGame.PlayerSetScale(Handle, scale);
+    public void SetScale(Vector3 scale)
+    {
+        if (!TrySetScale(scale))
+            throw new GameEntityUnavailableException("Player is unavailable or scale was rejected");
+    }
+    /// <summary>Every component must be finite with |value| &lt;= 100000.</summary>
+    public bool TrySetGravity(Vector3 gravity) => SlForgeGame.PlayerSetGravity(Handle, gravity);
+    public void SetGravity(Vector3 gravity)
+    {
+        if (!TrySetGravity(gravity))
+            throw new GameEntityUnavailableException("Player is unavailable or gravity was rejected");
+    }
+
     /// <summary>Uses the authoritative Session teleport path. False for stale or unsupported role.</summary>
     public bool TryTeleport(Vector3 position) => SlForgeGame.TryTeleportPlayer(Handle, position);
     public void Teleport(Vector3 position)

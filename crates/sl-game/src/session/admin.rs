@@ -166,6 +166,7 @@ pub(crate) enum PendingWorldEvent {
         background: bool,
         subtitles_mode: i32,
         priority: f32,
+        generation: u64,
     },
     SpectatingTargetChanged {
         observer: ConnectionId,
@@ -272,6 +273,35 @@ impl Session {
             conn, effect, intensity, duration, now, players, world, server,
         );
         true
+    }
+
+    /// Drops a carried item by serial through the client drop path (jar,
+    /// primed-grenade and holster side effects included). False when the
+    /// player does not carry the serial or dropping it is not allowed.
+    pub fn plugin_drop_item(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let carries = self.inventories.as_ref().is_some_and(|inv| {
+            inv.item_by_serial(conn, serial).is_some() && inv.allow_dropping(serial)
+        });
+        if !carries {
+            return false;
+        }
+        let mut payload = Vec::with_capacity(3);
+        payload.extend_from_slice(&serial.to_le_bytes());
+        payload.push(0);
+        self.on_drop(conn, &payload, players, world, server, now);
+        // on_drop silently no-ops for rappelling / non-human / missing-role
+        // carriers; success means the serial actually left the inventory.
+        self.inventories
+            .as_ref()
+            .is_some_and(|inv| inv.item_by_serial(conn, serial).is_none())
     }
 
     /// One item, or explicit reserve ammo amount. Preserve inventory and firearm lifecycle.
@@ -1821,10 +1851,13 @@ impl Session {
                     background,
                     subtitles_mode,
                     priority,
+                    generation,
                 } => {
-                    if server
-                        .plugin_events()
-                        .has_handlers::<sl_plugin_api::CassieAnnouncementQueued>()
+                    // Stale-generation queued events (cleared mid-drain) are dropped.
+                    if generation == self.cassie_generation
+                        && server
+                            .plugin_events()
+                            .has_handlers::<sl_plugin_api::CassieAnnouncementQueued>()
                     {
                         server.plugin_events().dispatch(
                             &mut sl_plugin_api::CassieAnnouncementQueued {
@@ -2108,11 +2141,11 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
-    ) {
+    ) -> bool {
         // `HumanRole.AllowDisarming` refuses a target whose blockers contain `BeDisarmed`; keep
         // the admin command from disarming a marshmallow holder too.
         if self.marshmallow_blocks(conn, crate::marshmallow::interaction::BE_DISARMED) {
-            return;
+            return false;
         }
         if self.is_disarmed(conn) {
             self.pending_world_events
@@ -2161,6 +2194,7 @@ impl Session {
                 server.send_packed(c, &packed, RELIABLE, now);
             }
         }
+        true
     }
 
     /// `ReleaseCommand`: `SetDisarmedStatus(null)` and the list, nothing else.
