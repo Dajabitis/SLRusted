@@ -23,7 +23,7 @@ sealed record Scope(string Plugins, string[] Dependencies, string Configs, strin
 sealed unsafe class PluginManager : IDisposable
 {
     static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
-    readonly int thread = Environment.CurrentManagedThreadId;
+    readonly int thread = System.Environment.CurrentManagedThreadId;
     readonly Dictionary<string, Scope> scopes = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     readonly Dictionary<string, Loaded> plugins = new(StringComparer.Ordinal);
@@ -94,7 +94,7 @@ sealed unsafe class PluginManager : IDisposable
         // interest mask dirty; the owner thread republishes on the next tick
         // poll (HasPendingWork) or work drain, so a background subscriber's
         // handlers become reachable without any lifecycle event.
-        if (Environment.CurrentManagedThreadId != thread)
+        if (System.Environment.CurrentManagedThreadId != thread)
         {
             interestDirty = true;
             return;
@@ -411,7 +411,7 @@ sealed unsafe class PluginManager : IDisposable
 
     void CheckThread()
     {
-        if (Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("SLForge is restricted to the server thread");
+        if (System.Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("SLForge is restricted to the server thread");
     }
     void CheckLifecycle()
     {
@@ -528,7 +528,7 @@ sealed unsafe class PluginManager : IDisposable
         var unpinned = retiredShadows.Count(path=>!SharedPinned(path));
         if(unpinned>=RetiredShadowLimit)
             throw new InvalidOperationException("Too many retained plugin generations; restart required");
-        var shadow=Path.Combine(Path.GetTempPath(),"SLForge",Environment.ProcessId.ToString(),Guid.NewGuid().ToString("N"));
+        var shadow=Path.Combine(Path.GetTempPath(),"SLForge",System.Environment.ProcessId.ToString(),Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(shadow);
         try
         {
