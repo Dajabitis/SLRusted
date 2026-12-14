@@ -1,0 +1,68 @@
+{
+  "serviceId": "test.slforge.exporter.wire-shapes",
+  "version": 1,
+  "namespace": "SLForge.Fixture.WireShapes",
+  "className": "WireShapesService",
+  "dtos": [
+    {
+      "name": "SampleDto",
+      "fields": [
+        {
+          "name": "wasEnabled",
+          "csType": "bool"
+        },
+        {
+          "name": "id",
+          "csType": "int"
+        }
+      ]
+    }
+  ],
+  "enums": [
+    {
+      "name": "SampleMode",
+      "values": [
+        {
+          "name": "Default",
+          "value": 0
+        },
+        {
+          "name": "Advanced",
+          "value": 1
+        }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "name": "round_trip",
+      "csName": "RoundTripAsync",
+      "parameters": [
+        {
+          "name": "input",
+          "csType": "IReadOnlyList<IReadOnlyList<int>>"
+        }
+      ],
+      "result": "IReadOnlyList<IReadOnlyList<int>>"
+    },
+    {
+      "name": "rows",
+      "csName": "RowsAsync",
+      "parameters": [],
+      "result": "IReadOnlyList<SampleDto>"
+    },
+    {
+      "name": "modes",
+      "csName": "ModesAsync",
+      "parameters": [],
+      "result": "IReadOnlyList<SampleMode>"
+    }
+  ],
+  "events": [
+    {
+      "name": "batch",
+      "csName": "Batch",
+      "payload": "IReadOnlyList<bool>"
+    }
+  ]
+}

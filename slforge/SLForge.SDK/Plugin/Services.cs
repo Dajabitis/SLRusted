@@ -89,14 +89,12 @@ public static unsafe class SlForgeNative
 
     static readonly List<WeakReference<object>> RetiredTags = new();
 
+    // Caller holds EventGate; testing and publishing a new handler is one step.
     static bool IsRetiredTag(object? tag)
     {
         if (tag is null) return false;
-        lock (EventGate)
-        {
-            RetiredTags.RemoveAll(w => !w.TryGetTarget(out _));
-            return RetiredTags.Any(w => w.TryGetTarget(out var retired) && ReferenceEquals(retired, tag));
-        }
+        RetiredTags.RemoveAll(w => !w.TryGetTarget(out _));
+        return RetiredTags.Any(w => w.TryGetTarget(out var retired) && ReferenceEquals(retired, tag));
     }
 
     internal static void RemoveHandlersTagged(object tag)
@@ -176,12 +174,14 @@ public static unsafe class SlForgeNative
     {
         ArgumentNullException.ThrowIfNull(handler);
         var tag = SubscriptionTag;
-        // A continuation that outlived its generation must not resurrect a
-        // dead handler: return an inert token instead of registering.
-        if (IsRetiredTag(tag)) return InertSubscription.Instance;
-        var entry = new EventEntry(service, version, name, handler, tag);
-        lock (EventGate) EventHandlers.Add(entry);
-        return new Subscription(entry);
+        lock (EventGate)
+        {
+            // A continuation that outlived its generation must not resurrect a dead handler.
+            if (IsRetiredTag(tag)) return InertSubscription.Instance;
+            var entry = new EventEntry(service, version, name, handler, tag);
+            EventHandlers.Add(entry);
+            return new Subscription(entry);
+        }
     }
 
     public static void DrainEvents()
@@ -204,7 +204,7 @@ public static unsafe class SlForgeNative
         DispatchEvents(buffer.AsSpan(0, written));
     }
 
-    static void DispatchEvents(ReadOnlySpan<byte> bytes)
+    internal static void DispatchEvents(ReadOnlySpan<byte> bytes)
     {
         try
         {
@@ -221,6 +221,12 @@ public static unsafe class SlForgeNative
                 lock (EventGate) handlers = EventHandlers.Where(h => h.Service == service && h.Version == version && h.Name == name).ToArray();
                 foreach (var handler in handlers)
                 {
+                    // An earlier callback may retire this generation or dispose this
+                    // subscription. Do not execute user code under the registry lock.
+                    lock (EventGate)
+                    {
+                        if (!EventHandlers.Contains(handler)) continue;
+                    }
                     var previousTag = SubscriptionTag;
                     SubscriptionTag = handler.Tag;
                     try { handler.Handler(payload); }

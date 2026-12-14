@@ -1,11 +1,74 @@
 # Native module wrappers: design and acceptance plan
 
-**Status: proposal only.** No new service, wrapper generator, loader, event,
-wire layout or content migration is enabled here. The desired call path is
-C# plugin → generated C# wrapper → statically registered Rust service/module →
-SLForge owner integration → the existing game state. Rust users can call typed
-Rust code directly. A Rust shared-library ABI is a separate decision; this plan
-does not require one.
+**Status: static wrapper export and Rust-owner negotiation are available;
+managed transport negotiation is still pending.** The wrapper takes the same
+explicit versioned Rust contract a statically linked module registers.
+Generated C# exposes its expected fingerprint as constant metadata but still
+calls the existing ABI 22 bridge without negotiating. Rust-only consumers can
+enforce the schema and provider lifetime directly in GameApp, with no CoreCLR.
+There is no arbitrary native DLL/SO loader, ABI table expansion, new gameplay
+module, or content migration in this change.
+
+## Native owner-side acceptance boundary
+
+- Contract::fingerprint returns SHA-256 over a versioned canonical wire model
+  independent of the host ABI-22 fingerprint. Service ID/version are included;
+  exposed DTO/enum/method/event definitions are sorted by wire name. DTO fields
+  and method parameters keep positional order. A same-width reorder changes the
+  fingerprint even with the same service version. Generated file paths and
+  managed aliases are not schema input. Canonical encoding begins with the
+  UTF-8 bytes SLForge native service schema, NUL, v1, NUL. Each string is a
+  u32 little-endian byte length followed by UTF-8 bytes. After the service ID
+  and u32 version come four counted sections (DTOs, enums, methods, events).
+  Their entries encode name, then counted (name, type) fields, counted
+  (name, i32 LE) enum values, counted (name, type) arguments plus result type,
+  or payload type respectively. Enum names and their values are included.
+- Bind once with GameApp::bind_service using provider ID, version and the
+  consumer's expected fingerprint. Use call_bound for immediate and queued
+  calls; it validates the exact current provider registration before dispatch.
+  Do not auto-rebind or fall back on a negotiation or stale-binding failure.
+- Use drain_stamped_events and validate at point of delivery with event_for.
+  A captured event belongs only to its original still-live provider, not to
+  the next registration with the same service ID/version/hash.
+- Bindings are local owner-side capabilities, not cross-process tokens,
+  plugin authentication or caller-epoch verification. The Rust owner API has
+  no request replay cache. Hosts that cache replies must retain the binding
+  and check_binding before replay (and retain/check caller epoch).
+- The production ABI-22 bridge still uses the legacy call, shared drain and
+  cache. A compatible future opt-in route needs to bind caller epoch and
+  provider generation, validate the retry association before returning cached
+  bytes, and carry a generation association to managed event delivery without
+  changing legacy drain layout. Generated metadata alone does not enforce this.
+
+## Export and verify a linked contract
+
+1. Author a Rust type implementing GameModule, register its explicit Contract
+   and Service via ModuleContext, and statically register that module with your
+   host. For Rust-only code, the same provider can be registered into a GameApp
+   and invoked through its typed Rust API without CoreCLR. This is not a claim
+   that the production server loads native gameplay modules with SLForge off.
+2. Emit the **same registered Contract** as JSON using serde_json. Generate
+   the C# source/project/DLL with the command below, or embed the same
+   slforge_modules::export::generate API in your module's export executable.
+   Use an owned output directory and a distinct namespace per contract in
+   this tool version. Reference the generated .NET 8 assembly from your C#
+   plugin and obtain the typed service through Context.Services.Get.
+3. Use --contract-check on the same input/output to compare generated source,
+   project and manifest; no build and no writes. The project embeds the
+   resolved SDK project path, so compare on the same checkout/machine.
+   The service ID and version remain the on-wire identity: comparison is
+   an export-time gate, not a production handshake or provider-generation check.
+
+```powershell
+$env:CARGO_TARGET_DIR = 'D:\SLRusted-build-cache\target'
+$sdk = 'slforge/SLForge.SDK/SLForge.SDK.csproj'
+$contract = 'slforge/tests/wrapper-fixtures/wire-shapes.json'
+$out = 'D:\SLRusted-build-cache\native-module-wrapper-night\wire-shapes'
+cargo run --locked --offline --jobs 2 -p slforge-modules --bin slforge-export -- --contract $contract $out $sdk
+cargo run --locked --offline --jobs 2 -p slforge-modules --bin slforge-export -- --contract-check $contract $out $sdk
+$env:WireShapesSdk = Join-Path $out 'bin/Release/net8.0/SLForge.Fixture.WireShapes.dll'
+dotnet run --project slforge/tests/wrapper-fixtures/WrapperFixture.csproj -c Release
+```
 
 ## What already exists
 
@@ -17,7 +80,7 @@ does not require one.
 | [Resources](../crates/slforge-inprocess/src/resources.rs), [costs](../crates/slforge-inprocess/src/cost.rs), [managed manager](../slforge/SLForge.InProcess/PluginManager.cs) | ResourceGate/access phases, PluginEpochs, bounded CommandQueue/BackgroundResults, generation tags, per-plugin operation costs, explicit unload. | Building blocks, **not** a ready-made caller identity or authorization boundary for every service. In-process code is trusted. `Service::call(&mut self, method, args)` has no live `Session`. Never manufacture one, store a world pointer, or re-enter a borrowed callback. |
 | [Rust gameplay facade](../crates/sl-game/src/slforge_sdk.rs), [managed typed content](../slforge/SLForge.SDK/Plugin/PublicContent.cs), [session integration](../crates/sl-game/src/session.rs) | Existing typed item/effect registrations, serial and instance generations, player incarnations, scoped hooks, staged before-events, owner-deferred actions. | A service should reuse the one authoritative registry, not implement another timer wheel, ID allocator, physics model or client protocol. Static module registration is distinct from managed plugin load/reload. |
 
-## Proposed implementation order and gates
+## Remaining implementation order and gates
 
 1. **Freeze the export model.** Extend the explicit Rust contract description
    with a versioned schema, service/API fingerprint, dependency list, bounded
@@ -33,9 +96,11 @@ does not require one.
    serialize raw pointers, `usize`, or compiler layout.
 2. **Generate codecs and a typed binding, not another host.** Use a shared
    type visitor for both readers and writers, unique nested variable names,
-   and explicit reader-by-ref propagation. The current string replacement for
-   `ref r` does not parameterize primitive list reads; nested writers reuse
-   `item`. Evaluate all payloads including event-only lists. Check remaining
+   and explicit reader-by-ref propagation. The implemented list codec supplies
+   distinct nested locals, local reader references and helpers for event-only
+   collections. It checks element count against remaining wire bytes before
+   allocation. Still extend validation to all identifier/type collisions and
+   add a production contract fingerprint and negotiation gate. Check remaining
    bytes and per-type limits *before* allocating lists; reject trailing bytes,
    invalid UTF-8/booleans and non-finite numeric inputs where disallowed. Emit
    DTOs, enums, typed service methods, typed disposable subscriptions and
@@ -94,6 +159,38 @@ does not require one.
    role swap, disconnect, round reset, provider retirement, reload and
    overload. Never enable both mutators for the same action. Keep the old
    implementation selectable until the new one passes rollback and parity.
+
+## Verified Windows negotiation slice (15 December 2026)
+
+- 12 Rust library tests plus 1 generated ABI table/fingerprint test, no
+  failures or skips. The schema vector is independently derived; the
+  same-width reorder is rejected before the mutator. Re-registering the
+  same contract invalidates the old queued binding and buffered event,
+  leaves the unrelated service bound, and admits the fresh provider.
+- Scoped strict Clippy and fmt passed. Generated C# WireShapes DLL built
+  without errors or warnings; contract drift, game-table drift and the
+  independent managed codec fixture passed. The generated schema constant
+  was checked at emission. No managed runtime negotiation was exercised.
+
+## Verified Windows slice (14 December 2026)
+
+- Offline Rust: 9 slforge-modules tests, 1 ABI table/fingerprint drift test,
+  strict Clippy for the touched Rust crate. Direct Rust Counter calls, event
+  lifetime/removal and dependency checks execute without CoreCLR.
+- Generated WireShapes DLL built with no errors/warnings. Independent C#
+  consumer validated nested primitive arrays (including empty elements), DTO
+  and enum lists, typed primitive event delivery, and rejection of an
+  impossible wire length. Export drift and ABI 22 table/fingerprint checks
+  passed. No ABI 22 table slots, records, interest bits or event IDs changed.
+- Managed SDK: 445 assertions. The event dispatcher now does the retired-tag
+  check and install under the same lock, and checks that a copied subscription
+  remains installed before invoking it. Tests cover disposal and retirement
+  during an event batch; they are not a full native-module reload guarantee.
+- Live CoreCLR smoke used the existing server binary from 36a42348, with this
+  checkout's freshly generated Counter DLL and freshly built host, SDK and
+  normal C# UnifiedPlugin. Offline loopback passed typed Counter DTO, enum,
+  collection, event and error, managed Weather bridge and ordered plugin/module
+  disable. No new Rust server binary was built.
 
 ## Release evidence required for a future implementation
 

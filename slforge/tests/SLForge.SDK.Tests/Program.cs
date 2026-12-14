@@ -664,6 +664,33 @@ internal static unsafe partial class Program
         SlForgeNative.SubscriptionTag = null;
         Check(SlForgeNative.HandlerCount == 0, "retired tag cannot resurrect native handlers");
 
+        var duringDispatch = new object();
+        var retiredDeliveries = 0;
+        var disposedDeliveries = 0;
+        IDisposable? disposed = null;
+        using (SlForgeNative.Subscribe("svc", 1, "evt", _ =>
+        {
+            SlForgeNative.RemoveHandlersTagged(duringDispatch);
+            disposed!.Dispose();
+        }))
+        {
+            SlForgeNative.SubscriptionTag = duringDispatch;
+            using var retired = SlForgeNative.Subscribe("svc", 1, "evt", _ => retiredDeliveries++);
+            SlForgeNative.SubscriptionTag = null;
+            using (disposed = SlForgeNative.Subscribe("svc", 1, "evt", _ => disposedDeliveries++))
+            {
+                var events = new AbiWriter();
+                events.UInt32(1);
+                events.String("svc");
+                events.UInt32(1);
+                events.String("evt");
+                events.UInt32(0);
+                SlForgeNative.DispatchEvents(events.ToArray());
+            }
+        }
+        Check(retiredDeliveries == 0, "generation retired during drain cannot receive a copied event callback");
+        Check(disposedDeliveries == 0, "subscription disposed during drain cannot receive a copied event callback");
+
         // Lifetime token + periodic scheduling bound to the plugin generation.
         var schedulerPlugin = new CountingPlugin();
         Check(!schedulerPlugin.LifetimeToken.IsCancellationRequested, "lifetime token starts live");
