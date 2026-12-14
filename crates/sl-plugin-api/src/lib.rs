@@ -487,10 +487,28 @@ item_use_event!(
     ItemUseActivated,
     "A usable item activated (its effect applied; consumption may still follow)."
 );
-item_use_event!(
-    ItemUseCompleted,
-    "A usable item's use completed (consumed or finished normally)."
-);
+/// The authoritative custom instance at completion, before a consumable is destroyed.
+/// Never infer identity from the serial after the fact: it may already be reused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsumedCustomItem {
+    pub type_id: String,
+    pub type_generation: u64,
+    pub generation: u64,
+    pub state: String,
+}
+
+/// A usable item's use completed (consumed or finished normally).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemUseCompleted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub custom: Option<ConsumedCustomItem>,
+}
+
 item_use_event!(
     ItemUseCancelled,
     "A usable item's use was cancelled/interrupted before completion."
@@ -1481,6 +1499,9 @@ pub struct BeforeDamage {
     victim_net_id: u32,
     victim_player_id: i32,
     victim_incarnation: u64,
+    victim_role: i8,
+    victim_is_scp: bool,
+    victim_god_mode: bool,
 }
 
 impl BeforeDamage {
@@ -1498,7 +1519,28 @@ impl BeforeDamage {
             victim_net_id: 0,
             victim_player_id: 0,
             victim_incarnation: 0,
+            victim_role: -1,
+            victim_is_scp: false,
+            victim_god_mode: false,
         }
+    }
+
+    /// Immutable context for synchronous decisions; handlers must not re-enter the world.
+    pub fn with_victim_state(mut self, role: i8, is_scp: bool, god_mode: bool) -> Self {
+        self.victim_role = role;
+        self.victim_is_scp = is_scp;
+        self.victim_god_mode = god_mode;
+        self
+    }
+
+    pub fn victim_role(&self) -> i8 {
+        self.victim_role
+    }
+    pub fn victim_is_scp(&self) -> bool {
+        self.victim_is_scp
+    }
+    pub fn victim_is_god_mode(&self) -> bool {
+        self.victim_god_mode
     }
 
     /// Sets the victim identity captured at dispatch (0 fields = not captured).

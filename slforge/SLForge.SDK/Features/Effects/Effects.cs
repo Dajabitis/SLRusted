@@ -48,7 +48,7 @@ public readonly struct Effect : IEquatable<Effect>
 }
 
 /// <summary>Exact server effect class/GameObject names. Not client-only visual overrides.</summary>
-public readonly struct Effects : IEquatable<Effects>
+public readonly partial struct Effects : IEquatable<Effects>
 {
     readonly Player? carriedOwner;
     public EntityHandle Handle { get; }

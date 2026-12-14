@@ -27,6 +27,13 @@ public readonly struct CustomItemInstance : IEquatable<CustomItemInstance>
     /// <summary>True while the instance is live under this generation.</summary>
     public bool Exists => IsAssigned && SlForgeGame.TryCustomItemTypeOf(Serial, Generation, out _);
 
+    /// <summary>State of this exact item across transfers. Throws after it is consumed or retired.</summary>
+    public string State
+    {
+        get => GetState();
+        set => SetState(value);
+    }
+
     /// <summary>Reads the plugin-owned state. False for stale handles; context errors throw.</summary>
     public bool TryGetState(out string state)
     {

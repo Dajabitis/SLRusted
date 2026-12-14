@@ -538,18 +538,14 @@ public static unsafe partial class SlForgeGame
         return true;
     }
 
-    internal static int CustomItemUnregisterType(string typeId)
+    internal static bool CustomItemUnregisterType(string typeId, ulong generation)
     {
         EnsureGameplayApi();
         var typeBytes = CustomItemIdBytes(typeId, nameof(typeId));
         int destroyed = 0;
         fixed (byte* typePtr = typeBytes)
-        {
-            int status = gameplayApi.CustomItemUnregisterType(Api.Ctx, typePtr, typeBytes.Length, &destroyed);
-            if (status == 2) return 0;
-            Check(status);
-            return destroyed;
-        }
+            return Accepted(gameplayApi.CustomItemUnregisterType(Api.Ctx, typePtr,
+                typeBytes.Length, generation, &destroyed));
     }
 
     internal static bool CustomEffectRegister(string id, string owner, float tickIntervalSeconds, out ulong generation)

@@ -60,7 +60,18 @@ public readonly struct CustomEffectInstance : IEquatable<CustomEffectInstance>
             throw new GameEntityUnavailableException($"Custom effect instance '{TypeId}' generation {Generation} is unavailable");
     }
 
-    /// <summary>Updates intensity, remaining duration (restarted from now) and heal rate.</summary>
+    /// <summary>Update intensity and duration without changing the existing rate or state.</summary>
+    public bool TryUpdateParams(float intensity, float durationSeconds) =>
+        TryReadSnapshot(out var snapshot)
+            && TryUpdateParams(intensity, durationSeconds, snapshot.HealPerSecond);
+
+    public void UpdateParams(float intensity, float durationSeconds)
+    {
+        if (!TryUpdateParams(intensity, durationSeconds))
+            throw new GameEntityUnavailableException($"Custom effect instance '{TypeId}' generation {Generation} is unavailable");
+    }
+
+    /// <summary>Compatibility overload that also changes the native healing rate.</summary>
     public bool TryUpdateParams(float intensity, float durationSeconds, float healPerSecond) =>
         IsAssigned && SlForgeGame.CustomEffectUpdateParams(Owner.Handle, Incarnation, Generation,
             intensity, durationSeconds, healPerSecond);
@@ -160,6 +171,11 @@ public static class CustomEffects
     /// parameters before the instance exists.
     /// </summary>
     public static bool TryApply(Player player, string typeId, float intensity,
+        float durationSeconds, out CustomEffectInstance instance, string state = "") =>
+        TryApply(player, typeId, intensity, durationSeconds, 0, state, out instance);
+
+    /// <summary>Compatibility overload for effects using the native healing rate.</summary>
+    public static bool TryApply(Player player, string typeId, float intensity,
         float durationSeconds, float healPerSecond, string state, out CustomEffectInstance instance)
     {
         instance = default;
@@ -173,7 +189,7 @@ public static class CustomEffects
     }
 
     public static CustomEffectInstance Apply(Player player, string typeId, float intensity,
-        float durationSeconds, float healPerSecond, string state = "") =>
+        float durationSeconds, float healPerSecond = 0, string state = "") =>
         TryApply(player, typeId, intensity, durationSeconds, healPerSecond, state, out var instance) ? instance
         : throw new GameEntityUnavailableException($"Custom effect type '{typeId}' could not be applied to this player");
 }

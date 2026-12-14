@@ -274,6 +274,12 @@ public sealed class EffectStateChangedEvent
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
 
+/// <summary>Immutable role snapshot, captured before dispatch. Not a live role handle.</summary>
+public readonly record struct DamageRoleSnapshot(RoleTypeId Type, bool IsScp);
+
+/// <summary>Victim data safe to read inside a synchronous decision without re-entering the game.</summary>
+public readonly record struct DamagePlayerSnapshot(int PlayerId, DamageRoleSnapshot Role, bool IsGodModeEnabled);
+
 /// <summary>
 /// A damage attempt after server-side protection and before application.
 /// <see cref="Damage"/> is the pre-armor base amount a replacement is
@@ -295,7 +301,12 @@ public sealed class BeforeDamageEvent
     /// <summary>Attacker incarnation captured at dispatch, when the damage has an attacker.</summary>
     public PlayerIncarnationIdentity? AttackerIdentity { get; }
     /// <summary>Base damage amount; -1 is the host instant-kill sentinel, preserved as delivered.</summary>
-    public double Damage { get; private set; }
+    public double Damage { get => amount; set => SetDamage(value); }
+    double amount;
+    public DamagePlayerSnapshot Player { get; }
+    public bool IsInstantKill => amount == -1;
+    /// <summary>Cancellation is sticky. Setting true cannot undo a prior handler's decision.</summary>
+    public bool IsAllowed { get => !IsCancelled; set { if (!value) Cancel(); } }
     public bool IsCancelled { get; private set; }
     /// <summary>Damage handler kind of this attempt.</summary>
     public DamageKind Kind { get; }
@@ -306,7 +317,7 @@ public sealed class BeforeDamageEvent
         DamageKind kind = DamageKind.Universal, DamageTranslation translation = DamageTranslation.Unknown,
         uint attackerNetId = 0, int attackerPlayerId = 0, ulong attackerIncarnation = 0,
         uint victimNetId = 0, int victimPlayerId = 0, ulong victimIncarnation = 0,
-        bool validateDamage = true)
+        bool validateDamage = true, int victimRole = -1, bool victimIsScp = false, bool victimGodMode = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(victim);
         if (attacker is < 0)
@@ -317,7 +328,8 @@ public sealed class BeforeDamageEvent
         VictimIdentity = new(victim, victimNetId, victimPlayerId, victimIncarnation);
         AttackerIdentity = attacker is null ? null
             : new(attacker.Value, attackerNetId, attackerPlayerId, attackerIncarnation);
-        Damage = damage;
+        Player = new(victimPlayerId, new((RoleTypeId)victimRole, victimIsScp), victimGodMode);
+        amount = damage;
         IsCancelled = cancelled;
         Kind = kind;
         Translation = translation;
@@ -327,10 +339,12 @@ public sealed class BeforeDamageEvent
     internal static BeforeDamageEvent FromHost(int victim, uint victimNetId, int victimPlayerId,
         ulong victimIncarnation, int? attacker, uint attackerNetId, int attackerPlayerId,
         ulong attackerIncarnation, double damage, bool cancelled,
-        DamageKind kind, DamageTranslation translation) =>
+        DamageKind kind, DamageTranslation translation,
+        int victimRole = -1, bool victimIsScp = false, bool victimGodMode = false) =>
         new(victim, attacker, damage, cancelled, kind, translation,
             attackerNetId, attackerPlayerId, attackerIncarnation,
-            victimNetId, victimPlayerId, victimIncarnation, validateDamage: false);
+            victimNetId, victimPlayerId, victimIncarnation, validateDamage: false,
+            victimRole, victimIsScp, victimGodMode);
 
     /// <summary>Resolves the victim incarnation captured at dispatch; false when gone or reused.
     /// Context and native errors throw.</summary>
@@ -348,14 +362,14 @@ public sealed class BeforeDamageEvent
     public void SetDamage(double damage)
     {
         ValidateDamage(damage);
-        Damage = damage;
+        amount = damage;
     }
 
     public void Cancel() => IsCancelled = true;
 
     internal void RestoreState(double damage, bool cancelled)
     {
-        Damage = damage;
+        amount = damage;
         IsCancelled = cancelled;
     }
 

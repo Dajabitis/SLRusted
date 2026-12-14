@@ -1086,6 +1086,8 @@ pub struct Inventories {
 
 pub(crate) struct PendingItemUse {
     pub phase: i32,
+    pub incarnation: u64,
+    pub custom: Option<Box<sl_plugin_api::ConsumedCustomItem>>,
     pub conn: ConnectionId,
     pub serial: u16,
     pub item_type: i32,

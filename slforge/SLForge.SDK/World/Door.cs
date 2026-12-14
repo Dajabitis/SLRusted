@@ -27,6 +27,10 @@ public readonly struct Door : IEquatable<Door>
     public EntityHandle Handle => snapshot.Handle;
     public uint ComponentIndex => snapshot.ComponentIndex;
     public int? RoomIndex => snapshot.RoomIndex;
+    /// <summary>Whether the captured door had a room; this does not query the host.</summary>
+    public bool HasRoom => RoomIndex.HasValue;
+    /// <summary>Live room of this component, or null if the door or association is gone.</summary>
+    public Room? Room => TryGetRoom(out var room) ? room : null;
     public bool TargetOpen => snapshot.TargetOpen;
     public uint Locks => snapshot.Locks;
     public DoorLockReason ActiveLocks => snapshot.ActiveLocks;
@@ -58,14 +62,15 @@ public readonly struct Door : IEquatable<Door>
     /// <summary>The room this component belongs to in the current epoch, if the host lists one.</summary>
     public bool TryGetRoom(out Room room)
     {
-        if (RoomIndex is null)
+        // Indices can be reused after a map change. Re-resolve the exact component first.
+        if (!IsAssigned || !TryRefresh(out var fresh) || fresh.RoomIndex is not int index)
         {
             room = default;
             return false;
         }
         foreach (var candidate in Facility.Rooms)
         {
-            if (candidate.Index == RoomIndex.Value)
+            if (candidate.Index == index)
             {
                 room = candidate;
                 return true;

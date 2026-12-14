@@ -1786,6 +1786,7 @@ fn plugin_directory(root: &Path, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    mod public_api;
     use super::*;
     use slforge_inprocess::resources::ResourceSet;
 
@@ -2524,6 +2525,7 @@ mod tests {
             20,
         );
         restarted.set_inventories(Inventories::new(items_data.clone()));
+        restarted.carry_custom_item_types(&mut session);
         restarted.carry_custom_effect_types(&mut session);
         session.drain_pending_events(&mut server, &players);
         restarted.on_player_added(1);

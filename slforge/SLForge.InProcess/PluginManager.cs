@@ -1307,14 +1307,15 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
-    internal void ItemUseCompleted(NativeItemUse value)
+    internal void ItemUseCompleted(NativeItemUse value, string? typeId = null, string? state = null,
+        ulong generation = 0, ulong typeGeneration = 0)
     {
         CheckThread();
         dispatchDepth++;
         try
         {
             var args = new ItemUseCompletedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
-                value.Serial, (ItemTypeId)value.ItemType);
+                value.Serial, (ItemTypeId)value.ItemType, typeId, state, generation, typeGeneration);
             foreach (var id in Ids)
             {
                 var item = plugins[id];
@@ -3010,7 +3011,8 @@ sealed unsafe class PluginManager : IDisposable
                     staged.HasAttacker != 0 ? staged.Attacker : null,
                     staged.AttackerNetId, staged.AttackerPlayerId, staged.AttackerIncarnation,
                     staged.Damage, staged.Cancelled != 0,
-                    (DamageKind)staged.KindTag, (DamageTranslation)staged.Translation);
+                    (DamageKind)staged.KindTag, (DamageTranslation)staged.Translation,
+                    staged.VictimRole, staged.VictimIsScp != 0, staged.VictimGodMode != 0);
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {

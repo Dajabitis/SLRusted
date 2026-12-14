@@ -605,7 +605,7 @@ impl GameModule for RegenProbe {
         let completions = self.completions.clone();
         context.subscribe::<ItemUseCompleted>(move |e: &mut ItemUseCompleted| {
             if e.serial == tonic {
-                completions.lock().unwrap().push(*e);
+                completions.lock().unwrap().push(e.clone());
             }
         })?;
         context.subscribe::<BeforeCustomEffectApplied>(|e: &mut BeforeCustomEffectApplied| {
@@ -712,7 +712,8 @@ impl Fixture {
 fn custom_effects_real_tonic_stacks_rate_change_and_expiry() {
     let Some(mut f) = fixture() else { return };
     f.step(0.0);
-    f.session
+    let type_generation = f
+        .session
         .register_custom_item_type("probe:tonic", item::MEDKIT, "regen-probe")
         .unwrap();
     let (serial, item_generation) = f
@@ -726,6 +727,10 @@ fn custom_effects_real_tonic_stacks_rate_change_and_expiry() {
             f.now,
         )
         .unwrap();
+    assert!(
+        f.session
+            .set_custom_item_state(serial, item_generation, "dose:2")
+    );
     let module = RegenProbe {
         tonic: serial,
         ..Default::default()
@@ -744,6 +749,14 @@ fn custom_effects_real_tonic_stacks_rate_change_and_expiry() {
     let commands = std::mem::take(&mut *module.completions.lock().unwrap());
     assert_eq!(commands.len(), 1);
     let e = &commands[0];
+    let custom = e
+        .custom
+        .as_ref()
+        .expect("completion retains the consumed instance");
+    assert_eq!(custom.type_id, "probe:tonic");
+    assert_eq!(custom.generation, item_generation);
+    assert_eq!(custom.type_generation, type_generation);
+    assert_eq!(custom.state, "dose:2");
     assert_eq!(e.connection_id, 1);
     let inc = f.session.plugin_player_incarnation(1);
     assert_eq!(inc, e.player_incarnation);
@@ -911,6 +924,7 @@ fn custom_effects_identity_role_death_disconnect_reload_and_round_restart() {
     f.assert_stale_effect(2, inc3, unload);
     let restart = f.regen(2, 1.0, 60.0, 1.0).unwrap();
     let mut next = f.fresh_session();
+    next.carry_custom_item_types(&mut f.session);
     next.carry_custom_effect_types(&mut f.session);
     f.session.drain_pending_events(&mut f.server, &f.players);
     f.session = next;

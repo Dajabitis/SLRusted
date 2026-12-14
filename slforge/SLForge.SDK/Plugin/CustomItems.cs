@@ -7,7 +7,7 @@ namespace SLForge.SDK.Plugin;
 /// the owning plugin id is stamped as the registration owner, and every
 /// registration is removed (destroying its live instances) on unload/reload.
 /// </summary>
-public interface IPluginCustomItems
+public partial interface IPluginCustomItems
 {
     /// <summary>
     /// Registers a custom item type rendered with a vanilla appearance type
@@ -22,7 +22,7 @@ public interface IPluginCustomItems
     CustomItemType Register(string id, ItemTypeId appearance);
 }
 
-internal sealed class PluginCustomItemRegistry : IPluginCustomItems
+internal sealed partial class PluginCustomItemRegistry : IPluginCustomItems
 {
     readonly object gate = new();
     readonly Func<string> ownerId;
@@ -54,7 +54,13 @@ internal sealed class PluginCustomItemRegistry : IPluginCustomItems
     {
         try
         {
-            SlForgeGame.CustomItemUnregisterType(registration.Id);
+            if (!SlForgeGame.CustomItemUnregisterType(registration.Id, registration.Generation))
+            {
+                registration.Detach();
+                lock (gate) entries.Remove(registration);
+                Unbind(registration);
+                return false;
+            }
         }
         catch (Exception error)
         {
@@ -62,6 +68,7 @@ internal sealed class PluginCustomItemRegistry : IPluginCustomItems
             return false;
         }
         lock (gate) entries.Remove(registration);
+        Unbind(registration);
         return true;
     }
 

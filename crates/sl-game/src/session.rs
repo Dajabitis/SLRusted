@@ -4624,6 +4624,11 @@ impl Session {
                         .inventories
                         .as_ref()
                         .and_then(|inv| inv.item_by_serial(c, s));
+                    // Queue while the custom serial still resolves. Delivery remains
+                    // after native consumption, alongside the other pending events.
+                    if let Some(item_type) = consumed_type {
+                        self.dispatch_item_use_completed(c, s, item_type);
+                    }
                     if consumed_type.is_some_and(crate::scp244::is_jar) {
                         if let Some(inv) = self.inventories.as_mut() {
                             inv.use_lock(s, None);
@@ -4640,9 +4645,6 @@ impl Session {
                         );
                     } else if let Some(inv) = &mut self.inventories {
                         inv.consume(c, s, players, world, server, now);
-                    }
-                    if let Some(item_type) = consumed_type {
-                        self.dispatch_item_use_completed(c, s, item_type);
                     }
                     None
                 }
@@ -9110,7 +9112,8 @@ impl Session {
         now: f64,
     ) -> (Outcome, f32) {
         // PlayerStats.DealDamage: god mode takes nothing.
-        if self.has_admin_flag(victim, admin::admin_flag::GOD_MODE) {
+        let god_mode = self.has_admin_flag(victim, admin::admin_flag::GOD_MODE);
+        if god_mode {
             return (Outcome::Nothing, 0.0);
         }
         let Some(mut stats) = self.health.get(&victim).cloned() else {
@@ -9249,7 +9252,14 @@ impl Session {
         // death saves below, so plugins can cancel hits those would stop.
         let (kind_tag, translation) = handler.plugin_tag();
         let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage)
-            .with_kind(kind_tag, translation);
+            .with_kind(kind_tag, translation)
+            // The public Role.IsScp predicate is team-based, unlike the physical
+            // body classifier above (which deliberately excludes SCP-079).
+            .with_victim_state(
+                role,
+                self.team_of(victim) == i32::from(team::SCPS),
+                god_mode,
+            );
         if let Some(attacker_conn) = attacker
             && let Some(attacker_handle) = players.get(attacker_conn)
         {

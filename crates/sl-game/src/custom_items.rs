@@ -23,6 +23,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// within the process, so a handle from a previous `Session` (round restart)
 /// can never alias a same-serial instance in the new one.
 static NEXT_INSTANCE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static NEXT_TYPE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn next_generation(counter: &AtomicU64) -> Option<u64> {
+    counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .ok()
+        .map(|n| n + 1)
+}
 
 /// Why a type registration was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,7 +67,7 @@ pub struct CustomItemTypeDef {
     pub id: String,
     pub appearance: i32,
     pub owner: String,
-    /// Owner-scoped registration generation (monotonic per owner per session).
+    /// Process-wide registration generation, unique even across owner changes.
     pub generation: u64,
 }
 
@@ -67,7 +75,7 @@ pub struct CustomItemTypeDef {
 #[derive(Clone, Debug)]
 pub struct CustomItemInstance {
     pub type_id: String,
-    /// Never-reused per-session instance generation (the handle generation).
+    /// Never-reused process-wide instance generation (the handle generation).
     pub instance_generation: u64,
     /// Definition generation captured at spawn; stale after re-registration.
     pub type_generation: u64,
@@ -79,12 +87,28 @@ pub struct CustomItemInstance {
 pub struct CustomItems {
     types: BTreeMap<String, CustomItemTypeDef>,
     instances: HashMap<u16, CustomItemInstance>,
-    /// Last generation issued per owner; kept after unregister so a
-    /// re-registration never reissues an old generation.
-    owner_generations: HashMap<String, u64>,
 }
 
 impl CustomItems {
+    pub(crate) fn inherit_types(&mut self, previous: &mut Self) {
+        self.types = std::mem::take(&mut previous.types);
+        previous.instances.clear();
+    }
+
+    pub(crate) fn snapshot(&self, serial: u16) -> Option<Box<sl_plugin_api::ConsumedCustomItem>> {
+        let instance = self.instances.get(&serial)?;
+        let def = self.types.get(&instance.type_id)?;
+        if instance.type_generation != def.generation {
+            return None;
+        }
+        Some(Box::new(sl_plugin_api::ConsumedCustomItem {
+            type_id: instance.type_id.clone(),
+            type_generation: instance.type_generation,
+            generation: instance.instance_generation,
+            state: instance.state.clone(),
+        }))
+    }
+
     /// Registers a type for `owner`, returning the issued owner generation.
     pub fn register(
         &mut self,
@@ -98,9 +122,8 @@ impl CustomItems {
         if self.types.contains_key(id) || self.types.len() >= MAX_CUSTOM_ITEM_TYPES {
             return Err(RegisterError::Conflict);
         }
-        let generation = self.owner_generations.entry(owner.to_owned()).or_insert(0);
-        *generation = generation.checked_add(1).ok_or(RegisterError::Conflict)?;
-        let generation = *generation;
+        // A new owner of the same public ID must not receive the old owner's events.
+        let generation = next_generation(&NEXT_TYPE_GENERATION).ok_or(RegisterError::Conflict)?;
         self.types.insert(
             id.to_owned(),
             CustomItemTypeDef {
@@ -161,7 +184,7 @@ impl CustomItems {
             return None;
         }
         let def = self.types.get(type_id)?;
-        let generation = NEXT_INSTANCE_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        let generation = next_generation(&NEXT_INSTANCE_GENERATION)?;
         self.instances.insert(
             serial,
             CustomItemInstance {
@@ -269,6 +292,30 @@ mod tests {
         // A fresh store (round restart) cannot resurrect the old handle.
         let restarted = CustomItems::default();
         assert!(restarted.lookup(7, gen2).is_none());
+    }
+
+    #[test]
+    fn distinct_owners_and_restarts_do_not_alias_consumed_items() {
+        let mut store = CustomItems::default();
+        let first = store.register("probe:tonic", 21, "alpha").unwrap();
+        let item = store.spawn(7, "probe:tonic").unwrap();
+        assert!(store.set_state(7, item, "dose:2"));
+        let completion = store.snapshot(7).unwrap();
+        assert_eq!(store.unregister_owner("alpha"), vec![7]);
+        let second = store.register("probe:tonic", 21, "beta").unwrap();
+        assert_ne!(first, second);
+        let fresh = store.spawn(7, "probe:tonic").unwrap();
+        assert_eq!(completion.type_generation, first);
+        assert_eq!(completion.state, "dose:2");
+        assert_ne!(completion.generation, fresh);
+        let mut restarted = CustomItems::default();
+        restarted.inherit_types(&mut store);
+        assert!(restarted.lookup(7, fresh).is_none());
+        assert_eq!(
+            restarted.type_def("probe:tonic").unwrap().generation,
+            second
+        );
+        assert!(restarted.spawn(7, "probe:tonic").is_some());
     }
 
     #[test]

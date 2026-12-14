@@ -7,11 +7,11 @@ namespace SLForge.SDK.Plugin;
 /// the owning plugin id is stamped as the registration owner, and every
 /// registration is removed on unload/reload (removing live instances).
 /// </summary>
-public interface IPluginCustomEffects
+public partial interface IPluginCustomEffects
 {
     /// <summary>
     /// Registers a server-only custom effect type with a periodic tick
-    /// interval (0.05..60 seconds; ticks drive heal and Ticked events only
+    /// interval (0.05..60 seconds; ticks drive the registered behavior
     /// while instances are live). Type ids are single tokens of at most 128
     /// bytes with no whitespace, control characters or path separators;
     /// they are unique server-wide across plugins. Call from owner work
@@ -21,15 +21,19 @@ public interface IPluginCustomEffects
 
     /// <summary>Apply a new independent stack. Use TryUpdateParams on a live handle to refresh it.</summary>
     bool TryApply(Player player, string typeId, float intensity, float durationSeconds,
+        out CustomEffectInstance instance, string state = "");
+
+    /// <summary>Compatibility overload for effects using the native healing rate.</summary>
+    bool TryApply(Player player, string typeId, float intensity, float durationSeconds,
         float healPerSecond, string state, out CustomEffectInstance instance);
 
     CustomEffectInstance Apply(Player player, string typeId, float intensity,
-        float durationSeconds, float healPerSecond, string state = "");
+        float durationSeconds, float healPerSecond = 0, string state = "");
 
     IReadOnlyList<CustomEffectInstance> GetInstances(Player player, string typeId);
 }
 
-internal sealed class PluginCustomEffectRegistry : IPluginCustomEffects
+internal sealed partial class PluginCustomEffectRegistry : IPluginCustomEffects
 {
     readonly object gate = new();
     readonly Func<string> ownerId;
@@ -44,6 +48,10 @@ internal sealed class PluginCustomEffectRegistry : IPluginCustomEffects
     }
 
     public bool TryApply(Player player, string typeId, float intensity, float durationSeconds,
+        out CustomEffectInstance instance, string state = "") =>
+        TryApply(player, typeId, intensity, durationSeconds, 0, state, out instance);
+
+    public bool TryApply(Player player, string typeId, float intensity, float durationSeconds,
         float healPerSecond, string state, out CustomEffectInstance instance)
     {
         ThrowIfStopped();
@@ -52,7 +60,7 @@ internal sealed class PluginCustomEffectRegistry : IPluginCustomEffects
     }
 
     public CustomEffectInstance Apply(Player player, string typeId, float intensity,
-        float durationSeconds, float healPerSecond, string state = "")
+        float durationSeconds, float healPerSecond = 0, string state = "")
     {
         ThrowIfStopped();
         return Features.Effects.CustomEffects.Apply(player, typeId, intensity, durationSeconds, healPerSecond, state);
@@ -92,6 +100,7 @@ internal sealed class PluginCustomEffectRegistry : IPluginCustomEffects
                 // A stale type may have been replaced by another owner.
                 registration.Detach();
                 lock (gate) entries.Remove(registration);
+                Unbind(registration);
                 return false;
             }
         }
@@ -101,6 +110,7 @@ internal sealed class PluginCustomEffectRegistry : IPluginCustomEffects
             return false;
         }
         lock (gate) entries.Remove(registration);
+        Unbind(registration);
         return true;
     }
 

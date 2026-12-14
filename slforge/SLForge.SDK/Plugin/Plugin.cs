@@ -23,9 +23,9 @@ public sealed class PluginLogger
 }
 
 /// <summary>A managed plugin instance. The host calls lifecycle methods serially.</summary>
-public abstract class Plugin
+public abstract partial class Plugin
 {
-    readonly PluginEventSubscriptions subscriptions = new();
+    readonly PluginEventSubscriptions subscriptions;
     readonly PluginCommandRegistry commands = new();
     readonly PluginCustomItemRegistry customItems;
     readonly PluginCustomEffectRegistry customEffects;
@@ -110,6 +110,7 @@ public abstract class Plugin
 
     protected Plugin()
     {
+        subscriptions = new(Defer);
         customItems = new(() => Id);
         customEffects = new(() => Id);
         subscriptions.DamageInterestChanged = () => DamageInterestChanged?.Invoke();
@@ -188,6 +189,7 @@ public abstract class Plugin
         customEffectAppliedError = error => Log.Error($"CustomEffectApplied handler failed: {error}");
         customEffectRemovedError = error => Log.Error($"CustomEffectRemoved handler failed: {error}");
         customEffectTickedError = error => Log.Error($"CustomEffectTicked handler failed: {error}");
+        InitializePublicContent();
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -552,7 +554,21 @@ public abstract class Plugin
     internal void DispatchRoleChangedTyped(RoleChangedEvent value) =>
         subscriptions.DispatchRoleChanged(value, roleChangedError);
 
-    internal void ClearEventSubscriptions() => subscriptions.Clear();
+    partial void InitializePublicContent();
+    partial void ClearPublicContent();
+
+    internal void ClearEventSubscriptions()
+    {
+        subscriptions.Clear();
+        ClearPublicContent();
+    }
+
+    /// <summary>Schedules a one-shot callback for the next safe owner-command phase, after
+    /// enable. Not inline. Admission failures throw; callback failures are logged. Work for
+    /// an unloaded generation is discarded. Register custom types here before granting them.</summary>
+    protected void OnServerReady(Action action) => Defer(action);
+
+    internal void Defer(Action action) => OwnerWork.Post(action);
 
     /// <summary>Reads settings.json, writing the supplied defaults only on first use.</summary>
     protected T LoadOrCreateConfig<T>(T defaults) where T : class

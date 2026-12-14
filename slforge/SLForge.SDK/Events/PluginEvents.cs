@@ -3,6 +3,9 @@ namespace SLForge.SDK.Events;
 /// <summary>Typed event subscriptions owned by one plugin instance/generation.</summary>
 public interface IPluginEvents
 {
+    /// <summary>Scoped player lifecycle callbacks and synchronous staged decisions.</summary>
+    PlayerSubscriptions Player { get; }
+
     /// <summary>
     /// Subscribes to completed role assignments. Higher priority runs first; ties keep
     /// registration order. The returned token unsubscribes. All subscriptions die with
@@ -484,8 +487,11 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
 
-    internal PluginEventSubscriptions()
+    public PlayerSubscriptions Player { get; }
+
+    internal PluginEventSubscriptions(Action<Action> defer)
     {
+        Player = new(this, defer);
         damageHandlers = new EventChannel<BeforeDamageEvent>(() => DamageInterestChanged?.Invoke());
         roleChangeHandlers = new EventChannel<BeforeRoleChangeEvent>(() => DamageInterestChanged?.Invoke());
         diedHandlers = new EventChannel<PlayerDiedEvent>(() => DamageInterestChanged?.Invoke());

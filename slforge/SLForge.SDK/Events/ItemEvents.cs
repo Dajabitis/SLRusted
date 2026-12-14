@@ -213,8 +213,22 @@ public sealed class ItemUseActivatedEvent : ItemUseEvent
 /// <summary>A usable item's use completed (consumed or finished normally).</summary>
 public sealed class ItemUseCompletedEvent : ItemUseEvent
 {
+    /// <summary>Copied before consumption; null for vanilla items. Safe after serial reuse.</summary>
+    public string? CustomTypeId { get; }
+    public string? CustomState { get; }
+    public ulong CustomGeneration { get; }
+    public ulong CustomTypeGeneration { get; }
+
     internal ItemUseCompletedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
-        uint serial, ItemTypeId itemType) : base(connectionId, netId, playerId, incarnation, serial, itemType) { }
+        uint serial, ItemTypeId itemType, string? customTypeId = null, string? customState = null,
+        ulong customGeneration = 0, ulong customTypeGeneration = 0)
+        : base(connectionId, netId, playerId, incarnation, serial, itemType)
+    {
+        CustomTypeId = customTypeId;
+        CustomState = customState;
+        CustomGeneration = customGeneration;
+        CustomTypeGeneration = customTypeGeneration;
+    }
 }
 
 /// <summary>A usable item's use was cancelled/interrupted before completion.</summary>

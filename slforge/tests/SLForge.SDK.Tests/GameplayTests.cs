@@ -15,6 +15,7 @@ using SLForge.SDK.World;
 internal static unsafe partial class Program
 {
     static int lastRole, lastFlags;
+    static int medkitsGiven;
     static string? lastBroadcastText;
     static int lastBroadcastDuration;
     static uint lastBroadcastFlags;
@@ -35,6 +36,11 @@ internal static unsafe partial class Program
         Check(!SlForgeGame.HasGameplayApiV1, "legacy host capability");
         Expect<NotSupportedException>(() => _ = Round.State);
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
+        SetGameplayTable();
+        CheckGameplayApi();
+    }
+
+    static void SetGameplayTable() =>
         SlForgeGame.SetGameplayApi(new GameplayApiNative
         {
             SetRole = &GRole, AddHealth = &GHeal, Kill = &GKill, GiveItem = &GGive,
@@ -68,7 +74,11 @@ internal static unsafe partial class Program
             CustomEffectRemove = &GEffectRemove, CustomEffectInfo = &GEffectInfo,
             CustomEffectSetState = &GEffectState, CustomEffectUpdateParams = &GEffectUpdate, CustomEffectList = &GEffectList,
         });
+
+    static void CheckGameplayApi()
+    {
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
+        PublicWorldTests();
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         var p = Player.GetByConnectionId(ConnectionId);
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
@@ -181,6 +191,8 @@ internal static unsafe partial class Program
             "refresh and extend");
         Check(fx.TryRemove() && !fx.Exists && !fx.TryRemove(), "removed generation rejected");
         Check(regen.Unregister() && !regen.Unregister(), "generation-bound type unregister");
+        PublicPlayerTests(p);
+        PublicContentTests(p);
         var oldEffects = customProbe.CustomEffects;
         customProbe.ClearCustomEffectRegistrations();
         Expect<ObjectDisposedException>(() => oldEffects.Apply(p, "fx:regen", 1, 1, 1));
@@ -231,7 +243,7 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GKill(IntPtr c, EntityHandle h) => GPlayer(h);
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GGive(IntPtr c, EntityHandle h, int item, uint amount, uint* serial) { int s = GPlayer(h); if (s != 0) return s; if (item == 29 && amount > 0) { *serial = 0; return 0; } if (item == 14 && amount == 0) { *serial = 99; return 0; } return 2; }
+    static int GGive(IntPtr c, EntityHandle h, int item, uint amount, uint* serial) { int s = GPlayer(h); if (s != 0) return s; if (item == 29 && amount > 0) { *serial = 0; return 0; } if (item == 14 && amount == 0) { medkitsGiven++; *serial = 99; return 0; } return 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GSelect(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); return s != 0 ? s : serial == 99 ? 0 : 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -340,7 +352,14 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCustomUnregisterOwner(IntPtr c, byte* owner, int ownerLen, int* destroyed) { *destroyed = 0; customTypes.Clear(); customStates.Clear(); return Status(); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GCustomUnregisterType(IntPtr c, byte* type, int typeLen, int* destroyed) { *destroyed = 0; customTypes.Remove(System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(type, typeLen))); return Status(); }
+    static int GCustomUnregisterType(IntPtr c, byte* type, int typeLen, ulong generation, int* destroyed)
+    {
+        *destroyed = 0;
+        var status = Status();
+        if (status != 0) return status;
+        return generation == 1 && customTypes.Remove(System.Text.Encoding.UTF8.GetString(
+            new ReadOnlySpan<byte>(type, typeLen))) ? 0 : 2;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCustomSpawnPlayer(IntPtr c, EntityHandle h, byte* type, int typeLen, uint* serial, ulong* generation)
     {

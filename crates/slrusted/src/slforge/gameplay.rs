@@ -1601,6 +1601,7 @@ unsafe extern "C" fn custom_item_unregister_type(
     ctx: *mut (),
     type_ptr: *const u8,
     type_len: i32,
+    generation: u64,
     out_destroyed: *mut i32,
 ) -> i32 {
     with_player_api(ctx, true, |api| unsafe {
@@ -1610,6 +1611,11 @@ unsafe extern "C" fn custom_item_unregister_type(
         let Some(type_id) = text(type_ptr, type_len) else {
             return 3;
         };
+        // Same owner thread / same guarded call: no callback can replace the type
+        // between the generation check and the synchronous removal.
+        if (&*api.session).custom_item_type_generation(&type_id) != Some(generation) {
+            return 2;
+        }
         *out_destroyed = (&mut *api.session).unregister_custom_item_type(
             &type_id,
             &*api.players,

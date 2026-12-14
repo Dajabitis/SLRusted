@@ -34,6 +34,11 @@ internal static unsafe partial class Program
 
     static int Main()
     {
+        if (Environment.GetEnvironmentVariable("SLFORGE_DX_BENCH") == "1")
+        {
+            BenchPublicApi();
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("SLFORGE_BENCH") == "1")
         {
             BenchDispatch();

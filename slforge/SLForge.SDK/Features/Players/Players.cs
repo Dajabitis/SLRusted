@@ -66,29 +66,44 @@ public static class Players
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         var text = query.Trim();
-        if (int.TryParse(text, out var playerId) && TryGetByPlayerId(playerId, out player))
-            return true;
-        Player? prefixMatch = null;
-        foreach (var candidate in List)
+        var candidates = List;
+        if (int.TryParse(text, out var playerId))
         {
-            if (!candidate.TryGetNickname(out var nickname) || nickname is null) continue;
-            if (string.Equals(nickname, text, StringComparison.OrdinalIgnoreCase))
-            {
-                player = candidate;
-                return true;
-            }
-            if (nickname.StartsWith(text, StringComparison.OrdinalIgnoreCase))
-            {
-                if (prefixMatch is not null)
-                {
-                    player = default;
-                    return false;
-                }
-                prefixMatch = candidate;
-            }
+            foreach (var candidate in candidates)
+                if (candidate.PlayerId == playerId) { player = candidate; return true; }
         }
-        player = prefixMatch ?? default;
-        return prefixMatch is not null;
+
+        // Do not return an ambiguous prefix before seeing a possible later exact match.
+        // Conversely, never allow the first of two identical names to win by iteration order.
+        var matches = new NameMatches();
+        foreach (var candidate in candidates)
+            if (candidate.TryGetNickname(out var nickname) && nickname is not null)
+                matches.Add(candidate, nickname, text);
+        return matches.TryGet(out player);
+    }
+
+    internal struct NameMatches
+    {
+        Player best;
+        bool hasMatch, exact, ambiguous;
+
+        internal void Add(Player candidate, string nickname, string text)
+        {
+            if (!nickname.StartsWith(text, StringComparison.OrdinalIgnoreCase)) return;
+            bool isExact = nickname.Length == text.Length;
+            if (hasMatch && isExact == exact) { ambiguous = true; return; }
+            if (exact) return;
+            best = candidate;
+            exact = isExact;
+            hasMatch = true;
+            ambiguous = false;
+        }
+
+        internal readonly bool TryGet(out Player player)
+        {
+            player = hasMatch && !ambiguous ? best : default;
+            return hasMatch && !ambiguous;
+        }
     }
 
     public static bool TryGetByPlayerId(int playerId, out Player player)

@@ -4211,6 +4211,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 drop(_profile_round_build);
                 metrics.round_restarts.inc();
                 next.session.carry_role_history(&mut session);
+                next.session.carry_custom_item_types(&mut session);
                 next.session.carry_custom_effect_types(&mut session);
                 next.session.carry_resource_lifecycle(&session);
                 next.session.note_round_restarted();

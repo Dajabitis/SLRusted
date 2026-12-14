@@ -395,8 +395,8 @@ impl Session {
     /// Registers a custom item type owned by `owner` (a plugin/module id).
     /// `appearance` is a vanilla `ItemType` value clients see; ammo types and
     /// SCP-330 (whose world pickups require a candy set) are refused.
-    /// Returns the issued owner generation (monotonic per owner per session;
-    /// re-registration after unregister never reissues one).
+    /// Registration generations are process-wide; even a new owner of the same ID
+    /// cannot revive a previous registration.
     pub fn register_custom_item_type(
         &mut self,
         id: &str,
@@ -417,6 +417,23 @@ impl Session {
             return Err(RegisterError::Invalid);
         }
         inv.custom_items.register(id, appearance, owner)
+    }
+
+    /// On round replacement only definitions follow the plugin host, never live items.
+    pub fn carry_custom_item_types(&mut self, previous: &mut Self) {
+        if let (Some(next), Some(old)) = (&mut self.inventories, &mut previous.inventories) {
+            next.custom_items.inherit_types(&mut old.custom_items);
+        }
+    }
+
+    pub fn custom_item_type_generation(&self, id: &str) -> Option<u64> {
+        Some(
+            self.inventories
+                .as_ref()?
+                .custom_items
+                .type_def(id)?
+                .generation,
+        )
     }
 
     /// Unregisters one custom item type, destroying its live instances
@@ -1555,6 +1572,9 @@ impl Session {
             };
             let (net_id, player_id) = (handle.net_id, handle.player_id);
             let incarnation = self.plugin_player_incarnation(conn);
+            if incarnation != pending.incarnation {
+                continue;
+            }
             let serial = u32::from(pending.serial);
             let item_type = pending.item_type;
             match pending.phase {
@@ -1595,6 +1615,7 @@ impl Session {
                     server
                         .plugin_events()
                         .dispatch(&mut sl_plugin_api::ItemUseCompleted {
+                            custom: pending.custom.map(|custom| *custom),
                             connection_id: conn,
                             net_id,
                             player_id,
@@ -2606,11 +2627,18 @@ impl Session {
     }
 
     fn record_item_use(&mut self, phase: i32, conn: ConnectionId, serial: u16, item_type: i32) {
+        let incarnation = self.plugin_player_incarnation(conn);
         if let Some(inventories) = &mut self.inventories {
             inventories
                 .pending_item_uses
                 .push(crate::inventory::PendingItemUse {
                     phase,
+                    incarnation,
+                    custom: if phase == 2 {
+                        inventories.custom_items.snapshot(serial)
+                    } else {
+                        None
+                    },
                     conn,
                     serial,
                     item_type,

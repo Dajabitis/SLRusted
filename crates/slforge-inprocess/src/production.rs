@@ -43,6 +43,9 @@ struct NativeDamage {
     victim_net_id: u32,
     victim_player_id: i32,
     victim_incarnation: u64,
+    victim_role: i32,
+    victim_is_scp: i32,
+    victim_god_mode: i32,
 }
 
 #[repr(C)]
@@ -109,6 +112,17 @@ struct NativeItemEvent {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct NativeConsumedCustomItem {
+    type_generation: u64,
+    generation: u64,
+    type_ptr: *const u8,
+    state_ptr: *const u8,
+    type_len: i32,
+    state_len: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct NativeItemUse {
     connection_id: i32,
     net_id: u32,
@@ -116,6 +130,7 @@ struct NativeItemUse {
     incarnation: u64,
     serial: u32,
     item_type: i32,
+    custom: *const NativeConsumedCustomItem,
 }
 
 #[repr(C)]
@@ -2058,21 +2073,31 @@ impl Host {
         Ok(())
     }
 
-    fn item_use<E>(
+    fn item_use(
         &self,
         callback: &Option<ManagedFunction<ManagedItemUse>>,
-        event: &E,
+        custom: Option<&sl_plugin_api::ConsumedCustomItem>,
         fields: (i32, u32, i32, u64, u32, i32),
         label: &str,
     ) -> Result<(), String> {
-        let _ = event;
         if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_ITEM_USE == 0 {
             return Ok(());
         }
         let Some(callback) = callback else {
             return Ok(());
         };
+        let snapshot = custom.map(|item| NativeConsumedCustomItem {
+            type_generation: item.type_generation,
+            generation: item.generation,
+            type_ptr: item.type_id.as_ptr(),
+            state_ptr: item.state.as_ptr(),
+            type_len: item.type_id.len() as i32,
+            state_len: item.state.len() as i32,
+        });
         let value = NativeItemUse {
+            custom: snapshot
+                .as_ref()
+                .map_or(std::ptr::null(), std::ptr::from_ref),
             connection_id: fields.0,
             net_id: fields.1,
             player_id: fields.2,
@@ -2081,7 +2106,8 @@ impl Host {
             item_type: fields.5,
         };
         let _guard = self.enter_callback()?;
-        // SAFETY: copied scalars only; signature matches the managed entry.
+        // SAFETY: snapshot and both borrowed UTF-8 strings live for this
+        // synchronous callback; the host copies them before plugin dispatch.
         let status = unsafe { (callback)(&value) };
         if status != 0 {
             return Err(format!("managed {label} event failed: {status}"));
@@ -2092,7 +2118,7 @@ impl Host {
     fn item_use_started(&self, event: &ItemUseStarted) -> Result<(), String> {
         self.item_use(
             &self.item_use_started,
-            event,
+            None,
             (
                 event.connection_id,
                 event.net_id,
@@ -2108,7 +2134,7 @@ impl Host {
     fn item_use_activated(&self, event: &ItemUseActivated) -> Result<(), String> {
         self.item_use(
             &self.item_use_activated,
-            event,
+            None,
             (
                 event.connection_id,
                 event.net_id,
@@ -2124,7 +2150,7 @@ impl Host {
     fn item_use_completed(&self, event: &ItemUseCompleted) -> Result<(), String> {
         self.item_use(
             &self.item_use_completed,
-            event,
+            event.custom.as_ref(),
             (
                 event.connection_id,
                 event.net_id,
@@ -2140,7 +2166,7 @@ impl Host {
     fn item_use_cancelled(&self, event: &ItemUseCancelled) -> Result<(), String> {
         self.item_use(
             &self.item_use_cancelled,
-            event,
+            None,
             (
                 event.connection_id,
                 event.net_id,
@@ -3274,6 +3300,7 @@ impl Host {
             return Ok(());
         };
         let value = NativeItemUse {
+            custom: std::ptr::null(),
             connection_id: event.connection_id,
             net_id: event.net_id,
             player_id: event.player_id,
@@ -3364,6 +3391,7 @@ impl Host {
             return Ok(());
         };
         let value = NativeItemUse {
+            custom: std::ptr::null(),
             connection_id,
             net_id,
             player_id,
@@ -3639,6 +3667,9 @@ impl Host {
             victim_net_id: event.victim_net_id(),
             victim_player_id: event.victim_player_id(),
             victim_incarnation: event.victim_incarnation(),
+            victim_role: i32::from(event.victim_role()),
+            victim_is_scp: i32::from(event.victim_is_scp()),
+            victim_god_mode: i32::from(event.victim_is_god_mode()),
         };
         // SAFETY: the value is a C-layout stack object borrowed for the synchronous call.
         let status = unsafe { (self.damage)(&mut value) };
@@ -4266,7 +4297,10 @@ mod tests {
 
     #[test]
     fn damage_abi_layout() {
-        assert_eq!(std::mem::size_of::<NativeDamage>(), 64);
+        assert_eq!(std::mem::size_of::<NativeDamage>(), 80);
+        assert_eq!(std::mem::offset_of!(NativeDamage, victim_role), 64);
+        assert_eq!(std::mem::offset_of!(NativeDamage, victim_is_scp), 68);
+        assert_eq!(std::mem::offset_of!(NativeDamage, victim_god_mode), 72);
         assert_eq!(std::mem::offset_of!(NativeDamage, victim), 0);
         assert_eq!(std::mem::offset_of!(NativeDamage, attacker), 4);
         assert_eq!(std::mem::offset_of!(NativeDamage, has_attacker), 8);
@@ -4317,7 +4351,27 @@ mod tests {
         assert_eq!(std::mem::offset_of!(NativeItemEvent, from_locker), 48);
         assert_eq!(std::mem::offset_of!(NativeItemEvent, reason), 52);
         assert_eq!(std::mem::offset_of!(NativeItemEvent, cause), 56);
-        assert_eq!(std::mem::size_of::<NativeItemUse>(), 32);
+        assert_eq!(std::mem::size_of::<NativeConsumedCustomItem>(), 40);
+        assert_eq!(
+            std::mem::offset_of!(NativeConsumedCustomItem, type_generation),
+            0
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativeConsumedCustomItem, generation),
+            8
+        );
+        assert_eq!(std::mem::offset_of!(NativeConsumedCustomItem, type_ptr), 16);
+        assert_eq!(
+            std::mem::offset_of!(NativeConsumedCustomItem, state_ptr),
+            24
+        );
+        assert_eq!(std::mem::offset_of!(NativeConsumedCustomItem, type_len), 32);
+        assert_eq!(
+            std::mem::offset_of!(NativeConsumedCustomItem, state_len),
+            36
+        );
+        assert_eq!(std::mem::size_of::<NativeItemUse>(), 40);
+        assert_eq!(std::mem::offset_of!(NativeItemUse, custom), 32);
         assert_eq!(std::mem::offset_of!(NativeItemUse, connection_id), 0);
         assert_eq!(std::mem::offset_of!(NativeItemUse, incarnation), 16);
         assert_eq!(std::mem::offset_of!(NativeItemUse, serial), 24);

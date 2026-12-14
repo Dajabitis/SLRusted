@@ -47,6 +47,9 @@ public struct NativeDamage
     public uint VictimNetId;
     public int VictimPlayerId;
     public ulong VictimIncarnation;
+    public int VictimRole;
+    public int VictimIsScp;
+    public int VictimGodMode;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -169,7 +172,18 @@ public struct NativeItemEvent
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct NativeItemUse
+public unsafe struct NativeConsumedCustomItem
+{
+    public ulong TypeGeneration;
+    public ulong Generation;
+    public byte* TypePtr;
+    public byte* StatePtr;
+    public int TypeLen;
+    public int StateLen;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeItemUse
 {
     public int ConnectionId;
     public uint NetId;
@@ -177,6 +191,7 @@ public struct NativeItemUse
     public ulong Incarnation;
     public uint Serial;
     public int ItemType;
+    public NativeConsumedCustomItem* Custom;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -429,11 +444,12 @@ public static unsafe class EntryPoint
                     throw new InvalidOperationException($"Native ABI offset mismatch for {typeof(T).Name}.{field}: {actual} != {offset}");
             }
         }
-        Pin<NativeDamage>(64, ("Victim", 0), ("Attacker", 4), ("HasAttacker", 8), ("Cancelled", 12), ("Damage", 16), ("KindTag", 24), ("Translation", 28), ("AttackerNetId", 32), ("AttackerPlayerId", 36), ("AttackerIncarnation", 40), ("VictimNetId", 48), ("VictimPlayerId", 52), ("VictimIncarnation", 56));
+        Pin<NativeDamage>(80, ("Victim", 0), ("Attacker", 4), ("HasAttacker", 8), ("Cancelled", 12), ("Damage", 16), ("KindTag", 24), ("Translation", 28), ("AttackerNetId", 32), ("AttackerPlayerId", 36), ("AttackerIncarnation", 40), ("VictimNetId", 48), ("VictimPlayerId", 52), ("VictimIncarnation", 56), ("VictimRole", 64), ("VictimIsScp", 68), ("VictimGodMode", 72));
         Pin<NativePlayerDied>(64, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Attacker", 24), ("HasAttacker", 28), ("KindTag", 32), ("Translation", 36), ("Damage", 40), ("AttackerNetId", 48), ("AttackerPlayerId", 52), ("AttackerIncarnation", 56));
         Pin<NativePlayerHealed>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Amount", 24), ("HealthAfter", 28));
         Pin<NativeItemEvent>(64, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("PickupNetId", 32), ("PreviousSerial", 36), ("PreviousType", 40), ("Source", 44), ("FromLocker", 48), ("Reason", 52), ("Cause", 56));
-        Pin<NativeItemUse>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28));
+        Pin<NativeConsumedCustomItem>(40, ("TypeGeneration", 0), ("Generation", 8), ("TypePtr", 16), ("StatePtr", 24), ("TypeLen", 32), ("StateLen", 36));
+        Pin<NativeItemUse>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("Custom", 32));
         Pin<NativeShotFired>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("AmmoType", 32), ("Bullets", 36));
         Pin<NativeAttachmentChanged>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("OldCode", 32), ("NewCode", 36));
         Pin<NativeReloadEvent>(40, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("Unloading", 32));
@@ -872,7 +888,19 @@ public static unsafe class EntryPoint
         try
         {
             if (!ValidItemUse(value)) return 1;
-            (manager ?? throw new InvalidOperationException("Host is not started")).ItemUseCompleted(*value);
+            var host = manager ?? throw new InvalidOperationException("Host is not started");
+            var item = value->Custom;
+            if (item == null)
+            {
+                host.ItemUseCompleted(*value);
+                return 0;
+            }
+            if (item->Generation == 0 || item->TypeGeneration == 0 || item->TypePtr == null ||
+                item->TypeLen is < 1 or > 128 || item->StateLen is < 0 or > 16384 ||
+                (item->StateLen > 0 && item->StatePtr == null)) return 1;
+            var id = StrictUtf8.GetString(new ReadOnlySpan<byte>(item->TypePtr, item->TypeLen));
+            var state = StrictUtf8.GetString(new ReadOnlySpan<byte>(item->StatePtr, item->StateLen));
+            host.ItemUseCompleted(*value, id, state, item->Generation, item->TypeGeneration);
             return 0;
         }
         catch (Exception) { return 2; }
@@ -1691,6 +1719,8 @@ public static unsafe class EntryPoint
         {
             if (damage == null || damage->HasAttacker is < 0 or > 1 || damage->Cancelled is < 0 or > 1 ||
                 damage->Victim < 0 || (damage->HasAttacker == 1 && damage->Attacker < 0) ||
+                damage->VictimRole is < -128 or > 127 ||
+                damage->VictimIsScp is < 0 or > 1 || damage->VictimGodMode is < 0 or > 1 ||
                 !double.IsFinite(damage->Damage)) return 1;
             var result = *damage;
             (manager ?? throw new InvalidOperationException("Host is not started")).Damage(ref result);
@@ -1780,7 +1810,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 21;
+    public static int AbiVersion() => 22;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
