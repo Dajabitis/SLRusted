@@ -193,6 +193,19 @@ fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
     for event in &contract.events {
         validate_type(&event.payload, contract, &mut Vec::new(), &mut depths)?;
     }
+    if contract.class_name == "WireSchemaFingerprint"
+        || contract
+            .methods
+            .iter()
+            .any(|method| method.cs_name == "WireSchemaFingerprint")
+        || contract
+            .events
+            .iter()
+            .any(|event| event.cs_name == "WireSchemaFingerprint")
+    {
+        return Err("WireSchemaFingerprint is reserved for generated schema metadata".into());
+    }
+    let fingerprint = contract.fingerprint().map_err(|error| error.message)?;
     let mut code = format!(
         "using System.Text.Json.Serialization;\nusing SLForge.SDK;\nusing SLForge.SDK.Plugin;\nnamespace {};\n",
         contract.namespace
@@ -280,6 +293,9 @@ fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
     code.push_str(&format!(
         "[SlForgeService]\npublic sealed class {} : IDisposable {{\n",
         contract.class_name
+    ));
+    code.push_str(&format!(
+        "public const string WireSchemaFingerprint = \"sha256:{fingerprint}\";\n"
     ));
     for event in &contract.events {
         if !ident(&event.cs_name) || !checked_type(&event.payload, contract) {
@@ -420,6 +436,10 @@ mod tests {
         assert!(csharp.contains("static (ref AbiReader r2) => r2.Int32()"));
         assert!(csharp.contains("foreach (var __slforgeItem1 in __slforgeItem0)"));
         assert!(csharp.contains("r.Remaining / minimum"));
+        assert!(csharp.contains(&format!(
+            "WireSchemaFingerprint = \"sha256:{}\"",
+            contract.fingerprint().unwrap()
+        )));
         assert_eq!(generated, render(&contract, test_sdk()).unwrap());
     }
 

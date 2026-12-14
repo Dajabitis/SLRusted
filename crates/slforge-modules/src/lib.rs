@@ -3,6 +3,8 @@
 
 pub mod abi;
 pub mod export;
+mod negotiation;
+pub use negotiation::{ContractFingerprint, ServiceBinding, StampedServiceEvent};
 
 use serde::{Deserialize, Serialize};
 use sl_plugin_api::{EventBus, SubscriptionGroup};
@@ -121,6 +123,8 @@ pub trait GameModule {
 struct Entry {
     owner: String,
     contract: Contract,
+    fingerprint: ContractFingerprint,
+    generation: Arc<negotiation::ServiceGeneration>,
     service: Box<dyn Service>,
 }
 
@@ -136,7 +140,7 @@ struct ModuleEntry {
 pub struct GameApp {
     modules: BTreeMap<String, ModuleEntry>,
     services: BTreeMap<String, Entry>,
-    events: VecDeque<ServiceEvent>,
+    events: VecDeque<StampedServiceEvent>,
     dropped_events: usize,
 }
 
@@ -167,11 +171,14 @@ impl ModuleContext<'_> {
         if self.app.services.contains_key(&contract.service_id) {
             return Err("duplicate service ID".into());
         }
+        let fingerprint = contract.fingerprint().map_err(|error| error.message)?;
         self.app.services.insert(
             contract.service_id.clone(),
             Entry {
                 owner: self.owner.into(),
                 contract,
+                fingerprint,
+                generation: Arc::new(negotiation::ServiceGeneration),
                 service: Box::new(service),
             },
         );
@@ -288,7 +295,7 @@ impl GameApp {
         }
         self.services.retain(|_, entry| entry.owner != id);
         self.events
-            .retain(|event| self.services.contains_key(&event.service));
+            .retain(|event| self.services.contains_key(&event.event.service));
         true
     }
 
@@ -305,6 +312,77 @@ impl GameApp {
             .values()
             .map(|entry| entry.contract.clone())
             .collect()
+    }
+
+    /// Negotiate an exact wire schema against the current native provider.
+    pub fn bind_service(
+        &self,
+        service: &str,
+        version: u32,
+        fingerprint: ContractFingerprint,
+    ) -> Result<ServiceBinding, ServiceError> {
+        let entry = self
+            .services
+            .get(service)
+            .ok_or_else(|| ServiceError::new("not_found", "service not found"))?;
+        if entry.contract.version != version {
+            return Err(ServiceError::new(
+                "version_mismatch",
+                "service version mismatch",
+            ));
+        }
+        if entry.fingerprint != fingerprint {
+            return Err(ServiceError::new(
+                "schema_mismatch",
+                "service wire schema mismatch",
+            ));
+        }
+        Ok(ServiceBinding {
+            service: service.into(),
+            generation: Arc::downgrade(&entry.generation),
+        })
+    }
+
+    /// Check that a previously negotiated binding still names the live provider.
+    /// Hosts must do this again before replaying a cached response.
+    pub fn check_binding(&self, binding: &ServiceBinding) -> Result<(), ServiceError> {
+        let live = self.services.get(&binding.service).is_some_and(|entry| {
+            std::ptr::eq(Arc::as_ptr(&entry.generation), binding.generation.as_ptr())
+        });
+        if !live {
+            return Err(ServiceError::new(
+                "stale_binding",
+                "service binding has retired",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Dispatch through a binding, including when a previously queued call is executed.
+    pub fn call_bound(
+        &mut self,
+        binding: &ServiceBinding,
+        method: &str,
+        args: &[u8],
+    ) -> Result<Vec<u8>, ServiceError> {
+        self.check_binding(binding)?;
+        let entry = self
+            .services
+            .get_mut(&binding.service)
+            .expect("live binding");
+        Self::dispatch(entry, method, args)
+    }
+
+    /// A buffered event matches only its original, still-live provider generation.
+    pub fn event_for<'a>(
+        &self,
+        binding: &ServiceBinding,
+        stamped: &'a StampedServiceEvent,
+    ) -> Result<Option<&'a ServiceEvent>, ServiceError> {
+        self.check_binding(binding)?;
+        Ok((stamped.event.service == binding.service
+            && stamped.generation.ptr_eq(&binding.generation))
+        .then_some(&stamped.event))
     }
 
     pub fn call(
@@ -324,6 +402,10 @@ impl GameApp {
                 "service version mismatch",
             ));
         }
+        Self::dispatch(entry, method, args)
+    }
+
+    fn dispatch(entry: &mut Entry, method: &str, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
         if !entry
             .contract
             .methods
@@ -335,7 +417,17 @@ impl GameApp {
         entry.service.call(method, args)
     }
 
+    /// Legacy ABI-22 drain. Generation-aware hosts should use drain_stamped_events.
     pub fn drain_events(&mut self) -> Vec<ServiceEvent> {
+        self.drain_stamped_events()
+            .into_iter()
+            .map(|stamped| stamped.event)
+            .collect()
+    }
+
+    /// Collect raw provider events and retain their registration identity. A recipient
+    /// should call event_for when it finally consumes a queued event.
+    pub fn drain_stamped_events(&mut self) -> Vec<StampedServiceEvent> {
         for (id, entry) in &mut self.services {
             self.dropped_events = self
                 .dropped_events
@@ -350,7 +442,10 @@ impl GameApp {
                         .any(|item| item.name == event.name)
                     && event.payload.len() <= 1024;
                 if valid && self.events.len() < MAX_EVENTS {
-                    self.events.push_back(event);
+                    self.events.push_back(StampedServiceEvent {
+                        event,
+                        generation: Arc::downgrade(&entry.generation),
+                    });
                 } else {
                     self.dropped_events = self.dropped_events.saturating_add(1);
                 }

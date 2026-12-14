@@ -1,11 +1,44 @@
 # Native module wrappers: design and acceptance plan
 
-**Status: static wrapper export available; production module-host expansion remains proposed.**
-The wrapper takes the same explicit versioned Rust contract a statically linked
-module registers. The generated C# can use the current ABI 22 service bridge.
-The existing Counter module demonstrates managed and direct Rust callers.
+**Status: static wrapper export and Rust-owner negotiation are available;
+managed transport negotiation is still pending.** The wrapper takes the same
+explicit versioned Rust contract a statically linked module registers.
+Generated C# exposes its expected fingerprint as constant metadata but still
+calls the existing ABI 22 bridge without negotiating. Rust-only consumers can
+enforce the schema and provider lifetime directly in GameApp, with no CoreCLR.
 There is no arbitrary native DLL/SO loader, ABI table expansion, new gameplay
 module, or content migration in this change.
+
+## Native owner-side acceptance boundary
+
+- Contract::fingerprint returns SHA-256 over a versioned canonical wire model
+  independent of the host ABI-22 fingerprint. Service ID/version are included;
+  exposed DTO/enum/method/event definitions are sorted by wire name. DTO fields
+  and method parameters keep positional order. A same-width reorder changes the
+  fingerprint even with the same service version. Generated file paths and
+  managed aliases are not schema input. Canonical encoding begins with the
+  UTF-8 bytes SLForge native service schema, NUL, v1, NUL. Each string is a
+  u32 little-endian byte length followed by UTF-8 bytes. After the service ID
+  and u32 version come four counted sections (DTOs, enums, methods, events).
+  Their entries encode name, then counted (name, type) fields, counted
+  (name, i32 LE) enum values, counted (name, type) arguments plus result type,
+  or payload type respectively. Enum names and their values are included.
+- Bind once with GameApp::bind_service using provider ID, version and the
+  consumer's expected fingerprint. Use call_bound for immediate and queued
+  calls; it validates the exact current provider registration before dispatch.
+  Do not auto-rebind or fall back on a negotiation or stale-binding failure.
+- Use drain_stamped_events and validate at point of delivery with event_for.
+  A captured event belongs only to its original still-live provider, not to
+  the next registration with the same service ID/version/hash.
+- Bindings are local owner-side capabilities, not cross-process tokens,
+  plugin authentication or caller-epoch verification. The Rust owner API has
+  no request replay cache. Hosts that cache replies must retain the binding
+  and check_binding before replay (and retain/check caller epoch).
+- The production ABI-22 bridge still uses the legacy call, shared drain and
+  cache. A compatible future opt-in route needs to bind caller epoch and
+  provider generation, validate the retry association before returning cached
+  bytes, and carry a generation association to managed event delivery without
+  changing legacy drain layout. Generated metadata alone does not enforce this.
 
 ## Export and verify a linked contract
 
@@ -126,6 +159,18 @@ dotnet run --project slforge/tests/wrapper-fixtures/WrapperFixture.csproj -c Rel
    role swap, disconnect, round reset, provider retirement, reload and
    overload. Never enable both mutators for the same action. Keep the old
    implementation selectable until the new one passes rollback and parity.
+
+## Verified Windows negotiation slice (15 December 2026)
+
+- 12 Rust library tests plus 1 generated ABI table/fingerprint test, no
+  failures or skips. The schema vector is independently derived; the
+  same-width reorder is rejected before the mutator. Re-registering the
+  same contract invalidates the old queued binding and buffered event,
+  leaves the unrelated service bound, and admits the fresh provider.
+- Scoped strict Clippy and fmt passed. Generated C# WireShapes DLL built
+  without errors or warnings; contract drift, game-table drift and the
+  independent managed codec fixture passed. The generated schema constant
+  was checked at emission. No managed runtime negotiation was exercised.
 
 ## Verified Windows slice (14 December 2026)
 
