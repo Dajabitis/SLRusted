@@ -143,6 +143,18 @@ impl Session {
                     .filter(|projectile| projectile.serial == serial)
                     .map(|projectile| projectile.net_id)
                 {
+                    if conn >= 0 {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::ThrowableThrown {
+                                conn,
+                                serial: u32::from(serial),
+                                item_type: item,
+                                projectile_net_id: id,
+                                full: matches!(request, Request::Full(_)),
+                                cooked,
+                            },
+                        );
+                    }
                     self.trace_spawn(
                         conn,
                         id,
@@ -233,6 +245,18 @@ impl Session {
             .filter(|projectile| projectile.serial == serial)
             .map(|projectile| projectile.net_id)
         {
+            if conn >= 0 {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::ThrowableThrown {
+                        conn,
+                        serial: u32::from(serial),
+                        item_type: item,
+                        projectile_net_id: id,
+                        full: false,
+                        cooked: false,
+                    },
+                );
+            }
             self.trace_spawn(
                 conn,
                 id,

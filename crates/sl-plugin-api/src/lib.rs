@@ -671,6 +671,145 @@ pub struct DecontaminationPhaseChanged {
     pub elapsed: f32,
 }
 
+/// A player escaped through a surface exit and the escape role change
+/// committed (after-only; dispatched at update end, after the escape
+/// transition's RoleChangeCompleted). `scenario` is the `Scenario` wire value
+/// (1 ClassD, 2 CuffedClassD, 3 Scientist, 4 CuffedScientist); `new_role`
+/// is the committed escape role id.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerEscaped {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub scenario: i32,
+    pub new_role: i32,
+}
+
+/// A player's position was overridden through the central teleport funnel
+/// (after-only). Spawn placement is not a teleport. Pocket-dimension and
+/// SCP-914 moves share the funnel, so they raise this event too (before
+/// their specific events, in queue order).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerTeleported {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+}
+
+/// A player interacted with an admin toy (after-only). `destroyed` is true
+/// when the interaction removed the toy; `permitted` mirrors the toy's
+/// interaction permission state for the player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdminToyInteracted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub toy_net_id: u32,
+    pub collider_id: i32,
+    pub permitted: bool,
+    pub destroyed: bool,
+}
+
+/// A landline phone was used (after-only). `state` is the phone state after
+/// the interaction (`LandlinePhone.PhoneState` wire value).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LandlineUsed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub phone_net_id: u32,
+    pub state: i32,
+}
+
+/// A victim was captured into SCP-106's pocket dimension (after-only). The
+/// attacker identity fields are the capturing SCP-106 when one is known;
+/// `attacker_connection_id` is -1 and the rest zero otherwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PocketDimensionCaptured {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub attacker_connection_id: i32,
+    pub attacker_net_id: u32,
+    pub attacker_player_id: i32,
+    pub attacker_incarnation: u64,
+}
+
+/// A captive escaped the pocket dimension back to the facility (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PocketDimensionEscaped {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A captive's escape failed: pocket decay killed them (after-only; the
+/// death itself also raises PlayerDied).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PocketDimensionFailed {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// A human started speaking through the intercom (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IntercomUsageStarted {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
+/// Intercom usage ended (after-only; no single subject).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IntercomUsageEnded;
+
+/// SCP-914's cycle began (after-only). `setting` is the knob setting the
+/// cycle runs at (0 Rough .. 4 VeryFine).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scp914Activated {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub setting: i32,
+}
+
+/// A throwable projectile was spawned from a player's throw (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrowableThrown {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+    pub projectile_net_id: u32,
+    pub full: bool,
+    pub cooked: bool,
+}
+
+/// The warhead countdown was cancelled (after-only). The actor identity
+/// fields are the cancelling player when the cancel came from a panel;
+/// `connection_id` is -1 and the rest zero for administrative cancels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarheadCancelled {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+}
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {

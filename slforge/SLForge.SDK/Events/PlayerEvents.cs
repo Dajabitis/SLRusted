@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace SLForge.SDK.Events;
 
 /// <summary>
@@ -363,4 +365,82 @@ public sealed class BeforeDamageEvent
             throw new ArgumentOutOfRangeException(nameof(damage),
                 $"Damage must be finite and within [0, {MaxDamage}]");
     }
+}
+
+/// <summary>Escape scenarios (`Scenario` wire values).</summary>
+public enum EscapeScenario
+{
+    ClassD = 1,
+    CuffedClassD = 2,
+    Scientist = 3,
+    CuffedScientist = 4,
+}
+
+/// <summary>
+/// A player escaped through a surface exit and the escape role change
+/// committed (after-only). Plugin-cancelled escapes never reach this event.
+/// Fires at update end, so handlers observe it after the escape transition's
+/// RoleChangeCompleted (key off change_reason "escape" there if needed).
+/// </summary>
+public sealed class PlayerEscapedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public EscapeScenario Scenario { get; }
+    public RoleTypeId NewRole { get; }
+
+    internal PlayerEscapedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        EscapeScenario scenario, RoleTypeId newRole)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Scenario = scenario;
+        NewRole = newRole;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>
+/// A player's position was overridden through the central teleport funnel
+/// (after-only). Spawn placement does not raise this event; pocket-dimension
+/// and SCP-914 moves do (they share the funnel).
+/// </summary>
+public sealed class PlayerTeleportedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    /// <summary>Server position before the teleport.</summary>
+    public Vector3 From { get; }
+    /// <summary>Server position applied by the teleport.</summary>
+    public Vector3 To { get; }
+
+    internal PlayerTeleportedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        Vector3 from, Vector3 to)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        if (!float.IsFinite(from.X) || !float.IsFinite(from.Y) || !float.IsFinite(from.Z))
+            throw new ArgumentOutOfRangeException(nameof(from), "Teleport origin must be finite");
+        if (!float.IsFinite(to.X) || !float.IsFinite(to.Y) || !float.IsFinite(to.Z))
+            throw new ArgumentOutOfRangeException(nameof(to), "Teleport destination must be finite");
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        From = from;
+        To = to;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
 }

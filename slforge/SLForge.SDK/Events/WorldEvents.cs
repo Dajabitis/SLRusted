@@ -174,3 +174,141 @@ public sealed class TeslaShockedEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>A player interacted with an admin toy (after-only).</summary>
+public sealed class AdminToyInteractedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint ToyNetId { get; }
+    public int ColliderId { get; }
+    /// <summary>The toy's interaction permission state for this player.</summary>
+    public bool Permitted { get; }
+    /// <summary>True when the interaction destroyed the toy.</summary>
+    public bool Destroyed { get; }
+
+    internal AdminToyInteractedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint toyNetId, int colliderId, bool permitted, bool destroyed)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        ToyNetId = toyNetId;
+        ColliderId = colliderId;
+        Permitted = permitted;
+        Destroyed = destroyed;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>Landline phone states (`LandlinePhone.PhoneState` wire values).</summary>
+public enum LandlinePhoneState
+{
+    Idle = 0,
+    DialingOut = 1,
+    Ringing = 2,
+    InCall = 3,
+    LineBusy = 4,
+    Disconnected = 5,
+}
+
+/// <summary>A landline phone was used (after-only; state is the phone state after the interaction).</summary>
+public sealed class LandlineUsedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint PhoneNetId { get; }
+    /// <summary>Phone state after the interaction.</summary>
+    public LandlinePhoneState State { get; }
+
+    internal LandlineUsedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint phoneNetId, LandlinePhoneState state)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        PhoneNetId = phoneNetId;
+        State = state;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>A human started speaking through the intercom (after-only).</summary>
+public sealed class IntercomUsageStartedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+
+    internal IntercomUsageStartedEvent(int connectionId, uint netId, int playerId, ulong incarnation)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>Intercom usage ended (after-only; no single subject).</summary>
+public sealed class IntercomUsageEndedEvent
+{
+    internal IntercomUsageEndedEvent()
+    {
+    }
+}
+
+/// <summary>SCP-914 knob settings (wire values).</summary>
+public enum Scp914Setting
+{
+    Rough = 0,
+    Coarse = 1,
+    OneToOne = 2,
+    Fine = 3,
+    VeryFine = 4,
+}
+
+/// <summary>SCP-914's cycle began (after-only).</summary>
+public sealed class Scp914ActivatedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    /// <summary>The knob setting the cycle runs at.</summary>
+    public Scp914Setting Setting { get; }
+
+    internal Scp914ActivatedEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        Scp914Setting setting)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Setting = setting;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

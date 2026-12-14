@@ -6,14 +6,17 @@ use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
-    AbilityUsed, AttachmentChanged, BeforeDamage, BeforeRoleChange, Cancellable, ConnectionClosed,
-    ConnectionOpened, ConnectionOpening, DecontaminationPhaseChanged, DoorInteracted,
-    EffectStateChanged, ElevatorUsed, EventBus, GeneratorEngaged, GeneratorStarted, ItemDropped,
+    AbilityUsed, AdminToyInteracted, AttachmentChanged, BeforeDamage, BeforeRoleChange,
+    Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening,
+    DecontaminationPhaseChanged, DoorInteracted, EffectStateChanged, ElevatorUsed, EventBus,
+    GeneratorEngaged, GeneratorStarted, IntercomUsageEnded, IntercomUsageStarted, ItemDropped,
     ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
-    ItemUseStarted, LockerToggled, PlayerAdded, PlayerDied, PlayerHealed, PlayerJoined,
-    PlayerLeaving, PluginCommandAttempt, PluginCommandListRequest, RegistrationExhausted,
-    ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted, RoundEnded, RoundStarted,
-    ShotFired, TeslaShocked, WarheadDetonated, WarheadStarted, WaveSpawned,
+    ItemUseStarted, LandlineUsed, LockerToggled, PlayerAdded, PlayerDied, PlayerEscaped,
+    PlayerHealed, PlayerJoined, PlayerLeaving, PlayerTeleported, PluginCommandAttempt,
+    PluginCommandListRequest, PocketDimensionCaptured, PocketDimensionEscaped,
+    PocketDimensionFailed, RegistrationExhausted, ReloadCancelled, ReloadCompleted, ReloadStarted,
+    RoleChangeCompleted, RoundEnded, RoundStarted, Scp914Activated, ShotFired, TeslaShocked,
+    ThrowableThrown, WarheadCancelled, WarheadDetonated, WarheadStarted, WaveSpawned,
 };
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -191,6 +194,63 @@ struct NativeDecontaminationPhase {
 
 type ManagedDecontaminationPhase =
     unsafe extern "system" fn(*const NativeDecontaminationPhase) -> i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativePlayerEscaped {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    scenario: i32,
+    new_role: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativePlayerTeleported {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    from_x: f32,
+    from_y: f32,
+    from_z: f32,
+    to_x: f32,
+    to_y: f32,
+    to_z: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativePocketDimension {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    attacker_connection_id: i32,
+    attacker_net_id: u32,
+    attacker_player_id: i32,
+    attacker_incarnation: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeThrowableThrown {
+    connection_id: i32,
+    net_id: u32,
+    player_id: i32,
+    incarnation: u64,
+    serial: u32,
+    item_type: i32,
+    projectile_net_id: u32,
+    full: i32,
+    cooked: i32,
+}
+
+type ManagedPlayerEscaped = unsafe extern "system" fn(*const NativePlayerEscaped) -> i32;
+type ManagedPlayerTeleported = unsafe extern "system" fn(*const NativePlayerTeleported) -> i32;
+type ManagedPocketDimension = unsafe extern "system" fn(*const NativePocketDimension) -> i32;
+type ManagedThrowableThrown = unsafe extern "system" fn(*const NativeThrowableThrown) -> i32;
 type ManagedAbilityUsed = unsafe extern "system" fn(*const NativeAbilityUsed) -> i32;
 type ManagedRoundEvent = unsafe extern "system" fn(*const NativeRoundEvent) -> i32;
 type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
@@ -297,44 +357,56 @@ type SetCostSink = unsafe extern "C" fn(usize, CostSinkFn) -> i32;
 type ManagedSetCostSink = unsafe extern "system" fn(usize, CostSinkFn) -> i32;
 
 /// Managed interest bit: any loaded plugin overrides the damage virtual.
-pub const INTEREST_DAMAGE: u32 = 1;
+pub const INTEREST_DAMAGE: u64 = 1;
 /// Managed interest bit: any loaded plugin handles before-role-change.
-pub const INTEREST_BEFORE_ROLE: u32 = 2;
-pub const INTEREST_PLAYER_DIED: u32 = 4;
-pub const INTEREST_PLAYER_HEALED: u32 = 8;
-pub const INTEREST_EFFECT_CHANGED: u32 = 16;
-pub const INTEREST_ITEM_PICKED_UP: u32 = 32;
-pub const INTEREST_ITEM_DROPPED: u32 = 64;
-pub const INTEREST_ITEM_SELECTED: u32 = 128;
-pub const INTEREST_ITEM_REMOVED: u32 = 256;
-pub const INTEREST_ITEM_USE: u32 = 512;
-pub const INTEREST_SHOT_FIRED: u32 = 1024;
-pub const INTEREST_ATTACHMENT_CHANGED: u32 = 2048;
-pub const INTEREST_RELOAD: u32 = 4096;
-pub const INTEREST_DOOR: u32 = 8192;
-pub const INTEREST_ELEVATOR: u32 = 16384;
-pub const INTEREST_LOCKER: u32 = 32768;
-pub const INTEREST_ROUND_STARTED: u32 = 65536;
-pub const INTEREST_ROUND_ENDED: u32 = 131072;
-pub const INTEREST_WAVE_SPAWNED: u32 = 262144;
-pub const INTEREST_WARHEAD: u32 = 524288;
-pub const INTEREST_ABILITY_USED: u32 = 1048576;
-pub const INTEREST_GENERATOR_STARTED: u32 = 2097152;
-pub const INTEREST_GENERATOR_ENGAGED: u32 = 4194304;
-pub const INTEREST_TESLA_SHOCKED: u32 = 8388608;
-pub const INTEREST_DECONTAMINATION_PHASE: u32 = 16777216;
+pub const INTEREST_BEFORE_ROLE: u64 = 2;
+pub const INTEREST_PLAYER_DIED: u64 = 4;
+pub const INTEREST_PLAYER_HEALED: u64 = 8;
+pub const INTEREST_EFFECT_CHANGED: u64 = 16;
+pub const INTEREST_ITEM_PICKED_UP: u64 = 32;
+pub const INTEREST_ITEM_DROPPED: u64 = 64;
+pub const INTEREST_ITEM_SELECTED: u64 = 128;
+pub const INTEREST_ITEM_REMOVED: u64 = 256;
+pub const INTEREST_ITEM_USE: u64 = 512;
+pub const INTEREST_SHOT_FIRED: u64 = 1024;
+pub const INTEREST_ATTACHMENT_CHANGED: u64 = 2048;
+pub const INTEREST_RELOAD: u64 = 4096;
+pub const INTEREST_DOOR: u64 = 8192;
+pub const INTEREST_ELEVATOR: u64 = 16384;
+pub const INTEREST_LOCKER: u64 = 32768;
+pub const INTEREST_ROUND_STARTED: u64 = 65536;
+pub const INTEREST_ROUND_ENDED: u64 = 131072;
+pub const INTEREST_WAVE_SPAWNED: u64 = 262144;
+pub const INTEREST_WARHEAD: u64 = 524288;
+pub const INTEREST_ABILITY_USED: u64 = 1048576;
+pub const INTEREST_GENERATOR_STARTED: u64 = 2097152;
+pub const INTEREST_GENERATOR_ENGAGED: u64 = 4194304;
+pub const INTEREST_TESLA_SHOCKED: u64 = 8388608;
+pub const INTEREST_DECONTAMINATION_PHASE: u64 = 16777216;
+pub const INTEREST_PLAYER_ESCAPED: u64 = 33554432;
+pub const INTEREST_PLAYER_TELEPORTED: u64 = 67108864;
+pub const INTEREST_ADMIN_TOY: u64 = 134217728;
+pub const INTEREST_LANDLINE_USED: u64 = 268435456;
+pub const INTEREST_POCKET_CAPTURED: u64 = 536870912;
+pub const INTEREST_POCKET_ESCAPED: u64 = 1073741824;
+pub const INTEREST_POCKET_FAILED: u64 = 2147483648;
+pub const INTEREST_INTERCOM_STARTED: u64 = 4294967296;
+pub const INTEREST_INTERCOM_ENDED: u64 = 8589934592;
+pub const INTEREST_SCP914_ACTIVATED: u64 = 17179869184;
+pub const INTEREST_THROWABLE: u64 = 34359738368;
+pub const INTEREST_WARHEAD_CANCELLED: u64 = 68719476736;
 /// `Scp079Generator` collider ids: DOOR=0, SWITCH=1, CANCEL_BUTTON=2.
 const GENERATOR_SWITCH_COLLIDER: i32 = 1;
-static EVENT_INTEREST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static EVENT_INTEREST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u32) {
+unsafe extern "C" fn interest_sink(ctx: *mut (), interest: u64) {
     // SAFETY: ctx is the address of EVENT_INTEREST, registered by Host::start.
     unsafe {
-        (*(ctx as *const std::sync::atomic::AtomicU32)).store(interest, Ordering::Relaxed);
+        (*(ctx as *const std::sync::atomic::AtomicU64)).store(interest, Ordering::Relaxed);
     }
 }
 
-type InterestSinkFn = unsafe extern "C" fn(*mut (), u32);
+type InterestSinkFn = unsafe extern "C" fn(*mut (), u64);
 type SetEventInterest = unsafe extern "C" fn(*mut (), InterestSinkFn) -> i32;
 
 extern "C" fn no_cost_sink(
@@ -557,6 +629,18 @@ pub struct Host {
     generator_engaged: Option<ManagedFunction<ManagedWorldEvent>>,
     tesla_shocked: Option<ManagedFunction<ManagedWorldEvent>>,
     decontamination_phase_changed: Option<ManagedFunction<ManagedDecontaminationPhase>>,
+    player_escaped: Option<ManagedFunction<ManagedPlayerEscaped>>,
+    player_teleported: Option<ManagedFunction<ManagedPlayerTeleported>>,
+    admin_toy_interacted: Option<ManagedFunction<ManagedWorldEvent>>,
+    landline_used: Option<ManagedFunction<ManagedWorldEvent>>,
+    pocket_dimension_captured: Option<ManagedFunction<ManagedPocketDimension>>,
+    pocket_dimension_escaped: Option<ManagedFunction<ManagedPocketDimension>>,
+    pocket_dimension_failed: Option<ManagedFunction<ManagedPocketDimension>>,
+    intercom_usage_started: Option<ManagedFunction<ManagedWorldEvent>>,
+    intercom_usage_ended: Option<ManagedFunction<ManagedRoundEvent>>,
+    scp914_activated: Option<ManagedFunction<ManagedWorldEvent>>,
+    throwable_thrown: Option<ManagedFunction<ManagedThrowableThrown>>,
+    warhead_cancelled: Option<ManagedFunction<ManagedWorldEvent>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -815,6 +899,78 @@ impl Host {
                 pdcstr!("HostDecontaminationPhaseChanged"),
             )
             .map_err(|e| e.to_string())?;
+        let player_escaped = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPlayerEscaped>(
+                name,
+                pdcstr!("HostPlayerEscaped"),
+            )
+            .map_err(|e| e.to_string())?;
+        let player_teleported = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPlayerTeleported>(
+                name,
+                pdcstr!("HostPlayerTeleported"),
+            )
+            .map_err(|e| e.to_string())?;
+        let admin_toy_interacted = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostAdminToyInteracted"),
+            )
+            .map_err(|e| e.to_string())?;
+        let landline_used = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostLandlineUsed"),
+            )
+            .map_err(|e| e.to_string())?;
+        let pocket_dimension_captured = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPocketDimension>(
+                name,
+                pdcstr!("HostPocketDimensionCaptured"),
+            )
+            .map_err(|e| e.to_string())?;
+        let pocket_dimension_escaped = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPocketDimension>(
+                name,
+                pdcstr!("HostPocketDimensionEscaped"),
+            )
+            .map_err(|e| e.to_string())?;
+        let pocket_dimension_failed = loader
+            .get_function_with_unmanaged_callers_only::<ManagedPocketDimension>(
+                name,
+                pdcstr!("HostPocketDimensionFailed"),
+            )
+            .map_err(|e| e.to_string())?;
+        let intercom_usage_started = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostIntercomUsageStarted"),
+            )
+            .map_err(|e| e.to_string())?;
+        let intercom_usage_ended = loader
+            .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
+                name,
+                pdcstr!("HostIntercomUsageEnded"),
+            )
+            .map_err(|e| e.to_string())?;
+        let scp914_activated = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostScp914Activated"),
+            )
+            .map_err(|e| e.to_string())?;
+        let throwable_thrown = loader
+            .get_function_with_unmanaged_callers_only::<ManagedThrowableThrown>(
+                name,
+                pdcstr!("HostThrowableThrown"),
+            )
+            .map_err(|e| e.to_string())?;
+        let warhead_cancelled = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostWarheadCancelled"),
+            )
+            .map_err(|e| e.to_string())?;
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -1019,6 +1175,18 @@ impl Host {
             generator_engaged: Some(generator_engaged),
             tesla_shocked: Some(tesla_shocked),
             decontamination_phase_changed: Some(decontamination_phase_changed),
+            player_escaped: Some(player_escaped),
+            player_teleported: Some(player_teleported),
+            admin_toy_interacted: Some(admin_toy_interacted),
+            landline_used: Some(landline_used),
+            pocket_dimension_captured: Some(pocket_dimension_captured),
+            pocket_dimension_escaped: Some(pocket_dimension_escaped),
+            pocket_dimension_failed: Some(pocket_dimension_failed),
+            intercom_usage_started: Some(intercom_usage_started),
+            intercom_usage_ended: Some(intercom_usage_ended),
+            scp914_activated: Some(scp914_activated),
+            throwable_thrown: Some(throwable_thrown),
+            warhead_cancelled: Some(warhead_cancelled),
             connection,
             connection_opening,
             damage,
@@ -1808,7 +1976,7 @@ impl Host {
     fn round_event(
         &self,
         callback: &Option<ManagedFunction<ManagedRoundEvent>>,
-        bit: u32,
+        bit: u64,
         value: NativeRoundEvent,
         label: &str,
     ) -> Result<(), String> {
@@ -1932,13 +2100,15 @@ impl Host {
     fn player_world_event(
         &self,
         callback: &Option<ManagedFunction<ManagedWorldEvent>>,
-        bit: u32,
+        bit: u64,
         connection_id: i32,
         net_id: u32,
         player_id: i32,
         incarnation: u64,
         target_net_id: u32,
         collider_id: i32,
+        chamber: u32,
+        opened: i32,
         label: &str,
     ) -> Result<(), String> {
         if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & bit == 0 {
@@ -1954,8 +2124,8 @@ impl Host {
             incarnation,
             target_net_id,
             collider_id,
-            chamber: 0,
-            opened: 0,
+            chamber,
+            opened,
         };
         let _guard = self.enter_callback()?;
         // SAFETY: copied scalars only; signature matches the managed entry.
@@ -1979,6 +2149,8 @@ impl Host {
             event.player_incarnation,
             event.generator_net_id,
             GENERATOR_SWITCH_COLLIDER,
+            0,
+            0,
             "generator-started",
         )
     }
@@ -1993,6 +2165,8 @@ impl Host {
             event.player_incarnation,
             event.generator_net_id,
             -1,
+            0,
+            0,
             "generator-engaged",
         )
     }
@@ -2010,6 +2184,8 @@ impl Host {
             event.player_incarnation,
             event.tesla_gate_net_id,
             -1,
+            0,
+            0,
             "tesla-shocked",
         )
     }
@@ -2039,6 +2215,302 @@ impl Host {
             ));
         }
         Ok(())
+    }
+
+    fn player_escaped(&self, event: &PlayerEscaped) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_PLAYER_ESCAPED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.player_escaped else {
+            return Ok(());
+        };
+        let value = NativePlayerEscaped {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            scenario: event.scenario,
+            new_role: event.new_role,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed player-escaped event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn player_teleported(&self, event: &PlayerTeleported) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_PLAYER_TELEPORTED == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.player_teleported else {
+            return Ok(());
+        };
+        let value = NativePlayerTeleported {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            from_x: event.from[0],
+            from_y: event.from[1],
+            from_z: event.from[2],
+            to_x: event.to[0],
+            to_y: event.to[1],
+            to_z: event.to[2],
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed player-teleported event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn admin_toy_interacted(&self, event: &AdminToyInteracted) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.admin_toy_interacted,
+            INTEREST_ADMIN_TOY,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.toy_net_id,
+            event.collider_id,
+            u32::from(event.destroyed),
+            i32::from(event.permitted),
+            "admin-toy-interacted",
+        )
+    }
+
+    fn landline_used(&self, event: &LandlineUsed) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.landline_used,
+            INTEREST_LANDLINE_USED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.phone_net_id,
+            -1,
+            event.state as u32,
+            0,
+            "landline-used",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pocket_dimension(
+        &self,
+        callback: &Option<ManagedFunction<ManagedPocketDimension>>,
+        bit: u64,
+        connection_id: i32,
+        net_id: u32,
+        player_id: i32,
+        incarnation: u64,
+        attacker_connection_id: i32,
+        attacker_net_id: u32,
+        attacker_player_id: i32,
+        attacker_incarnation: u64,
+        label: &str,
+    ) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & bit == 0 {
+            return Ok(());
+        }
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let value = NativePocketDimension {
+            connection_id,
+            net_id,
+            player_id,
+            incarnation,
+            attacker_connection_id,
+            attacker_net_id,
+            attacker_player_id,
+            attacker_incarnation,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed {label} event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn pocket_dimension_captured(&self, event: &PocketDimensionCaptured) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.pocket_dimension(
+            &self.pocket_dimension_captured,
+            INTEREST_POCKET_CAPTURED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.attacker_connection_id,
+            event.attacker_net_id,
+            event.attacker_player_id,
+            event.attacker_incarnation,
+            "pocket-dimension-captured",
+        )
+    }
+
+    fn pocket_dimension_escaped(&self, event: &PocketDimensionEscaped) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.pocket_dimension(
+            &self.pocket_dimension_escaped,
+            INTEREST_POCKET_ESCAPED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            -1,
+            0,
+            0,
+            0,
+            "pocket-dimension-escaped",
+        )
+    }
+
+    fn pocket_dimension_failed(&self, event: &PocketDimensionFailed) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.pocket_dimension(
+            &self.pocket_dimension_failed,
+            INTEREST_POCKET_FAILED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            -1,
+            0,
+            0,
+            0,
+            "pocket-dimension-failed",
+        )
+    }
+
+    fn intercom_usage_started(&self, event: &IntercomUsageStarted) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.intercom_usage_started,
+            INTEREST_INTERCOM_STARTED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            0,
+            -1,
+            0,
+            0,
+            "intercom-usage-started",
+        )
+    }
+
+    fn intercom_usage_ended(&self, _event: &IntercomUsageEnded) -> Result<(), String> {
+        self.round_event(
+            &self.intercom_usage_ended,
+            INTEREST_INTERCOM_ENDED,
+            NativeRoundEvent {
+                players_spawned: 0,
+                winner: 0,
+                wave: 0,
+                spawned: 0,
+                automatic: 0,
+            },
+            "intercom-usage-ended",
+        )
+    }
+
+    fn scp914_activated(&self, event: &Scp914Activated) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.player_world_event(
+            &self.scp914_activated,
+            INTEREST_SCP914_ACTIVATED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            0,
+            -1,
+            event.setting as u32,
+            0,
+            "scp914-activated",
+        )
+    }
+
+    fn throwable_thrown(&self, event: &ThrowableThrown) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_THROWABLE == 0 {
+            return Ok(());
+        }
+        let Some(callback) = &self.throwable_thrown else {
+            return Ok(());
+        };
+        let value = NativeThrowableThrown {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            item_type: event.item_type,
+            projectile_net_id: event.projectile_net_id,
+            full: i32::from(event.full),
+            cooked: i32::from(event.cooked),
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed throwable-thrown event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn warhead_cancelled(&self, event: &WarheadCancelled) -> Result<(), String> {
+        self.player_world_event(
+            &self.warhead_cancelled,
+            INTEREST_WARHEAD_CANCELLED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            0,
+            -1,
+            0,
+            0,
+            "warhead-cancelled",
+        )
     }
 
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
@@ -2446,6 +2918,66 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
             |h: &Host, e: &mut DecontaminationPhaseChanged| h.decontamination_phase_changed(e)
         );
     }
+    if host.player_escaped.is_some() {
+        subscribe!(PlayerEscaped, |h: &Host, e: &mut PlayerEscaped| h
+            .player_escaped(e));
+    }
+    if host.player_teleported.is_some() {
+        subscribe!(PlayerTeleported, |h: &Host, e: &mut PlayerTeleported| h
+            .player_teleported(e));
+    }
+    if host.admin_toy_interacted.is_some() {
+        subscribe!(
+            AdminToyInteracted,
+            |h: &Host, e: &mut AdminToyInteracted| h.admin_toy_interacted(e)
+        );
+    }
+    if host.landline_used.is_some() {
+        subscribe!(LandlineUsed, |h: &Host, e: &mut LandlineUsed| h
+            .landline_used(e));
+    }
+    if host.pocket_dimension_captured.is_some() {
+        subscribe!(
+            PocketDimensionCaptured,
+            |h: &Host, e: &mut PocketDimensionCaptured| h.pocket_dimension_captured(e)
+        );
+    }
+    if host.pocket_dimension_escaped.is_some() {
+        subscribe!(
+            PocketDimensionEscaped,
+            |h: &Host, e: &mut PocketDimensionEscaped| h.pocket_dimension_escaped(e)
+        );
+    }
+    if host.pocket_dimension_failed.is_some() {
+        subscribe!(
+            PocketDimensionFailed,
+            |h: &Host, e: &mut PocketDimensionFailed| h.pocket_dimension_failed(e)
+        );
+    }
+    if host.intercom_usage_started.is_some() {
+        subscribe!(
+            IntercomUsageStarted,
+            |h: &Host, e: &mut IntercomUsageStarted| h.intercom_usage_started(e)
+        );
+    }
+    if host.intercom_usage_ended.is_some() {
+        subscribe!(
+            IntercomUsageEnded,
+            |h: &Host, e: &mut IntercomUsageEnded| h.intercom_usage_ended(e)
+        );
+    }
+    if host.scp914_activated.is_some() {
+        subscribe!(Scp914Activated, |h: &Host, e: &mut Scp914Activated| h
+            .scp914_activated(e));
+    }
+    if host.throwable_thrown.is_some() {
+        subscribe!(ThrowableThrown, |h: &Host, e: &mut ThrowableThrown| h
+            .throwable_thrown(e));
+    }
+    if host.warhead_cancelled.is_some() {
+        subscribe!(WarheadCancelled, |h: &Host, e: &mut WarheadCancelled| h
+            .warhead_cancelled(e));
+    }
     if host.plugin_command.is_some() {
         subscribe!(
             PluginCommandAttempt,
@@ -2611,6 +3143,68 @@ mod tests {
             0
         );
         assert_eq!(std::mem::offset_of!(NativeDecontaminationPhase, elapsed), 4);
+        assert_eq!(std::mem::size_of::<NativePlayerEscaped>(), 32);
+        assert_eq!(std::mem::offset_of!(NativePlayerEscaped, connection_id), 0);
+        assert_eq!(std::mem::offset_of!(NativePlayerEscaped, net_id), 4);
+        assert_eq!(std::mem::offset_of!(NativePlayerEscaped, player_id), 8);
+        assert_eq!(std::mem::offset_of!(NativePlayerEscaped, incarnation), 16);
+        assert_eq!(std::mem::offset_of!(NativePlayerEscaped, scenario), 24);
+        assert_eq!(std::mem::offset_of!(NativePlayerEscaped, new_role), 28);
+        assert_eq!(std::mem::size_of::<NativePlayerTeleported>(), 48);
+        assert_eq!(
+            std::mem::offset_of!(NativePlayerTeleported, connection_id),
+            0
+        );
+        assert_eq!(std::mem::offset_of!(NativePlayerTeleported, net_id), 4);
+        assert_eq!(std::mem::offset_of!(NativePlayerTeleported, player_id), 8);
+        assert_eq!(
+            std::mem::offset_of!(NativePlayerTeleported, incarnation),
+            16
+        );
+        assert_eq!(std::mem::offset_of!(NativePlayerTeleported, from_x), 24);
+        assert_eq!(std::mem::offset_of!(NativePlayerTeleported, from_y), 28);
+        assert_eq!(std::mem::offset_of!(NativePlayerTeleported, from_z), 32);
+        assert_eq!(std::mem::offset_of!(NativePlayerTeleported, to_x), 36);
+        assert_eq!(std::mem::offset_of!(NativePlayerTeleported, to_y), 40);
+        assert_eq!(std::mem::offset_of!(NativePlayerTeleported, to_z), 44);
+        assert_eq!(std::mem::size_of::<NativePocketDimension>(), 48);
+        assert_eq!(
+            std::mem::offset_of!(NativePocketDimension, connection_id),
+            0
+        );
+        assert_eq!(std::mem::offset_of!(NativePocketDimension, incarnation), 16);
+        assert_eq!(
+            std::mem::offset_of!(NativePocketDimension, attacker_connection_id),
+            24
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativePocketDimension, attacker_net_id),
+            28
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativePocketDimension, attacker_player_id),
+            32
+        );
+        assert_eq!(
+            std::mem::offset_of!(NativePocketDimension, attacker_incarnation),
+            40
+        );
+        assert_eq!(std::mem::size_of::<NativeThrowableThrown>(), 48);
+        assert_eq!(
+            std::mem::offset_of!(NativeThrowableThrown, connection_id),
+            0
+        );
+        assert_eq!(std::mem::offset_of!(NativeThrowableThrown, net_id), 4);
+        assert_eq!(std::mem::offset_of!(NativeThrowableThrown, player_id), 8);
+        assert_eq!(std::mem::offset_of!(NativeThrowableThrown, incarnation), 16);
+        assert_eq!(std::mem::offset_of!(NativeThrowableThrown, serial), 24);
+        assert_eq!(std::mem::offset_of!(NativeThrowableThrown, item_type), 28);
+        assert_eq!(
+            std::mem::offset_of!(NativeThrowableThrown, projectile_net_id),
+            32
+        );
+        assert_eq!(std::mem::offset_of!(NativeThrowableThrown, full), 36);
+        assert_eq!(std::mem::offset_of!(NativeThrowableThrown, cooked), 40);
         assert_eq!(std::mem::size_of::<NativeEffectStateChanged>(), 48);
         assert_eq!(
             std::mem::offset_of!(NativeEffectStateChanged, incarnation),
@@ -2801,6 +3395,109 @@ mod tests {
             phase_index: 2,
             elapsed: 61.5,
         });
+        bus.dispatch(&mut PlayerEscaped {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            scenario: 4,
+            new_role: 5,
+        });
+        bus.dispatch(&mut PlayerTeleported {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            from: [1.0, 2.0, 3.0],
+            to: [4.0, 5.0, 6.0],
+        });
+        bus.dispatch(&mut AdminToyInteracted {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            toy_net_id: 77,
+            collider_id: 2,
+            permitted: true,
+            destroyed: false,
+        });
+        bus.dispatch(&mut LandlineUsed {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            phone_net_id: 88,
+            state: 3,
+        });
+        bus.dispatch(&mut PocketDimensionCaptured {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            attacker_connection_id: 9,
+            attacker_net_id: 13,
+            attacker_player_id: 4,
+            attacker_incarnation: 0,
+        });
+        bus.dispatch(&mut PocketDimensionCaptured {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            attacker_connection_id: -1,
+            attacker_net_id: 0,
+            attacker_player_id: 0,
+            attacker_incarnation: 0,
+        });
+        bus.dispatch(&mut PocketDimensionEscaped {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+        });
+        bus.dispatch(&mut PocketDimensionFailed {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+        });
+        bus.dispatch(&mut IntercomUsageStarted {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+        });
+        bus.dispatch(&mut IntercomUsageEnded);
+        bus.dispatch(&mut Scp914Activated {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            setting: 3,
+        });
+        bus.dispatch(&mut ThrowableThrown {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            serial: 42,
+            item_type: 21,
+            projectile_net_id: 99,
+            full: true,
+            cooked: false,
+        });
+        bus.dispatch(&mut WarheadCancelled {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+        });
+        bus.dispatch(&mut WarheadCancelled {
+            connection_id: -1,
+            net_id: 0,
+            player_id: 0,
+            player_incarnation: 0,
+        });
         // A later plugin that writes an invalid value must not erase an earlier valid mutation.
         let corrupt_dir =
             std::env::temp_dir().join(format!("slforge-corrupt-{}", std::process::id()));
@@ -2843,6 +3540,20 @@ mod tests {
             "generator-engaged:56:none",
             "tesla-shocked:66",
             "decon-phase:2",
+            "player-escaped:4",
+            "player-teleported:4",
+            "admin-toy:77:False",
+            "landline:88:3",
+            "pocket-captured:9",
+            "pocket-captured:none",
+            "pocket-escaped",
+            "pocket-failed",
+            "intercom-started",
+            "intercom-ended",
+            "scp914-activated:3",
+            "throwable:99",
+            "warhead-cancelled:7",
+            "warhead-cancelled:none",
         ] {
             assert!(
                 lifecycle_log.contains(expected),
@@ -2866,6 +3577,18 @@ mod tests {
             "generator_engaged",
             "tesla_shocked",
             "decontamination_phase_changed",
+            "player_escaped",
+            "player_teleported",
+            "admin_toy_interacted",
+            "landline_used",
+            "pocket_dimension_captured",
+            "pocket_dimension_escaped",
+            "pocket_dimension_failed",
+            "intercom_usage_started",
+            "intercom_usage_ended",
+            "scp914_activated",
+            "throwable_thrown",
+            "warhead_cancelled",
         ] {
             assert!(
                 costs.iter().any(|sample| sample.plugin_id == "fixture"

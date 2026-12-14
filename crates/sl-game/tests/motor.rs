@@ -220,6 +220,7 @@ fn server_motor_on_the_facility() {
     let position = session.role(1).unwrap().position;
     assert!(session.capture_in_pocket_dimension(
         1,
+        None,
         position,
         &players,
         &mut world,

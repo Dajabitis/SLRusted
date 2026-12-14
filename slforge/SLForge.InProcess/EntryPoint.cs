@@ -259,6 +259,59 @@ public struct NativeAbilityUsed
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativePlayerEscaped
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public int Scenario;
+    public int NewRole;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativePlayerTeleported
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public float FromX;
+    public float FromY;
+    public float FromZ;
+    public float ToX;
+    public float ToY;
+    public float ToZ;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativePocketDimension
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public int AttackerConnectionId;
+    public uint AttackerNetId;
+    public int AttackerPlayerId;
+    public ulong AttackerIncarnation;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeThrowableThrown
+{
+    public int ConnectionId;
+    public uint NetId;
+    public int PlayerId;
+    public ulong Incarnation;
+    public uint Serial;
+    public int ItemType;
+    public uint ProjectileNetId;
+    public int Full;
+    public int Cooked;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct ManagedServiceCallArgs
 {
     public byte* ServicePtr;
@@ -306,6 +359,10 @@ public static unsafe class EntryPoint
         Pin<NativeRoundEvent>(20, ("PlayersSpawned", 0), ("Winner", 4), ("Wave", 8), ("Spawned", 12), ("Automatic", 16));
         Pin<NativeAbilityUsed>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Role", 24), ("AbilityIndex", 28));
         Pin<NativeDecontaminationPhase>(8, ("PhaseIndex", 0), ("Elapsed", 4));
+        Pin<NativePlayerEscaped>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Scenario", 24), ("NewRole", 28));
+        Pin<NativePlayerTeleported>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("FromX", 24), ("FromY", 28), ("FromZ", 32), ("ToX", 36), ("ToY", 40), ("ToZ", 44));
+        Pin<NativePocketDimension>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("AttackerConnectionId", 24), ("AttackerNetId", 28), ("AttackerPlayerId", 32), ("AttackerIncarnation", 40));
+        Pin<NativeThrowableThrown>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("ProjectileNetId", 32), ("Full", 36), ("Cooked", 40));
         Pin<NativeEffectStateChanged>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("NamePtr", 24), ("NameLen", 32), ("Intensity", 36), ("Enabled", 40));
         Pin<NativeBeforeRoleChange>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("PreviousRole", 12), ("NewRole", 16), ("Flags", 20), ("Incarnation", 24), ("ReasonPtr", 32), ("ReasonLen", 40), ("Cancelled", 44));
         Pin<NativeRoleChanged>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("PreviousRole", 12), ("NewRole", 16), ("Flags", 20), ("Incarnation", 24), ("ReasonPtr", 32), ("ReasonLen", 40));
@@ -428,7 +485,7 @@ public static unsafe class EntryPoint
     /// Optional additive export: the managed host reports an event-interest bitmask
     /// (bit 1 = damage) so the Rust side can skip CLR crossings nobody listens to.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static unsafe int SetEventInterestSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, uint, void> sink)
+    public static unsafe int SetEventInterestSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, ulong, void> sink)
     {
         try
         {
@@ -941,6 +998,167 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPlayerEscaped(NativePlayerEscaped* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->Scenario is < 1 or > 4
+                || value->NewRole is < -128 or > 127) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PlayerEscaped(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPlayerTeleported(NativePlayerTeleported* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0
+                || !float.IsFinite(value->FromX) || !float.IsFinite(value->FromY) || !float.IsFinite(value->FromZ)
+                || !float.IsFinite(value->ToX) || !float.IsFinite(value->ToY) || !float.IsFinite(value->ToZ)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PlayerTeleported(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostAdminToyInteracted(NativeWorldEvent* value)
+    {
+        try
+        {
+            // Chamber encodes Destroyed, Opened encodes Permitted for this event.
+            if (!ValidWorld(value) || value->Chamber > 1) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).AdminToyInteracted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostLandlineUsed(NativeWorldEvent* value)
+    {
+        try
+        {
+            // Chamber encodes the phone state after the interaction for this event.
+            if (!ValidWorld(value) || value->ColliderId != -1 || value->Chamber > 5 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).LandlineUsed(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    static bool ValidPocket(NativePocketDimension* value) =>
+        value != null && value->ConnectionId >= 0 && value->AttackerConnectionId >= -1
+        && (value->AttackerConnectionId != -1 || (value->AttackerNetId == 0 && value->AttackerPlayerId == 0 && value->AttackerIncarnation == 0));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPocketDimensionCaptured(NativePocketDimension* value)
+    {
+        try
+        {
+            if (!ValidPocket(value)) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PocketDimensionCaptured(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPocketDimensionEscaped(NativePocketDimension* value)
+    {
+        try
+        {
+            if (!ValidPocket(value) || value->AttackerConnectionId != -1) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PocketDimensionEscaped(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostPocketDimensionFailed(NativePocketDimension* value)
+    {
+        try
+        {
+            if (!ValidPocket(value) || value->AttackerConnectionId != -1) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).PocketDimensionFailed(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostIntercomUsageStarted(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (!ValidWorld(value) || value->TargetNetId != 0 || value->ColliderId != -1 || value->Chamber != 0 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).IntercomUsageStarted(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostIntercomUsageEnded(NativeRoundEvent* value)
+    {
+        try
+        {
+            if (value == null || value->PlayersSpawned != 0 || value->Winner != 0 || value->Wave != 0
+                || value->Spawned != 0 || value->Automatic != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).IntercomUsageEnded(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostScp914Activated(NativeWorldEvent* value)
+    {
+        try
+        {
+            // Chamber encodes the knob setting (0..4) for this event.
+            if (!ValidWorld(value) || value->TargetNetId != 0 || value->ColliderId != -1 || value->Chamber > 4 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).Scp914Activated(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostThrowableThrown(NativeThrowableThrown* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue
+                || !Enum.IsDefined(typeof(SLForge.SDK.Features.Items.ItemTypeId), value->ItemType)
+                || value->Full is < 0 or > 1 || value->Cooked is < 0 or > 1) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).ThrowableThrown(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostWarheadCancelled(NativeWorldEvent* value)
+    {
+        try
+        {
+            // ConnectionId -1 encodes "no panel actor" for this event only;
+            // the rest of the identity cluster must then be zeroed.
+            if (value == null || value->ConnectionId < -1 || value->TargetNetId != 0 || value->ColliderId != -1
+                || value->Chamber != 0 || value->Opened != 0
+                || (value->ConnectionId == -1 && (value->NetId != 0 || value->PlayerId != 0 || value->Incarnation != 0))) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).WarheadCancelled(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
         try { (manager ?? throw new InvalidOperationException("Host is not started")).Connection(kind, connectionId); return 0; }
@@ -1057,7 +1275,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 11;
+    public static int AbiVersion() => 12;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

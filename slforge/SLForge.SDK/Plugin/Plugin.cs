@@ -66,6 +66,18 @@ public abstract class Plugin
     readonly Action<Exception> generatorEngagedError;
     readonly Action<Exception> teslaShockedError;
     readonly Action<Exception> decontaminationPhaseChangedError;
+    readonly Action<Exception> playerEscapedError;
+    readonly Action<Exception> playerTeleportedError;
+    readonly Action<Exception> adminToyInteractedError;
+    readonly Action<Exception> landlineUsedError;
+    readonly Action<Exception> pocketDimensionCapturedError;
+    readonly Action<Exception> pocketDimensionEscapedError;
+    readonly Action<Exception> pocketDimensionFailedError;
+    readonly Action<Exception> intercomUsageStartedError;
+    readonly Action<Exception> intercomUsageEndedError;
+    readonly Action<Exception> scp914ActivatedError;
+    readonly Action<Exception> throwableThrownError;
+    readonly Action<Exception> warheadCancelledError;
 
     protected Plugin()
     {
@@ -106,6 +118,18 @@ public abstract class Plugin
         generatorEngagedError = error => Log.Error($"GeneratorEngaged handler failed: {error}");
         teslaShockedError = error => Log.Error($"TeslaShocked handler failed: {error}");
         decontaminationPhaseChangedError = error => Log.Error($"DecontaminationPhaseChanged handler failed: {error}");
+        playerEscapedError = error => Log.Error($"PlayerEscaped handler failed: {error}");
+        playerTeleportedError = error => Log.Error($"PlayerTeleported handler failed: {error}");
+        adminToyInteractedError = error => Log.Error($"AdminToyInteracted handler failed: {error}");
+        landlineUsedError = error => Log.Error($"LandlineUsed handler failed: {error}");
+        pocketDimensionCapturedError = error => Log.Error($"PocketDimensionCaptured handler failed: {error}");
+        pocketDimensionEscapedError = error => Log.Error($"PocketDimensionEscaped handler failed: {error}");
+        pocketDimensionFailedError = error => Log.Error($"PocketDimensionFailed handler failed: {error}");
+        intercomUsageStartedError = error => Log.Error($"IntercomUsageStarted handler failed: {error}");
+        intercomUsageEndedError = error => Log.Error($"IntercomUsageEnded handler failed: {error}");
+        scp914ActivatedError = error => Log.Error($"Scp914Activated handler failed: {error}");
+        throwableThrownError = error => Log.Error($"ThrowableThrown handler failed: {error}");
+        warheadCancelledError = error => Log.Error($"WarheadCancelled handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -150,6 +174,18 @@ public abstract class Plugin
     internal bool HasGeneratorEngagedSubscribers => subscriptions.HasGeneratorEngagedSubscribers;
     internal bool HasTeslaShockedSubscribers => subscriptions.HasTeslaShockedSubscribers;
     internal bool HasDecontaminationPhaseChangedSubscribers => subscriptions.HasDecontaminationPhaseChangedSubscribers;
+    internal bool HasPlayerEscapedSubscribers => subscriptions.HasPlayerEscapedSubscribers;
+    internal bool HasPlayerTeleportedSubscribers => subscriptions.HasPlayerTeleportedSubscribers;
+    internal bool HasAdminToyInteractedSubscribers => subscriptions.HasAdminToyInteractedSubscribers;
+    internal bool HasLandlineUsedSubscribers => subscriptions.HasLandlineUsedSubscribers;
+    internal bool HasPocketDimensionCapturedSubscribers => subscriptions.HasPocketDimensionCapturedSubscribers;
+    internal bool HasPocketDimensionEscapedSubscribers => subscriptions.HasPocketDimensionEscapedSubscribers;
+    internal bool HasPocketDimensionFailedSubscribers => subscriptions.HasPocketDimensionFailedSubscribers;
+    internal bool HasIntercomUsageStartedSubscribers => subscriptions.HasIntercomUsageStartedSubscribers;
+    internal bool HasIntercomUsageEndedSubscribers => subscriptions.HasIntercomUsageEndedSubscribers;
+    internal bool HasScp914ActivatedSubscribers => subscriptions.HasScp914ActivatedSubscribers;
+    internal bool HasThrowableThrownSubscribers => subscriptions.HasThrowableThrownSubscribers;
+    internal bool HasWarheadCancelledSubscribers => subscriptions.HasWarheadCancelledSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -252,6 +288,31 @@ public abstract class Plugin
 
     internal void DispatchDecontaminationPhaseChangedTyped(DecontaminationPhaseChangedEvent value) =>
         subscriptions.DispatchDecontaminationPhaseChanged(value, decontaminationPhaseChangedError);
+
+    internal void DispatchPlayerEscapedTyped(PlayerEscapedEvent value) =>
+        subscriptions.DispatchPlayerEscaped(value, playerEscapedError);
+    internal void DispatchPlayerTeleportedTyped(PlayerTeleportedEvent value) =>
+        subscriptions.DispatchPlayerTeleported(value, playerTeleportedError);
+    internal void DispatchAdminToyInteractedTyped(AdminToyInteractedEvent value) =>
+        subscriptions.DispatchAdminToyInteracted(value, adminToyInteractedError);
+    internal void DispatchLandlineUsedTyped(LandlineUsedEvent value) =>
+        subscriptions.DispatchLandlineUsed(value, landlineUsedError);
+    internal void DispatchPocketDimensionCapturedTyped(PocketDimensionCapturedEvent value) =>
+        subscriptions.DispatchPocketDimensionCaptured(value, pocketDimensionCapturedError);
+    internal void DispatchPocketDimensionEscapedTyped(PocketDimensionEscapedEvent value) =>
+        subscriptions.DispatchPocketDimensionEscaped(value, pocketDimensionEscapedError);
+    internal void DispatchPocketDimensionFailedTyped(PocketDimensionFailedEvent value) =>
+        subscriptions.DispatchPocketDimensionFailed(value, pocketDimensionFailedError);
+    internal void DispatchIntercomUsageStartedTyped(IntercomUsageStartedEvent value) =>
+        subscriptions.DispatchIntercomUsageStarted(value, intercomUsageStartedError);
+    internal void DispatchIntercomUsageEndedTyped(IntercomUsageEndedEvent value) =>
+        subscriptions.DispatchIntercomUsageEnded(value, intercomUsageEndedError);
+    internal void DispatchScp914ActivatedTyped(Scp914ActivatedEvent value) =>
+        subscriptions.DispatchScp914Activated(value, scp914ActivatedError);
+    internal void DispatchThrowableThrownTyped(ThrowableThrownEvent value) =>
+        subscriptions.DispatchThrowableThrown(value, throwableThrownError);
+    internal void DispatchWarheadCancelledTyped(WarheadCancelledEvent value) =>
+        subscriptions.DispatchWarheadCancelled(value, warheadCancelledError);
 
     IModuleContext? context;
 
@@ -583,6 +644,30 @@ public abstract class Plugin
     public virtual void OnTeslaShocked(TeslaShockedEvent teslaShocked) { }
     /// <summary>The decontamination controller crossed a phase boundary (after-only). Runs after typed handlers.</summary>
     public virtual void OnDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent decontaminationPhaseChanged) { }
+    /// <summary>PlayerEscaped (after-only). Runs after typed handlers.</summary>
+    public virtual void OnPlayerEscaped(PlayerEscapedEvent playerEscaped) { }
+    /// <summary>PlayerTeleported (after-only). Runs after typed handlers.</summary>
+    public virtual void OnPlayerTeleported(PlayerTeleportedEvent playerTeleported) { }
+    /// <summary>AdminToyInteracted (after-only). Runs after typed handlers.</summary>
+    public virtual void OnAdminToyInteracted(AdminToyInteractedEvent adminToyInteracted) { }
+    /// <summary>LandlineUsed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnLandlineUsed(LandlineUsedEvent landlineUsed) { }
+    /// <summary>PocketDimensionCaptured (after-only). Runs after typed handlers.</summary>
+    public virtual void OnPocketDimensionCaptured(PocketDimensionCapturedEvent pocketDimensionCaptured) { }
+    /// <summary>PocketDimensionEscaped (after-only). Runs after typed handlers.</summary>
+    public virtual void OnPocketDimensionEscaped(PocketDimensionEscapedEvent pocketDimensionEscaped) { }
+    /// <summary>PocketDimensionFailed (after-only). Runs after typed handlers.</summary>
+    public virtual void OnPocketDimensionFailed(PocketDimensionFailedEvent pocketDimensionFailed) { }
+    /// <summary>IntercomUsageStarted (after-only). Runs after typed handlers.</summary>
+    public virtual void OnIntercomUsageStarted(IntercomUsageStartedEvent intercomUsageStarted) { }
+    /// <summary>IntercomUsageEnded (after-only). Runs after typed handlers.</summary>
+    public virtual void OnIntercomUsageEnded(IntercomUsageEndedEvent intercomUsageEnded) { }
+    /// <summary>Scp914Activated (after-only). Runs after typed handlers.</summary>
+    public virtual void OnScp914Activated(Scp914ActivatedEvent scp914Activated) { }
+    /// <summary>ThrowableThrown (after-only). Runs after typed handlers.</summary>
+    public virtual void OnThrowableThrown(ThrowableThrownEvent throwableThrown) { }
+    /// <summary>WarheadCancelled (after-only). Runs after typed handlers.</summary>
+    public virtual void OnWarheadCancelled(WarheadCancelledEvent warheadCancelled) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

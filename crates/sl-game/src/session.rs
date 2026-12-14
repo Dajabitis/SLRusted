@@ -590,6 +590,8 @@ pub struct Session {
     pending_stats: Vec<ConnectionId>,
     /// World interaction records awaiting plugin dispatch at the next drain.
     pub(crate) pending_world_events: Vec<admin::PendingWorldEvent>,
+    /// Reentrancy guard for drain_world_events (nested drains defer to the outer loop).
+    draining_world_events: bool,
     /// RoundEnded already dispatched for this round (re-armed by start_round).
     round_ended_dispatched: bool,
     /// The movement of every player with a first person role.
@@ -934,6 +936,7 @@ impl Session {
             scp_shield_overflow_bonus: 0.0,
             pending_stats: Vec::new(),
             pending_world_events: Vec::new(),
+            draining_world_events: false,
             round_ended_dispatched: false,
             fpc: HashMap::new(),
             motors: HashMap::new(),
@@ -2304,6 +2307,7 @@ impl Session {
         {
             return false;
         }
+        let from = self.roles.get(&conn).map_or(position, |r| r.position);
         // `ChaosCarRole.ServerOverridePosition`: the car has no FPC motor; the
         // override rides its position-receiver subroutine to the owner only.
         if self
@@ -2338,6 +2342,19 @@ impl Session {
             msg.write(&mut w);
             let packed = pack(self.network.subroutine_id, w.as_bytes());
             server.send_packed(conn, &packed, sl_net::server::RELIABLE, now);
+            if conn >= 0
+                && from.iter().all(|v| v.is_finite())
+                && server
+                    .plugin_events()
+                    .has_handlers::<sl_plugin_api::PlayerTeleported>()
+            {
+                self.pending_world_events
+                    .push(admin::PendingWorldEvent::PlayerTeleported {
+                        conn,
+                        from,
+                        to: position,
+                    });
+            }
             return true;
         }
         if !self.fpc.contains_key(&conn) {
@@ -2381,6 +2398,19 @@ impl Session {
         }
         self.record_position(conn, position, now);
         self.send_position_override(conn, relative, server, now);
+        if conn >= 0
+            && from.iter().all(|v| v.is_finite())
+            && server
+                .plugin_events()
+                .has_handlers::<sl_plugin_api::PlayerTeleported>()
+        {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::PlayerTeleported {
+                    conn,
+                    from,
+                    to: position,
+                });
+        }
         true
     }
 
@@ -3575,7 +3605,7 @@ impl Session {
         // `StandardDistanceVerification`'s `_cancel268`.
         self.effects
             .disable(conn, crate::effects::Effect::Invisible, players, world);
-        Some(self.admin_toys.interact(
+        let result = self.admin_toys.interact(
             conn,
             net_id,
             collider_id,
@@ -3585,7 +3615,25 @@ impl Session {
             self.physics.as_mut(),
             server,
             now,
-        ))
+        );
+        let destroyed = match result {
+            crate::admin_toys::Interact::Handled => Some(false),
+            crate::admin_toys::Interact::Destroyed => Some(true),
+            crate::admin_toys::Interact::NoCollider => None,
+        };
+        if let Some(destroyed) = destroyed
+            && conn >= 0
+        {
+            self.pending_world_events
+                .push(admin::PendingWorldEvent::AdminToyInteracted {
+                    conn,
+                    toy_net_id: net_id,
+                    collider_id: i32::from(collider_id),
+                    permitted,
+                    destroyed,
+                });
+        }
+        Some(result)
     }
 
     /// `NetworkServer.Destroy` of a toy; the toy's `CommandName`.
@@ -5057,13 +5105,19 @@ impl Session {
             self.scp1344_synced.remove(&net_id);
         }
         self.medicines.reset(conn);
-        // A departed GeneratorEngaged actor becomes unrecorded (the engagement still
-        // happened); player-subject world events of the departed are dropped.
+        // A departed GeneratorEngaged/WarheadCancelled actor becomes unrecorded (the
+        // world event still happened); player-subject world events of the departed
+        // are dropped.
         for event in &mut self.pending_world_events {
-            if let admin::PendingWorldEvent::GeneratorEngaged { actor, .. } = event
-                && actor.is_some_and(|c| c == conn)
-            {
-                *actor = None;
+            match event {
+                admin::PendingWorldEvent::GeneratorEngaged { actor, .. }
+                | admin::PendingWorldEvent::WarheadCancelled { actor }
+                | admin::PendingWorldEvent::PocketDimensionCaptured {
+                    attacker: actor, ..
+                } if actor.is_some_and(|c| c == conn) => {
+                    *actor = None;
+                }
+                _ => {}
             }
         }
         self.pending_world_events.retain(|event| match event {
@@ -5071,9 +5125,21 @@ impl Session {
             | admin::PendingWorldEvent::LockerToggled { conn: c, .. }
             | admin::PendingWorldEvent::DoorInteracted { conn: c, .. }
             | admin::PendingWorldEvent::GeneratorStarted { conn: c, .. }
-            | admin::PendingWorldEvent::TeslaShocked { conn: c, .. } => *c != conn,
+            | admin::PendingWorldEvent::TeslaShocked { conn: c, .. }
+            | admin::PendingWorldEvent::PlayerEscaped { conn: c, .. }
+            | admin::PendingWorldEvent::PlayerTeleported { conn: c, .. }
+            | admin::PendingWorldEvent::AdminToyInteracted { conn: c, .. }
+            | admin::PendingWorldEvent::LandlineUsed { conn: c, .. }
+            | admin::PendingWorldEvent::PocketDimensionCaptured { victim: c, .. }
+            | admin::PendingWorldEvent::PocketDimensionEscaped { victim: c }
+            | admin::PendingWorldEvent::PocketDimensionFailed { victim: c, .. }
+            | admin::PendingWorldEvent::IntercomUsageStarted { conn: c }
+            | admin::PendingWorldEvent::Scp914Activated { conn: c, .. }
+            | admin::PendingWorldEvent::ThrowableThrown { conn: c, .. } => *c != conn,
             admin::PendingWorldEvent::GeneratorEngaged { .. }
+            | admin::PendingWorldEvent::WarheadCancelled { .. }
             | admin::PendingWorldEvent::DecontaminationPhaseChanged { .. }
+            | admin::PendingWorldEvent::IntercomUsageEnded
             | admin::PendingWorldEvent::WarheadStarted { .. }
             | admin::PendingWorldEvent::WarheadDetonated => true,
         });
@@ -5515,6 +5581,14 @@ impl Session {
                 // reward or objective may be granted for an escape that did
                 // not happen (the scenario re-evaluates next tick).
                 continue;
+            }
+            if conn >= 0 {
+                self.pending_world_events
+                    .push(admin::PendingWorldEvent::PlayerEscaped {
+                        conn,
+                        scenario: scenario as i32,
+                        new_role: i32::from(role),
+                    });
             }
             if let Some(summary) = &mut self.summary {
                 match scenario {
@@ -7419,8 +7493,17 @@ impl Session {
                 .and_then(|room| self.rooms.room_name(room))
                 == Some(crate::zones::room_name::POCKET)
         {
+            let was_captive = self.pocket_dimension.is_captive(conn);
             self.pocket_dimension
                 .capture(conn, state.position, self.simulation_now);
+            if !was_captive && conn >= 0 {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::PocketDimensionCaptured {
+                        victim: conn,
+                        attacker: None,
+                    },
+                );
+            }
             self.rooms
                 .track(conn, state.position, self.physics.as_ref());
             self.effects.set_state(
@@ -10359,10 +10442,23 @@ mod view_yaw_tests {
                 elapsed: 2.0,
             },
         );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::PlayerTeleported {
+                conn,
+                from: [0.0; 3],
+                to: [1.0; 3],
+            },
+        );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::WarheadCancelled { actor: Some(conn) });
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::IntercomUsageEnded);
         session.on_disconnected(conn, Some(707));
         // Player-subject events of the departed are dropped; its GeneratorEngaged is
         // retained with the actor unrecorded; other players' events stay.
-        assert_eq!(session.pending_world_events.len(), 3);
+        assert_eq!(session.pending_world_events.len(), 5);
         assert!(matches!(
             session.pending_world_events[0],
             crate::session::admin::PendingWorldEvent::GeneratorEngaged {
@@ -10373,6 +10469,14 @@ mod view_yaw_tests {
         assert!(matches!(
             session.pending_world_events[1],
             crate::session::admin::PendingWorldEvent::GeneratorStarted { conn: 8, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[3],
+            crate::session::admin::PendingWorldEvent::WarheadCancelled { actor: None }
+        ));
+        assert!(matches!(
+            session.pending_world_events[4],
+            crate::session::admin::PendingWorldEvent::IntercomUsageEnded
         ));
         assert!(!session.motor_trace_last.contains_key(&conn));
         assert!(session.scp018_damaged.is_empty());

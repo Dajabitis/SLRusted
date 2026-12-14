@@ -133,6 +133,18 @@ public sealed class Fixture : Plugin
     public override void OnGeneratorEngaged(GeneratorEngagedEvent generatorEngaged) => Write("generator-engaged:" + generatorEngaged.GeneratorNetId + ":" + (generatorEngaged.ActorConnectionId?.ToString() ?? "none"));
     public override void OnTeslaShocked(TeslaShockedEvent teslaShocked) => Write("tesla-shocked:" + teslaShocked.TeslaGateNetId);
     public override void OnDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent decontaminationPhaseChanged) => Write("decon-phase:" + decontaminationPhaseChanged.PhaseIndex);
+    public override void OnPlayerEscaped(PlayerEscapedEvent playerEscaped) => Write("player-escaped:" + (int)playerEscaped.Scenario);
+    public override void OnPlayerTeleported(PlayerTeleportedEvent playerTeleported) => Write("player-teleported:" + playerTeleported.To.X);
+    public override void OnAdminToyInteracted(AdminToyInteractedEvent adminToyInteracted) => Write("admin-toy:" + adminToyInteracted.ToyNetId + ":" + adminToyInteracted.Destroyed);
+    public override void OnLandlineUsed(LandlineUsedEvent landlineUsed) => Write("landline:" + landlineUsed.PhoneNetId + ":" + (int)landlineUsed.State);
+    public override void OnPocketDimensionCaptured(PocketDimensionCapturedEvent pocketDimensionCaptured) => Write("pocket-captured:" + (pocketDimensionCaptured.AttackerConnectionId?.ToString() ?? "none"));
+    public override void OnPocketDimensionEscaped(PocketDimensionEscapedEvent pocketDimensionEscaped) => Write("pocket-escaped");
+    public override void OnPocketDimensionFailed(PocketDimensionFailedEvent pocketDimensionFailed) => Write("pocket-failed");
+    public override void OnIntercomUsageStarted(IntercomUsageStartedEvent intercomUsageStarted) => Write("intercom-started");
+    public override void OnIntercomUsageEnded(IntercomUsageEndedEvent intercomUsageEnded) => Write("intercom-ended");
+    public override void OnScp914Activated(Scp914ActivatedEvent scp914Activated) => Write("scp914-activated:" + (int)scp914Activated.Setting);
+    public override void OnThrowableThrown(ThrowableThrownEvent throwableThrown) => Write("throwable:" + throwableThrown.ProjectileNetId);
+    public override void OnWarheadCancelled(WarheadCancelledEvent warheadCancelled) => Write("warhead-cancelled:" + (warheadCancelled.ActorConnectionId?.ToString() ?? "none"));
     public override void OnPlayerLeaving(PlayerEvent player)
     {
         Write("leaving:" + player.ConnectionId);

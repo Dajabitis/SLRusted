@@ -360,7 +360,18 @@ impl Session {
         // `StandardDistanceVerification._cancel268`.
         self.effects
             .disable(conn, crate::effects::Effect::Invisible, players, world);
+        let previous_state = self.phones[index].state;
         self.server_interact_phone(target, now, world);
+        let state = self.phones[index].state;
+        if conn >= 0 && state != previous_state {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::LandlineUsed {
+                    conn,
+                    phone_net_id: target,
+                    state,
+                },
+            );
+        }
         true
     }
 
@@ -674,6 +685,7 @@ impl Session {
     /// is always broadcast.
     pub(crate) fn scp079_phone_command(
         &mut self,
+        conn: ConnectionId,
         p: &Params,
         s: &mut crate::scp079::Scp079,
         payload: &[u8],
@@ -694,11 +706,41 @@ impl Session {
                 .is_some_and(|index| self.phones[index].component as u8 == component);
         if resolved {
             if self.validate_camera_interaction(s.camera, net_id) {
+                let previous_state = self
+                    .phone_index(net_id)
+                    .map(|index| self.phones[index].state);
                 self.server_interact_phone(net_id, now, world);
+                if conn >= 0
+                    && let Some(index) = self.phone_index(net_id)
+                    && Some(self.phones[index].state) != previous_state
+                {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::LandlineUsed {
+                            conn,
+                            phone_net_id: net_id,
+                            state: self.phones[index].state,
+                        },
+                    );
+                }
                 current = Some(net_id);
             }
         } else if let Some(previous) = previous {
+            let previous_state = self
+                .phone_index(previous)
+                .map(|index| self.phones[index].state);
             self.server_interact_phone(previous, now, world);
+            if conn >= 0
+                && let Some(index) = self.phone_index(previous)
+                && Some(self.phones[index].state) != previous_state
+            {
+                self.pending_world_events.push(
+                    crate::session::admin::PendingWorldEvent::LandlineUsed {
+                        conn,
+                        phone_net_id: previous,
+                        state: self.phones[index].state,
+                    },
+                );
+            }
         }
         s.phone = current;
         Ok(vec![self.scp079_phone_rpc(p, current)])

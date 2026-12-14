@@ -99,6 +99,60 @@ pub(crate) enum PendingWorldEvent {
         phase_index: i32,
         elapsed: f32,
     },
+    PlayerEscaped {
+        conn: ConnectionId,
+        scenario: i32,
+        new_role: i32,
+    },
+    PlayerTeleported {
+        conn: ConnectionId,
+        from: [f32; 3],
+        to: [f32; 3],
+    },
+    AdminToyInteracted {
+        conn: ConnectionId,
+        toy_net_id: u32,
+        collider_id: i32,
+        permitted: bool,
+        destroyed: bool,
+    },
+    LandlineUsed {
+        conn: ConnectionId,
+        phone_net_id: u32,
+        state: i32,
+    },
+    PocketDimensionCaptured {
+        victim: ConnectionId,
+        attacker: Option<ConnectionId>,
+    },
+    PocketDimensionEscaped {
+        victim: ConnectionId,
+    },
+    PocketDimensionFailed {
+        victim: ConnectionId,
+        /// Incarnation captured before the lethal decay damage (the victim's
+        /// incarnation advances with the spectator transition that follows).
+        incarnation: u64,
+    },
+    IntercomUsageStarted {
+        conn: ConnectionId,
+    },
+    IntercomUsageEnded,
+    Scp914Activated {
+        conn: ConnectionId,
+        setting: i32,
+    },
+    ThrowableThrown {
+        conn: ConnectionId,
+        serial: u32,
+        item_type: i32,
+        projectile_net_id: u32,
+        full: bool,
+        cooked: bool,
+    },
+    WarheadCancelled {
+        actor: Option<ConnectionId>,
+    },
 }
 
 impl Session {
@@ -1150,7 +1204,28 @@ impl Session {
     }
 
     pub(crate) fn drain_world_events(&mut self, server: &mut MirrorServer, players: &Players) {
-        let pending = std::mem::take(&mut self.pending_world_events);
+        // Plugin callbacks may re-enter through a draining entry point; the nested
+        // call defers to this loop so events keep recording (FIFO) order.
+        if self.draining_world_events {
+            return;
+        }
+        self.draining_world_events = true;
+        loop {
+            let pending = std::mem::take(&mut self.pending_world_events);
+            if pending.is_empty() {
+                break;
+            }
+            self.drain_world_event_batch(server, players, pending);
+        }
+        self.draining_world_events = false;
+    }
+
+    fn drain_world_event_batch(
+        &mut self,
+        server: &mut MirrorServer,
+        players: &Players,
+        pending: Vec<PendingWorldEvent>,
+    ) {
         for event in pending {
             match event {
                 PendingWorldEvent::WarheadStarted { automatic } => {
@@ -1343,6 +1418,277 @@ impl Session {
                                 elapsed,
                             },
                         );
+                    }
+                }
+                PendingWorldEvent::PlayerEscaped {
+                    conn,
+                    scenario,
+                    new_role,
+                } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::PlayerEscaped>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::PlayerEscaped {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                scenario,
+                                new_role,
+                            });
+                    }
+                }
+                PendingWorldEvent::PlayerTeleported { conn, from, to } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::PlayerTeleported>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::PlayerTeleported {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                from,
+                                to,
+                            });
+                    }
+                }
+                PendingWorldEvent::AdminToyInteracted {
+                    conn,
+                    toy_net_id,
+                    collider_id,
+                    permitted,
+                    destroyed,
+                } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::AdminToyInteracted>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::AdminToyInteracted {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                toy_net_id,
+                                collider_id,
+                                permitted,
+                                destroyed,
+                            });
+                    }
+                }
+                PendingWorldEvent::LandlineUsed {
+                    conn,
+                    phone_net_id,
+                    state,
+                } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::LandlineUsed>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::LandlineUsed {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                phone_net_id,
+                                state,
+                            });
+                    }
+                }
+                PendingWorldEvent::PocketDimensionCaptured { victim, attacker } => {
+                    let Some(handle) = players.get(victim) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::PocketDimensionCaptured>()
+                    {
+                        let attacker_identity = match attacker {
+                            Some(conn) => players.get(conn).map_or((-1, 0, 0, 0), |h| {
+                                (
+                                    conn,
+                                    h.net_id,
+                                    h.player_id,
+                                    self.plugin_player_incarnation(conn),
+                                )
+                            }),
+                            None => (-1, 0, 0, 0),
+                        };
+                        server.plugin_events().dispatch(
+                            &mut sl_plugin_api::PocketDimensionCaptured {
+                                connection_id: victim,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(victim),
+                                attacker_connection_id: attacker_identity.0,
+                                attacker_net_id: attacker_identity.1,
+                                attacker_player_id: attacker_identity.2,
+                                attacker_incarnation: attacker_identity.3,
+                            },
+                        );
+                    }
+                }
+                PendingWorldEvent::PocketDimensionEscaped { victim } => {
+                    let Some(handle) = players.get(victim) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::PocketDimensionEscaped>()
+                    {
+                        server.plugin_events().dispatch(
+                            &mut sl_plugin_api::PocketDimensionEscaped {
+                                connection_id: victim,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(victim),
+                            },
+                        );
+                    }
+                }
+                PendingWorldEvent::PocketDimensionFailed {
+                    victim,
+                    incarnation,
+                } => {
+                    let Some(handle) = players.get(victim) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::PocketDimensionFailed>()
+                    {
+                        server.plugin_events().dispatch(
+                            &mut sl_plugin_api::PocketDimensionFailed {
+                                connection_id: victim,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: incarnation,
+                            },
+                        );
+                    }
+                }
+                PendingWorldEvent::IntercomUsageStarted { conn } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::IntercomUsageStarted>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::IntercomUsageStarted {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                            });
+                    }
+                }
+                PendingWorldEvent::IntercomUsageEnded => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::IntercomUsageEnded>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::IntercomUsageEnded);
+                    }
+                }
+                PendingWorldEvent::Scp914Activated { conn, setting } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::Scp914Activated>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::Scp914Activated {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                setting,
+                            });
+                    }
+                }
+                PendingWorldEvent::ThrowableThrown {
+                    conn,
+                    serial,
+                    item_type,
+                    projectile_net_id,
+                    full,
+                    cooked,
+                } => {
+                    let Some(handle) = players.get(conn) else {
+                        continue;
+                    };
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::ThrowableThrown>()
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::ThrowableThrown {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                serial,
+                                item_type,
+                                projectile_net_id,
+                                full,
+                                cooked,
+                            });
+                    }
+                }
+                PendingWorldEvent::WarheadCancelled { actor } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::WarheadCancelled>()
+                    {
+                        let identity = match actor {
+                            Some(conn) => players.get(conn).map_or((-1, 0, 0, 0), |h| {
+                                (
+                                    conn,
+                                    h.net_id,
+                                    h.player_id,
+                                    self.plugin_player_incarnation(conn),
+                                )
+                            }),
+                            None => (-1, 0, 0, 0),
+                        };
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::WarheadCancelled {
+                                connection_id: identity.0,
+                                net_id: identity.1,
+                                player_id: identity.2,
+                                player_incarnation: identity.3,
+                            });
                     }
                 }
             }

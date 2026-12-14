@@ -686,7 +686,15 @@ impl Session {
                     return Some(Vec::new());
                 };
                 let position = add(pocket, [0.0, 1.5, 0.0]);
-                if self.capture_in_pocket_dimension(target, position, players, world, server, now) {
+                if self.capture_in_pocket_dimension(
+                    target,
+                    Some(owner),
+                    position,
+                    players,
+                    world,
+                    server,
+                    now,
+                ) {
                     vec![format!(
                         "connection {target} was captured by SCP-106 (connection {owner})"
                     )]

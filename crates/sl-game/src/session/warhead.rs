@@ -84,7 +84,13 @@ impl Session {
                     }
                 }
                 PanelAction::Cancel => {
-                    warhead.cancel(&self.schema, world, now);
+                    if warhead.cancel(&self.schema, world, now) {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::WarheadCancelled {
+                                actor: (conn >= 0).then_some(conn),
+                            },
+                        );
+                    }
                 }
                 PanelAction::None => {}
             }
@@ -105,9 +111,15 @@ impl Session {
     }
 
     pub fn cancel_warhead(&mut self, world: &mut World, now: f64) -> bool {
-        self.warhead
+        let cancelled = self
+            .warhead
             .as_mut()
-            .is_some_and(|w| w.cancel(&self.schema, world, now))
+            .is_some_and(|w| w.cancel(&self.schema, world, now));
+        if cancelled {
+            self.pending_world_events
+                .push(crate::session::admin::PendingWorldEvent::WarheadCancelled { actor: None });
+        }
+        cancelled
     }
 
     pub fn warhead(&self) -> Option<&Warhead> {

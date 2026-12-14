@@ -445,7 +445,7 @@ impl Session {
             return s.cmd_scanner_teams(p, payload);
         }
         if index == p.phone {
-            return self.scp079_phone_command(p, s, payload, world, now);
+            return self.scp079_phone_command(conn, p, s, payload, world, now);
         }
         // The camera selectors and the speaker ability send no commands of their own.
         Ok(Vec::new())

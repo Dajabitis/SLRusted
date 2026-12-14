@@ -108,6 +108,9 @@ impl Intercom {
                 now + f64::from(self.cooldown_time)
             };
         }
+        if !matches!(state, State::Starting | State::InUse) {
+            self.speaker = None;
+        }
         self.state = state;
     }
 

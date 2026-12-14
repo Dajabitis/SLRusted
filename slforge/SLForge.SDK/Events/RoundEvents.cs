@@ -87,3 +87,30 @@ public sealed class DecontaminationPhaseChangedEvent
     /// <summary>Controller elapsed time in seconds at the boundary.</summary>
     public float Elapsed { get; }
 }
+
+/// <summary>
+/// The warhead countdown was cancelled (after-only). <see cref="ActorIdentity"/>
+/// is the cancelling player for panel cancels; administrative cancels have a
+/// null actor.
+/// </summary>
+public sealed class WarheadCancelledEvent
+{
+    /// <summary>Actor connection ID, when the cancel came from a panel. Not durable: prefer <see cref="ActorIdentity"/>.</summary>
+    public int? ActorConnectionId { get; }
+    /// <summary>Actor incarnation resolved at dispatch, when known.</summary>
+    public PlayerIncarnationIdentity? ActorIdentity { get; }
+
+    internal WarheadCancelledEvent(PlayerIncarnationIdentity? actorIdentity)
+    {
+        ActorIdentity = actorIdentity;
+        ActorConnectionId = actorIdentity?.ConnectionId;
+    }
+
+    /// <summary>Resolves the cancelling player; false when none or gone/reused.</summary>
+    public bool TryGetActor(out Player actor)
+    {
+        if (ActorIdentity is { } identity) return identity.TryResolve(out actor);
+        actor = default;
+        return false;
+    }
+}

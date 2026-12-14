@@ -126,7 +126,15 @@ impl Session {
                 }
                 self.scp914_sound(0, world, server, now);
             }
-            crate::scp914::Event::BeginCycle => self.scp914_sound(1, world, server, now),
+            crate::scp914::Event::BeginCycle => {
+                let setting = i32::from(station.controller.setting());
+                if conn >= 0 {
+                    self.pending_world_events.push(
+                        crate::session::admin::PendingWorldEvent::Scp914Activated { conn, setting },
+                    );
+                }
+                self.scp914_sound(1, world, server, now);
+            }
             _ => {}
         }
         let _ = players;

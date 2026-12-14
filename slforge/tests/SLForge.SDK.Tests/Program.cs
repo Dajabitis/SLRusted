@@ -347,6 +347,58 @@ internal static unsafe partial class Program
         roundPlugin.ClearEventSubscriptions();
         Check(!roundPlugin.HasDecontaminationPhaseChangedSubscribers, "decontamination subscriptions cleared with generation");
 
+        // Group B events: typed dispatch for escape/teleport/toy/landline/pocket/intercom/914/throwable/warhead-cancel.
+        var groupBPlugin = new CountingPlugin();
+        var groupBLog = new List<string>();
+        groupBPlugin.Events.PlayerEscaped(e => groupBLog.Add($"escaped:{e.Scenario}:{e.NewRole}"));
+        groupBPlugin.Events.PlayerTeleported(e => groupBLog.Add($"teleported:{e.From.X}->{e.To.Z}"));
+        groupBPlugin.Events.AdminToyInteracted(e => groupBLog.Add($"toy:{e.ToyNetId}:{e.Destroyed}:{e.Permitted}"));
+        groupBPlugin.Events.LandlineUsed(e => groupBLog.Add($"landline:{e.PhoneNetId}:{e.State}"));
+        groupBPlugin.Events.PocketDimensionCaptured(e => groupBLog.Add($"pocketcap:{e.AttackerConnectionId}"));
+        groupBPlugin.Events.PocketDimensionEscaped(_ => groupBLog.Add("pocketesc"));
+        groupBPlugin.Events.PocketDimensionFailed(_ => groupBLog.Add("pocketfail"));
+        groupBPlugin.Events.IntercomUsageStarted(_ => groupBLog.Add("icomstart"));
+        groupBPlugin.Events.IntercomUsageEnded(_ => groupBLog.Add("icomend"));
+        groupBPlugin.Events.Scp914Activated(e => groupBLog.Add($"s914:{e.Setting}"));
+        groupBPlugin.Events.ThrowableThrown(e => groupBLog.Add($"throw:{e.Serial}:{e.ItemType}:{e.ProjectileNetId}:{e.Full}:{e.Cooked}"));
+        groupBPlugin.Events.WarheadCancelled(e => groupBLog.Add($"whcancel:{e.ActorConnectionId}"));
+        groupBPlugin.DispatchPlayerEscapedTyped(new PlayerEscapedEvent(1, NetId, PlayerId, 7, EscapeScenario.CuffedScientist, RoleTypeId.ChaosConscript));
+        groupBPlugin.DispatchPlayerTeleportedTyped(new PlayerTeleportedEvent(1, NetId, PlayerId, 7, new System.Numerics.Vector3(1, 2, 3), new System.Numerics.Vector3(4, 5, 6)));
+        groupBPlugin.DispatchAdminToyInteractedTyped(new AdminToyInteractedEvent(1, NetId, PlayerId, 7, 77, 2, true, false));
+        groupBPlugin.DispatchLandlineUsedTyped(new LandlineUsedEvent(1, NetId, PlayerId, 7, 88, LandlinePhoneState.InCall));
+        groupBPlugin.DispatchPocketDimensionCapturedTyped(new PocketDimensionCapturedEvent(1, NetId, PlayerId, 7, 9, NetId + 1, PlayerId + 1, 8));
+        groupBPlugin.DispatchPocketDimensionCapturedTyped(new PocketDimensionCapturedEvent(1, NetId, PlayerId, 7, null));
+        groupBPlugin.DispatchPocketDimensionEscapedTyped(new PocketDimensionEscapedEvent(1, NetId, PlayerId, 7));
+        groupBPlugin.DispatchPocketDimensionFailedTyped(new PocketDimensionFailedEvent(1, NetId, PlayerId, 7));
+        groupBPlugin.DispatchIntercomUsageStartedTyped(new IntercomUsageStartedEvent(1, NetId, PlayerId, 7));
+        groupBPlugin.DispatchIntercomUsageEndedTyped(new IntercomUsageEndedEvent());
+        groupBPlugin.DispatchScp914ActivatedTyped(new Scp914ActivatedEvent(1, NetId, PlayerId, 7, Scp914Setting.Fine));
+        groupBPlugin.DispatchThrowableThrownTyped(new ThrowableThrownEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.GrenadeHe, 99, true, false));
+        groupBPlugin.DispatchWarheadCancelledTyped(new WarheadCancelledEvent(new PlayerIncarnationIdentity(1, NetId, PlayerId, 7)));
+        groupBPlugin.DispatchWarheadCancelledTyped(new WarheadCancelledEvent(null));
+        Check(string.Join(",", groupBLog) == "escaped:CuffedScientist:ChaosConscript,teleported:1->6,toy:77:False:True,landline:88:InCall,pocketcap:9,pocketcap:,pocketesc,pocketfail,icomstart,icomend,s914:Fine,throw:42:GrenadeHe:99:True:False,whcancel:1,whcancel:",
+            "group B events typed dispatch");
+        groupBPlugin.ClearEventSubscriptions();
+        Check(!groupBPlugin.HasPlayerEscapedSubscribers && !groupBPlugin.HasPlayerTeleportedSubscribers
+            && !groupBPlugin.HasAdminToyInteractedSubscribers && !groupBPlugin.HasLandlineUsedSubscribers
+            && !groupBPlugin.HasPocketDimensionCapturedSubscribers && !groupBPlugin.HasPocketDimensionEscapedSubscribers
+            && !groupBPlugin.HasPocketDimensionFailedSubscribers && !groupBPlugin.HasIntercomUsageStartedSubscribers
+            && !groupBPlugin.HasIntercomUsageEndedSubscribers && !groupBPlugin.HasScp914ActivatedSubscribers
+            && !groupBPlugin.HasThrowableThrownSubscribers && !groupBPlugin.HasWarheadCancelledSubscribers,
+            "group B subscriptions cleared with generation");
+        Expect<ArgumentOutOfRangeException>(() => new PlayerTeleportedEvent(1, NetId, PlayerId, 7, new System.Numerics.Vector3(float.NaN, 0, 0), new System.Numerics.Vector3(0, 0, 0)));
+        Expect<ArgumentOutOfRangeException>(() => new PocketDimensionEscapedEvent(-1, NetId, PlayerId, 7));
+        Expect<ArgumentOutOfRangeException>(() => new PlayerEscapedEvent(-1, NetId, PlayerId, 7, EscapeScenario.ClassD, RoleTypeId.ClassD));
+        Expect<ArgumentOutOfRangeException>(() => new AdminToyInteractedEvent(-1, NetId, PlayerId, 7, 77, 0, true, false));
+        Expect<ArgumentOutOfRangeException>(() => new LandlineUsedEvent(-1, NetId, PlayerId, 7, 88, LandlinePhoneState.Idle));
+        Expect<ArgumentOutOfRangeException>(() => new PocketDimensionCapturedEvent(-1, NetId, PlayerId, 7, null));
+        Expect<ArgumentOutOfRangeException>(() => new PocketDimensionFailedEvent(-1, NetId, PlayerId, 7));
+        Expect<ArgumentOutOfRangeException>(() => new IntercomUsageStartedEvent(-1, NetId, PlayerId, 7));
+        Expect<ArgumentOutOfRangeException>(() => new Scp914ActivatedEvent(-1, NetId, PlayerId, 7, Scp914Setting.Rough));
+        Expect<ArgumentOutOfRangeException>(() => new ThrowableThrownEvent(-1, NetId, PlayerId, 7, 42, ItemTypeId.GrenadeHe, 99, true, false));
+        Expect<ArgumentOutOfRangeException>(() => new PlayerTeleportedEvent(1, NetId, PlayerId, 7, new System.Numerics.Vector3(0, 0, 0), new System.Numerics.Vector3(0, float.PositiveInfinity, 0)));
+        Expect<ArgumentOutOfRangeException>(() => new WarheadCancelledEvent(new PlayerIncarnationIdentity(-1, NetId, PlayerId, 7)));
+
         // Dispose during dispatch: the disposed handler never starts.
         var disposePlugin = new CountingPlugin();
         var disposeLog = new List<string>();

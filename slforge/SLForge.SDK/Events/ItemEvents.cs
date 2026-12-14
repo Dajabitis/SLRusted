@@ -221,3 +221,24 @@ public sealed class ItemUseCancelledEvent : ItemUseEvent
     internal ItemUseCancelledEvent(int connectionId, uint netId, int playerId, ulong incarnation,
         uint serial, ItemTypeId itemType) : base(connectionId, netId, playerId, incarnation, serial, itemType) { }
 }
+
+/// <summary>A throwable projectile was spawned from a player's throw (after-only).</summary>
+public sealed class ThrowableThrownEvent : ItemUseEvent
+{
+    /// <summary>The spawned projectile's network id.</summary>
+    public uint ProjectileNetId { get; }
+    /// <summary>True for a full-strength throw, false for a weak toss or primed drop.</summary>
+    public bool Full { get; }
+    /// <summary>True only for a cooked snowball throw (primed drops report false, mirroring spawn).</summary>
+    public bool Cooked { get; }
+
+    internal ThrowableThrownEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType, uint projectileNetId,
+        bool full, bool cooked)
+        : base(connectionId, netId, playerId, incarnation, serial, itemType)
+    {
+        ProjectileNetId = projectileNetId;
+        Full = full;
+        Cooked = cooked;
+    }
+}

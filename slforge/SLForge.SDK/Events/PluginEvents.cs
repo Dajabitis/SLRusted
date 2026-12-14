@@ -125,6 +125,30 @@ public interface IPluginEvents
 
     /// <summary>Subscribes when the decontamination controller crosses a phase boundary. Informational only.</summary>
     IDisposable DecontaminationPhaseChanged(Action<DecontaminationPhaseChangedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to PlayerEscaped events. Informational only.</summary>
+    IDisposable PlayerEscaped(Action<PlayerEscapedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to PlayerTeleported events. Informational only.</summary>
+    IDisposable PlayerTeleported(Action<PlayerTeleportedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to AdminToyInteracted events. Informational only.</summary>
+    IDisposable AdminToyInteracted(Action<AdminToyInteractedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to LandlineUsed events. Informational only.</summary>
+    IDisposable LandlineUsed(Action<LandlineUsedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to PocketDimensionCaptured events. Informational only.</summary>
+    IDisposable PocketDimensionCaptured(Action<PocketDimensionCapturedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to PocketDimensionEscaped events. Informational only.</summary>
+    IDisposable PocketDimensionEscaped(Action<PocketDimensionEscapedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to PocketDimensionFailed events. Informational only.</summary>
+    IDisposable PocketDimensionFailed(Action<PocketDimensionFailedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to IntercomUsageStarted events. Informational only.</summary>
+    IDisposable IntercomUsageStarted(Action<IntercomUsageStartedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to IntercomUsageEnded events. Informational only.</summary>
+    IDisposable IntercomUsageEnded(Action<IntercomUsageEndedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to Scp914Activated events. Informational only.</summary>
+    IDisposable Scp914Activated(Action<Scp914ActivatedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to ThrowableThrown events. Informational only.</summary>
+    IDisposable ThrowableThrown(Action<ThrowableThrownEvent> handler, int priority = 0);
+    /// <summary>Subscribes to WarheadCancelled events. Informational only.</summary>
+    IDisposable WarheadCancelled(Action<WarheadCancelledEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -363,6 +387,18 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<GeneratorEngagedEvent> generatorEngagedHandlers;
     readonly EventChannel<TeslaShockedEvent> teslaShockedHandlers;
     readonly EventChannel<DecontaminationPhaseChangedEvent> decontaminationPhaseChangedHandlers;
+    readonly EventChannel<PlayerEscapedEvent> playerEscapedHandlers;
+    readonly EventChannel<PlayerTeleportedEvent> playerTeleportedHandlers;
+    readonly EventChannel<AdminToyInteractedEvent> adminToyInteractedHandlers;
+    readonly EventChannel<LandlineUsedEvent> landlineUsedHandlers;
+    readonly EventChannel<PocketDimensionCapturedEvent> pocketDimensionCapturedHandlers;
+    readonly EventChannel<PocketDimensionEscapedEvent> pocketDimensionEscapedHandlers;
+    readonly EventChannel<PocketDimensionFailedEvent> pocketDimensionFailedHandlers;
+    readonly EventChannel<IntercomUsageStartedEvent> intercomUsageStartedHandlers;
+    readonly EventChannel<IntercomUsageEndedEvent> intercomUsageEndedHandlers;
+    readonly EventChannel<Scp914ActivatedEvent> scp914ActivatedHandlers;
+    readonly EventChannel<ThrowableThrownEvent> throwableThrownHandlers;
+    readonly EventChannel<WarheadCancelledEvent> warheadCancelledHandlers;
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -400,6 +436,18 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         generatorEngagedHandlers = new EventChannel<GeneratorEngagedEvent>(() => DamageInterestChanged?.Invoke());
         teslaShockedHandlers = new EventChannel<TeslaShockedEvent>(() => DamageInterestChanged?.Invoke());
         decontaminationPhaseChangedHandlers = new EventChannel<DecontaminationPhaseChangedEvent>(() => DamageInterestChanged?.Invoke());
+        playerEscapedHandlers = new EventChannel<PlayerEscapedEvent>(() => DamageInterestChanged?.Invoke());
+        playerTeleportedHandlers = new EventChannel<PlayerTeleportedEvent>(() => DamageInterestChanged?.Invoke());
+        adminToyInteractedHandlers = new EventChannel<AdminToyInteractedEvent>(() => DamageInterestChanged?.Invoke());
+        landlineUsedHandlers = new EventChannel<LandlineUsedEvent>(() => DamageInterestChanged?.Invoke());
+        pocketDimensionCapturedHandlers = new EventChannel<PocketDimensionCapturedEvent>(() => DamageInterestChanged?.Invoke());
+        pocketDimensionEscapedHandlers = new EventChannel<PocketDimensionEscapedEvent>(() => DamageInterestChanged?.Invoke());
+        pocketDimensionFailedHandlers = new EventChannel<PocketDimensionFailedEvent>(() => DamageInterestChanged?.Invoke());
+        intercomUsageStartedHandlers = new EventChannel<IntercomUsageStartedEvent>(() => DamageInterestChanged?.Invoke());
+        intercomUsageEndedHandlers = new EventChannel<IntercomUsageEndedEvent>(() => DamageInterestChanged?.Invoke());
+        scp914ActivatedHandlers = new EventChannel<Scp914ActivatedEvent>(() => DamageInterestChanged?.Invoke());
+        throwableThrownHandlers = new EventChannel<ThrowableThrownEvent>(() => DamageInterestChanged?.Invoke());
+        warheadCancelledHandlers = new EventChannel<WarheadCancelledEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -516,6 +564,42 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable DecontaminationPhaseChanged(Action<DecontaminationPhaseChangedEvent> handler, int priority = 0) =>
         decontaminationPhaseChangedHandlers.Subscribe(handler, priority);
 
+    public IDisposable PlayerEscaped(Action<PlayerEscapedEvent> handler, int priority = 0) =>
+        playerEscapedHandlers.Subscribe(handler, priority);
+
+    public IDisposable PlayerTeleported(Action<PlayerTeleportedEvent> handler, int priority = 0) =>
+        playerTeleportedHandlers.Subscribe(handler, priority);
+
+    public IDisposable AdminToyInteracted(Action<AdminToyInteractedEvent> handler, int priority = 0) =>
+        adminToyInteractedHandlers.Subscribe(handler, priority);
+
+    public IDisposable LandlineUsed(Action<LandlineUsedEvent> handler, int priority = 0) =>
+        landlineUsedHandlers.Subscribe(handler, priority);
+
+    public IDisposable PocketDimensionCaptured(Action<PocketDimensionCapturedEvent> handler, int priority = 0) =>
+        pocketDimensionCapturedHandlers.Subscribe(handler, priority);
+
+    public IDisposable PocketDimensionEscaped(Action<PocketDimensionEscapedEvent> handler, int priority = 0) =>
+        pocketDimensionEscapedHandlers.Subscribe(handler, priority);
+
+    public IDisposable PocketDimensionFailed(Action<PocketDimensionFailedEvent> handler, int priority = 0) =>
+        pocketDimensionFailedHandlers.Subscribe(handler, priority);
+
+    public IDisposable IntercomUsageStarted(Action<IntercomUsageStartedEvent> handler, int priority = 0) =>
+        intercomUsageStartedHandlers.Subscribe(handler, priority);
+
+    public IDisposable IntercomUsageEnded(Action<IntercomUsageEndedEvent> handler, int priority = 0) =>
+        intercomUsageEndedHandlers.Subscribe(handler, priority);
+
+    public IDisposable Scp914Activated(Action<Scp914ActivatedEvent> handler, int priority = 0) =>
+        scp914ActivatedHandlers.Subscribe(handler, priority);
+
+    public IDisposable ThrowableThrown(Action<ThrowableThrownEvent> handler, int priority = 0) =>
+        throwableThrownHandlers.Subscribe(handler, priority);
+
+    public IDisposable WarheadCancelled(Action<WarheadCancelledEvent> handler, int priority = 0) =>
+        warheadCancelledHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -559,6 +643,18 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasGeneratorEngagedSubscribers => generatorEngagedHandlers.HasSubscribers;
     internal bool HasTeslaShockedSubscribers => teslaShockedHandlers.HasSubscribers;
     internal bool HasDecontaminationPhaseChangedSubscribers => decontaminationPhaseChangedHandlers.HasSubscribers;
+    internal bool HasPlayerEscapedSubscribers => playerEscapedHandlers.HasSubscribers;
+    internal bool HasPlayerTeleportedSubscribers => playerTeleportedHandlers.HasSubscribers;
+    internal bool HasAdminToyInteractedSubscribers => adminToyInteractedHandlers.HasSubscribers;
+    internal bool HasLandlineUsedSubscribers => landlineUsedHandlers.HasSubscribers;
+    internal bool HasPocketDimensionCapturedSubscribers => pocketDimensionCapturedHandlers.HasSubscribers;
+    internal bool HasPocketDimensionEscapedSubscribers => pocketDimensionEscapedHandlers.HasSubscribers;
+    internal bool HasPocketDimensionFailedSubscribers => pocketDimensionFailedHandlers.HasSubscribers;
+    internal bool HasIntercomUsageStartedSubscribers => intercomUsageStartedHandlers.HasSubscribers;
+    internal bool HasIntercomUsageEndedSubscribers => intercomUsageEndedHandlers.HasSubscribers;
+    internal bool HasScp914ActivatedSubscribers => scp914ActivatedHandlers.HasSubscribers;
+    internal bool HasThrowableThrownSubscribers => throwableThrownHandlers.HasSubscribers;
+    internal bool HasWarheadCancelledSubscribers => warheadCancelledHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -696,6 +792,31 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchDecontaminationPhaseChanged(DecontaminationPhaseChangedEvent value, Action<Exception> onError) =>
         decontaminationPhaseChangedHandlers.Dispatch(value, onError);
 
+    internal void DispatchPlayerEscaped(PlayerEscapedEvent value, Action<Exception> onError) =>
+        playerEscapedHandlers.Dispatch(value, onError);
+    internal void DispatchPlayerTeleported(PlayerTeleportedEvent value, Action<Exception> onError) =>
+        playerTeleportedHandlers.Dispatch(value, onError);
+    internal void DispatchAdminToyInteracted(AdminToyInteractedEvent value, Action<Exception> onError) =>
+        adminToyInteractedHandlers.Dispatch(value, onError);
+    internal void DispatchLandlineUsed(LandlineUsedEvent value, Action<Exception> onError) =>
+        landlineUsedHandlers.Dispatch(value, onError);
+    internal void DispatchPocketDimensionCaptured(PocketDimensionCapturedEvent value, Action<Exception> onError) =>
+        pocketDimensionCapturedHandlers.Dispatch(value, onError);
+    internal void DispatchPocketDimensionEscaped(PocketDimensionEscapedEvent value, Action<Exception> onError) =>
+        pocketDimensionEscapedHandlers.Dispatch(value, onError);
+    internal void DispatchPocketDimensionFailed(PocketDimensionFailedEvent value, Action<Exception> onError) =>
+        pocketDimensionFailedHandlers.Dispatch(value, onError);
+    internal void DispatchIntercomUsageStarted(IntercomUsageStartedEvent value, Action<Exception> onError) =>
+        intercomUsageStartedHandlers.Dispatch(value, onError);
+    internal void DispatchIntercomUsageEnded(IntercomUsageEndedEvent value, Action<Exception> onError) =>
+        intercomUsageEndedHandlers.Dispatch(value, onError);
+    internal void DispatchScp914Activated(Scp914ActivatedEvent value, Action<Exception> onError) =>
+        scp914ActivatedHandlers.Dispatch(value, onError);
+    internal void DispatchThrowableThrown(ThrowableThrownEvent value, Action<Exception> onError) =>
+        throwableThrownHandlers.Dispatch(value, onError);
+    internal void DispatchWarheadCancelled(WarheadCancelledEvent value, Action<Exception> onError) =>
+        warheadCancelledHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -736,5 +857,17 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         generatorEngagedHandlers.Clear();
         teslaShockedHandlers.Clear();
         decontaminationPhaseChangedHandlers.Clear();
+        playerEscapedHandlers.Clear();
+        playerTeleportedHandlers.Clear();
+        adminToyInteractedHandlers.Clear();
+        landlineUsedHandlers.Clear();
+        pocketDimensionCapturedHandlers.Clear();
+        pocketDimensionEscapedHandlers.Clear();
+        pocketDimensionFailedHandlers.Clear();
+        intercomUsageStartedHandlers.Clear();
+        intercomUsageEndedHandlers.Clear();
+        scp914ActivatedHandlers.Clear();
+        throwableThrownHandlers.Clear();
+        warheadCancelledHandlers.Clear();
     }
 }
