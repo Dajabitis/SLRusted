@@ -172,7 +172,19 @@ fn validate_type(
 
 type OutputFiles = [(&'static str, Vec<u8>); 3];
 
+#[cfg(test)]
 fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
+    render_mode(contract, sdk, false)
+}
+
+fn render_mode(contract: &Contract, sdk: &Path, negotiated: bool) -> Result<OutputFiles, String> {
+    if negotiated && !contract.events.is_empty() {
+        return Err(
+            "NegotiatedServiceV1 supports method-only contracts; strict events are unavailable"
+                .into(),
+        );
+    }
+
     if contract.version == 0
         || contract.service_id.is_empty()
         || !ident(&contract.class_name)
@@ -290,6 +302,9 @@ fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
         helpers.push_str("static IReadOnlyList<T> ReadList<T>(ref AbiReader r, int minimum, ReadItem<T> read) { var size = r.UInt32(); if (size > (uint)(r.Remaining / minimum) || size > 1048576) throw new InvalidDataException(\"Invalid ABI list length\"); var count = (int)size; var items = new T[count]; for (var i = 0; i < count; i++) items[i] = read(ref r); return items; }\ndelegate T ReadItem<T>(ref AbiReader r);\n");
     }
 
+    if negotiated {
+        code.push_str("[NegotiatedSlForgeService]\n");
+    }
     code.push_str(&format!(
         "[SlForgeService]\npublic sealed class {} : IDisposable {{\n",
         contract.class_name
@@ -306,7 +321,17 @@ fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
             event.payload, event.cs_name, event.cs_name
         ));
     }
+    if negotiated {
+        code.push_str("readonly NegotiatedService __slforgeService;\n");
+    }
     code.push_str(&format!("public {}() {{\n", contract.class_name));
+    if negotiated {
+        code.push_str(&format!(
+            "__slforgeService = NegotiatedService.Bind({}, {}, WireSchemaFingerprint);\n",
+            quoted(&contract.service_id),
+            contract.version
+        ));
+    }
     for event in &contract.events {
         let read = read_abi(&event.payload, contract, "r", 0);
         code.push_str(&format!(
@@ -347,13 +372,23 @@ fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
             );
         }
         let read = read_abi(&method.result, contract, "r", 0);
-        code.push_str(&format!(
-            "var bytes = SlForgeNative.Invoke({svc}, {ver}, {name}, w.ToArray());\nvar r = new AbiReader(bytes);\nvar result = {read};\nr.Finish();\nreturn Task.FromResult(result);\n}}\n",
-            svc = quoted(&contract.service_id), ver = contract.version, name = quoted(&method.name), read = read
-        ));
+        let name = quoted(&method.name);
+        let invoke = if negotiated {
+            format!("__slforgeService.Invoke({name}, w.ToArray())")
+        } else {
+            format!(
+                "SlForgeNative.Invoke({}, {}, {name}, w.ToArray())",
+                quoted(&contract.service_id),
+                contract.version
+            )
+        };
+        code.push_str(&format!("var bytes = {invoke};\nvar r = new AbiReader(bytes);\nvar result = {read};\nr.Finish();\nreturn Task.FromResult(result);\n}}\n"));
     }
 
     code.push_str("public void Dispose() {\n");
+    if negotiated {
+        code.push_str("__slforgeService.Dispose();\n");
+    }
     for event in &contract.events {
         code.push_str(&format!("sub_{}.Dispose();\n", event.cs_name));
     }
@@ -386,7 +421,15 @@ fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
 
 /// Generate the managed wrapper from the same explicit contract a module registers.
 pub fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
-    let files = render(contract, sdk)?;
+    write_files(render_mode(contract, sdk, false)?, out)
+}
+
+/// Opt in to enforce the independently versioned method-only bridge at construction.
+pub fn generate_negotiated(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
+    write_files(render_mode(contract, sdk, true)?, out)
+}
+
+fn write_files(files: OutputFiles, out: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     for (name, contents) in files {
         std::fs::write(out.join(name), contents).map_err(|e| e.to_string())?;
@@ -396,7 +439,16 @@ pub fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), Strin
 
 /// Verify managed source, project and contract without overwriting existing files.
 pub fn check(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
-    for (name, expected) in render(contract, sdk)? {
+    check_files(render_mode(contract, sdk, false)?, out)
+}
+
+/// Check a strict wrapper without writing any output.
+pub fn check_negotiated(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
+    check_files(render_mode(contract, sdk, true)?, out)
+}
+
+fn check_files(files: OutputFiles, out: &Path) -> Result<(), String> {
+    for (name, expected) in files {
         let path = out.join(name);
         let actual = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if actual != expected {
@@ -469,5 +521,24 @@ mod tests {
                 .unwrap_err()
                 .contains("cyclic DTO")
         );
+    }
+    #[test]
+    fn strict_export_refuses_event_contracts_and_never_uses_legacy_dispatch() {
+        let mut contract = counter_contract();
+        assert!(
+            render_mode(&contract, test_sdk(), true)
+                .unwrap_err()
+                .contains("method-only")
+        );
+        contract.events.clear();
+        let generated = render_mode(&contract, test_sdk(), true).unwrap();
+        let csharp = std::str::from_utf8(&generated[0].1).unwrap();
+        assert!(csharp.contains("NegotiatedService.Bind("));
+        assert!(csharp.contains("__slforgeService.Invoke("));
+        assert!(!csharp.contains("SlForgeNative.Invoke("));
+        let legacy = render(&contract, test_sdk()).unwrap();
+        let csharp = std::str::from_utf8(&legacy[0].1).unwrap();
+        assert!(csharp.contains("SlForgeNative.Invoke("));
+        assert!(!csharp.contains("NegotiatedService.Bind("));
     }
 }

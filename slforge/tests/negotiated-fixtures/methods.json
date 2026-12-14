@@ -1,0 +1,36 @@
+{
+  "serviceId": "test.slforge.exporter.strict",
+  "version": 1,
+  "namespace": "SLForge.Fixture.StrictMethods",
+  "className": "StrictMethods",
+  "dtos": [
+    {
+      "name": "Pair",
+      "fields": [
+        {
+          "name": "alpha",
+          "csType": "int"
+        },
+        {
+          "name": "beta",
+          "csType": "int"
+        }
+      ]
+    }
+  ],
+  "enums": [],
+  "events": [],
+  "methods": [
+    {
+      "name": "read",
+      "csName": "Read",
+      "parameters": [
+        {
+          "name": "input",
+          "csType": "Pair"
+        }
+      ],
+      "result": "string"
+    }
+  ]
+}

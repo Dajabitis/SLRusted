@@ -24,7 +24,10 @@ use slforge_inprocess::production::{
 use slforge_inprocess::resources::{
     AccessDeclaration, AccessPermit, DispatchPhase, ResourceGate, ResourceId, is_valid_plugin_id,
 };
-use slforge_modules::{GameApp, abi};
+use slforge_modules::{
+    GameApp, abi,
+    managed_v1::{NegotiatedServices, Reply},
+};
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -933,6 +936,7 @@ fn player_api_v1() -> PlayerApiV1 {
 #[derive(Default)]
 struct ServiceContext {
     app: GameApp,
+    negotiated: NegotiatedServices,
     host: Option<Arc<Host>>,
     /// One response awaiting retry; a new operation cannot displace it.
     pending: Option<(u64, Vec<u8>, i32, Vec<u8>)>,
@@ -1199,6 +1203,90 @@ unsafe extern "C" fn service_call(
     .unwrap_or(2)
 }
 
+/// Method-only V1 callback. Legacy service_call and service_drain are separate.
+unsafe extern "C" fn negotiated_service(
+    token: *mut (),
+    operation: u32,
+    epoch: u64,
+    binding: u64,
+    request: u64,
+    input_ptr: *const u8,
+    input_len: i32,
+    out_ptr: *mut u8,
+    out_len: i32,
+    out_written: *mut i32,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let Some(_guard) = enter_native_call(NativeCallKind::Service) else {
+            return 2;
+        };
+        if out_written.is_null() || out_len < 0 || (out_len != 0 && out_ptr.is_null()) {
+            return 2;
+        }
+        *out_written = 0;
+        let Some(context) = service_ctx(token) else {
+            return 2;
+        };
+        let Ok(mut ctx) = context.try_borrow_mut() else {
+            return 2;
+        };
+        if !ctx.host.as_ref().is_some_and(|host| host.check().is_ok()) {
+            return 2;
+        }
+        let Some(input) = input_bytes(input_ptr, input_len) else {
+            return 2;
+        };
+        let ServiceContext {
+            app, negotiated, ..
+        } = &mut *ctx;
+        let handle_bytes = |id: u64| Reply {
+            status: 0,
+            bytes: id.to_le_bytes().to_vec(),
+        };
+        let empty = || Reply {
+            status: 0,
+            bytes: Vec::new(),
+        };
+        let result = match operation {
+            0 if epoch == 0 && binding == 0 && request == 0 && input.is_empty() && out_len >= 8 => {
+                negotiated.open_epoch().map(handle_bytes)
+            }
+            1 if epoch != 0 && binding == 0 && request == 0 && input.is_empty() => {
+                negotiated.close_epoch(epoch);
+                Ok(empty())
+            }
+            2 if epoch != 0 && binding == 0 && request == 0 && out_len >= 8 => {
+                negotiated.bind(app, epoch, input).map(handle_bytes)
+            }
+            3 if epoch != 0 && binding != 0 && request != 0 => {
+                negotiated.invoke(app, epoch, binding, request, input, out_len as usize)
+            }
+            4 if epoch != 0 && binding != 0 && request == 0 && input.is_empty() => {
+                negotiated.close_binding(epoch, binding);
+                Ok(empty())
+            }
+            _ => return 2,
+        };
+        let reply = result.unwrap_or_else(Reply::error);
+        if reply.status == 3 {
+            let Ok(size) = <[u8; 4]>::try_from(reply.bytes.as_slice()) else {
+                return 2;
+            };
+            *out_written = u32::from_le_bytes(size) as i32;
+            return 3;
+        }
+        if reply.bytes.len() > out_len as usize {
+            return 2;
+        }
+        if !reply.bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(reply.bytes.as_ptr(), out_ptr, reply.bytes.len());
+        }
+        *out_written = reply.bytes.len() as i32;
+        reply.status
+    }))
+    .unwrap_or(2)
+}
+
 unsafe extern "C" fn service_drain(
     token: *mut (),
     request_id: u64,
@@ -1320,6 +1408,7 @@ impl Runtime {
         }
         let service_ctx = Rc::new(RefCell::new(ServiceContext {
             app,
+            negotiated: NegotiatedServices::default(),
             host: None,
             pending: None,
             pending_rejections: 0,
@@ -1359,6 +1448,12 @@ impl Runtime {
             }
         };
         service_ctx.borrow_mut().host = Some(Arc::clone(&host));
+        // SAFETY: service_token is owned by this runtime through managed teardown.
+        match unsafe { host.set_negotiated_services(negotiated_service, service_token) } {
+            Ok(true) => {}
+            Ok(false) => crate::log("SLForge: managed host has no NegotiatedServiceV1 extension"),
+            Err(error) => crate::log(format!("SLForge: NegotiatedServiceV1 unavailable: {error}")),
+        }
         let game_api = Rc::new(RefCell::new(GameApiContext::new(Arc::clone(&host))));
         let game_token = match issue_token(TokenContext::Game(Rc::clone(&game_api))) {
             Ok(token) => token,
@@ -1786,6 +1881,182 @@ fn plugin_directory(root: &Path, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires fixtures from slforge/tests/run-negotiation-real.ps1"]
+    fn real_managed_v1_callbacks_and_plugin_lifecycle() {
+        use slforge_modules::{Contract, GameModule, ModuleContext, Service, ServiceError};
+        use std::{any::Any, path::PathBuf};
+
+        struct FixtureModule {
+            contract: Contract,
+            legacy: bool,
+        }
+        struct FixtureService {
+            calls: usize,
+            legacy: bool,
+        }
+
+        impl GameModule for FixtureModule {
+            fn id(&self) -> &str {
+                &self.contract.service_id
+            }
+            fn version(&self) -> u32 {
+                self.contract.version
+            }
+            fn register(&self, cx: &mut ModuleContext<'_>) -> Result<(), String> {
+                cx.register_service(
+                    self.contract.clone(),
+                    FixtureService {
+                        calls: 0,
+                        legacy: self.legacy,
+                    },
+                )
+            }
+        }
+
+        impl Service for FixtureService {
+            fn call(&mut self, method: &str, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+                let mut out = abi::Writer::default();
+                if self.legacy {
+                    assert_eq!(method, "modes");
+                    assert!(args.is_empty());
+                    out.u32(1);
+                    out.i32(1);
+                } else {
+                    assert_eq!(method, "read");
+                    let mut reader = abi::Reader::new(args);
+                    assert_eq!((reader.i32()?, reader.i32()?), (41, 7));
+                    reader.finish()?;
+                    out.string(&"x".repeat(5000))?;
+                }
+                self.calls += 1;
+                Ok(out.into_bytes())
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+        }
+
+        struct Harness {
+            host: Option<Arc<Host>>,
+        }
+        impl Drop for Harness {
+            fn drop(&mut self) {
+                if let Some(host) = &self.host
+                    && host.shutdown().is_err()
+                {
+                    host.force_detach();
+                }
+                invalidate_tokens();
+                release_runtime();
+            }
+        }
+
+        let setting = |name| PathBuf::from(std::env::var_os(name).expect(name));
+        let paths = setting("SLFORGE_NEGOTIATION_MANAGED")
+            .canonicalize()
+            .unwrap();
+        let host_assembly = paths.join("SLForge.InProcess.dll");
+        let host_config = paths.join("SLForge.InProcess.runtimeconfig.json");
+        let nethost = setting("SLFORGE_NEGOTIATION_NETHOST")
+            .canonicalize()
+            .unwrap();
+        let plugin = setting("SLFORGE_NEGOTIATION_PLUGIN")
+            .canonicalize()
+            .unwrap();
+        let log = setting("SLFORGE_NEGOTIATION_FIXTURE_LOG");
+        let hashfile = setting("SLFORGE_NEGOTIATION_WRONG_HASH_FILE");
+        let contract: Contract = serde_json::from_str(include_str!(
+            "../../../slforge/tests/negotiated-fixtures/methods.json"
+        ))
+        .unwrap();
+        let legacy_contract: Contract = serde_json::from_str(include_str!(
+            "../../../slforge/tests/wrapper-fixtures/wire-shapes.json"
+        ))
+        .unwrap();
+        let mut wrong = contract.clone();
+        wrong.dtos[0].fields.swap(0, 1);
+        assert_ne!(
+            wrong.fingerprint().unwrap(),
+            contract.fingerprint().unwrap()
+        );
+        std::fs::write(
+            &hashfile,
+            format!("sha256:{}", wrong.fingerprint().unwrap()),
+        )
+        .unwrap();
+        assert!(
+            claim_runtime(),
+            "another SLForge runtime is active in this test process"
+        );
+        let mut harness = Harness { host: None };
+        let mut app = GameApp::default();
+        for (c, legacy) in [(contract.clone(), false), (legacy_contract.clone(), true)] {
+            app.register_module(&FixtureModule {
+                contract: c,
+                legacy,
+            })
+            .unwrap();
+        }
+        let context = Rc::new(RefCell::new(ServiceContext {
+            app,
+            ..ServiceContext::default()
+        }));
+        let token = issue_token(TokenContext::Service(Rc::clone(&context))).unwrap();
+        // These are actual production callbacks. Only the local managed host is started, no server.
+        let host = unsafe {
+            Host::start(
+                &nethost,
+                &host_assembly,
+                &host_config,
+                Some((service_call, service_drain, token)),
+                None,
+            )
+        }
+        .unwrap();
+        context.borrow_mut().host = Some(Arc::clone(&host));
+        harness.host = Some(Arc::clone(&host));
+        assert!(unsafe { host.set_negotiated_services(negotiated_service, token) }.unwrap());
+        host.command(1, plugin.to_str().unwrap()).unwrap();
+        assert_eq!(
+            context
+                .borrow_mut()
+                .app
+                .service_mut::<FixtureService>(&contract.service_id)
+                .unwrap()
+                .calls,
+            1,
+            "schema-mismatched bind must not execute; 5004-byte real response executes only once through retry"
+        );
+        assert_eq!(
+            context
+                .borrow_mut()
+                .app
+                .service_mut::<FixtureService>(&legacy_contract.service_id)
+                .unwrap()
+                .calls,
+            1
+        );
+        host.command(2, "negotiation").unwrap();
+        let lines = std::fs::read_to_string(log).unwrap();
+        assert_eq!(
+            lines.lines().collect::<Vec<_>>(),
+            ["schema_mismatch", "legacy-ok", "strict-ok", "stale_epoch"]
+        );
+        assert_eq!(
+            context
+                .borrow_mut()
+                .app
+                .service_mut::<FixtureService>(&contract.service_id)
+                .unwrap()
+                .calls,
+            1,
+            "retired plugin must not re-enter native service from OnDisabled"
+        );
+        host.shutdown().unwrap();
+        harness.host = None;
+    }
+
     mod public_api;
     use super::*;
     use slforge_inprocess::resources::ResourceSet;
@@ -2862,6 +3133,7 @@ mod tests {
     fn insufficient_response_is_cached_instead_of_reapplying_the_mutation() {
         let mut ctx = ServiceContext {
             app: GameApp::default(),
+            negotiated: NegotiatedServices::default(),
             host: None,
             pending: None,
             pending_rejections: 0,

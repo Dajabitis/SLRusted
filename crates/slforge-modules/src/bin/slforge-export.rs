@@ -405,7 +405,7 @@ fn run() -> Result<(), String> {
         check_file(&tables_path, &game_bindings())?;
         return check_file(&fingerprint_path, &fingerprint_file());
     }
-    let (contracts, sdk) = match args.as_slice() {
+    let (contracts, sdk, negotiated) = match args.as_slice() {
         [output, sdk] => {
             let mut app = GameApp::default();
             register_builtin_modules(&mut app)?;
@@ -413,9 +413,10 @@ fn run() -> Result<(), String> {
             let contracts = app.contracts().into_iter()
                 .map(|contract| (output.join(&contract.namespace), contract))
                 .collect::<Vec<_>>();
-            (contracts, PathBuf::from(sdk))
+            (contracts, PathBuf::from(sdk), false)
         }
-        [mode, input, output, sdk] if mode == "--contract" || mode == "--contract-check" => {
+        [mode, input, output, sdk] if mode == "--contract" || mode == "--contract-check"
+                || mode == "--contract-v1" || mode == "--contract-v1-check" => {
             let file = std::fs::File::open(input).map_err(|e| e.to_string())?;
             if file.metadata().map_err(|e| e.to_string())?.len() > 1024 * 1024 {
                 return Err("contract file exceeds 1 MiB".into());
@@ -425,14 +426,21 @@ fn run() -> Result<(), String> {
                 return export::check(&contract, Path::new(output), Path::new(sdk));
             }
             let output = PathBuf::from(output);
-            (vec![(output, contract)], PathBuf::from(sdk))
+            if mode == "--contract-v1-check" {
+                return export::check_negotiated(&contract, &output, Path::new(sdk));
+            }
+            (vec![(output, contract)], PathBuf::from(sdk), mode == "--contract-v1")
         }
         _ => return Err(
-            "usage: slforge-export [--contract|--contract-check CONTRACT_JSON] OUTPUT_DIR SDK_CSPROJ".into(),
+            "usage: slforge-export [--contract|--contract-check|--contract-v1|--contract-v1-check CONTRACT_JSON] OUTPUT_DIR SDK_CSPROJ".into(),
         ),
     };
     for (directory, contract) in contracts {
-        export::generate(&contract, &directory, &sdk)?;
+        if negotiated {
+            export::generate_negotiated(&contract, &directory, &sdk)?;
+        } else {
+            export::generate(&contract, &directory, &sdk)?;
+        }
         let mut child = Command::new("dotnet")
             .arg("build")
             .arg(directory.join("Generated.csproj"))

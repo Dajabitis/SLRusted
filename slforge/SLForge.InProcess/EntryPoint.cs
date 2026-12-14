@@ -482,7 +482,7 @@ public static unsafe class EntryPoint
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int StartHost()
     {
-        try { if (manager is not null) return 1; manager = new PluginManager(); return 0; }
+        try { if (manager is not null) return 1; SLForge.SDK.Plugin.NegotiatedService.Reset(); manager = new PluginManager(); return 0; }
         catch (Exception) { return 2; }
     }
 
@@ -494,6 +494,15 @@ public static unsafe class EntryPoint
             SLForge.SDK.Plugin.SlForgeNative.Configure(call, drain, context);
             return 0;
         }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetNegotiatedServiceDispatchV1(uint version, nuint size, IntPtr callback, IntPtr context)
+    {
+        if (manager is null || version != 1 || size != (nuint)IntPtr.Size ||
+            callback == IntPtr.Zero || context == IntPtr.Zero) return 1;
+        try { SLForge.SDK.Plugin.NegotiatedService.Configure(callback, context); return 0; }
         catch (Exception) { return 2; }
     }
 
@@ -1819,6 +1828,7 @@ public static unsafe class EntryPoint
             host.ClearInterestSink512();
             manager = null;
             SLForge.SDK.Plugin.SlForgeNative.Reset();
+            SLForge.SDK.Plugin.NegotiatedService.Reset();
             SLForge.SDK.Native.SlForgeGame.Reset();
             return 0;
         }

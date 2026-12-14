@@ -609,6 +609,7 @@ sealed unsafe class PluginManager : IDisposable
         bool enabledEntered=false;
         try
         {
+            NegotiatedService.BeginScope(generationTag);
             // Tag exists before construction so even ctor-time subscriptions are bound.
             Plugin? created=null;
             WithTag(generationTag,()=>created=Activator.CreateInstance(prepared.Type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin"));
@@ -663,6 +664,7 @@ sealed unsafe class PluginManager : IDisposable
         }
         catch
         {
+            NegotiatedService.EndScope(generationTag);
             if(plugin is not null)
             {
                 if(damageInterestHandlers.Remove(plugin,out var publishDamage)) plugin.DamageInterestChanged -= publishDamage;
@@ -719,6 +721,7 @@ sealed unsafe class PluginManager : IDisposable
         if(!plugins.Remove(id,out var item)) throw new KeyNotFoundException("Plugin is not loaded");
         if(damageInterestHandlers.Remove(item.Instance,out var publishDamage)) item.Instance.DamageInterestChanged -= publishDamage;
         RebuildIds();
+        NegotiatedService.EndScope(item.GenerationTag);
         item.Instance.OwnerWork.Stop();
         item.Instance.CancelLifetime();
         try { WithTag(item.GenerationTag,item.Instance.OnDisabled); }
@@ -3183,9 +3186,19 @@ sealed unsafe class PluginManager : IDisposable
             if (host.services.TryGetValue(typeof(T), out var service) && service.Owner.Active) return (T)service.Value;
             if (Attribute.IsDefined(typeof(T), typeof(SlForgeServiceAttribute)))
             {
-                var proxy = Activator.CreateInstance(typeof(T)) as T
-                    ?? throw new InvalidOperationException("Invalid generated service proxy");
-                return proxy;
+                try
+                {
+                    return Activator.CreateInstance(typeof(T)) as T
+                        ?? throw new InvalidOperationException("Invalid generated service proxy");
+                }
+                catch (TargetInvocationException error) when (
+                    error.InnerException is ServiceCallException &&
+                    Attribute.IsDefined(typeof(T), typeof(NegotiatedSlForgeServiceAttribute)))
+                {
+                    // A strict proxy binds in its constructor; keep SDK errors typed at lookup.
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();
+                    throw;
+                }
             }
             throw new KeyNotFoundException($"Service {typeof(T).FullName} is not registered");
         }

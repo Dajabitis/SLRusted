@@ -748,6 +748,22 @@ type ManagedSetGameplayApi = unsafe extern "system" fn(u32, u32, *const Gameplay
 type SetWorldApiFn = unsafe extern "C" fn(u32, u32, *const WorldApiV1) -> i32;
 type ManagedSetWorldApi = unsafe extern "system" fn(u32, u32, *const WorldApiV1) -> i32;
 
+/// Separately negotiated method-only extension; never part of ABI 22 tables.
+pub type NegotiatedServiceFn = unsafe extern "C" fn(
+    *mut (),
+    u32,
+    u64,
+    u64,
+    u64,
+    *const u8,
+    i32,
+    *mut u8,
+    i32,
+    *mut i32,
+) -> i32;
+type SetNegotiatedServices = unsafe extern "system" fn(u32, usize, *const (), *mut ()) -> i32;
+type SetNegotiatedServicesFn = unsafe extern "C" fn(u32, usize, *const (), *mut ()) -> i32;
+
 type PendingWorkFn = unsafe extern "C" fn() -> i32;
 type ManagedPendingWork = unsafe extern "system" fn() -> i32;
 
@@ -848,6 +864,7 @@ pub struct Host {
     set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
     set_gameplay_api: Option<ManagedFunction<ManagedSetGameplayApi>>,
     set_world_api: Option<ManagedFunction<ManagedSetWorldApi>>,
+    set_negotiated_services: Option<ManagedFunction<SetNegotiatedServices>>,
     pending_work: Option<ManagedFunction<ManagedPendingWork>>,
     stop: ManagedFunction<ManagedStart>,
     managed_service_call: ManagedFunction<ManagedManagedServiceCall>,
@@ -1388,6 +1405,12 @@ impl Host {
                 pdcstr!("SetWorldApiV1"),
             )
             .ok();
+        let set_negotiated_services = loader
+            .get_function_with_unmanaged_callers_only::<SetNegotiatedServicesFn>(
+                name,
+                pdcstr!("SetNegotiatedServiceDispatchV1"),
+            )
+            .ok();
         let pending_work = loader
             .get_function_with_unmanaged_callers_only::<PendingWorkFn>(
                 name,
@@ -1605,6 +1628,7 @@ impl Host {
             set_player_api,
             pending_work,
             set_world_api,
+            set_negotiated_services,
             set_gameplay_api,
             stop,
             managed_service_call,
@@ -3842,6 +3866,36 @@ impl Host {
         let status = unsafe { (setter)(1, std::mem::size_of::<WorldApiV1>() as u32, &api) };
         if status != 0 {
             return Err(format!("managed world API setup failed: {status}"));
+        }
+        Ok(true)
+    }
+
+    /// Optional method-only negotiation callback, installed before plugins activate.
+    ///
+    /// # Safety
+    /// The callback and context must remain valid while the managed host is active.
+    pub unsafe fn set_negotiated_services(
+        &self,
+        call: NegotiatedServiceFn,
+        context: *mut (),
+    ) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_negotiated_services else {
+            return Ok(false);
+        };
+        // SAFETY: matching trusted managed assembly validates the version, pointer size and nullable context.
+        let status = unsafe {
+            (setter)(
+                1,
+                std::mem::size_of::<NegotiatedServiceFn>(),
+                call as *const (),
+                context,
+            )
+        };
+        if status != 0 {
+            return Err(format!(
+                "negotiated service dispatch setup failed: {status}"
+            ));
         }
         Ok(true)
     }

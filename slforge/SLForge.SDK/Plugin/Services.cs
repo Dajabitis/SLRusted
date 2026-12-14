@@ -39,6 +39,10 @@ public sealed class ServiceCallException : Exception
 [AttributeUsage(AttributeTargets.Class)]
 public sealed class SlForgeServiceAttribute : Attribute { }
 
+/// <summary>Marks an opt-in proxy whose constructor performs strict service binding.</summary>
+[AttributeUsage(AttributeTargets.Class)]
+public sealed class NegotiatedSlForgeServiceAttribute : Attribute { }
+
 /// <summary>Direct in-process native service dispatch. Set by the host before plugins load.</summary>
 public static unsafe class SlForgeNative
 {
@@ -307,6 +311,7 @@ public sealed class AbiWriter
     public void Int64(long value) { Span<byte> b = stackalloc byte[8]; BinaryPrimitives.WriteInt64LittleEndian(b, value); buffer.Write(b); }
     public void Single(float value) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteSingleLittleEndian(b, value); buffer.Write(b); }
     public void Double(double value) { Span<byte> b = stackalloc byte[8]; BinaryPrimitives.WriteDoubleLittleEndian(b, value); buffer.Write(b); }
+    internal void Bytes(ReadOnlySpan<byte> value) => buffer.Write(value);
     public void String(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
