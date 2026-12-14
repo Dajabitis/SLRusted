@@ -445,7 +445,7 @@ internal static unsafe partial class Program
             && !groupCPlugin.HasGeneratorActivationStoppedSubscribers,
             "group C subscriptions cleared with generation");
         var eventKindValues = Enum.GetValues<EventKind>();
-        Check(eventKindValues.Length == 70
+        Check(eventKindValues.Length == 73
             && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
             && eventKindValues.All(kind => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null),
             "event kind registry complete and sequential");
@@ -511,11 +511,32 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => new JailbirdExplodedEvent(-1, NetId, PlayerId, 7, 42));
         Expect<ArgumentOutOfRangeException>(() => new WarheadPanelUnlockedEvent(-1, NetId, PlayerId, 7, 55));
         Expect<ArgumentOutOfRangeException>(() => new VoiceStartedTransmittingEvent(-1, NetId, PlayerId, 7));
+
+        // Group H events: typed dispatch for dry-fire and Micro-HID lifecycle.
+        var groupHPlugin = new CountingPlugin();
+        var groupHLog = new List<string>();
+        groupHPlugin.Events.DryFired(e => groupHLog.Add($"dry:{e.Serial}:{e.ItemType}"));
+        groupHPlugin.Events.MicroHidExploded(e => groupHLog.Add($"hidboom:{e.Serial}"));
+        groupHPlugin.Events.MicroHidWindDown(e => groupHLog.Add($"hidwind:{e.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
+        groupHPlugin.DispatchDryFiredTyped(new DryFiredEvent(1, NetId, PlayerId, 7, 42, ItemTypeId.GunFsp9));
+        groupHPlugin.DispatchMicroHidExplodedTyped(new MicroHidExplodedEvent(1, NetId, PlayerId, 7, 43));
+        groupHPlugin.DispatchMicroHidWindDownTyped(new MicroHidWindDownEvent(1, NetId, PlayerId, 7, 43, 0.5f));
+        Check(string.Join(",", groupHLog) == "dry:42:GunFsp9,hidboom:43,hidwind:0.5",
+            "group H events typed dispatch");
+        groupHPlugin.ClearEventSubscriptions();
+        Check(!groupHPlugin.HasDryFiredSubscribers && !groupHPlugin.HasMicroHidExplodedSubscribers
+            && !groupHPlugin.HasMicroHidWindDownSubscribers,
+            "group H subscriptions cleared with generation");
+        Expect<ArgumentOutOfRangeException>(() => new DryFiredEvent(-1, NetId, PlayerId, 7, 42, ItemTypeId.GunFsp9));
+        Expect<ArgumentOutOfRangeException>(() => new MicroHidExplodedEvent(-1, NetId, PlayerId, 7, 43));
+        Expect<ArgumentOutOfRangeException>(() => new MicroHidWindDownEvent(1, NetId, PlayerId, 7, 43, 1.5f));
+        Expect<ArgumentOutOfRangeException>(() => new MicroHidWindDownEvent(1, NetId, PlayerId, 7, 43, float.NaN));
         Expect<ArgumentOutOfRangeException>(() => new CassieAnnouncementQueuedEvent("X", true, CassieSubtitleMode.None, float.NaN));
         Check((int)EventKind.PlayerHandcuffed == 51 && (int)EventKind.GeneratorActivationStopped == 59
             && (int)EventKind.RoleChanged == 1 && (int)EventKind.WarheadCancelled == 50
             && (int)EventKind.VoiceChannelChanged == 60 && (int)EventKind.GrenadeExploded == 65
-            && (int)EventKind.JailbirdAttacked == 66 && (int)EventKind.VoiceStartedTransmitting == 70,
+            && (int)EventKind.JailbirdAttacked == 66 && (int)EventKind.VoiceStartedTransmitting == 70
+            && (int)EventKind.DryFired == 71 && (int)EventKind.MicroHidWindDown == 73,
             "event kind stable ids");
 
         // Dispose during dispatch: the disposed handler never starts.

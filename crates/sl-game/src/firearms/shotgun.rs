@@ -716,11 +716,15 @@ impl State {
             .min(self.cocked)
             .max(0);
         let mut fired = 0;
+        let mut dry_barrels = 0;
         let chambered_before = self.chambered;
         let mut barrel_ids = Vec::new();
         for _ in 0..shots {
             self.cocked -= 1;
             if self.chambered == 0 {
+                // Deferred: plugin DryFired events follow the aggregated Shot
+                // (the in-loop dry click audio keeps barrel chronology).
+                dry_barrels += 1;
                 if let (Some(audio), Some(index)) = (&tmpl.audio, tmpl.dry_fire_clip) {
                     out.push(audio.clip(index, false, 1.0));
                 }
@@ -746,6 +750,9 @@ impl State {
         // `ServerResync` after every pull.
         out.push(tmpl.resync_rpc(self.chambered, self.cocked));
         if fired == 0 {
+            for _ in 0..dry_barrels {
+                out.push(Effect::DryFired);
+            }
             return;
         }
         self.shot_cooldown = tmpl.cooldown(table, code, ctx);
@@ -791,6 +798,9 @@ impl State {
                 ),
             }),
         }));
+        for _ in 0..dry_barrels {
+            out.push(Effect::DryFired);
+        }
         let _ = chambered_before;
         // `SchedulePumping` when the hammers are spent and the tube still has shells.
         if self.cocked <= 0 && self.magazine_ammo() > 0 {

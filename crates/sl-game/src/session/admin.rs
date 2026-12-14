@@ -238,6 +238,15 @@ pub(crate) enum PendingWorldEvent {
     VoiceStartedTransmitting {
         conn: ConnectionId,
     },
+    MicroHidExploded {
+        conn: ConnectionId,
+        serial: u16,
+    },
+    MicroHidWindDown {
+        conn: ConnectionId,
+        serial: u16,
+        readiness: f32,
+    },
 }
 
 impl Session {
@@ -2223,6 +2232,45 @@ impl Session {
                                 player_incarnation: self.plugin_player_incarnation(conn),
                             },
                         );
+                    }
+                }
+                PendingWorldEvent::MicroHidExploded { conn, serial } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::MicroHidExploded>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::MicroHidExploded {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                serial: u32::from(serial),
+                            });
+                    }
+                }
+                PendingWorldEvent::MicroHidWindDown {
+                    conn,
+                    serial,
+                    readiness,
+                } => {
+                    if server
+                        .plugin_events()
+                        .has_handlers::<sl_plugin_api::MicroHidWindDown>()
+                        && let Some(handle) = players.get(conn)
+                    {
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::MicroHidWindDown {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                                player_incarnation: self.plugin_player_incarnation(conn),
+                                serial: u32::from(serial),
+                                readiness,
+                            });
                     }
                 }
                 PendingWorldEvent::RoundRestartRequested { automatic } => {

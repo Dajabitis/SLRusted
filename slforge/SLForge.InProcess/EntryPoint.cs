@@ -1517,6 +1517,46 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostDryFired(NativeItemUse* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).DryFired(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostMicroHidExploded(NativeItemUse* value)
+    {
+        try
+        {
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue
+                || value->ItemType != (int)SLForge.SDK.Features.Items.ItemTypeId.MicroHid) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).MicroHidExploded(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostMicroHidWindDown(NativeJailbirdAttacked* value)
+    {
+        try
+        {
+            // Readiness rides in the Damage slot; Charged/HitPlayer are pinned 0/1 for this event.
+            if (value == null || value->ConnectionId < 0 || value->Serial > ushort.MaxValue
+                || value->Charged != 0 || value->HitPlayer != 1
+                || !float.IsFinite(value->Damage) || value->Damage < 0 || value->Damage > 1) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started")).MicroHidWindDown(*value);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostConnection(int kind, int connectionId)
     {
         try { (manager ?? throw new InvalidOperationException("Host is not started")).Connection(kind, connectionId); return 0; }
@@ -1633,7 +1673,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 17;
+    public static int AbiVersion() => 18;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

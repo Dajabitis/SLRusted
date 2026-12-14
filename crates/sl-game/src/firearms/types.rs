@@ -232,6 +232,8 @@ pub enum Effect {
     Log(String),
     /// Hitreg execution request.
     Shot(Shot),
+    /// The trigger was pulled with no live round (dry-fire click played).
+    DryFired,
     /// A reload lifecycle transition (phase: 0 started, 1 completed, 2 cancelled).
     ReloadPhase { phase: i32, unloading: bool },
     /// `AudioModule` clip broadcast.

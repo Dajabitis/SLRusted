@@ -1070,6 +1070,7 @@ impl State {
                 to: To::All,
                 payload: w.into_bytes(),
             });
+            out.push(Effect::DryFired);
             if let (Some(audio), Some(index)) = (&tmpl.audio, tmpl.dry_fire_clip) {
                 out.push(audio.clip(index, false, 1.0));
             }

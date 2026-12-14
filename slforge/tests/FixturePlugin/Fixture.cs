@@ -165,6 +165,9 @@ public sealed class Fixture : Plugin
     public override void OnScp914CycleCompleted(Scp914CycleCompletedEvent scp914CycleCompleted) => Write("scp914-cycle:" + (int)scp914CycleCompleted.Setting + ":" + scp914CycleCompleted.Mode + ":" + (scp914CycleCompleted.ActorConnectionId?.ToString() ?? "none"));
     public override void OnWarheadPanelUnlocked(WarheadPanelUnlockedEvent warheadPanelUnlocked) => Write("warhead-unlocked:" + warheadPanelUnlocked.PanelNetId);
     public override void OnVoiceStartedTransmitting(VoiceStartedTransmittingEvent voiceStartedTransmitting) => Write("voice-started");
+    public override void OnDryFired(DryFiredEvent dryFired) => Write("dry-fired:" + dryFired.Serial);
+    public override void OnMicroHidExploded(MicroHidExplodedEvent microHidExploded) => Write("microhid-exploded:" + microHidExploded.Serial);
+    public override void OnMicroHidWindDown(MicroHidWindDownEvent microHidWindDown) => Write("microhid-winddown:" + microHidWindDown.Readiness.ToString(System.Globalization.CultureInfo.InvariantCulture));
     public override void OnPlayerLeaving(PlayerEvent player)
     {
         Write("leaving:" + player.ConnectionId);

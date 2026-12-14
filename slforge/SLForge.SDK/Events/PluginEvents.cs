@@ -189,6 +189,12 @@ public interface IPluginEvents
     IDisposable WarheadPanelUnlocked(Action<WarheadPanelUnlockedEvent> handler, int priority = 0);
     /// <summary>Subscribes to VoiceStartedTransmitting events. Informational only.</summary>
     IDisposable VoiceStartedTransmitting(Action<VoiceStartedTransmittingEvent> handler, int priority = 0);
+    /// <summary>Subscribes to DryFired events. Informational only.</summary>
+    IDisposable DryFired(Action<DryFiredEvent> handler, int priority = 0);
+    /// <summary>Subscribes to MicroHidExploded events. Informational only.</summary>
+    IDisposable MicroHidExploded(Action<MicroHidExplodedEvent> handler, int priority = 0);
+    /// <summary>Subscribes to MicroHidWindDown events. Informational only.</summary>
+    IDisposable MicroHidWindDown(Action<MicroHidWindDownEvent> handler, int priority = 0);
 }
 
 /// <summary>
@@ -459,6 +465,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<Scp914CycleCompletedEvent> scp914CycleCompletedHandlers;
     readonly EventChannel<WarheadPanelUnlockedEvent> warheadPanelUnlockedHandlers;
     readonly EventChannel<VoiceStartedTransmittingEvent> voiceStartedTransmittingHandlers;
+    readonly EventChannel<DryFiredEvent> dryFiredHandlers;
+    readonly EventChannel<MicroHidExplodedEvent> microHidExplodedHandlers;
+    readonly EventChannel<MicroHidWindDownEvent> microHidWindDownHandlers;
 
     /// <summary>Notified (outside any channel gate) whenever interest-gated subscription state changes.</summary>
     internal Action? DamageInterestChanged;
@@ -528,6 +537,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         scp914CycleCompletedHandlers = new EventChannel<Scp914CycleCompletedEvent>(() => DamageInterestChanged?.Invoke());
         warheadPanelUnlockedHandlers = new EventChannel<WarheadPanelUnlockedEvent>(() => DamageInterestChanged?.Invoke());
         voiceStartedTransmittingHandlers = new EventChannel<VoiceStartedTransmittingEvent>(() => DamageInterestChanged?.Invoke());
+        dryFiredHandlers = new EventChannel<DryFiredEvent>(() => DamageInterestChanged?.Invoke());
+        microHidExplodedHandlers = new EventChannel<MicroHidExplodedEvent>(() => DamageInterestChanged?.Invoke());
+        microHidWindDownHandlers = new EventChannel<MicroHidWindDownEvent>(() => DamageInterestChanged?.Invoke());
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -740,6 +752,15 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable VoiceStartedTransmitting(Action<VoiceStartedTransmittingEvent> handler, int priority = 0) =>
         voiceStartedTransmittingHandlers.Subscribe(handler, priority);
 
+    public IDisposable DryFired(Action<DryFiredEvent> handler, int priority = 0) =>
+        dryFiredHandlers.Subscribe(handler, priority);
+
+    public IDisposable MicroHidExploded(Action<MicroHidExplodedEvent> handler, int priority = 0) =>
+        microHidExplodedHandlers.Subscribe(handler, priority);
+
+    public IDisposable MicroHidWindDown(Action<MicroHidWindDownEvent> handler, int priority = 0) =>
+        microHidWindDownHandlers.Subscribe(handler, priority);
+
     internal bool HasRoleChangedSubscribers => roleChanged.HasSubscribers;
     internal bool HasDamageSubscribers => damageHandlers.HasSubscribers;
     internal bool HasBeforeRoleSubscribers => roleChangeHandlers.HasSubscribers;
@@ -815,6 +836,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasScp914CycleCompletedSubscribers => scp914CycleCompletedHandlers.HasSubscribers;
     internal bool HasWarheadPanelUnlockedSubscribers => warheadPanelUnlockedHandlers.HasSubscribers;
     internal bool HasVoiceStartedTransmittingSubscribers => voiceStartedTransmittingHandlers.HasSubscribers;
+    internal bool HasDryFiredSubscribers => dryFiredHandlers.HasSubscribers;
+    internal bool HasMicroHidExplodedSubscribers => microHidExplodedHandlers.HasSubscribers;
+    internal bool HasMicroHidWindDownSubscribers => microHidWindDownHandlers.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => kind switch
     {
@@ -1020,6 +1044,13 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchVoiceStartedTransmitting(VoiceStartedTransmittingEvent value, Action<Exception> onError) =>
         voiceStartedTransmittingHandlers.Dispatch(value, onError);
 
+    internal void DispatchDryFired(DryFiredEvent value, Action<Exception> onError) =>
+        dryFiredHandlers.Dispatch(value, onError);
+    internal void DispatchMicroHidExploded(MicroHidExplodedEvent value, Action<Exception> onError) =>
+        microHidExplodedHandlers.Dispatch(value, onError);
+    internal void DispatchMicroHidWindDown(MicroHidWindDownEvent value, Action<Exception> onError) =>
+        microHidWindDownHandlers.Dispatch(value, onError);
+
     internal void Clear()
     {
         roleChanged.Clear();
@@ -1092,5 +1123,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         scp914CycleCompletedHandlers.Clear();
         warheadPanelUnlockedHandlers.Clear();
         voiceStartedTransmittingHandlers.Clear();
+        dryFiredHandlers.Clear();
+        microHidExplodedHandlers.Clear();
+        microHidWindDownHandlers.Clear();
     }
 }

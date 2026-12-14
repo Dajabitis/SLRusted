@@ -1055,6 +1055,42 @@ pub struct VoiceStartedTransmitting {
     pub player_incarnation: u64,
 }
 
+/// A firearm was triggered with no live round to fire (after-only; the
+/// dry-fire click played, no shot was committed). Shotguns emit one per dry
+/// barrel; on a mixed pull the DryFired events follow the aggregated
+/// ShotFired for that pull.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DryFired {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub item_type: i32,
+}
+
+/// A Micro-HID detonated from overcharge (after-only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MicroHidExploded {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+}
+
+/// A Micro-HID wound down from its cycle (after-only). `readiness` is the
+/// wind-up progress at wind-down (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MicroHidWindDown {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u32,
+    pub readiness: f32,
+}
+
 /// Stable subscription-event identifiers for tooling and future compatibility
 /// layers (auto-porting between EXILED/LabAPI-style APIs and SLForge).
 /// Append-only contract: never renumber or reuse a value; the C# mirror is
@@ -1132,11 +1168,14 @@ pub enum EventKind {
     Scp914CycleCompleted = 68,
     WarheadPanelUnlocked = 69,
     VoiceStartedTransmitting = 70,
+    DryFired = 71,
+    MicroHidExploded = 72,
+    MicroHidWindDown = 73,
 }
 
 impl EventKind {
     /// Every assigned kind, in discriminant order.
-    pub const ALL: [EventKind; 70] = [
+    pub const ALL: [EventKind; 73] = [
         EventKind::RoleChanged,
         EventKind::PlayerAdded,
         EventKind::PlayerJoined,
@@ -1207,6 +1246,9 @@ impl EventKind {
         EventKind::Scp914CycleCompleted,
         EventKind::WarheadPanelUnlocked,
         EventKind::VoiceStartedTransmitting,
+        EventKind::DryFired,
+        EventKind::MicroHidExploded,
+        EventKind::MicroHidWindDown,
     ];
 
     /// The stable discriminant.
@@ -1287,6 +1329,9 @@ impl EventKind {
             EventKind::Scp914CycleCompleted => "Scp914CycleCompleted",
             EventKind::WarheadPanelUnlocked => "WarheadPanelUnlocked",
             EventKind::VoiceStartedTransmitting => "VoiceStartedTransmitting",
+            EventKind::DryFired => "DryFired",
+            EventKind::MicroHidExploded => "MicroHidExploded",
+            EventKind::MicroHidWindDown => "MicroHidWindDown",
         }
     }
 }
@@ -1645,7 +1690,7 @@ mod event_kind_tests {
 
     #[test]
     fn registry_is_sequential_and_named() {
-        assert_eq!(EventKind::ALL.len(), 70);
+        assert_eq!(EventKind::ALL.len(), 73);
         for (index, kind) in EventKind::ALL.iter().enumerate() {
             assert_eq!(kind.id(), index as u32 + 1);
             assert_eq!(format!("{kind:?}"), kind.name());

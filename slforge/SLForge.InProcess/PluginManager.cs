@@ -288,6 +288,15 @@ sealed unsafe class PluginManager : IDisposable
         if (plugins.Values.Any(p => p.VoiceStartedTransmittingOverride || p.Instance.HasVoiceStartedTransmittingSubscribers)
             || extra?.HasVoiceStartedTransmittingSubscribers == true)
             mask |= 72057594037927936u;
+        if (plugins.Values.Any(p => p.DryFiredOverride || p.Instance.HasDryFiredSubscribers)
+            || extra?.HasDryFiredSubscribers == true)
+            mask |= 144115188075855872u;
+        if (plugins.Values.Any(p => p.MicroHidExplodedOverride || p.Instance.HasMicroHidExplodedSubscribers)
+            || extra?.HasMicroHidExplodedSubscribers == true)
+            mask |= 288230376151711744u;
+        if (plugins.Values.Any(p => p.MicroHidWindDownOverride || p.Instance.HasMicroHidWindDownSubscribers)
+            || extra?.HasMicroHidWindDownSubscribers == true)
+            mask |= 576460752303423488u;
         var sink = interestSink;
         if (sink != null) sink(interestContext, mask);
     }
@@ -602,7 +611,8 @@ sealed unsafe class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnVoiceChannelChanged)),Overrides(nameof(Plugin.OnMuteFlagsChanged)),Overrides(nameof(Plugin.OnRoundRestartRequested)),
                 Overrides(nameof(Plugin.OnRoundRestarted)),Overrides(nameof(Plugin.OnScp914KnobChanged)),Overrides(nameof(Plugin.OnGrenadeExploded)),
                 Overrides(nameof(Plugin.OnJailbirdAttacked)),Overrides(nameof(Plugin.OnJailbirdExploded)),Overrides(nameof(Plugin.OnScp914CycleCompleted)),
-                Overrides(nameof(Plugin.OnWarheadPanelUnlocked)),Overrides(nameof(Plugin.OnVoiceStartedTransmitting))));
+                Overrides(nameof(Plugin.OnWarheadPanelUnlocked)),Overrides(nameof(Plugin.OnVoiceStartedTransmitting)),
+                Overrides(nameof(Plugin.OnDryFired)),Overrides(nameof(Plugin.OnMicroHidExploded)),Overrides(nameof(Plugin.OnMicroHidWindDown))));
             RebuildIds();
         }
         catch
@@ -2728,6 +2738,90 @@ sealed unsafe class PluginManager : IDisposable
         finally { dispatchDepth--; }
     }
 
+    internal void DryFired(NativeItemUse value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new DryFiredEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, (ItemTypeId)value.ItemType);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.DryFiredOverride && !item.Instance.HasDryFiredSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchDryFiredTyped(args);
+                        if (item.DryFiredOverride) item.Instance.OnDryFired(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} dry fired: {error}"); }
+                finally { Measure(id, "dry_fired", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void MicroHidExploded(NativeItemUse value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new MicroHidExplodedEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.MicroHidExplodedOverride && !item.Instance.HasMicroHidExplodedSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchMicroHidExplodedTyped(args);
+                        if (item.MicroHidExplodedOverride) item.Instance.OnMicroHidExploded(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} microhid exploded: {error}"); }
+                finally { Measure(id, "microhid_exploded", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void MicroHidWindDown(NativeJailbirdAttacked value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var args = new MicroHidWindDownEvent(value.ConnectionId, value.NetId, value.PlayerId, value.Incarnation,
+                value.Serial, value.Damage);
+            foreach (var id in Ids)
+            {
+                var item = plugins[id];
+                if (!item.MicroHidWindDownOverride && !item.Instance.HasMicroHidWindDownSubscribers) continue;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    using (new TagScope(item.GenerationTag))
+                    {
+                        item.Instance.DispatchMicroHidWindDownTyped(args);
+                        if (item.MicroHidWindDownOverride) item.Instance.OnMicroHidWindDown(args);
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} microhid wind down: {error}"); }
+                finally { Measure(id, "microhid_wind_down", started); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
     internal void Damage(ref NativeDamage value)
     {
         CheckThread();
@@ -2890,7 +2984,7 @@ sealed unsafe class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride, bool VoiceChannelChangedOverride, bool MuteFlagsChangedOverride, bool RoundRestartRequestedOverride, bool RoundRestartedOverride, bool Scp914KnobChangedOverride, bool GrenadeExplodedOverride, bool JailbirdAttackedOverride, bool JailbirdExplodedOverride, bool Scp914CycleCompletedOverride, bool WarheadPanelUnlockedOverride, bool VoiceStartedTransmittingOverride);
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride, bool VoiceChannelChangedOverride, bool MuteFlagsChangedOverride, bool RoundRestartRequestedOverride, bool RoundRestartedOverride, bool Scp914KnobChangedOverride, bool GrenadeExplodedOverride, bool JailbirdAttackedOverride, bool JailbirdExplodedOverride, bool Scp914CycleCompletedOverride, bool WarheadPanelUnlockedOverride, bool VoiceStartedTransmittingOverride, bool DryFiredOverride, bool MicroHidExplodedOverride, bool MicroHidWindDownOverride);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)

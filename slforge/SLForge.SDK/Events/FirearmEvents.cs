@@ -119,3 +119,34 @@ public sealed class ReloadCancelledEvent : ReloadEvent
         uint serial, ItemTypeId itemType, bool unloading)
         : base(connectionId, netId, playerId, incarnation, serial, itemType, unloading) { }
 }
+
+/// <summary>
+/// A firearm was triggered with no live round to fire (after-only; the
+/// dry-fire click played, no shot was committed). Shotguns emit one per dry
+/// barrel, and a mixed pull may accompany <see cref="ShotFiredEvent"/>.
+/// </summary>
+public sealed class DryFiredEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+    public ItemTypeId ItemType { get; }
+
+    internal DryFiredEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, ItemTypeId itemType)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+        ItemType = itemType;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

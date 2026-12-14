@@ -353,3 +353,57 @@ public sealed class JailbirdExplodedEvent
     public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
     public Player GetPlayer() => IncarnationIdentity.Resolve();
 }
+
+/// <summary>A Micro-HID detonated from overcharge (after-only).</summary>
+public sealed class MicroHidExplodedEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+
+    internal MicroHidExplodedEvent(int connectionId, uint netId, int playerId, ulong incarnation, uint serial)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}
+
+/// <summary>A Micro-HID wound down from its cycle (after-only).</summary>
+public sealed class MicroHidWindDownEvent
+{
+    public int ConnectionId { get; }
+    public uint NetId { get; }
+    public int PlayerId { get; }
+    public ulong PlayerIncarnation { get; }
+    public uint Serial { get; }
+    /// <summary>Wind-up progress at wind-down (0..1).</summary>
+    public float Readiness { get; }
+
+    internal MicroHidWindDownEvent(int connectionId, uint netId, int playerId, ulong incarnation,
+        uint serial, float readiness)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionId);
+        if (!float.IsFinite(readiness) || readiness < 0 || readiness > 1)
+            throw new ArgumentOutOfRangeException(nameof(readiness), "Micro-HID readiness must be within 0..1");
+        ConnectionId = connectionId;
+        NetId = netId;
+        PlayerId = playerId;
+        PlayerIncarnation = incarnation;
+        Serial = serial;
+        Readiness = readiness;
+    }
+
+    public PlayerIncarnationIdentity IncarnationIdentity => new(ConnectionId, NetId, PlayerId, PlayerIncarnation);
+    public bool TryGetPlayer(out Player player) => IncarnationIdentity.TryResolve(out player);
+    public Player GetPlayer() => IncarnationIdentity.Resolve();
+}

@@ -138,6 +138,19 @@ impl Session {
                             })
                         })
                     });
+                    // The event fires for the carrying player even when the
+                    // item is holstered (no current holder); the SCP-079
+                    // reward stays gated on the current holder above.
+                    let event_conn = holder.unwrap_or(owner);
+                    if event_conn >= 0 {
+                        self.pending_world_events.push(
+                            crate::session::admin::PendingWorldEvent::MicroHidWindDown {
+                                conn: event_conn,
+                                serial,
+                                readiness,
+                            },
+                        );
+                    }
                     if let Some(holder) = holder {
                         // `CycleController.OnPhaseChanged` checks `_microDamageCooldown`.
                         self.scp079_hid_stopped(holder, readiness, now, true);
@@ -376,6 +389,14 @@ impl Session {
         let Some(state) = self.roles.get(&owner).copied().filter(|r| r.is_alive()) else {
             return logs;
         };
+        if owner >= 0 {
+            self.pending_world_events.push(
+                crate::session::admin::PendingWorldEvent::MicroHidExploded {
+                    conn: owner,
+                    serial,
+                },
+            );
+        }
         let center = state.position;
         // `CheckIntercolLineOfSight`: doors in range take 350 grenade-type damage only
         // when the line to them is clear (or the first thing hit is the door itself).

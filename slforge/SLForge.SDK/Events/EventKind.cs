@@ -78,4 +78,7 @@ public enum EventKind
     Scp914CycleCompleted = 68,
     WarheadPanelUnlocked = 69,
     VoiceStartedTransmitting = 70,
+    DryFired = 71,
+    MicroHidExploded = 72,
+    MicroHidWindDown = 73,
 }

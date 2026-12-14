@@ -8,14 +8,14 @@ use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
     AbilityUsed, AdminToyInteracted, AttachmentChanged, BeforeDamage, BeforeRoleChange,
     Cancellable, CassieAnnouncementQueued, ConnectionClosed, ConnectionOpened, ConnectionOpening,
-    DecontaminationPhaseChanged, DoorInteracted, EffectStateChanged, ElevatorUsed, EventBus,
-    GeneratorActivationStopped, GeneratorDoorToggled, GeneratorEngaged, GeneratorStarted,
+    DecontaminationPhaseChanged, DoorInteracted, DryFired, EffectStateChanged, ElevatorUsed,
+    EventBus, GeneratorActivationStopped, GeneratorDoorToggled, GeneratorEngaged, GeneratorStarted,
     GeneratorUnlocked, GrenadeExploded, IntercomUsageEnded, IntercomUsageStarted, ItemDropped,
     ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
     ItemUseStarted, JailbirdAttacked, JailbirdExploded, LandlineUsed, LockerToggled,
-    MuteFlagsChanged, PlayerAdded, PlayerDied, PlayerEscaped, PlayerHandcuffed,
-    PlayerHandcuffsRemoved, PlayerHealed, PlayerJoined, PlayerLeaving, PlayerTeleported,
-    PluginCommandAttempt, PluginCommandListRequest, PocketDimensionCaptured,
+    MicroHidExploded, MicroHidWindDown, MuteFlagsChanged, PlayerAdded, PlayerDied, PlayerEscaped,
+    PlayerHandcuffed, PlayerHandcuffsRemoved, PlayerHealed, PlayerJoined, PlayerLeaving,
+    PlayerTeleported, PluginCommandAttempt, PluginCommandListRequest, PocketDimensionCaptured,
     PocketDimensionEscaped, PocketDimensionFailed, RadioToggled, RegistrationExhausted,
     ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted, RoundEnded,
     RoundRestartRequested, RoundRestarted, RoundStarted, Scp914Activated, Scp914CycleCompleted,
@@ -479,6 +479,11 @@ pub const INTEREST_JAILBIRD_EXPLODED: u64 = 9007199254740992;
 pub const INTEREST_SCP914_CYCLE_COMPLETED: u64 = 18014398509481984;
 pub const INTEREST_WARHEAD_PANEL_UNLOCKED: u64 = 36028797018963968;
 pub const INTEREST_VOICE_STARTED: u64 = 72057594037927936;
+pub const INTEREST_DRY_FIRED: u64 = 144115188075855872;
+pub const INTEREST_MICROHID_EXPLODED: u64 = 288230376151711744;
+pub const INTEREST_MICROHID_WIND_DOWN: u64 = 576460752303423488;
+/// `ItemType.MicroHID` schema value (15.0, `inventory::item::MICRO_HID`).
+const MICRO_HID_ITEM_TYPE: i32 = 16;
 /// `Scp079Generator` collider ids: DOOR=0, SWITCH=1, CANCEL_BUTTON=2.
 const GENERATOR_SWITCH_COLLIDER: i32 = 1;
 const GENERATOR_CANCEL_COLLIDER: i32 = 2;
@@ -753,6 +758,9 @@ pub struct Host {
     scp914_cycle_completed: Option<ManagedFunction<ManagedWorldEvent>>,
     warhead_panel_unlocked: Option<ManagedFunction<ManagedWorldEvent>>,
     voice_started_transmitting: Option<ManagedFunction<ManagedWorldEvent>>,
+    dry_fired: Option<ManagedFunction<ManagedItemUse>>,
+    microhid_exploded: Option<ManagedFunction<ManagedItemUse>>,
+    microhid_wind_down: Option<ManagedFunction<ManagedJailbirdAttacked>>,
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
@@ -1209,6 +1217,24 @@ impl Host {
                 pdcstr!("HostVoiceStartedTransmitting"),
             )
             .map_err(|e| e.to_string())?;
+        let dry_fired = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
+                name,
+                pdcstr!("HostDryFired"),
+            )
+            .map_err(|e| e.to_string())?;
+        let microhid_exploded = loader
+            .get_function_with_unmanaged_callers_only::<ManagedItemUse>(
+                name,
+                pdcstr!("HostMicroHidExploded"),
+            )
+            .map_err(|e| e.to_string())?;
+        let microhid_wind_down = loader
+            .get_function_with_unmanaged_callers_only::<ManagedJailbirdAttacked>(
+                name,
+                pdcstr!("HostMicroHidWindDown"),
+            )
+            .map_err(|e| e.to_string())?;
         let connection = loader
             .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
             .map_err(|e| e.to_string())?;
@@ -1446,6 +1472,9 @@ impl Host {
             scp914_cycle_completed: Some(scp914_cycle_completed),
             warhead_panel_unlocked: Some(warhead_panel_unlocked),
             voice_started_transmitting: Some(voice_started_transmitting),
+            dry_fired: Some(dry_fired),
+            microhid_exploded: Some(microhid_exploded),
+            microhid_wind_down: Some(microhid_wind_down),
             connection,
             connection_opening,
             damage,
@@ -3247,6 +3276,112 @@ impl Host {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn item_use_event(
+        &self,
+        callback: &Option<ManagedFunction<ManagedItemUse>>,
+        bit: u64,
+        connection_id: i32,
+        net_id: u32,
+        player_id: i32,
+        incarnation: u64,
+        serial: u32,
+        item_type: i32,
+        label: &str,
+    ) -> Result<(), String> {
+        if self.interest_gated && EVENT_INTEREST.load(Ordering::Relaxed) & bit == 0 {
+            return Ok(());
+        }
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let value = NativeItemUse {
+            connection_id,
+            net_id,
+            player_id,
+            incarnation,
+            serial,
+            item_type,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed {label} event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn dry_fired(&self, event: &DryFired) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.item_use_event(
+            &self.dry_fired,
+            INTEREST_DRY_FIRED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.serial,
+            event.item_type,
+            "dry-fired",
+        )
+    }
+
+    fn microhid_exploded(&self, event: &MicroHidExploded) -> Result<(), String> {
+        if event.connection_id < 0 {
+            return Ok(());
+        }
+        self.item_use_event(
+            &self.microhid_exploded,
+            INTEREST_MICROHID_EXPLODED,
+            event.connection_id,
+            event.net_id,
+            event.player_id,
+            event.player_incarnation,
+            event.serial,
+            MICRO_HID_ITEM_TYPE,
+            "microhid-exploded",
+        )
+    }
+
+    fn microhid_wind_down(&self, event: &MicroHidWindDown) -> Result<(), String> {
+        if event.connection_id < 0
+            || !event.readiness.is_finite()
+            || event.readiness < 0.0
+            || event.readiness > 1.0
+        {
+            return Ok(());
+        }
+        if self.interest_gated
+            && EVENT_INTEREST.load(Ordering::Relaxed) & INTEREST_MICROHID_WIND_DOWN == 0
+        {
+            return Ok(());
+        }
+        let Some(callback) = &self.microhid_wind_down else {
+            return Ok(());
+        };
+        // Readiness rides in the damage slot of NativeJailbirdAttacked (charged=0, hit_player=1 constants).
+        let value = NativeJailbirdAttacked {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            serial: event.serial,
+            charged: 0,
+            hit_player: 1,
+            damage: event.readiness,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: copied scalars only; signature matches the managed entry.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed microhid-wind-down event failed: {status}"));
+        }
+        Ok(())
+    }
+
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
         let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
@@ -3813,6 +3948,17 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
             VoiceStartedTransmitting,
             |h: &Host, e: &mut VoiceStartedTransmitting| h.voice_started_transmitting(e)
         );
+    }
+    if host.dry_fired.is_some() {
+        subscribe!(DryFired, |h: &Host, e: &mut DryFired| h.dry_fired(e));
+    }
+    if host.microhid_exploded.is_some() {
+        subscribe!(MicroHidExploded, |h: &Host, e: &mut MicroHidExploded| h
+            .microhid_exploded(e));
+    }
+    if host.microhid_wind_down.is_some() {
+        subscribe!(MicroHidWindDown, |h: &Host, e: &mut MicroHidWindDown| h
+            .microhid_wind_down(e));
     }
     if host.plugin_command.is_some() {
         subscribe!(
@@ -4577,6 +4723,29 @@ mod tests {
             player_id: 3,
             player_incarnation: 0,
         });
+        bus.dispatch(&mut DryFired {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            serial: 42,
+            item_type: 21,
+        });
+        bus.dispatch(&mut MicroHidExploded {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            serial: 43,
+        });
+        bus.dispatch(&mut MicroHidWindDown {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+            player_incarnation: 0,
+            serial: 43,
+            readiness: 0.5,
+        });
         let status_text = host.command_text(8, ".").unwrap();
         assert!(status_text.contains("plugins="), "{status_text}");
         let info_text = host.command_text(7, "fixture").unwrap();
@@ -4661,6 +4830,9 @@ mod tests {
             "scp914-cycle:3:2:7",
             "warhead-unlocked:55",
             "voice-started",
+            "dry-fired:42",
+            "microhid-exploded:43",
+            "microhid-winddown:0.5",
         ] {
             assert!(
                 lifecycle_log.contains(expected),
@@ -4716,6 +4888,9 @@ mod tests {
             "scp914_cycle_completed",
             "warhead_panel_unlocked",
             "voice_started_transmitting",
+            "dry_fired",
+            "microhid_exploded",
+            "microhid_wind_down",
         ] {
             assert!(
                 costs.iter().any(|sample| sample.plugin_id == "fixture"

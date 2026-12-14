@@ -227,6 +227,29 @@ impl Session {
                     }
                     logs.extend(self.fire(o.owner, &shot, players, world, server, now));
                 }
+                Effect::DryFired => {
+                    if self
+                        .roles
+                        .get(&o.owner)
+                        .is_some_and(|state| state.is_alive())
+                        && players.get(o.owner).is_some()
+                        && server
+                            .plugin_events()
+                            .has_handlers::<sl_plugin_api::DryFired>()
+                    {
+                        let handle = players.get(o.owner);
+                        server
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::DryFired {
+                                connection_id: o.owner,
+                                net_id: handle.map_or(0, |h| h.net_id),
+                                player_id: handle.map_or(0, |h| h.player_id),
+                                player_incarnation: self.plugin_player_incarnation(o.owner),
+                                serial: u32::from(o.serial),
+                                item_type: o.item_type,
+                            });
+                    }
+                }
                 Effect::ReloadPhase { phase, unloading } => {
                     // Departed owners get no plugin event (identity would be zeroed).
                     if players.get(o.owner).is_none() {

@@ -1076,6 +1076,7 @@ impl State {
                 to: To::All,
                 payload: w.into_bytes(),
             });
+            out.push(Effect::DryFired);
             // `PlayDryFire`: the dry-fire clip on the DefaultSfx channel (12 m).
             if let (Some(audio), Some(index)) = (&tmpl.audio, tmpl.dry_fire_clip) {
                 out.push(audio.clip(index, false, 1.0));

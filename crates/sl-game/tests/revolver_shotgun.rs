@@ -92,6 +92,7 @@ fn revolver_double_action_rotates_and_fires_six() {
     let mut t = 0.5;
     let mut fired = 0;
     let mut dry = 0;
+    let mut dry_effects = 0;
     for _ in 0..8 {
         // StartPulling then CmdShoot, as the owning client does after DoubleActionTime.
         fa.on_command(serial, &[action, 7], &mut bank, t).unwrap();
@@ -104,10 +105,15 @@ fn revolver_double_action_rotates_and_fires_six() {
             .iter()
             .filter(|e| matches!(e, Effect::Rpc { payload, .. } if payload.first() == Some(&action) && payload.get(1) == Some(&4)))
             .count();
+        dry_effects += out.iter().filter(|e| matches!(e, Effect::DryFired)).count();
         t += 0.5;
     }
     assert_eq!(fired, 6, "six live chambers");
     assert_eq!(dry, 2, "then dry fires");
+    assert_eq!(
+        dry_effects, 2,
+        "plugin DryFired effects match the dry clicks"
+    );
     assert_eq!(fa.get(serial).unwrap().magazine_ammo(), 0);
     // Every shot is a single .44 hitscan with the primary hitreg's damage.
     let mut out = {
@@ -117,6 +123,10 @@ fn revolver_double_action_rotates_and_fires_six() {
     };
     out.extend(run(&mut fa, serial, &mut bank, t + 0.09, t + 0.3));
     assert!(shots(&out).is_empty());
+    assert!(
+        out.iter().any(|e| matches!(e, Effect::DryFired)),
+        "an empty-cylinder pull is a dry fire"
+    );
 }
 
 #[test]

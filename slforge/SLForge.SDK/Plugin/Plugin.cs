@@ -98,6 +98,9 @@ public abstract class Plugin
     readonly Action<Exception> scp914CycleCompletedError;
     readonly Action<Exception> warheadPanelUnlockedError;
     readonly Action<Exception> voiceStartedTransmittingError;
+    readonly Action<Exception> dryFiredError;
+    readonly Action<Exception> microHidExplodedError;
+    readonly Action<Exception> microHidWindDownError;
 
     protected Plugin()
     {
@@ -170,6 +173,9 @@ public abstract class Plugin
         scp914CycleCompletedError = error => Log.Error($"Scp914CycleCompleted handler failed: {error}");
         warheadPanelUnlockedError = error => Log.Error($"WarheadPanelUnlocked handler failed: {error}");
         voiceStartedTransmittingError = error => Log.Error($"VoiceStartedTransmitting handler failed: {error}");
+        dryFiredError = error => Log.Error($"DryFired handler failed: {error}");
+        microHidExplodedError = error => Log.Error($"MicroHidExploded handler failed: {error}");
+        microHidWindDownError = error => Log.Error($"MicroHidWindDown handler failed: {error}");
     }
 
     /// <summary>Raised when damage subscription state changes (host interest publishing).</summary>
@@ -246,6 +252,9 @@ public abstract class Plugin
     internal bool HasScp914CycleCompletedSubscribers => subscriptions.HasScp914CycleCompletedSubscribers;
     internal bool HasWarheadPanelUnlockedSubscribers => subscriptions.HasWarheadPanelUnlockedSubscribers;
     internal bool HasVoiceStartedTransmittingSubscribers => subscriptions.HasVoiceStartedTransmittingSubscribers;
+    internal bool HasDryFiredSubscribers => subscriptions.HasDryFiredSubscribers;
+    internal bool HasMicroHidExplodedSubscribers => subscriptions.HasMicroHidExplodedSubscribers;
+    internal bool HasMicroHidWindDownSubscribers => subscriptions.HasMicroHidWindDownSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
         subscriptions.DispatchDied(value, diedError);
@@ -416,6 +425,13 @@ public abstract class Plugin
         subscriptions.DispatchWarheadPanelUnlocked(value, warheadPanelUnlockedError);
     internal void DispatchVoiceStartedTransmittingTyped(VoiceStartedTransmittingEvent value) =>
         subscriptions.DispatchVoiceStartedTransmitting(value, voiceStartedTransmittingError);
+
+    internal void DispatchDryFiredTyped(DryFiredEvent value) =>
+        subscriptions.DispatchDryFired(value, dryFiredError);
+    internal void DispatchMicroHidExplodedTyped(MicroHidExplodedEvent value) =>
+        subscriptions.DispatchMicroHidExploded(value, microHidExplodedError);
+    internal void DispatchMicroHidWindDownTyped(MicroHidWindDownEvent value) =>
+        subscriptions.DispatchMicroHidWindDown(value, microHidWindDownError);
 
     IModuleContext? context;
 
@@ -811,6 +827,12 @@ public abstract class Plugin
     public virtual void OnWarheadPanelUnlocked(WarheadPanelUnlockedEvent warheadPanelUnlocked) { }
     /// <summary>VoiceStartedTransmitting (after-only). Runs after typed handlers.</summary>
     public virtual void OnVoiceStartedTransmitting(VoiceStartedTransmittingEvent voiceStartedTransmitting) { }
+    /// <summary>DryFired (after-only). Runs after typed handlers.</summary>
+    public virtual void OnDryFired(DryFiredEvent dryFired) { }
+    /// <summary>MicroHidExploded (after-only). Runs after typed handlers.</summary>
+    public virtual void OnMicroHidExploded(MicroHidExplodedEvent microHidExploded) { }
+    /// <summary>MicroHidWindDown (after-only). Runs after typed handlers.</summary>
+    public virtual void OnMicroHidWindDown(MicroHidWindDownEvent microHidWindDown) { }
 
     public override string ToString() => $"{Name} '{Id}' v{Version}";
 }

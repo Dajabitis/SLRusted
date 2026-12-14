@@ -5283,7 +5283,9 @@ impl Session {
             | admin::PendingWorldEvent::JailbirdAttacked { conn: c, .. }
             | admin::PendingWorldEvent::JailbirdExploded { conn: c, .. }
             | admin::PendingWorldEvent::WarheadPanelUnlocked { conn: c, .. }
-            | admin::PendingWorldEvent::VoiceStartedTransmitting { conn: c } => *c != conn,
+            | admin::PendingWorldEvent::VoiceStartedTransmitting { conn: c }
+            | admin::PendingWorldEvent::MicroHidExploded { conn: c, .. }
+            | admin::PendingWorldEvent::MicroHidWindDown { conn: c, .. } => *c != conn,
             admin::PendingWorldEvent::GeneratorEngaged { .. }
             | admin::PendingWorldEvent::Scp914CycleCompleted { .. }
             | admin::PendingWorldEvent::RoundRestartRequested { .. }
@@ -10681,10 +10683,33 @@ mod view_yaw_tests {
                 serial: 10,
             },
         );
+        session
+            .pending_world_events
+            .push(crate::session::admin::PendingWorldEvent::MicroHidExploded { conn, serial: 11 });
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::MicroHidWindDown {
+                conn,
+                serial: 11,
+                readiness: 0.5,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::MicroHidExploded {
+                conn: 8,
+                serial: 12,
+            },
+        );
+        session.pending_world_events.push(
+            crate::session::admin::PendingWorldEvent::MicroHidWindDown {
+                conn: 8,
+                serial: 12,
+                readiness: 0.75,
+            },
+        );
         session.on_disconnected(conn, Some(707));
         // Player-subject events of the departed are dropped; its GeneratorEngaged is
         // retained with the actor unrecorded; other players' events stay.
-        assert_eq!(session.pending_world_events.len(), 10);
+        assert_eq!(session.pending_world_events.len(), 12);
         assert!(matches!(
             session.pending_world_events[0],
             crate::session::admin::PendingWorldEvent::GeneratorEngaged {
@@ -10730,6 +10755,18 @@ mod view_yaw_tests {
         assert!(matches!(
             session.pending_world_events[9],
             crate::session::admin::PendingWorldEvent::JailbirdExploded { conn: 8, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[10],
+            crate::session::admin::PendingWorldEvent::MicroHidExploded { conn: 8, .. }
+        ));
+        assert!(matches!(
+            session.pending_world_events[11],
+            crate::session::admin::PendingWorldEvent::MicroHidWindDown {
+                conn: 8,
+                readiness,
+                ..
+            } if readiness == 0.75
         ));
         assert!(!session.motor_trace_last.contains_key(&conn));
         assert!(session.scp018_damaged.is_empty());
