@@ -778,13 +778,14 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
         gameplay.stamina_balance_regen_speed,
         yaml.get_float("stamina_balance_regen_speed", 1.0)
     );
+    // SpawnProtected.RefreshConfigs getter defaults: enabled, 12 s, prevent-all.
     set!(
         gameplay.spawn_protect_enabled,
-        yaml.get_bool("spawn_protect_enabled", false)
+        yaml.get_bool("spawn_protect_enabled", true)
     );
     set!(
         gameplay.spawn_protect_time,
-        yaml.get_float("spawn_protect_time", 8.0)
+        yaml.get_float("spawn_protect_time", 12.0)
     );
     set!(
         gameplay.spawn_protect_can_shoot,
@@ -792,7 +793,7 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
     );
     set!(
         gameplay.spawn_protect_prevent_all,
-        yaml.get_bool("spawn_protect_prevent_all", false)
+        yaml.get_bool("spawn_protect_prevent_all", true)
     );
     set!(
         gameplay.spawn_protect_team,

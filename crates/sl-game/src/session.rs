@@ -8905,16 +8905,8 @@ impl Session {
                 return (Outcome::Nothing, 0.0);
             }
             if protected_victim {
-                // `SpawnProtected.CancelDamage` sends a pulse to the protected victim and their
-                // spectators exactly when it cancels the damage.
-                self.send_effect_pulse(
-                    victim,
-                    crate::effects::Effect::SpawnProtected,
-                    players,
-                    world,
-                    server,
-                    now,
-                );
+                // The 15.0 `DealDamage` gate returns before `ApplyDamage`, so the
+                // `SpawnProtected` modifier (and its pulse) never runs.
                 return (Outcome::Nothing, 0.0);
             }
         }

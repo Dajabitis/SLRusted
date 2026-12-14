@@ -18,7 +18,7 @@ pub struct SpawnProtection {
     pub can_shoot: bool,
     /// `spawn_protect_prevent_all`: `PreventAllDamage`; non-player damage is cancelled too.
     pub prevent_all: bool,
-    /// `spawn_protect_time`: `SpawnDuration` in seconds (C# `GetFloat`, default 8).
+    /// `spawn_protect_time`: `SpawnDuration` in seconds (C# `GetFloat`, default 12).
     pub duration: f32,
     /// `spawn_protect_team`: `ProtectedTeams`; empty means the two default factions.
     pub teams: Vec<i32>,
@@ -31,12 +31,13 @@ const DEFAULT_TEAMS: [i32; 2] = [
 ];
 
 impl Default for SpawnProtection {
+    /// `SpawnProtected.RefreshConfigs` getter defaults.
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             can_shoot: false,
-            prevent_all: false,
-            duration: 8.0,
+            prevent_all: true,
+            duration: 12.0,
             teams: Vec::new(),
         }
     }
