@@ -80,12 +80,23 @@ regenerated in the strict mode.
   the combined SDK/host built cleanly and the same fixture passed. The
   accepted combined checkout was not modified. No game server, Central or
   network was started.
-- Remaining gate: test the combined Rust production callbacks and managed
-  host together through real CoreCLR with a linked, method-only native
-  service and isolated verified game-server launch if needed. The standalone
-  managed fixture does not establish that full wire path. The current built-in
-  Counter contract is eventful and remains legacy; no new gameplay service
-  is automatically linked.
+- Embedded hostfxr acceptance: slforge::tests::real_managed_v1_callbacks_and_plugin_lifecycle
+  passed (1 selected, 0 failures or skips) with real Rust production
+  service and V1 callbacks, the actual managed host/PluginManager and
+  generated strict methods wrapper. The fixture delivered a same-version,
+  same-width reordered pair fingerprint and got schema_mismatch without
+  invoking the service. An unrebuilt legacy wrapper then succeeded. The
+  real 5,004-byte response forced a short-buffer retry while the Rust
+  fixture counted exactly one call. OnDisabled got stale_epoch before it
+  could re-enter; the final native call count was unchanged. This is an
+  isolated hostfxr unit test without a game session, sockets or Central.
+- Reproduce with slforge/tests/run-negotiation-real.ps1 using the existing
+  Cargo target, local nethost.dll, a dedicated output folder and the
+  pre-existing legacy WireShapes SDK DLL. It builds only the test and
+  managed fixtures; it never launches slrusted as a server.
+- Remaining gate: game-server startup/release acceptance is separate.
+  The built-in Counter contract is eventful and remains legacy; the
+  integration does not automatically link any new gameplay provider.
 
 For the later event lane, collect stamped provider events once and route
 them to bounded legacy and strict per-binding queues as appropriate. Gate

@@ -1881,6 +1881,182 @@ fn plugin_directory(root: &Path, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires fixtures from slforge/tests/run-negotiation-real.ps1"]
+    fn real_managed_v1_callbacks_and_plugin_lifecycle() {
+        use slforge_modules::{Contract, GameModule, ModuleContext, Service, ServiceError};
+        use std::{any::Any, path::PathBuf};
+
+        struct FixtureModule {
+            contract: Contract,
+            legacy: bool,
+        }
+        struct FixtureService {
+            calls: usize,
+            legacy: bool,
+        }
+
+        impl GameModule for FixtureModule {
+            fn id(&self) -> &str {
+                &self.contract.service_id
+            }
+            fn version(&self) -> u32 {
+                self.contract.version
+            }
+            fn register(&self, cx: &mut ModuleContext<'_>) -> Result<(), String> {
+                cx.register_service(
+                    self.contract.clone(),
+                    FixtureService {
+                        calls: 0,
+                        legacy: self.legacy,
+                    },
+                )
+            }
+        }
+
+        impl Service for FixtureService {
+            fn call(&mut self, method: &str, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+                let mut out = abi::Writer::default();
+                if self.legacy {
+                    assert_eq!(method, "modes");
+                    assert!(args.is_empty());
+                    out.u32(1);
+                    out.i32(1);
+                } else {
+                    assert_eq!(method, "read");
+                    let mut reader = abi::Reader::new(args);
+                    assert_eq!((reader.i32()?, reader.i32()?), (41, 7));
+                    reader.finish()?;
+                    out.string(&"x".repeat(5000))?;
+                }
+                self.calls += 1;
+                Ok(out.into_bytes())
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+        }
+
+        struct Harness {
+            host: Option<Arc<Host>>,
+        }
+        impl Drop for Harness {
+            fn drop(&mut self) {
+                if let Some(host) = &self.host
+                    && host.shutdown().is_err()
+                {
+                    host.force_detach();
+                }
+                invalidate_tokens();
+                release_runtime();
+            }
+        }
+
+        let setting = |name| PathBuf::from(std::env::var_os(name).expect(name));
+        let paths = setting("SLFORGE_NEGOTIATION_MANAGED")
+            .canonicalize()
+            .unwrap();
+        let host_assembly = paths.join("SLForge.InProcess.dll");
+        let host_config = paths.join("SLForge.InProcess.runtimeconfig.json");
+        let nethost = setting("SLFORGE_NEGOTIATION_NETHOST")
+            .canonicalize()
+            .unwrap();
+        let plugin = setting("SLFORGE_NEGOTIATION_PLUGIN")
+            .canonicalize()
+            .unwrap();
+        let log = setting("SLFORGE_NEGOTIATION_FIXTURE_LOG");
+        let hashfile = setting("SLFORGE_NEGOTIATION_WRONG_HASH_FILE");
+        let contract: Contract = serde_json::from_str(include_str!(
+            "../../../slforge/tests/negotiated-fixtures/methods.json"
+        ))
+        .unwrap();
+        let legacy_contract: Contract = serde_json::from_str(include_str!(
+            "../../../slforge/tests/wrapper-fixtures/wire-shapes.json"
+        ))
+        .unwrap();
+        let mut wrong = contract.clone();
+        wrong.dtos[0].fields.swap(0, 1);
+        assert_ne!(
+            wrong.fingerprint().unwrap(),
+            contract.fingerprint().unwrap()
+        );
+        std::fs::write(
+            &hashfile,
+            format!("sha256:{}", wrong.fingerprint().unwrap()),
+        )
+        .unwrap();
+        assert!(
+            claim_runtime(),
+            "another SLForge runtime is active in this test process"
+        );
+        let mut harness = Harness { host: None };
+        let mut app = GameApp::default();
+        for (c, legacy) in [(contract.clone(), false), (legacy_contract.clone(), true)] {
+            app.register_module(&FixtureModule {
+                contract: c,
+                legacy,
+            })
+            .unwrap();
+        }
+        let context = Rc::new(RefCell::new(ServiceContext {
+            app,
+            ..ServiceContext::default()
+        }));
+        let token = issue_token(TokenContext::Service(Rc::clone(&context))).unwrap();
+        // These are actual production callbacks. Only the local managed host is started, no server.
+        let host = unsafe {
+            Host::start(
+                &nethost,
+                &host_assembly,
+                &host_config,
+                Some((service_call, service_drain, token)),
+                None,
+            )
+        }
+        .unwrap();
+        context.borrow_mut().host = Some(Arc::clone(&host));
+        harness.host = Some(Arc::clone(&host));
+        assert!(unsafe { host.set_negotiated_services(negotiated_service, token) }.unwrap());
+        host.command(1, plugin.to_str().unwrap()).unwrap();
+        assert_eq!(
+            context
+                .borrow_mut()
+                .app
+                .service_mut::<FixtureService>(&contract.service_id)
+                .unwrap()
+                .calls,
+            1,
+            "schema-mismatched bind must not execute; 5004-byte real response executes only once through retry"
+        );
+        assert_eq!(
+            context
+                .borrow_mut()
+                .app
+                .service_mut::<FixtureService>(&legacy_contract.service_id)
+                .unwrap()
+                .calls,
+            1
+        );
+        host.command(2, "negotiation").unwrap();
+        let lines = std::fs::read_to_string(log).unwrap();
+        assert_eq!(
+            lines.lines().collect::<Vec<_>>(),
+            ["schema_mismatch", "legacy-ok", "strict-ok", "stale_epoch"]
+        );
+        assert_eq!(
+            context
+                .borrow_mut()
+                .app
+                .service_mut::<FixtureService>(&contract.service_id)
+                .unwrap()
+                .calls,
+            1,
+            "retired plugin must not re-enter native service from OnDisabled"
+        );
+        host.shutdown().unwrap();
+        harness.host = None;
+    }
+
     mod public_api;
     use super::*;
     use slforge_inprocess::resources::ResourceSet;

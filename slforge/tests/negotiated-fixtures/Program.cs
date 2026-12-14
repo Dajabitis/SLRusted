@@ -31,18 +31,18 @@ static unsafe class Program
             NegotiatedService.BeginScope(a);
             SlForgeNative.SubscriptionTag = a;
             using var good = new StrictMethods();
-            Assert(good.Read().GetAwaiter().GetResult() == new string('x', 5000) && strictCalls == 1 && strictRetries == 1,
+            Assert(good.Read(new Pair(41, 7)).GetAwaiter().GetResult() == new string('x', 5000) && strictCalls == 1 && strictRetries == 1,
                 "strict wrapper failed bounded retry or invoked twice");
 
             var b = new object();
             NegotiatedService.BeginScope(b);
             SlForgeNative.SubscriptionTag = b;
-            Expect("stale_epoch", () => { _ = good.Read(); });
+            Expect("stale_epoch", () => { _ = good.Read(new Pair(41, 7)); });
             Assert(strictCalls == 1, "foreign scope entered native callback");
 
             NegotiatedService.EndScope(a);
             SlForgeNative.SubscriptionTag = a;
-            Expect("stale_epoch", () => { _ = good.Read(); });
+            Expect("stale_epoch", () => { _ = good.Read(new Pair(41, 7)); });
             Assert(strictCloses == 1 && strictCalls == 1, "retired scope handled a call");
             Assert(old.ModesAsync().GetAwaiter().GetResult().Single() == SampleMode.Advanced && legacyCalls == 2,
                 "installing V1 changed old wrapper behavior");
@@ -192,10 +192,26 @@ public sealed class LifecycleProbe : Plugin
 
     public override void OnEnabled()
     {
+        var wrongHashFile = System.Environment.GetEnvironmentVariable("SLFORGE_NEGOTIATION_WRONG_HASH_FILE");
+        if (wrongHashFile is not null)
+        {
+            try
+            {
+                using var wrong = NegotiatedService.Bind("test.slforge.exporter.strict", 1,
+                    File.ReadAllText(wrongHashFile).Trim());
+                _ = wrong.Invoke("read", [41, 0, 0, 0, 7, 0, 0, 0]);
+                throw new Exception("Same-width reordered schema was accepted");
+            }
+            catch (ServiceCallException error) when (error.Code == "schema_mismatch") { Record(error.Code); }
+            using var legacy = Context.Services.Get<WireShapesService>();
+            if (legacy.ModesAsync().GetAwaiter().GetResult().Single() != SampleMode.Advanced)
+                throw new Exception("Unrebuilt legacy SDK failed in hostfxr fixture");
+            Record("legacy-ok");
+        }
         try
         {
             service = Context.Services.Get<StrictMethods>();
-            if (service.Read().GetAwaiter().GetResult().Length != 5000) throw new Exception("Invalid strict result");
+            if (service.Read(new Pair(41, 7)).GetAwaiter().GetResult().Length != 5000) throw new Exception("Invalid strict result");
             Record("strict-ok");
         }
         catch (ServiceCallException error) { Record(error.Code); }
@@ -204,7 +220,7 @@ public sealed class LifecycleProbe : Plugin
     public override void OnDisabled()
     {
         if (service is null) { Record("disabled"); return; }
-        try { _ = service.Read(); }
+        try { _ = service.Read(new Pair(41, 7)); }
         catch (ServiceCallException error) { Record(error.Code); return; }
         throw new Exception("Retired plugin epoch invoked V1 during OnDisabled");
     }
