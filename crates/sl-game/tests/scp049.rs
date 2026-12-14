@@ -686,13 +686,38 @@ fn revive_block_prevents_a_second_revival() {
 
 #[test]
 fn disconnect_drop_publishes_item_once_before_cleanup() {
-    let Some(mut f) = fixture() else { return };
+    let Some(mut f) = fixture() else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1")
+        );
+        return;
+    };
     place(&mut f.session, 2, 0.0, 0);
     f.update(1.0);
     let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     f.session.set_inventories(Inventories::new(
         ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap(),
     ));
+    // Register the medkit pickup template (the fixture does not install any).
+    {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+        let templates =
+            sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+        let items_raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("world/items.json")).unwrap())
+                .unwrap();
+        for entry in items_raw["items"].as_array().unwrap() {
+            if entry["item_type"].as_i64() == Some(i64::from(item::MEDKIT)) {
+                let asset = entry["pickup"]["asset_id"].as_u64().unwrap() as u32;
+                let template = templates.prefabs.get(&asset).unwrap().clone();
+                f.session
+                    .add_pickup_template(item::MEDKIT, template, Some(0.1));
+            }
+        }
+    }
+
     let serial = f
         .session
         .plugin_give_item(
