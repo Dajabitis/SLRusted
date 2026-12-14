@@ -1,11 +1,73 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using WorldEnvironment = SLForge.SDK.World.Environment;
 using SLForge.SDK;
 using SLForge.SDK.Exceptions;
 using SLForge.SDK.Features.Items;
+using SLForge.SDK.Features.Players;
+using SLForge.SDK.Native;
 using SLForge.SDK.Plugin;
 using SLForge.SDK.World;
 
 internal static unsafe partial class Program
 {
+    static int lastPrimShape = -1;
+    static int lastPrimFlags = -1;
+    static EntityHandle lastPrivPlayer;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubAttachments(IntPtr c, EntityHandle h, uint a, uint b, uint* o) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubDoorLock(IntPtr c, EntityHandle h, uint comp, uint reason, int on) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubDoorRepair(IntPtr c, EntityHandle h, uint comp) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubDoorAnimation(IntPtr c, EntityHandle h, uint comp, float* a, float* b, int* d) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubRoomColor(IntPtr c, ulong w, uint i, float* v) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubPickupSpawn(IntPtr c, int t, PoseNative* p, EntityHandle* o) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubPickupDestroy(IntPtr c, EntityHandle h) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubToyTransform(IntPtr c, EntityHandle h, PoseNative* p) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubToyDestroy(IntPtr c, EntityHandle h) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubToyColor(IntPtr c, EntityHandle h, float* v) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WStubToyText(IntPtr c, EntityHandle h, byte* p, int len) => 2;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WPrimitiveSpawn(IntPtr c, PrimitiveNative* v, EntityHandle* o)
+    {
+        lastPrimShape = v->Shape;
+        lastPrimFlags = (int)v->Flags;
+        *o = new EntityHandle(500, 1);
+        return 0;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WPrivateSpawn(IntPtr c, EntityHandle player, PrimitiveNative* v, PrivateVisualNative* o)
+    {
+        lastPrivPlayer = player;
+        *o = new PrivateVisualNative { WorldId = 7, NetId = 501, RecipientNetId = NetId };
+        return 0;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WPrivateUpdate(IntPtr c, PrivateVisualNative id, PoseNative* p, float* v) => 0;
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int WPrivateDestroy(IntPtr c, PrivateVisualNative id) => 0;
+
+    static void SetWorldTable() => SlForgeGame.SetWorldApi(new WorldApiNative
+    {
+        Attachments = &WStubAttachments, DoorLock = &WStubDoorLock, DoorRepair = &WStubDoorRepair,
+        DoorAnimation = &WStubDoorAnimation, RoomColor = &WStubRoomColor,
+        PickupSpawn = &WStubPickupSpawn, PickupDestroy = &WStubPickupDestroy,
+        PrimitiveSpawn = &WPrimitiveSpawn, ToyTransform = &WStubToyTransform,
+        ToyDestroy = &WStubToyDestroy, ToyColor = &WStubToyColor, ToyText = &WStubToyText,
+        PrivateSpawn = &WPrivateSpawn, PrivateUpdate = &WPrivateUpdate,
+        PrivateDestroy = &WPrivateDestroy,
+    });
     static void PublicWorldTests()
     {
         Check(Server.TryBroadcast("shift", 3) && lastBroadcastText == "shift" && lastBroadcastDuration == 3,
@@ -48,5 +110,24 @@ internal static unsafe partial class Program
         token.Dispose();
         Check(!plugin.TryGetCommandPermission("rp-msg", out _) && !plugin.TryDispatchCommand(ctx, out _),
             "disposing admin registration retires every alias");
+
+        // Custom-world facades over the mock host: fog intensity mapping, private
+        // visual routing, and primitive-body spawn arguments.
+        SetWorldTable();
+        var player = Player.GetByConnectionId(ConnectionId);
+        Check(WorldEnvironment.TrySetFog(player, FogType.ChristmasOutside) && effectValue == (byte)FogType.ChristmasOutside + 1,
+            "fog writes FogControl intensity fog+1");
+        Check(WorldEnvironment.TryGetFog(player, out var fog) && fog == FogType.ChristmasOutside,
+            "fog round-trips through the effect intensity");
+        Check(!WorldEnvironment.TrySetFog(player, (FogType)((byte)FogType.PocketDimension + 1)) && effectValue == (byte)FogType.ChristmasOutside + 1,
+            "out-of-range fog rejected client-side");
+        Check(WorldEnvironment.TryClearFog(player) && effectValue == 0 && !WorldEnvironment.TryGetFog(player, out _),
+            "fog clear disables the effect");
+        Check(Visuals.TryCreatePrimitive(player, PrimitiveShape.Cube, ObjectPose.At(new Vector3(1, 2, 3)), new Vector4(1, 0, 0, 1), out var visual)
+            && visual.NetId == 501 && lastPrivPlayer == player.Handle,
+            "private visual routes to the recipient");
+        Check(PhysicsBodies.TryCreateBox(new Vector3(0, 0, 5), Quaternion.Identity, new Vector3(2, 2, 2), out var body, PrimitiveFlags.Collidable)
+            && body.NetId == 500 && lastPrimShape == (int)PrimitiveShape.Cube && lastPrimFlags == (int)PrimitiveFlags.Collidable,
+            "physics box spawns a collidable cube primitive");
     }
 }

@@ -250,7 +250,11 @@ internal static unsafe partial class Program
     static int GRemove(IntPtr c, EntityHandle h, int item) { int s = GPlayer(h); return s != 0 ? s : item == 14 ? 0 : 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GSimple(IntPtr c, EntityHandle h) => GPlayer(h);
-    static bool GName(byte* p, int len) => System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len)) == "MovementBoost";
+    static bool GName(byte* p, int len)
+    {
+        var name = System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p, len));
+        return name is "MovementBoost" or "FogControl";
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GEffectRead(IntPtr c, EntityHandle h, byte* p, int len, int* value) { int s = GPlayer(h); if (s != 0) return s; if (!GName(p,len)) return 2; *value = effectValue; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

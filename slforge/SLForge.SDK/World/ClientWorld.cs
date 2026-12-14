@@ -6,9 +6,9 @@ namespace SLForge.SDK.World;
 /// round-local visual ID plus the recipient player generation; it is not a network
 /// object handle and cannot be verified without a host call, so destroying it twice
 /// simply reports false the second time. Round-scoped; not a Unity object or a physics
-/// body. Disconnection/scene replacement retires it. Explicitly destroy it before
-/// plugin unload. No automatic per-plugin ownership, visibility groups or persistent
-/// reconnect restoration yet.
+/// body. Disconnection/scene replacement retires it. Spawns during a plugin callback
+/// are tracked and destroyed on unload; spawns outside one stay manual. No visibility
+/// groups or persistent reconnect restoration.
 /// </summary>
 public readonly struct ClientVisual : IEquatable<ClientVisual>
 {

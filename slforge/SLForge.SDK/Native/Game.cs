@@ -62,7 +62,7 @@ public static unsafe partial class SlForgeGame
         ResetWorldApi();
         Api = api;
         System.Threading.Volatile.Write(ref ApiReady, 1);
-        System.Threading.Volatile.Write(ref ownerThread, Environment.CurrentManagedThreadId);
+        System.Threading.Volatile.Write(ref ownerThread, System.Environment.CurrentManagedThreadId);
     }
     internal static void Reset()
     {
@@ -79,7 +79,7 @@ public static unsafe partial class SlForgeGame
         int owner = System.Threading.Volatile.Read(ref ownerThread);
         if (owner == 0)
             throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
-        if (owner != Environment.CurrentManagedThreadId)
+        if (owner != System.Environment.CurrentManagedThreadId)
             throw new GameApiUnavailableException(GameApiUnavailableReason.WrongThread);
         if (System.Threading.Volatile.Read(ref ApiReady) == 0)
             throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);

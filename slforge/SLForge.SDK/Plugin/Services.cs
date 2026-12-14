@@ -51,11 +51,11 @@ public static unsafe class SlForgeNative
         Call = (delegate* unmanaged[Cdecl]<IntPtr, ulong, byte*, int, uint, byte*, int, byte*, int, byte*, int, int*, int>)call;
         Drain = (delegate* unmanaged[Cdecl]<IntPtr, ulong, byte*, int, int*, int>)drain;
         CallContext = context;
-        System.Threading.Volatile.Write(ref ownerThread, Environment.CurrentManagedThreadId);
+        System.Threading.Volatile.Write(ref ownerThread, System.Environment.CurrentManagedThreadId);
     }
     static void EnsureOwner()
     {
-        if (System.Threading.Volatile.Read(ref ownerThread) != Environment.CurrentManagedThreadId)
+        if (System.Threading.Volatile.Read(ref ownerThread) != System.Environment.CurrentManagedThreadId)
             throw new InvalidOperationException("Native service dispatch requires the host owner thread");
     }
     static long nextRequestId;
