@@ -35,7 +35,7 @@ Get-PSDrive C,D
 
 | Где | Что смотреть |
 |---|---|
-| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 19 структур и 75 функции в PlayerApiV1 (7), GameplayApiV1 (53, включая broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
+| crates/slforge-inprocess/src/abi_records.rs, abi_tables.rs, production.rs | 19 структур и 79 функций в PlayerApiV1 (7), GameplayApiV1 (57, включая broadcast/damage/raycast/hitboxes/center_of_mass/raycast_players), WorldApiV1 (15). Rust-типы объявляются макросами. Отдельно согласуются расширения базового ABI. |
 | crates/slforge-modules/src/bin/slforge-export.rs | Режим --game-tables создаёт slforge/SLForge.SDK/GameTables.g.cs. Не редактируй результат вручную. Тест managed_game_tables_match_host сверяет текст генерации. Базовые вызовы, часть событий и enum ещё описаны вручную. |
 | crates/slrusted/src/slforge.rs, crates/slrusted/src/slforge/gameplay.rs, crates/slrusted/src/slforge/world_api.rs, main.rs | Runtime, выдача и очистка контекста в command_with_game_api, проверки handles, Rust-операции и обработка очереди. Живой доступ только в разрешённой фазе. |
 | crates/sl-game/src/session.rs, session/admin.rs, admin_toys.rs, pickups.rs, crates/sl-net/src/world.rs | Изменения v4 в игровых операциях и адресной репликации. Отдельно проверить очистку объектов и поведение без плагинов. |
@@ -96,7 +96,7 @@ run-inprocess.ps1 включает дополнительный release-бенч
 
 ## Ночная сессия 14.12.2026 (feature/slforge-events-expansion, HEAD d0057a30 + 6cd9e04f)
 
-- Typed events: **70** (`IPluginEvents` методов 70; `EventKind` 1..70 append-only, зеркала Rust/C# сверяются тестами). Managed ABI **17**, interest mask u64 (занято 57 бит; при приближении к 64 — второй word через версионированный sink, см. docs/SLFORGE.md §8.2.1).
+- Typed events: **73** (`IPluginEvents` методов 73; `EventKind` 1..70 append-only, зеркала Rust/C# сверяются тестами). Managed ABI **19**, interest mask u64 (занято 60 бит; при приближении к 64 — второй word через версионированный sink, см. docs/SLFORGE.md §8.2.1).
 - GameplayApiV1: **53** слота (таблицы генерируются `slforge-export --game-tables`; fingerprint в GameTables.g.cs/abi_fingerprint.rs синхронизированы).
 - Консоль: `slforge list | info <id> | status | costs | load <dir> | enable <dir> | disable <id> | reload <id> | unload <id> | drain` (enable/disable — алиасы без персистентности).
 - Известные предсуществующие падения strict workspace (не ночные регрессии, подтверждено на 4fa4bf6): effects schema count 78≠77 и oracle layouts — лечатся alpha5sync-данными; ntf_flight оба теста — нет deployment-настроек в локальных identities.json (нужна регенерация данных владельцем); guard loadout timing (348.94 vs 349.0) — ds-sync timing.
