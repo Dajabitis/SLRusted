@@ -24,7 +24,10 @@ use slforge_inprocess::production::{
 use slforge_inprocess::resources::{
     AccessDeclaration, AccessPermit, DispatchPhase, ResourceGate, ResourceId, is_valid_plugin_id,
 };
-use slforge_modules::{GameApp, abi};
+use slforge_modules::{
+    GameApp, abi,
+    managed_v1::{NegotiatedServices, Reply},
+};
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -933,6 +936,7 @@ fn player_api_v1() -> PlayerApiV1 {
 #[derive(Default)]
 struct ServiceContext {
     app: GameApp,
+    negotiated: NegotiatedServices,
     host: Option<Arc<Host>>,
     /// One response awaiting retry; a new operation cannot displace it.
     pending: Option<(u64, Vec<u8>, i32, Vec<u8>)>,
@@ -1199,6 +1203,90 @@ unsafe extern "C" fn service_call(
     .unwrap_or(2)
 }
 
+/// Method-only V1 callback. Legacy service_call and service_drain are separate.
+unsafe extern "C" fn negotiated_service(
+    token: *mut (),
+    operation: u32,
+    epoch: u64,
+    binding: u64,
+    request: u64,
+    input_ptr: *const u8,
+    input_len: i32,
+    out_ptr: *mut u8,
+    out_len: i32,
+    out_written: *mut i32,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let Some(_guard) = enter_native_call(NativeCallKind::Service) else {
+            return 2;
+        };
+        if out_written.is_null() || out_len < 0 || (out_len != 0 && out_ptr.is_null()) {
+            return 2;
+        }
+        *out_written = 0;
+        let Some(context) = service_ctx(token) else {
+            return 2;
+        };
+        let Ok(mut ctx) = context.try_borrow_mut() else {
+            return 2;
+        };
+        if !ctx.host.as_ref().is_some_and(|host| host.check().is_ok()) {
+            return 2;
+        }
+        let Some(input) = input_bytes(input_ptr, input_len) else {
+            return 2;
+        };
+        let ServiceContext {
+            app, negotiated, ..
+        } = &mut *ctx;
+        let handle_bytes = |id: u64| Reply {
+            status: 0,
+            bytes: id.to_le_bytes().to_vec(),
+        };
+        let empty = || Reply {
+            status: 0,
+            bytes: Vec::new(),
+        };
+        let result = match operation {
+            0 if epoch == 0 && binding == 0 && request == 0 && input.is_empty() && out_len >= 8 => {
+                negotiated.open_epoch().map(handle_bytes)
+            }
+            1 if epoch != 0 && binding == 0 && request == 0 && input.is_empty() => {
+                negotiated.close_epoch(epoch);
+                Ok(empty())
+            }
+            2 if epoch != 0 && binding == 0 && request == 0 && out_len >= 8 => {
+                negotiated.bind(app, epoch, input).map(handle_bytes)
+            }
+            3 if epoch != 0 && binding != 0 && request != 0 => {
+                negotiated.invoke(app, epoch, binding, request, input, out_len as usize)
+            }
+            4 if epoch != 0 && binding != 0 && request == 0 && input.is_empty() => {
+                negotiated.close_binding(epoch, binding);
+                Ok(empty())
+            }
+            _ => return 2,
+        };
+        let reply = result.unwrap_or_else(Reply::error);
+        if reply.status == 3 {
+            let Ok(size) = <[u8; 4]>::try_from(reply.bytes.as_slice()) else {
+                return 2;
+            };
+            *out_written = u32::from_le_bytes(size) as i32;
+            return 3;
+        }
+        if reply.bytes.len() > out_len as usize {
+            return 2;
+        }
+        if !reply.bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(reply.bytes.as_ptr(), out_ptr, reply.bytes.len());
+        }
+        *out_written = reply.bytes.len() as i32;
+        reply.status
+    }))
+    .unwrap_or(2)
+}
+
 unsafe extern "C" fn service_drain(
     token: *mut (),
     request_id: u64,
@@ -1320,6 +1408,7 @@ impl Runtime {
         }
         let service_ctx = Rc::new(RefCell::new(ServiceContext {
             app,
+            negotiated: NegotiatedServices::default(),
             host: None,
             pending: None,
             pending_rejections: 0,
@@ -1359,6 +1448,12 @@ impl Runtime {
             }
         };
         service_ctx.borrow_mut().host = Some(Arc::clone(&host));
+        // SAFETY: service_token is owned by this runtime through managed teardown.
+        match unsafe { host.set_negotiated_services(negotiated_service, service_token) } {
+            Ok(true) => {}
+            Ok(false) => crate::log("SLForge: managed host has no NegotiatedServiceV1 extension"),
+            Err(error) => crate::log(format!("SLForge: NegotiatedServiceV1 unavailable: {error}")),
+        }
         let game_api = Rc::new(RefCell::new(GameApiContext::new(Arc::clone(&host))));
         let game_token = match issue_token(TokenContext::Game(Rc::clone(&game_api))) {
             Ok(token) => token,
@@ -2862,6 +2957,7 @@ mod tests {
     fn insufficient_response_is_cached_instead_of_reapplying_the_mutation() {
         let mut ctx = ServiceContext {
             app: GameApp::default(),
+            negotiated: NegotiatedServices::default(),
             host: None,
             pending: None,
             pending_rejections: 0,

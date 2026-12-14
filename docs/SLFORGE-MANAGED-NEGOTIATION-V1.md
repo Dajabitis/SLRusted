@@ -1,8 +1,23 @@
-## Managed transport increment: separate, optional V1
+# Managed native-service negotiation V1
 
-This is a proposal, not production behavior. ABI 22 itself, its table
-fingerprint, the required SetServiceDispatch export, legacy response status
-handling, and legacy drain layout are unchanged.
+An isolated method-only prototype is implemented; this is not part of
+the accepted combined build. ABI 22 itself, its table fingerprint, the
+required SetServiceDispatch export, legacy response status handling and
+legacy drain layout are unchanged.
+
+Use slforge-export --contract-v1 CONTRACT_JSON OUTPUT_DIR SDK_CSPROJ to
+opt in, and --contract-v1-check for drift. Strict proxies require their V1
+capability at construction and reject a schema with events during export.
+The default exporter remains legacy, including existing event wrappers.
+The V1 callback uses Cdecl and an explicit version plus pointer size.
+Its operations open/close a host-issued epoch, bind/close a provider
+capability, and invoke. Input and output are capped at 1 MiB per frame.
+Each binding has a monotonic request counter and one cached response; at
+most eight responses are retained across the runtime, with at most 256
+live caller epochs and 64 bindings per epoch. Capacity is checked before
+dispatch. A provider generation pins the immutable contract fingerprint
+accepted at bind; checking that exact generation before retry repeats the
+fingerprint guarantee without reevaluating immutable schema bytes.
 
 | Choice | Compatibility | Ownership and lifecycle |
 | --- | --- | --- |
@@ -44,17 +59,33 @@ regenerated in the strict mode.
   missing method, schema mismatch or a stale binding. Do not lose other
   services' cached responses as collateral damage.
 
-### Acceptance and follow-on
+### Verified prototype (Windows, 15 December 2026)
 
-One real bridge proof must use the optional host export, a strict generated
-C# wrapper and a native service, while also checking a pre-existing generated
-legacy wrapper. In a no-V1 host, the strict wrapper refuses before a legacy
-call is issued, while the legacy wrapper still works. In a V1 host, a same-size
-DTO field reordering is rejected before mutation; the matching binding calls
-once through a short-buffer retry. Retire/re-register the caller/provider
-before replay: old binding/reply fails; a fresh binding succeeds, and an
-unrelated still-live binding is unaffected. Test-only controls can replace
-providers; production does not gain a plugin API for replacing static modules.
+- 16 Rust library tests plus 1 generated ABI table/fingerprint test, no
+  failures or skips. Scoped strict Clippy and fmt, and production adapter
+  cargo check --tests passed. The Rust owner-side tests cover rejected
+  schema/foreign epochs, byte-matched exactly-once retries, invalidation of
+  buffered responses on provider or caller retirement, unaffected calls from
+  another epoch, and backpressure before mutation.
+- The strict generated C# assembly and its drift check passed. A standalone
+  managed fixture drove the real unmanaged EntryPoint setters and actual
+  PluginManager load, Context.Services.Get and unload, with mock native
+  callbacks. The test exercised incompatible version rejection, typed
+  feature_unavailable/schema_mismatch at lookup (no legacy fallback), a
+  strict short-buffer retry, and retirement before OnDisabled. The earlier,
+  unrebuilt legacy WireShapes assembly worked before and after the optional
+  feature was installed. In a separate managed-only copy of combined
+  73ed30d2 sources, four existing System.Environment qualifications were
+  required to avoid ambiguity with the World SDK. With those qualifications,
+  the combined SDK/host built cleanly and the same fixture passed. The
+  accepted combined checkout was not modified. No game server, Central or
+  network was started.
+- Remaining gate: test the combined Rust production callbacks and managed
+  host together through real CoreCLR with a linked, method-only native
+  service and isolated verified game-server launch if needed. The standalone
+  managed fixture does not establish that full wire path. The current built-in
+  Counter contract is eventful and remains legacy; no new gameplay service
+  is automatically linked.
 
 For the later event lane, collect stamped provider events once and route
 them to bounded legacy and strict per-binding queues as appropriate. Gate

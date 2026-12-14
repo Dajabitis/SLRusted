@@ -3,6 +3,7 @@
 
 pub mod abi;
 pub mod export;
+pub mod managed_v1;
 mod negotiation;
 pub use negotiation::{ContractFingerprint, ServiceBinding, StampedServiceEvent};
 

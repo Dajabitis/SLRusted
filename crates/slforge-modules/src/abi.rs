@@ -73,6 +73,9 @@ impl<'a> Reader<'a> {
         self.pos = end;
         Ok(slice)
     }
+    pub fn u8(&mut self) -> Result<u8, ServiceError> {
+        Ok(self.take(1)?[0])
+    }
     pub fn bool(&mut self) -> Result<bool, ServiceError> {
         match self.take(1)?[0] {
             0 => Ok(false),

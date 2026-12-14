@@ -1,0 +1,17 @@
+{
+  "serviceId": "test.slforge.exporter.strict",
+  "version": 1,
+  "namespace": "SLForge.Fixture.StrictMethods",
+  "className": "StrictMethods",
+  "dtos": [],
+  "enums": [],
+  "events": [],
+  "methods": [
+    {
+      "name": "read",
+      "csName": "Read",
+      "parameters": [],
+      "result": "string"
+    }
+  ]
+}
