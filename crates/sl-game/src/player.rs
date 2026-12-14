@@ -223,6 +223,15 @@ impl PlayerFactory {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn fog_effect_component(&self) -> (usize, usize) {
+        (
+            self.effect_index(crate::effects::Effect::FogControl.script())
+                .unwrap(),
+            self.template.behaviour_index(EFFECTS).unwrap(),
+        )
+    }
+
     /// Writes the `PlayerEffectsController._syncEffectsIntensity` byte for an effect. The index is
     /// the position in this factory's filtered `AllEffects` list, which is exactly the
     /// holiday-specific index on the wire; an inactive holiday effect is never written.

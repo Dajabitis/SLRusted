@@ -257,3 +257,23 @@ Release measurements (Windows, this branch, `--jobs 2`):
   and prefer static placements when building at load time.
 
 Not measured: a 100-player custom map. Do not extrapolate these numbers to it.
+
+## Validation boundaries
+
+The targeted strict Rust regression
+`environment::tests::late_join_fog_serializes_priority_transitions_for_the_correct_player`
+serializes the player-effect component for two owned network objects. The late
+player is evaluated at the overlap spawn position before movement; leaving the
+higher-priority zone, returning, and removing that zone preserve the expected
+priority and do not change the other player's serialized fog byte. This verifies
+server-side serialization, not packet delivery or visuals in the original client.
+
+Earlier Windows smoke logs show offline loopback startup at 120 TPS in both
+disabled-generation and vanilla modes. They do not prove graceful shutdown:
+the runner closed stdin before its delayed `quit`, and the processes exited
+with code 1. Repeat only in a verified loopback-only process environment, using
+a temporary app-data directory/config and a dedicated free local port. Keep
+stdin open and drain stdout independently. After asserting the loopback listening
+line and expected map generation mode, write and flush `quit
+`, wait for
+exit code 0, and record the log. A timeout is a failed smoke, never a pass.

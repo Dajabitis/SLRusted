@@ -279,7 +279,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    fn player_harness() -> Option<(Players, World, Effects)> {
+    fn player_harness() -> Option<(Players, World, Effects, MirrorServer)> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         if !root.join("world/identities.json").exists() {
             assert_ne!(
@@ -303,7 +303,7 @@ mod tests {
         players
             .on_add_player(&mut world, &mut server, 1, 0.0)
             .ok()??;
-        Some((players, world, Effects::default()))
+        Some((players, world, Effects::default(), server))
     }
 
     #[test]
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn zone_fog_applies_inside_and_clears_outside() {
-        let Some((players, mut world, mut effects)) = player_harness() else {
+        let Some((players, mut world, mut effects, _)) = player_harness() else {
             return;
         };
         let mut zones = CustomZones::default();
@@ -423,8 +423,94 @@ mod tests {
     }
 
     #[test]
+    fn late_join_fog_serializes_priority_transitions_for_the_correct_player() {
+        let Some((mut players, mut world, mut effects, mut server)) = player_harness() else {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1")
+            );
+            return;
+        };
+        let mut zones = CustomZones::default();
+        let high = zones
+            .create(
+                ZoneBounds::Sphere {
+                    center: [0.0; 3],
+                    radius: 2.0,
+                },
+                Some(fog_type::CHRISTMAS_OUTSIDE),
+            )
+            .unwrap();
+        zones
+            .create(
+                ZoneBounds::Sphere {
+                    center: [0.0; 3],
+                    radius: 5.0,
+                },
+                Some(fog_type::INSIDE),
+            )
+            .unwrap();
+
+        // A pre-existing player stays in the wider zone. A new player is
+        // evaluated at the overlap spawnpoint before receiving any movement.
+        zones.apply(
+            &mut effects,
+            &players,
+            &mut world,
+            &[(1, [4.0, 0.0, 0.0])],
+            0.0,
+        );
+        server.on_connected(2, 1.0);
+        players
+            .on_add_player(&mut world, &mut server, 2, 1.0)
+            .unwrap()
+            .unwrap();
+
+        let check_wire_state = |world: &World, conn, expected| {
+            let net_id = players.get(conn).unwrap().net_id;
+            let object = world.get(net_id).unwrap();
+            assert_eq!(object.owner(), Some(conn));
+            let (index, component) = players.factory.fog_effect_component();
+            let mut writer = mirror_proto::NetworkWriter::new();
+            object.components[component].on_serialize(&mut writer, true);
+            let mut reader = mirror_proto::NetworkReader::new(writer.as_bytes());
+            assert!(reader.read_u32().unwrap() as usize > index);
+            for _ in 0..index {
+                reader.read_u8().unwrap();
+            }
+            assert_eq!(reader.read_u8().unwrap(), expected);
+        };
+        for (t, position, expected) in [
+            (1.0, [0.0; 3], fog_type::CHRISTMAS_OUTSIDE + 1),
+            (2.0, [4.0, 0.0, 0.0], fog_type::INSIDE + 1),
+            (3.0, [0.0; 3], fog_type::CHRISTMAS_OUTSIDE + 1),
+        ] {
+            zones.apply(
+                &mut effects,
+                &players,
+                &mut world,
+                &[(1, [4.0, 0.0, 0.0]), (2, position)],
+                t,
+            );
+            check_wire_state(&world, 1, fog_type::INSIDE + 1);
+            check_wire_state(&world, 2, expected);
+        }
+
+        assert!(zones.destroy(high));
+        zones.apply(
+            &mut effects,
+            &players,
+            &mut world,
+            &[(1, [4.0, 0.0, 0.0]), (2, [0.0; 3])],
+            4.0,
+        );
+        check_wire_state(&world, 1, fog_type::INSIDE + 1);
+        check_wire_state(&world, 2, fog_type::INSIDE + 1);
+    }
+
+    #[test]
     fn manual_fog_sets_and_clears_one_player() {
-        let Some((players, mut world, mut effects)) = player_harness() else {
+        let Some((players, mut world, mut effects, _)) = player_harness() else {
             return;
         };
         assert!(set_player_fog(
