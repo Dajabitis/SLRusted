@@ -264,6 +264,7 @@ pub const KNOWN_KEYS: &[&str] = &[
     "query_administrator_password",
     "query_permissions",
     "query_permissions_extended",
+    "query_hardened_delegation",
     "query_kick_power",
     "query_clients_limit",
     "query_timeout_time",
@@ -1052,6 +1053,14 @@ pub fn overlay(base: &Config, yaml: &YamlConfig, toml_keys: &HashSet<String>) ->
         // SLRusted extension (no vanilla key): Strict Vanilla (handshake-fixed rights)
         // is the default; true recomputes live masks on reload. See CONCURRENCY.md.
         extended_permissions: yaml.get_bool("query_permissions_extended", false),
+        // Missing means vanilla. An unrecognized configured value must not
+        // silently disable the explicitly configured security policy.
+        hardened_delegation: yaml
+            .try_get_string("query_hardened_delegation")
+            .is_some_and(|value| {
+                let value = value.trim();
+                !value.eq_ignore_ascii_case("false") && !value.eq_ignore_ascii_case("default")
+            }),
     };
     // The template ships "none"; it is shorter than 8 characters, so the server refuses to
     // start with it, exactly as with the game's default file.
@@ -1387,6 +1396,24 @@ ff_detector_window_ban_time: 1h
         // The clamps are QueryServer's, applied at start; the raw values are kept here.
         assert_eq!(s.query.timeout_ms, 100);
         assert_eq!(s.query.maximum_time_difference, -5);
+    }
+
+    #[test]
+    fn query_hardened_delegation_is_a_separate_opt_in() {
+        let config = Config::default();
+        for (text, enabled) in [
+            ("", false),
+            ("query_hardened_delegation: false\n", false),
+            ("query_hardened_delegation: true\n", true),
+        ] {
+            let yaml = YamlConfig::from_text(text);
+            let settings = overlay(&config, &yaml, &HashSet::new());
+            assert!(settings.unknown.is_empty());
+            assert!(settings.unsupported_used.is_empty());
+            assert_eq!(settings.query.hardened_delegation, enabled);
+            assert!(!settings.query.extended_permissions);
+            assert!(!settings.query.enabled);
+        }
     }
 
     #[test]

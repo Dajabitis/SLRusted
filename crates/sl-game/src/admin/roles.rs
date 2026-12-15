@@ -131,6 +131,9 @@ impl AdminPlayer {
 /// `PlayerAuthenticationManager.RemoteAdminGlobalAccess` via the validated badge.
 /// A temporary command mask can delegate permissions but does not delegate the signed identity.
 pub(crate) fn may_globally_moderate(ctx: &Ctx, sender: &Sender) -> bool {
+    if ctx.roles.query_delegation().is_some() {
+        return false;
+    }
     let Some(conn) = sender.conn() else {
         return false;
     };
@@ -146,10 +149,67 @@ pub(crate) fn may_globally_moderate(ctx: &Ctx, sender: &Sender) -> bool {
             .is_some_and(|player| player.permission_mask.is_none())
 }
 
+/// Effective rights for a synchronous hardened Query delegation, not an identity.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DelegationRights {
+    pub permissions: u64,
+    pub kick_power: u8,
+}
+
+impl DelegationRights {
+    fn intersect(self, other: Self) -> Self {
+        let permissions = self.permissions & other.permissions;
+        if permissions == 0 {
+            return Self::default();
+        }
+        Self {
+            permissions,
+            kick_power: self.kick_power.min(other.kick_power),
+        }
+    }
+}
+
+/// A temporary dispatch scope. The underlying player role is never modified.
+#[derive(Clone, Copy)]
+pub(super) struct QueryDelegation {
+    actor: ConnectionId,
+    incarnation: u64,
+    rights: DelegationRights,
+}
+
+impl QueryDelegation {
+    pub(super) fn between(
+        actor: ConnectionId,
+        incarnation: u64,
+        requester: DelegationRights,
+        target: DelegationRights,
+    ) -> Option<Self> {
+        let rights = requester.intersect(target);
+        (incarnation != 0 && rights.permissions != 0).then_some(Self {
+            actor,
+            incarnation,
+            rights,
+        })
+    }
+
+    pub(super) fn current(
+        self,
+        actor: ConnectionId,
+        incarnation: u64,
+        role: DelegationRights,
+    ) -> DelegationRights {
+        if actor != self.actor || incarnation != self.incarnation {
+            return DelegationRights::default();
+        }
+        self.rights.intersect(role)
+    }
+}
+
 /// `ServerRoles` of every player.
 #[derive(Default)]
 pub struct ServerRoles {
     players: HashMap<ConnectionId, AdminPlayer>,
+    query_delegation: Option<QueryDelegation>,
     named_colors: Vec<NamedColor>,
     /// `ratelimit_commands_threshold` / `_window`.
     pub rate_limit: (u32, f64),
@@ -163,11 +223,23 @@ impl ServerRoles {
     pub fn new(named_colors: Vec<NamedColor>) -> Self {
         Self {
             players: HashMap::new(),
+            query_delegation: None,
             named_colors,
             rate_limit: COMMANDS_RATE_LIMIT,
             rate_limit_kick: true,
             metrics: None,
         }
+    }
+
+    pub(super) fn query_delegation(&self) -> Option<QueryDelegation> {
+        self.query_delegation
+    }
+
+    pub(super) fn replace_query_delegation(
+        &mut self,
+        scope: Option<QueryDelegation>,
+    ) -> Option<QueryDelegation> {
+        std::mem::replace(&mut self.query_delegation, scope)
     }
 
     pub fn get(&self, conn: ConnectionId) -> Option<&AdminPlayer> {
@@ -891,6 +963,63 @@ mod tests {
             player.effective_permissions(),
             perm::FACILITY_MANAGEMENT | perm::SET_GROUP
         );
+    }
+
+    #[test]
+    fn query_hardened_delegation_bounds_roles_and_nesting() {
+        let mut roles = ServerRoles::new(Vec::new());
+        let issuing = DelegationRights {
+            permissions: 0b011,
+            kick_power: 20,
+        };
+        let acting = DelegationRights {
+            permissions: 0b110,
+            kick_power: 45,
+        };
+        let outer = QueryDelegation::between(1, 10, issuing, acting).unwrap();
+        assert!(roles.replace_query_delegation(Some(outer)).is_none());
+        let bounded = roles.query_delegation().unwrap().current(1, 10, acting);
+        assert_eq!(bounded.permissions, 0b010);
+        assert_eq!(bounded.kick_power, 20);
+
+        let next_role = DelegationRights {
+            permissions: 0b111,
+            kick_power: 5,
+        };
+        let inner = QueryDelegation::between(2, 20, bounded, next_role).unwrap();
+        let prior = roles.replace_query_delegation(Some(inner));
+        let nested = roles.query_delegation().unwrap().current(2, 20, next_role);
+        assert_eq!(nested.permissions, 0b010);
+        assert_eq!(nested.kick_power, 5);
+        let _ = roles.replace_query_delegation(prior);
+        let restored = roles.query_delegation().unwrap().current(1, 10, acting);
+        assert_eq!(restored.permissions, 0b010);
+        assert_eq!(restored.kick_power, 20);
+        let _ = roles.replace_query_delegation(None);
+        assert!(roles.query_delegation().is_none());
+    }
+
+    #[test]
+    fn query_hardened_delegation_fails_closed_for_incomplete_authority() {
+        let issuing = DelegationRights {
+            permissions: 0b010,
+            kick_power: 20,
+        };
+        let unrelated = DelegationRights {
+            permissions: 0b100,
+            kick_power: 30,
+        };
+        assert!(QueryDelegation::between(1, 10, issuing, unrelated).is_none());
+        assert!(QueryDelegation::between(1, 0, issuing, issuing).is_none());
+        let scoped = QueryDelegation::between(1, 10, issuing, issuing).unwrap();
+        for denied in [
+            scoped.current(2, 10, issuing),
+            scoped.current(1, 11, issuing),
+            scoped.current(1, 10, unrelated),
+        ] {
+            assert_eq!(denied.permissions, 0);
+            assert_eq!(denied.kick_power, 0);
+        }
     }
 
     #[test]

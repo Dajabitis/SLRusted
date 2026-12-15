@@ -156,6 +156,8 @@ pub struct QuerySettings {
     /// commands and feed subscriptions without a reconnect. Disconnected clients are
     /// rejected in both modes.
     pub extended_permissions: bool,
+    /// Bound delegated Query commands by the issuer and target. Latched at startup.
+    pub hardened_delegation: bool,
 }
 
 impl Default for QuerySettings {
@@ -177,6 +179,7 @@ impl Default for QuerySettings {
             maximum_time_difference: 120,
             clients_limit: 10,
             extended_permissions: false,
+            hardened_delegation: false,
         }
     }
 }
@@ -523,6 +526,7 @@ fn enqueue_feed(
 
 /// A running query server.
 pub struct QueryServer {
+    hardened_delegation: bool,
     control: mpsc::Sender<Control>,
     feed: mpsc::SyncSender<FeedMessage>,
     dropped_feeds: Arc<AtomicUsize>,
@@ -672,6 +676,7 @@ impl QueryServer {
             }
         };
         Some(Self {
+            hardened_delegation: settings.hardened_delegation,
             control: control_tx,
             feed: feed_tx,
             dropped_feeds,
@@ -684,6 +689,11 @@ impl QueryServer {
             thread: Some(thread),
             logger,
         })
+    }
+
+    /// Whether delegated Query commands must stay within both principals' rights.
+    pub fn hardened_delegation(&self) -> bool {
+        self.hardened_delegation
     }
 
     /// The query port.

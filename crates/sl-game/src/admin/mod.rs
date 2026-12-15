@@ -317,8 +317,40 @@ impl Ctx<'_> {
         self.auth.console(self.server, conn, text, color, self.now);
     }
 
+    /// A scope remains active even if its actor disappears. Failed identity or
+    /// role lookup grants no authority instead of falling back to vanilla.
+    fn hardened_delegation_rights(&self, sender: &Sender) -> Option<roles::DelegationRights> {
+        let scope = self.roles.query_delegation()?;
+        let Some(conn) = sender.conn() else {
+            return Some(roles::DelegationRights::default());
+        };
+        let Some(role) = self
+            .roles
+            .get(conn)
+            .filter(|_| self.players.get(conn).is_some())
+        else {
+            return Some(roles::DelegationRights::default());
+        };
+        Some(scope.current(
+            conn,
+            self.session.plugin_player_incarnation(conn),
+            roles::DelegationRights {
+                permissions: role.effective_permissions(),
+                kick_power: role.kick_power(),
+            },
+        ))
+    }
+
+    fn accepts_delegated_sender(&self, sender: &Sender) -> bool {
+        self.hardened_delegation_rights(sender)
+            .is_none_or(|rights| rights.permissions != 0)
+    }
+
     /// `CommandSender.Permissions`.
     pub fn permissions(&self, sender: &Sender) -> u64 {
+        if let Some(rights) = self.hardened_delegation_rights(sender) {
+            return rights.permissions;
+        }
         match sender {
             Sender::Console => u64::MAX,
             Sender::Player(conn) => self
@@ -331,7 +363,7 @@ impl Ctx<'_> {
 
     /// `Misc.CheckPermission(sender, perm)`: the console has every permission.
     pub fn has_permission(&self, sender: &Sender, perm: u64) -> bool {
-        sender.full_permissions()
+        (self.roles.query_delegation().is_none() && sender.full_permissions())
             || sl_admin::PermissionsHandler::is_permitted(self.permissions(sender), perm)
     }
 
@@ -370,6 +402,9 @@ impl Ctx<'_> {
 
     /// `CommandSender.KickPower`.
     pub fn kick_power(&self, sender: &Sender) -> u8 {
+        if let Some(rights) = self.hardened_delegation_rights(sender) {
+            return rights.kick_power;
+        }
         match sender {
             Sender::Console => u8::MAX,
             Sender::Player(conn) => self.roles.get(*conn).map_or(0, |p| p.kick_power()),
@@ -504,6 +539,9 @@ pub fn process_query(ctx: &mut Ctx, sender: &Sender, query: &str) {
 /// parsing, but replies go to `sender` (`CommandSender.Print`, mirrored by the game console
 /// channel for players) instead of the server log.
 pub fn console_command_as(ctx: &mut Ctx, line: &str, sender: &Sender) {
+    if !ctx.accepts_delegated_sender(sender) {
+        return;
+    }
     if line
         .split(' ')
         .next()
@@ -676,6 +714,9 @@ pub fn plugin_command_names(ctx: &mut Ctx) -> Vec<String> {
 /// The command half of `CommandProcessor.ProcessQuery`; the console calls it directly.
 /// Returns the response text (`null` for none).
 pub fn execute_command(ctx: &mut Ctx, sender: &Sender, query: &str) -> Option<String> {
+    if !ctx.accepts_delegated_sender(sender) {
+        return None;
+    }
     ctx.handler = HandlerKind::RemoteAdmin;
     // Split(' ', 512, RemoveEmptyEntries): the 512th piece keeps the rest of the line.
     let args = text::split_query(query.trim());
@@ -776,6 +817,9 @@ pub fn process_game_console_query(ctx: &mut Ctx, conn: ConnectionId, query: &str
 /// is a server console command.
 pub fn console_command(ctx: &mut Ctx, line: &str) {
     let sender = Sender::Console;
+    if !ctx.accepts_delegated_sender(&sender) {
+        return;
+    }
     if line
         .split(' ')
         .next()

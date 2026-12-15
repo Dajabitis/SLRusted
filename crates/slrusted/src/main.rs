@@ -1027,9 +1027,10 @@ fn apply_config_reload(
             || old.bind_ip2 != new.bind_ip2
             || old.port_shift != new.port_shift
             || old.rx_buffer_size != new.rx_buffer_size
+            || old.hardened_delegation != new.hardened_delegation
         {
             log_color(
-                "config reload: query listeners/password changed; they apply after a server restart",
+                "config reload: query startup settings changed; they apply after a server restart",
                 ConsoleColor::Yellow,
             );
         }

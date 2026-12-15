@@ -13,6 +13,7 @@ use sl_net::ConnectionId;
 
 use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
+use crate::admin::roles::{DelegationRights, QueryDelegation};
 use crate::admin::text::{format_float_fixed, parse_float, parse_float_any};
 use crate::admin::{Ctx, Sender, targets};
 use crate::roles::{is_supported, role, role_display_name, role_name};
@@ -1860,6 +1861,42 @@ fn pocket_dimension_debug(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outc
     )
 }
 
+/// Scope only the owner-thread dispatch. Restore the previous stamp even if
+/// the callback unwinds; a retired or replaced actor never inherits its rights.
+fn with_hardened_delegation(
+    ctx: &mut Ctx,
+    target: ConnectionId,
+    requester: DelegationRights,
+    run: impl FnOnce(&mut Ctx),
+) -> bool {
+    let Some(role) = ctx
+        .roles
+        .get(target)
+        .filter(|_| ctx.players.get(target).is_some())
+    else {
+        return false;
+    };
+    let Some(scope) = QueryDelegation::between(
+        target,
+        ctx.session.plugin_player_incarnation(target),
+        requester,
+        DelegationRights {
+            permissions: role.effective_permissions(),
+            kick_power: role.kick_power(),
+        },
+    ) else {
+        return false;
+    };
+
+    let previous = ctx.roles.replace_query_delegation(Some(scope));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(ctx)));
+    let _ = ctx.roles.replace_query_delegation(previous);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+    true
+}
+
 /// The mask `ExecuteAsCommand` ANDs into the target's permissions. A player sender is limited
 /// to its own permissions; every other sender uses `ServerStatic.PermissionsHandler.FullPerm`.
 fn execute_as_mask(sender: &Sender, ctx: &Ctx) -> u64 {
@@ -1887,9 +1924,44 @@ Usage: executeas {}",
     }
     let t = targets::process(ctx, args, 0, false);
     let text = t.rest.map(|rest| rest.join(" ")).unwrap_or_default();
-    let mask = execute_as_mask(sender, ctx);
+    let hardened_requester = if let Some(current) = ctx.hardened_delegation_rights(sender) {
+        Some(current)
+    } else if let Sender::Query(_) = sender {
+        let Some(query) = ctx.query else {
+            return (false, "Query delegation context is unavailable.".to_owned());
+        };
+        query.hardened_delegation().then(|| DelegationRights {
+            permissions: ctx.permissions(sender),
+            kick_power: ctx.kick_power(sender),
+        })
+    } else {
+        None
+    };
+    let mask = if hardened_requester.is_none() {
+        execute_as_mask(sender, ctx)
+    } else {
+        0
+    };
     let mut affected_players = 0;
     for target in t.players {
+        if let Some(requester) = hardened_requester {
+            if with_hardened_delegation(ctx, target, requester, |ctx| {
+                let text_log = format!(
+                    "{} dispatched a bounded delegation as {}",
+                    ctx.log_name(sender),
+                    ctx.logged_name(target)
+                );
+                ctx.server_log(
+                    Module::Administrative,
+                    &text_log,
+                    LogType::RemoteAdminActivityMisc,
+                );
+                crate::admin::execute_command(ctx, &Sender::Player(target), &text);
+            }) {
+                affected_players += 1;
+            }
+            continue;
+        }
         let old = ctx.roles.get(target).and_then(|p| p.permission_mask);
         let text_log = format!(
             "{} executed the command {text} as {}",
@@ -1909,6 +1981,12 @@ Usage: executeas {}",
             p.permission_mask = old;
         }
         affected_players += 1;
+    }
+    if hardened_requester.is_some() && affected_players == 0 {
+        return (
+            false,
+            "No live target has shared delegated rights.".to_owned(),
+        );
     }
     (true, affected(affected_players))
 }
