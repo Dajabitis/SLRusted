@@ -24,6 +24,13 @@ internal unsafe struct GameApiNative
     public delegate* unmanaged[Cdecl]<IntPtr, uint, EntityHandle*, int> ObjectHandle;
 }
 
+/// <summary>Resolves live players and objects on the host's owner thread.</summary>
+/// <remarks>
+/// Prefer the player and world facades for ordinary plugin code. A negotiated
+/// extension indicates host support, not permission to access state from a worker.
+/// Missing entities can return false; a rejected context or wrong thread throws
+/// <see cref="GameApiUnavailableException"/> even for a Try operation.
+/// </remarks>
 public static unsafe partial class SlForgeGame
 {
     internal static GameApiNative Api;
@@ -86,6 +93,7 @@ public static unsafe partial class SlForgeGame
             throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
     }
 
+    /// <summary>Resolves a live handle. Returns false and clears the result for a stale or missing player.</summary>
     public static bool TryGetPlayer(EntityHandle handle, out Player player)
     {
         Ensure();
@@ -100,6 +108,7 @@ public static unsafe partial class SlForgeGame
         return true;
     }
 
+    /// <summary>Resolves a connection to its current player. Connection zero is valid.</summary>
     public static bool TryGetPlayer(int connectionId, out Player player)
     {
         Ensure();
@@ -113,6 +122,7 @@ public static unsafe partial class SlForgeGame
         return TryGetPlayer(handle, out player);
     }
 
+    /// <summary>Looks up a network object and rechecks its existence before returning it.</summary>
     public static bool TryGetObject(uint netId, out GameObject obj)
     {
         Ensure();
@@ -129,6 +139,7 @@ public static unsafe partial class SlForgeGame
         return true;
     }
 
+    /// <summary>Reads current health. Use TryGetPlayerHealth if the player may have no health component.</summary>
     public static float GetPlayerHealth(EntityHandle handle)
     {
         Ensure();
@@ -152,12 +163,14 @@ public static unsafe partial class SlForgeGame
         return true;
     }
 
+    /// <summary>Requests a health change. The host validates the player, component and value.</summary>
     public static void SetPlayerHealth(EntityHandle handle, float value)
     {
         Ensure();
         Check(Api.PlayerSetHealth(Api.Ctx, handle, value));
     }
 
+    /// <summary>Returns false for a missing or stale object, not for an unavailable game context.</summary>
     public static bool ObjectExists(EntityHandle handle)
     {
         Ensure();
