@@ -1,6 +1,6 @@
 # SLForge P0 next gate: suppress stock Medkit effects without cancelling use
 
-**Status: design verified against source; no production implementation, new ABI or test claim.**
+**Status: Rust-only implementation and focused test code; local execution pending.**
 
 ## Why this seam
 
@@ -28,7 +28,7 @@ write cannot preserve a single authoritative healing result or cleanly restore a
 
 | Field | V1 contract |
 | --- | --- |
-| Target / schema | `Medicine.MedkitActivation` / `1` (proposed name, not exported) |
+| Target / schema | `Medicine.MedkitActivation` / `1` (Rust-only; no managed export) |
 | Eligible target | The authoritative stock `MEDKIT` activation of the current held/owned item. Read the attached custom registry for that serial at activation; if it is a custom instance, missing, or no longer in scope, do not call the policy. Never reinterpret an appearance type as custom identity. |
 | Input | Read-only copied activation snapshot: current player incarnation, item serial, native instant-heal amount and vanilla-cleanse flag. No mutable game handle or arbitrary object, resource, effect, or delegate pointer. |
 | Output | `UseVanilla`, or `SuppressVanillaPayload`. Suppress only the ordinary Medkit instant heal and stock Burned/Bleeding cleanse. No arbitrary heal value or effect list needed for this call site. |
@@ -42,7 +42,7 @@ and gameplay outside the activation payload. Suppression is not `cancel`, not re
 not a second heal, and not a promise of C#/Rust module, regeneration or injury/timer parity.
 The game does not wait on policy or start background work for it. Keep owner-thread and
 generation semantics from the verified damage target; no general patching VM, event slot,
-or new native/managed ABI in this draft.
+or new native/managed ABI.
 
 Stock-only is an explicit narrower migration decision: the old Medkit patch is global by
 Unity type while its completion handler ignores a custom instance. This design does not
@@ -77,8 +77,35 @@ data's clocks rather than forcing Activated or completing by direct event inject
    evaluate falls through. Retired callback count remains unchanged.
 
 Acceptance order: Rust seam + real Session fixture first. Review contract with integration;
-only then expose a C# option, using the approved optional bridge/lifecycle and the same
-scenario in embedded CoreCLR. No changes to mandatory ABI 22 or existing Damage V1. Local
-targeted checks only when the shared build slot is granted. Scheduler/on-use medical logic,
-injuries/hints, replacement items, custom registry policy and full source-plugin migration
-are later distinct gates.
+only then consider a C# option and the same scenario in embedded CoreCLR. No changes to
+mandatory ABI 22 or existing Damage V1. Scheduler/on-use medical logic, injuries/hints,
+replacement items, custom registry policy and full source-plugin migration are later
+distinct gates.
+
+### Rust entry point and local validation
+
+In the owning Rust `Plugin::register`, use `sl_game::slforge_sdk::Registration`:
+
+```rust
+cx.medkit_activation(|_| Ok(MedkitDecision::SuppressVanillaPayload))?;
+```
+
+Prefer `UseVanilla` for cases not owned by the medical rule. No stock consumption
+logic belongs in the callback. A distinct completion-driven owner task can apply healing
+using a current player identity; the fixture observes that owner step separately from
+native activation. The stock reference data has activation and completion at the same
+time (4 s), so there is no stock Medkit holster interval between those phases to exercise
+with that input. The test drives a delayed tick across both phases and a later no-repeat tick.
+
+```powershell
+$env:CARGO_TARGET_DIR = 'D:/SLRusted-build-cache/target'
+$env:SLRUSTED_TEST_DATA = 'D:/SLRusted-Alpha5-win-x64-36a42348/data'
+$env:SLRUSTED_STRICT_FIXTURES = '1'
+cargo test --locked --offline --jobs 2 -p sl-plugin-api medkit_activation::
+cargo test --locked --offline --jobs 2 -p sl-game --test custom_items medkit_activation:: -- --test-threads=1
+```
+
+Both commands run local socket-free checks. The second runs the existing Session fixture
+against five read-only extracted JSON inputs. Missing data is a failure with strict
+fixtures, not a counted pass. The implementation and tests do not load a managed host,
+publish assets, or launch SLRusted or SCP:SL.

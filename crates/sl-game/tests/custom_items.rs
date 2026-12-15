@@ -30,6 +30,8 @@ mod damage_matrix;
 mod damage_patch;
 #[path = "slforge_sdk/plugins.rs"]
 mod examples;
+#[path = "custom_items/medkit_activation.rs"]
+mod medkit_activation;
 #[path = "slforge_sdk/acceptance.rs"]
 mod public_api;
 
