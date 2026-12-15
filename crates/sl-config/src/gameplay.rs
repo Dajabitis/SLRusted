@@ -1417,6 +1417,33 @@ ff_detector_window_ban_time: 1h
     }
 
     #[test]
+    fn query_startup_enabled_local_config_maps_hardening_and_dependencies() {
+        let yaml = YamlConfig::from_text(
+            "enable_query: true\n\
+             query_hardened_delegation: true\n\
+             query_administrator_password: offline-fixture-only\n\
+             query_port_shift: 2\n\
+             query_bind_ip1: 127.0.0.1\n\
+             query_bind_ip2: ::1\n\
+             query_rx_buffer_size: 4096\n",
+        );
+        let settings = overlay(&Config::default(), &yaml, &HashSet::new());
+        assert!(settings.unknown.is_empty());
+        assert!(settings.unsupported_used.is_empty());
+        assert!(settings.query.enabled);
+        assert!(settings.query.hardened_delegation);
+        assert!(!settings.query.extended_permissions);
+        assert_eq!(
+            settings.query.administrator_password,
+            "offline-fixture-only"
+        );
+        assert_eq!(settings.query.port_shift, 2);
+        assert_eq!(settings.query.bind_ip1, "127.0.0.1");
+        assert_eq!(settings.query.bind_ip2, "::1");
+        assert_eq!(settings.query.rx_buffer_size, 4096);
+    }
+
+    #[test]
     fn global_mute_channels_are_read_independently() {
         let yaml = YamlConfig::from_text("use_global_bans: false\nglobal_mutes_voicechat: false\n");
         let settings = overlay(&Config::default(), &yaml, &HashSet::new());

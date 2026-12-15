@@ -544,80 +544,120 @@ pub struct QueryServer {
     logger: Logger,
 }
 
+/// Validated startup values, before any listener or worker exists.
+struct QueryStartupPlan {
+    port: u16,
+    endpoints: Vec<(SocketAddr, bool, bool)>,
+    hardened_delegation: bool,
+}
+
+/// The production initializer and no-socket tests share the same decisions.
+fn with_query_startup<T>(
+    game_port: u16,
+    settings: &QuerySettings,
+    logger: Logger,
+    initialize: impl FnOnce(QueryStartupPlan, Logger) -> Option<T>,
+) -> Option<T> {
+    if !settings.enabled {
+        logger.log("Query port disabled in config!", ConsoleColor::Gray);
+        return None;
+    }
+    let red = ConsoleColor::Red;
+    let not_started = |logger: &Logger| {
+        logger.log(
+            "Can't start query server - both listeners are null. Check if query bind addresses are correct.",
+            red,
+        );
+        None
+    };
+    let port = i64::from(game_port) + i64::from(settings.port_shift);
+    if port <= 0 {
+        logger.log(
+            &format!("Query port is set to {port}, but it can't be 0 or negative."),
+            red,
+        );
+        return not_started(&logger);
+    }
+    let Ok(port) = u16::try_from(port) else {
+        logger.log(
+            &format!("Query server error: port {port} is out of range"),
+            red,
+        );
+        return None;
+    };
+    if settings.administrator_password.encode_utf16().count() < MIN_PASSWORD_LENGTH {
+        logger.log("Query password can't be shorter than 8 characters.", red);
+        return not_started(&logger);
+    }
+    if settings.rx_buffer_size < MIN_RX_BUFFER_SIZE {
+        logger.log("Query RX buffer can't be smaller than 3072.", red);
+        return not_started(&logger);
+    }
+
+    let mut endpoints = Vec::new();
+    for (n, ip, dual_mode, linger) in [
+        (
+            1,
+            &settings.bind_ip1,
+            settings.ip1_dual_mode,
+            settings.ip1_linger,
+        ),
+        (
+            2,
+            &settings.bind_ip2,
+            settings.ip2_dual_mode,
+            settings.ip2_linger,
+        ),
+    ] {
+        if ip.trim().is_empty() {
+            continue;
+        }
+        match ip.trim().parse::<IpAddr>() {
+            Ok(address) => {
+                let endpoint = SocketAddr::new(address, port);
+                logger.log(
+                    &format!("Query bind endpoint {n} set to {endpoint}"),
+                    ConsoleColor::Gray,
+                );
+                endpoints.push((endpoint, dual_mode, linger));
+            }
+            Err(_) => logger.log(&format!("Invalid IP address {n} for query server."), red),
+        }
+    }
+    if endpoints.is_empty() {
+        return not_started(&logger);
+    }
+
+    initialize(
+        QueryStartupPlan {
+            port,
+            endpoints,
+            hardened_delegation: settings.hardened_delegation,
+        },
+        logger,
+    )
+}
+
 impl QueryServer {
     /// `CustomNetworkManager._CreateLobby` + `new QueryServer(...)` + `StartServer`: starts on
     /// `game_port + query_port_shift`. Problems are logged the way the game logs them and give
     /// `None`.
     pub fn start(game_port: u16, settings: &QuerySettings, logger: Logger) -> Option<Self> {
-        if !settings.enabled {
-            logger.log("Query port disabled in config!", ConsoleColor::Gray);
-            return None;
-        }
-        let red = ConsoleColor::Red;
-        let not_started = |logger: &Logger| {
-            logger.log(
-                "Can't start query server - both listeners are null. Check if query bind addresses are correct.",
-                red,
-            );
-            None
-        };
-        let port = i64::from(game_port) + i64::from(settings.port_shift);
-        if port <= 0 {
-            logger.log(
-                &format!("Query port is set to {port}, but it can't be 0 or negative."),
-                red,
-            );
-            return not_started(&logger);
-        }
-        let Ok(port) = u16::try_from(port) else {
-            logger.log(
-                &format!("Query server error: port {port} is out of range"),
-                red,
-            );
-            return None;
-        };
-        if settings.administrator_password.encode_utf16().count() < MIN_PASSWORD_LENGTH {
-            logger.log("Query password can't be shorter than 8 characters.", red);
-            return not_started(&logger);
-        }
-        if settings.rx_buffer_size < MIN_RX_BUFFER_SIZE {
-            logger.log("Query RX buffer can't be smaller than 3072.", red);
-            return not_started(&logger);
-        }
+        with_query_startup(game_port, settings, logger, |plan, logger| {
+            Self::start_planned(settings, plan, logger)
+        })
+    }
 
-        let mut endpoints = Vec::new();
-        for (n, ip, dual_mode, linger) in [
-            (
-                1,
-                &settings.bind_ip1,
-                settings.ip1_dual_mode,
-                settings.ip1_linger,
-            ),
-            (
-                2,
-                &settings.bind_ip2,
-                settings.ip2_dual_mode,
-                settings.ip2_linger,
-            ),
-        ] {
-            if ip.trim().is_empty() {
-                continue;
-            }
-            match ip.trim().parse::<IpAddr>() {
-                Ok(address) => {
-                    let endpoint = SocketAddr::new(address, port);
-                    logger.log(
-                        &format!("Query bind endpoint {n} set to {endpoint}"),
-                        ConsoleColor::Gray,
-                    );
-                    endpoints.push((endpoint, dual_mode, linger));
-                }
-                Err(_) => logger.log(&format!("Invalid IP address {n} for query server."), red),
-            }
-        }
-        if endpoints.is_empty() {
-            return not_started(&logger);
-        }
+    fn start_planned(
+        settings: &QuerySettings,
+        plan: QueryStartupPlan,
+        logger: Logger,
+    ) -> Option<Self> {
+        let QueryStartupPlan {
+            port,
+            endpoints,
+            hardened_delegation,
+        } = plan;
 
         logger.log(
             &format!("Starting query server on port {port} TCP..."),
@@ -676,7 +716,7 @@ impl QueryServer {
             }
         };
         Some(Self {
-            hardened_delegation: settings.hardened_delegation,
+            hardened_delegation,
             control: control_tx,
             feed: feed_tx,
             dropped_feeds,
@@ -2050,6 +2090,65 @@ mod tests {
         assert_eq!(length, sl_crypto::aes::NONCE_SIZE + 3 + 16);
         assert_eq!(packet.len(), 2 + length);
         assert_eq!(sl_crypto::aes::decrypt(&packet[2..], &key).unwrap(), b"abc");
+    }
+
+    fn query_startup_fixture(enabled: bool) -> QuerySettings {
+        QuerySettings {
+            enabled,
+            administrator_password: "offline-fixture-only".into(),
+            port_shift: 2,
+            bind_ip1: "127.0.0.1".into(),
+            bind_ip2: "::1".into(),
+            hardened_delegation: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn query_startup_enabled_captures_the_hardened_latch_before_initialization() {
+        let mut settings = query_startup_fixture(true);
+        let plan = with_query_startup(7777, &settings, quiet_logger(), |plan, _| Some(plan))
+            .expect("valid Query startup configuration");
+        let expected = [
+            "127.0.0.1:7779".parse::<SocketAddr>().unwrap(),
+            "[::1]:7779".parse::<SocketAddr>().unwrap(),
+        ];
+        assert_eq!(plan.port, 7779);
+        assert_eq!(
+            plan.endpoints
+                .iter()
+                .map(|(addr, _, _)| *addr)
+                .collect::<Vec<_>>(),
+            expected,
+        );
+
+        settings.hardened_delegation = false;
+        assert!(plan.hardened_delegation);
+        let next = with_query_startup(7777, &settings, quiet_logger(), |plan, _| Some(plan))
+            .expect("valid compatibility configuration");
+        assert!(!next.hardened_delegation);
+    }
+
+    #[test]
+    fn query_startup_disabled_hardening_does_not_invoke_initializer() {
+        let mut settings = query_startup_fixture(false);
+        let mut starts = 0;
+        let disabled = with_query_startup(7777, &settings, quiet_logger(), |_, _| {
+            starts += 1;
+            Some(())
+        });
+        assert!(disabled.is_none());
+        assert_eq!(starts, 0);
+
+        // These same ordinary dependencies are valid once explicitly enabled.
+        settings.enabled = true;
+        let enabled = with_query_startup(7777, &settings, quiet_logger(), |plan, _| {
+            starts += 1;
+            assert!(plan.hardened_delegation);
+            Some(())
+        });
+        assert_eq!(enabled, Some(()));
+        assert_eq!(starts, 1);
     }
 
     fn settings(port_shift: i32) -> QuerySettings {
