@@ -16,13 +16,22 @@ internal static class ManagedTerminalStop
         detach();
         foreach (var (name, action) in cleanup)
         {
-            try { action(); }
+            try
+            {
+                action();
+#if SLFORGE_TERMINAL_STOP_CONTRACT
+                HybridTerminalStopFixture.Record("ok", name);
+#endif
+            }
             catch (Exception)
             {
                 // A failed unload may leave plugin-owned allocations. Report
                 // the step without letting diagnostics block later resets.
                 try { Console.Error.WriteLine("SLForge terminal cleanup failed: " + name); }
                 catch (Exception) { }
+#if SLFORGE_TERMINAL_STOP_CONTRACT
+                HybridTerminalStopFixture.Record("failed", name);
+#endif
             }
         }
         return 0;

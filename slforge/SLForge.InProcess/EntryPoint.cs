@@ -1925,6 +1925,9 @@ public static unsafe class EntryPoint
                 // Keep native sinks available while unload callbacks retire
                 // their scopes. Every reset is attempted even after a failure.
                 ("plugin unload", host.Dispose),
+#if SLFORGE_TERMINAL_STOP_CONTRACT
+                ("fixture ordinary cleanup", HybridTerminalStopFixture.FailFirst),
+#endif
                 ("cost sink", host.ClearCostSink),
                 ("interest sink", host.ClearInterestSink),
                 ("interest mask sink", host.ClearInterestSink512),

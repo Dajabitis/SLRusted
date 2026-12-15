@@ -2091,6 +2091,7 @@ mod tests {
     }
 
     mod glow_palette;
+    mod managed_terminal_stop;
     mod native_runtime;
     mod public_api;
     use super::*;
