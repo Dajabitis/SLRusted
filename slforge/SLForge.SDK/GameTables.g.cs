@@ -362,5 +362,405 @@ foreach (var (field, offset, fieldAlign) in fields)
     Check<GameplayApiNative>(600, 8, (nameof(GameplayApiNative.SetRole), 0, 8), (nameof(GameplayApiNative.AddHealth), 8, 8), (nameof(GameplayApiNative.Kill), 16, 8), (nameof(GameplayApiNative.GiveItem), 24, 8), (nameof(GameplayApiNative.SelectItem), 32, 8), (nameof(GameplayApiNative.RemoveFirstItem), 40, 8), (nameof(GameplayApiNative.Strip), 48, 8), (nameof(GameplayApiNative.EffectIntensity), 56, 8), (nameof(GameplayApiNative.SetEffect), 64, 8), (nameof(GameplayApiNative.ClearEffects), 72, 8), (nameof(GameplayApiNative.Firearm), 80, 8), (nameof(GameplayApiNative.Pickups), 88, 8), (nameof(GameplayApiNative.Rooms), 96, 8), (nameof(GameplayApiNative.CurrentRoom), 104, 8), (nameof(GameplayApiNative.RoomBlackout), 112, 8), (nameof(GameplayApiNative.Doors), 120, 8), (nameof(GameplayApiNative.SetDoorOpen), 128, 8), (nameof(GameplayApiNative.Round), 136, 8), (nameof(GameplayApiNative.RoundLock), 144, 8), (nameof(GameplayApiNative.ForceStart), 152, 8), (nameof(GameplayApiNative.Waves), 160, 8), (nameof(GameplayApiNative.ForceWave), 168, 8), (nameof(GameplayApiNative.Toys), 176, 8), (nameof(GameplayApiNative.Warhead), 184, 8), (nameof(GameplayApiNative.CombatStats), 192, 8), (nameof(GameplayApiNative.Broadcast), 200, 8), (nameof(GameplayApiNative.TargetBroadcast), 208, 8), (nameof(GameplayApiNative.Damage), 216, 8), (nameof(GameplayApiNative.Raycast), 224, 8), (nameof(GameplayApiNative.Hitboxes), 232, 8), (nameof(GameplayApiNative.CenterOfMass), 240, 8), (nameof(GameplayApiNative.RaycastPlayers), 248, 8), (nameof(GameplayApiNative.WarheadStart), 256, 8), (nameof(GameplayApiNative.WarheadCancel), 264, 8), (nameof(GameplayApiNative.WarheadForceTime), 272, 8), (nameof(GameplayApiNative.WarheadSetLocked), 280, 8), (nameof(GameplayApiNative.WarheadSetEnabled), 288, 8), (nameof(GameplayApiNative.ElevatorSend), 296, 8), (nameof(GameplayApiNative.ElevatorSetLock), 304, 8), (nameof(GameplayApiNative.CassieEnqueue), 312, 8), (nameof(GameplayApiNative.CassieClear), 320, 8), (nameof(GameplayApiNative.CassiePending), 328, 8), (nameof(GameplayApiNative.RoundCancelEnding), 336, 8), (nameof(GameplayApiNative.IntercomSetState), 344, 8), (nameof(GameplayApiNative.EngageAllGenerators), 352, 8), (nameof(GameplayApiNative.PlayerSetScale), 360, 8), (nameof(GameplayApiNative.PlayerSetGravity), 368, 8), (nameof(GameplayApiNative.PlayerSetAdminFlag), 376, 8), (nameof(GameplayApiNative.PlayerMuteFlags), 384, 8), (nameof(GameplayApiNative.PlayerSetMuteFlags), 392, 8), (nameof(GameplayApiNative.PlayerDisarm), 400, 8), (nameof(GameplayApiNative.PlayerRelease), 408, 8), (nameof(GameplayApiNative.DropItem), 416, 8), (nameof(GameplayApiNative.PlayerScale), 424, 8), (nameof(GameplayApiNative.PlayerGravity), 432, 8), (nameof(GameplayApiNative.PlayerAdminFlags), 440, 8), (nameof(GameplayApiNative.IntercomState), 448, 8), (nameof(GameplayApiNative.CustomItemRegister), 456, 8), (nameof(GameplayApiNative.CustomItemUnregisterOwner), 464, 8), (nameof(GameplayApiNative.CustomItemSpawnPlayer), 472, 8), (nameof(GameplayApiNative.CustomItemSpawnWorld), 480, 8), (nameof(GameplayApiNative.CustomItemSetState), 488, 8), (nameof(GameplayApiNative.CustomItemGetState), 496, 8), (nameof(GameplayApiNative.CustomItemDestroy), 504, 8), (nameof(GameplayApiNative.CustomItemTypeOf), 512, 8), (nameof(GameplayApiNative.CustomItemUnregisterType), 520, 8), (nameof(GameplayApiNative.CustomEffectRegister), 528, 8), (nameof(GameplayApiNative.CustomEffectUnregisterOwner), 536, 8), (nameof(GameplayApiNative.CustomEffectUnregisterType), 544, 8), (nameof(GameplayApiNative.CustomEffectApply), 552, 8), (nameof(GameplayApiNative.CustomEffectRemove), 560, 8), (nameof(GameplayApiNative.CustomEffectInfo), 568, 8), (nameof(GameplayApiNative.CustomEffectSetState), 576, 8), (nameof(GameplayApiNative.CustomEffectUpdateParams), 584, 8), (nameof(GameplayApiNative.CustomEffectList), 592, 8));
     Check<WorldApiNative>(120, 8, (nameof(WorldApiNative.Attachments), 0, 8), (nameof(WorldApiNative.DoorLock), 8, 8), (nameof(WorldApiNative.DoorRepair), 16, 8), (nameof(WorldApiNative.DoorAnimation), 24, 8), (nameof(WorldApiNative.RoomColor), 32, 8), (nameof(WorldApiNative.PickupSpawn), 40, 8), (nameof(WorldApiNative.PickupDestroy), 48, 8), (nameof(WorldApiNative.PrimitiveSpawn), 56, 8), (nameof(WorldApiNative.ToyTransform), 64, 8), (nameof(WorldApiNative.ToyDestroy), 72, 8), (nameof(WorldApiNative.ToyColor), 80, 8), (nameof(WorldApiNative.ToyText), 88, 8), (nameof(WorldApiNative.PrivateSpawn), 96, 8), (nameof(WorldApiNative.PrivateUpdate), 104, 8), (nameof(WorldApiNative.PrivateDestroy), 112, 8));
     }
+
+    private static void ValidateRequiredSlots(in PlayerApiNative api)
+    {
+        if (api.List == null)
+        {
+            throw new ArgumentException("Incomplete player extension: missing PlayerApiNative.List", nameof(api));
+        }
+        if (api.State == null)
+        {
+            throw new ArgumentException("Incomplete player extension: missing PlayerApiNative.State", nameof(api));
+        }
+        if (api.Nickname == null)
+        {
+            throw new ArgumentException("Incomplete player extension: missing PlayerApiNative.Nickname", nameof(api));
+        }
+        if (api.Inventory == null)
+        {
+            throw new ArgumentException("Incomplete player extension: missing PlayerApiNative.Inventory", nameof(api));
+        }
+        if (api.Ammo == null)
+        {
+            throw new ArgumentException("Incomplete player extension: missing PlayerApiNative.Ammo", nameof(api));
+        }
+        if (api.SetMaxHealth == null)
+        {
+            throw new ArgumentException("Incomplete player extension: missing PlayerApiNative.SetMaxHealth", nameof(api));
+        }
+        if (api.Teleport == null)
+        {
+            throw new ArgumentException("Incomplete player extension: missing PlayerApiNative.Teleport", nameof(api));
+        }
+    }
+
+    private static void ValidateRequiredSlots(in GameplayApiNative api)
+    {
+        if (api.SetRole == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.SetRole", nameof(api));
+        }
+        if (api.AddHealth == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.AddHealth", nameof(api));
+        }
+        if (api.Kill == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Kill", nameof(api));
+        }
+        if (api.GiveItem == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.GiveItem", nameof(api));
+        }
+        if (api.SelectItem == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.SelectItem", nameof(api));
+        }
+        if (api.RemoveFirstItem == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.RemoveFirstItem", nameof(api));
+        }
+        if (api.Strip == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Strip", nameof(api));
+        }
+        if (api.EffectIntensity == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.EffectIntensity", nameof(api));
+        }
+        if (api.SetEffect == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.SetEffect", nameof(api));
+        }
+        if (api.ClearEffects == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.ClearEffects", nameof(api));
+        }
+        if (api.Firearm == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Firearm", nameof(api));
+        }
+        if (api.Pickups == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Pickups", nameof(api));
+        }
+        if (api.Rooms == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Rooms", nameof(api));
+        }
+        if (api.CurrentRoom == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CurrentRoom", nameof(api));
+        }
+        if (api.RoomBlackout == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.RoomBlackout", nameof(api));
+        }
+        if (api.Doors == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Doors", nameof(api));
+        }
+        if (api.SetDoorOpen == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.SetDoorOpen", nameof(api));
+        }
+        if (api.Round == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Round", nameof(api));
+        }
+        if (api.RoundLock == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.RoundLock", nameof(api));
+        }
+        if (api.ForceStart == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.ForceStart", nameof(api));
+        }
+        if (api.Waves == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Waves", nameof(api));
+        }
+        if (api.ForceWave == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.ForceWave", nameof(api));
+        }
+        if (api.Toys == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Toys", nameof(api));
+        }
+        if (api.Warhead == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Warhead", nameof(api));
+        }
+        if (api.CombatStats == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CombatStats", nameof(api));
+        }
+        if (api.Broadcast == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Broadcast", nameof(api));
+        }
+        if (api.TargetBroadcast == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.TargetBroadcast", nameof(api));
+        }
+        if (api.Damage == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Damage", nameof(api));
+        }
+        if (api.Raycast == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Raycast", nameof(api));
+        }
+        if (api.Hitboxes == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.Hitboxes", nameof(api));
+        }
+        if (api.CenterOfMass == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CenterOfMass", nameof(api));
+        }
+        if (api.RaycastPlayers == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.RaycastPlayers", nameof(api));
+        }
+        if (api.WarheadStart == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.WarheadStart", nameof(api));
+        }
+        if (api.WarheadCancel == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.WarheadCancel", nameof(api));
+        }
+        if (api.WarheadForceTime == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.WarheadForceTime", nameof(api));
+        }
+        if (api.WarheadSetLocked == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.WarheadSetLocked", nameof(api));
+        }
+        if (api.WarheadSetEnabled == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.WarheadSetEnabled", nameof(api));
+        }
+        if (api.ElevatorSend == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.ElevatorSend", nameof(api));
+        }
+        if (api.ElevatorSetLock == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.ElevatorSetLock", nameof(api));
+        }
+        if (api.CassieEnqueue == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CassieEnqueue", nameof(api));
+        }
+        if (api.CassieClear == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CassieClear", nameof(api));
+        }
+        if (api.CassiePending == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CassiePending", nameof(api));
+        }
+        if (api.RoundCancelEnding == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.RoundCancelEnding", nameof(api));
+        }
+        if (api.IntercomSetState == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.IntercomSetState", nameof(api));
+        }
+        if (api.EngageAllGenerators == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.EngageAllGenerators", nameof(api));
+        }
+        if (api.PlayerSetScale == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerSetScale", nameof(api));
+        }
+        if (api.PlayerSetGravity == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerSetGravity", nameof(api));
+        }
+        if (api.PlayerSetAdminFlag == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerSetAdminFlag", nameof(api));
+        }
+        if (api.PlayerMuteFlags == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerMuteFlags", nameof(api));
+        }
+        if (api.PlayerSetMuteFlags == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerSetMuteFlags", nameof(api));
+        }
+        if (api.PlayerDisarm == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerDisarm", nameof(api));
+        }
+        if (api.PlayerRelease == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerRelease", nameof(api));
+        }
+        if (api.DropItem == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.DropItem", nameof(api));
+        }
+        if (api.PlayerScale == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerScale", nameof(api));
+        }
+        if (api.PlayerGravity == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerGravity", nameof(api));
+        }
+        if (api.PlayerAdminFlags == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.PlayerAdminFlags", nameof(api));
+        }
+        if (api.IntercomState == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.IntercomState", nameof(api));
+        }
+        if (api.CustomItemRegister == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemRegister", nameof(api));
+        }
+        if (api.CustomItemUnregisterOwner == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemUnregisterOwner", nameof(api));
+        }
+        if (api.CustomItemSpawnPlayer == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemSpawnPlayer", nameof(api));
+        }
+        if (api.CustomItemSpawnWorld == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemSpawnWorld", nameof(api));
+        }
+        if (api.CustomItemSetState == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemSetState", nameof(api));
+        }
+        if (api.CustomItemGetState == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemGetState", nameof(api));
+        }
+        if (api.CustomItemDestroy == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemDestroy", nameof(api));
+        }
+        if (api.CustomItemTypeOf == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemTypeOf", nameof(api));
+        }
+        if (api.CustomItemUnregisterType == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomItemUnregisterType", nameof(api));
+        }
+        if (api.CustomEffectRegister == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectRegister", nameof(api));
+        }
+        if (api.CustomEffectUnregisterOwner == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectUnregisterOwner", nameof(api));
+        }
+        if (api.CustomEffectUnregisterType == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectUnregisterType", nameof(api));
+        }
+        if (api.CustomEffectApply == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectApply", nameof(api));
+        }
+        if (api.CustomEffectRemove == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectRemove", nameof(api));
+        }
+        if (api.CustomEffectInfo == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectInfo", nameof(api));
+        }
+        if (api.CustomEffectSetState == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectSetState", nameof(api));
+        }
+        if (api.CustomEffectUpdateParams == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectUpdateParams", nameof(api));
+        }
+        if (api.CustomEffectList == null)
+        {
+            throw new ArgumentException("Incomplete gameplay extension: missing GameplayApiNative.CustomEffectList", nameof(api));
+        }
+    }
+
+    private static void ValidateRequiredSlots(in WorldApiNative api)
+    {
+        if (api.Attachments == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.Attachments", nameof(api));
+        }
+        if (api.DoorLock == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.DoorLock", nameof(api));
+        }
+        if (api.DoorRepair == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.DoorRepair", nameof(api));
+        }
+        if (api.DoorAnimation == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.DoorAnimation", nameof(api));
+        }
+        if (api.RoomColor == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.RoomColor", nameof(api));
+        }
+        if (api.PickupSpawn == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.PickupSpawn", nameof(api));
+        }
+        if (api.PickupDestroy == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.PickupDestroy", nameof(api));
+        }
+        if (api.PrimitiveSpawn == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.PrimitiveSpawn", nameof(api));
+        }
+        if (api.ToyTransform == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.ToyTransform", nameof(api));
+        }
+        if (api.ToyDestroy == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.ToyDestroy", nameof(api));
+        }
+        if (api.ToyColor == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.ToyColor", nameof(api));
+        }
+        if (api.ToyText == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.ToyText", nameof(api));
+        }
+        if (api.PrivateSpawn == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.PrivateSpawn", nameof(api));
+        }
+        if (api.PrivateUpdate == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.PrivateUpdate", nameof(api));
+        }
+        if (api.PrivateDestroy == null)
+        {
+            throw new ArgumentException("Incomplete world extension: missing WorldApiNative.PrivateDestroy", nameof(api));
+        }
+    }
 }
 }

@@ -16,9 +16,7 @@ public static unsafe partial class SlForgeGame
     internal static void SetPlayerApi(PlayerApiNative api)
     {
         Ensure();
-        if (api.List == null || api.State == null || api.Nickname == null || api.Inventory == null ||
-            api.Ammo == null || api.SetMaxHealth == null || api.Teleport == null)
-            throw new ArgumentException("Incomplete player extension", nameof(api));
+        ValidateRequiredSlots(in api);
         playerApi = api;
         System.Threading.Volatile.Write(ref playerApiReady, 1);
     }

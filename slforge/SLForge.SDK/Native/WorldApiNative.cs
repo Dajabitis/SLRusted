@@ -29,22 +29,7 @@ public static unsafe partial class SlForgeGame
     internal static void SetWorldApi(WorldApiNative api)
     {
         Ensure();
-        if (api.Attachments == null ||
-            api.DoorLock == null ||
-            api.DoorRepair == null ||
-            api.DoorAnimation == null ||
-            api.RoomColor == null ||
-            api.PickupSpawn == null ||
-            api.PickupDestroy == null ||
-            api.PrimitiveSpawn == null ||
-            api.ToyTransform == null ||
-            api.ToyDestroy == null ||
-            api.ToyColor == null ||
-            api.ToyText == null ||
-            api.PrivateSpawn == null ||
-            api.PrivateUpdate == null ||
-            api.PrivateDestroy == null)
-            throw new ArgumentException("Incomplete world extension", nameof(api));
+        ValidateRequiredSlots(in api);
         worldApi=api;
         System.Threading.Volatile.Write(ref worldApiReady,1);
     }
