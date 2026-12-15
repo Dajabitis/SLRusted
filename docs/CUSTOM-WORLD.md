@@ -273,7 +273,12 @@ Release measurements (Windows, this branch, `--jobs 2`):
   operations. Repeating single spawns/destroys or destroying public admin toys
   individually can still be quadratic. Prefer static placement for static maps.
 
-Not measured: a 100-player custom map. Do not extrapolate these numbers to it.
+Treat the 5000-collider case as a functional batch, not a supported
+per-tick update budget. The separate synthetic replication workload already
+cost about 3.06 ms and 360 KiB per tick for 5000 all-dirty visual objects
+and only two observers, before real gameplay or client costs. Do not plan
+5000 changing objects/bodies every tick. A full-platform update-rate or
+100-player custom-map limit has not been measured.
 
 ## Validation boundaries
 
