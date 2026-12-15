@@ -27,6 +27,10 @@ use crate::players::Players;
 use crate::roles;
 use crate::session::Session;
 
+pub use sl_plugin_api::damage_patch::{
+    DamageArguments, DamagePatch, DamagePatchError, DamagePrefix,
+};
+
 pub type Result<T = ()> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -1267,6 +1271,9 @@ struct Scope {
 
 impl Scope {
     fn retire(self, game: &mut Game<'_>, owner: &str) {
+        if let Some(patches) = game.server.plugin_events().active_damage_patches() {
+            let _ = patches.retire(&self.lease);
+        }
         for object in self.spawned.borrow_mut().drain(..) {
             match object {
                 TrackedObject::PhysicsCollider { scene, handle } => {
@@ -1471,6 +1478,25 @@ pub struct Registration<'a> {
 }
 
 impl Registration<'_> {
+    /// Register a globally named, generation-scoped hook for Combat.StandardDamageScale.
+    pub fn patch_damage(&mut self, id: &str, order: i32, patch: DamagePatch) -> Result {
+        self.bus
+            .damage_patches()
+            .register(
+                id,
+                raw::damage_patch::SCHEMA,
+                order,
+                Arc::downgrade(&self.scope.lease),
+                patch,
+            )
+            .map_err(|error| match error {
+                DamagePatchError::Invalid => Error::Invalid,
+                DamagePatchError::Conflict => Error::Conflict,
+                DamagePatchError::Stale => Error::Stale,
+                _ => Error::Unavailable,
+            })
+    }
+
     fn subscribe<E: Send + 'static>(
         &mut self,
         f: impl FnMut(&mut E) + Send + Sync + 'static,

@@ -26,6 +26,8 @@ use slforge_modules::{GameApp, GameModule, ModuleContext};
 mod bench;
 #[path = "custom_items/damage_matrix.rs"]
 mod damage_matrix;
+#[path = "custom_items/damage_patch.rs"]
+mod damage_patch;
 #[path = "slforge_sdk/plugins.rs"]
 mod examples;
 #[path = "slforge_sdk/acceptance.rs"]
@@ -112,7 +114,10 @@ fn fixture_data_root() -> std::path::PathBuf {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = fixture_data_root();
+    fixture_from(&fixture_data_root())
+}
+
+fn fixture_from(root: &Path) -> Option<Fixture> {
     let names = [
         "schema/schema.json",
         "world/identities.json",

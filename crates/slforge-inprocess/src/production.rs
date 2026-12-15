@@ -25,6 +25,8 @@ use sl_plugin_api::{
     WarheadLeverToggled, WarheadPanelUnlocked, WarheadStarted, WaveSpawned,
 };
 
+mod damage_patch;
+
 use crate::cost::{self, CostRegistry, CostSnapshot};
 use crate::{MANAGED_ABI_VERSION, Version, managed_loader};
 
@@ -860,6 +862,9 @@ pub struct Host {
     connection: ManagedFunction<ManagedConnection>,
     connection_opening: ManagedFunction<ManagedConnectionOpening>,
     damage: ManagedFunction<ManagedDamage>,
+    set_damage_patches: Option<ManagedFunction<damage_patch::Setter>>,
+    invoke_damage_patch: Option<ManagedFunction<damage_patch::Invoke>>,
+    in_damage_patch: AtomicBool,
     set_game_api: ManagedFunction<ManagedSetGameApi>,
     set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
     set_gameplay_api: Option<ManagedFunction<ManagedSetGameplayApi>>,
@@ -1405,6 +1410,18 @@ impl Host {
                 pdcstr!("SetWorldApiV1"),
             )
             .ok();
+        let set_damage_patches = loader
+            .get_function_with_unmanaged_callers_only::<damage_patch::SetterFn>(
+                name,
+                pdcstr!("SetDamagePatchBridgeV1"),
+            )
+            .ok();
+        let invoke_damage_patch = loader
+            .get_function_with_unmanaged_callers_only::<damage_patch::InvokeFn>(
+                name,
+                pdcstr!("HostDamagePatchV1"),
+            )
+            .ok();
         let set_negotiated_services = loader
             .get_function_with_unmanaged_callers_only::<SetNegotiatedServicesFn>(
                 name,
@@ -1624,6 +1641,9 @@ impl Host {
             connection,
             connection_opening,
             damage,
+            set_damage_patches,
+            invoke_damage_patch,
+            in_damage_patch: AtomicBool::new(false),
             set_game_api,
             set_player_api,
             pending_work,
@@ -3770,7 +3790,9 @@ impl Host {
 
     /// Game-state FFI is only available while a managed callback is on this thread's stack.
     pub fn game_state_allowed(&self) -> bool {
-        self.active.load(Ordering::Acquire) && self.depth.load(Ordering::Acquire) == 1
+        self.active.load(Ordering::Acquire)
+            && !self.in_damage_patch.load(Ordering::Acquire)
+            && self.depth.load(Ordering::Acquire) == 1
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3933,6 +3955,7 @@ impl Host {
             let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
         }
         clear_interest512();
+        damage_patch::detach(self);
         cost::release_sink(self.cost_sink_token);
         self.active.store(false, Ordering::Release);
         *self
@@ -3953,6 +3976,7 @@ impl Host {
             // SAFETY: zero context forgets the sink; the managed side may already be gone.
             let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
         }
+        damage_patch::detach(self);
         cost::release_sink(self.cost_sink_token);
         *self
             .subscription_lifetime
@@ -4342,6 +4366,9 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
             PluginCommandListRequest,
             |h: &Host, e: &mut PluginCommandListRequest| h.plugin_command_list(e)
         );
+    }
+    if let Err(error) = damage_patch::attach(host, bus) {
+        eprintln!("SLForge: damage patch bridge unavailable: {error}");
     }
     Ok(())
 }

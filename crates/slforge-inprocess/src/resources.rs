@@ -709,14 +709,8 @@ pub enum PatchError {
     Exhausted,
 }
 
-/// The four native patch shapes a future runtime may support. No hook is installed by this module.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum PatchKind {
-    Prefix,
-    Postfix,
-    Replacement,
-    Finalizer,
-}
+/// Shared shape vocabulary; the declarative planner never installs callbacks.
+pub use sl_plugin_api::damage_patch::PatchKind;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PatchDeclaration {
@@ -777,7 +771,9 @@ impl PatchRegistry {
                 PatchError::Stale
             });
         }
-        if self.patches.values().any(|other| patch.conflicts(other)) {
+        if self.patches.contains_key(&patch.id)
+            || self.patches.values().any(|other| patch.conflicts(other))
+        {
             return Err(PatchError::Conflict);
         }
         self.patches.insert(patch.id.clone(), patch);
@@ -1274,6 +1270,11 @@ mod tests {
             patches.register(&epochs, patch("c", 6, &[ResourceId::World])),
             Err(PatchError::Conflict)
         );
+        assert_eq!(
+            patches.register(&epochs, patch("a", 9, &[])),
+            Err(PatchError::Conflict)
+        );
+        assert_eq!(patches.ordered()[0].order, 5);
         let mut replacement = patch("d", 7, &[]);
         replacement.kind = PatchKind::Replacement;
         assert_eq!(

@@ -1180,6 +1180,17 @@ pub fn apply_damage(
     victim: &Victim,
     ff_multiplier: f32,
 ) -> Outcome {
+    apply_damage_scoped(handler, stats, victim, ff_multiplier, None)
+}
+
+/// Session-only hook. Non-committing previews deliberately stay on the pure path.
+pub(crate) fn apply_damage_scoped(
+    handler: &mut DamageHandler,
+    stats: &mut Health,
+    victim: &Victim,
+    ff_multiplier: f32,
+    patches: Option<&sl_plugin_api::damage_patch::DamagePatches>,
+) -> Outcome {
     if handler.damage == KILL {
         stats.ahp = Ahp {
             max_override: stats.ahp.max_override,
@@ -1423,9 +1434,16 @@ pub fn apply_damage(
         }
         _ => {}
     }
-    if handler.damage > 0.0 && victim.damage_multiplier != 1.0 {
-        handler.damage *= victim.damage_multiplier;
-    }
+    // Only the ordinary positive post-armor scalar is extensible. All special
+    // returns above, immunity checks, health commit and notifications stay native.
+    let scale = sl_plugin_api::damage_patch::DamageArguments {
+        amount: handler.damage,
+        multiplier: victim.damage_multiplier,
+    };
+    handler.damage = match patches {
+        Some(patches) => patches.evaluate(scale),
+        None => scale.original(),
+    };
     if handler.damage <= 0.0 {
         return Outcome::Nothing;
     }

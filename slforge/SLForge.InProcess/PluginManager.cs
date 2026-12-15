@@ -20,7 +20,7 @@ sealed record Manifest(string Id, string EntryAssembly, string EntryType, int Ap
 sealed record Scope(string Plugins, string[] Dependencies, string Configs, string Data);
 
 /// Runs only on the thread that created it. Plugin methods may not reenter lifecycle operations.
-sealed unsafe class PluginManager : IDisposable
+sealed unsafe partial class PluginManager : IDisposable
 {
     static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     readonly int thread = System.Environment.CurrentManagedThreadId;
@@ -630,7 +630,13 @@ sealed unsafe class PluginManager : IDisposable
             }
             scope.Registering=true;
             enabledEntered=true;
-            try { WithTag(generationTag,plugin.OnEnabled); } finally { scope.Registering=false; }
+            plugin.Patches.Damage.Register = patch => RegisterDamagePatch(scope, patch);
+            try { WithTag(generationTag,plugin.OnEnabled); }
+            finally
+            {
+                plugin.Patches.Damage.Register = null;
+                scope.Registering = false;
+            }
             // Fast path: remember whether the legacy virtuals are overridden so events
             // can skip plugins with neither an override nor typed subscribers.
             bool Overrides(string name)=>prepared.Type.GetMethod(name)?.DeclaringType!=typeof(Plugin);
@@ -665,6 +671,7 @@ sealed unsafe class PluginManager : IDisposable
         }
         catch
         {
+            EndDamagePatchScope(generationTag);
             WithTag(generationTag, () => SceneObject.Retire(generationTag));
             NegotiatedService.EndScope(generationTag);
             if(plugin is not null)
@@ -723,6 +730,7 @@ sealed unsafe class PluginManager : IDisposable
         if(!plugins.Remove(id,out var item)) throw new KeyNotFoundException("Plugin is not loaded");
         if(damageInterestHandlers.Remove(item.Instance,out var publishDamage)) item.Instance.DamageInterestChanged -= publishDamage;
         RebuildIds();
+        EndDamagePatchScope(item.GenerationTag);
         WithTag(item.GenerationTag, () => SceneObject.Retire(item.GenerationTag));
         NegotiatedService.EndScope(item.GenerationTag);
         item.Instance.OwnerWork.Stop();
