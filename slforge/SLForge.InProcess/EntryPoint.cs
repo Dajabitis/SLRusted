@@ -426,6 +426,7 @@ public unsafe struct ManagedServiceCallArgs
 public static unsafe class EntryPoint
 {
     static PluginManager? manager;
+    static bool stopping;
     static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
 
     // The Native* callback structs are hand-mirrored against production.rs;
@@ -482,7 +483,7 @@ public static unsafe class EntryPoint
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int StartHost()
     {
-        try { if (manager is not null) return 1; SLForge.SDK.Plugin.NegotiatedService.Reset(); manager = new PluginManager(); return 0; }
+        try { if (stopping || manager is not null) return 1; SLForge.SDK.Plugin.NegotiatedService.Reset(); manager = new PluginManager(); return 0; }
         catch (Exception) { return 2; }
     }
 
@@ -1907,25 +1908,31 @@ public static unsafe class EntryPoint
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int StopHost()
     {
+        var host = manager;
+        if (host is null) return 1;
+
+        var detached = false;
         try
         {
-            var host = manager;
-            if (host is null) return 1;
-            // Detach the static first: a throwing Dispose must not brick the next StartHost.
-            manager = null;
-            // Clear the sinks only after a successful stop: a refused stop keeps the
-            // Rust token alive for a retry, and callbacks may still measure costs.
-            host.Dispose();
-            host.ClearCostSink();
-            host.ClearInterestSink();
-            host.ClearInterestSink512();
-            manager = null;
-            SLForge.SDK.Plugin.SlForgeNative.Reset();
-            SLForge.SDK.Plugin.NegotiatedService.Reset();
-            SLForge.SDK.Native.SlForgeGame.Reset();
-            return 0;
+            return ManagedTerminalStop.Run(host.CheckLifecycle,
+                () =>
+                {
+                    stopping = true;
+                    manager = null;
+                    detached = true;
+                },
+                // Keep native sinks available while unload callbacks retire
+                // their scopes. Every reset is attempted even after a failure.
+                ("plugin unload", host.Dispose),
+                ("cost sink", host.ClearCostSink),
+                ("interest sink", host.ClearInterestSink),
+                ("interest mask sink", host.ClearInterestSink512),
+                ("legacy service SDK", SLForge.SDK.Plugin.SlForgeNative.Reset),
+                ("negotiated service SDK", SLForge.SDK.Plugin.NegotiatedService.Reset),
+                ("game SDK", SLForge.SDK.Native.SlForgeGame.Reset));
         }
         catch (Exception) { return 2; }
+        finally { if (detached) stopping = false; }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

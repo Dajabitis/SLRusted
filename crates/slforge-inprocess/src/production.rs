@@ -4053,9 +4053,8 @@ impl Host {
         // be retired while a failed stop may still dispatch callbacks that measure costs.
         let status = unsafe { (self.stop)() };
         if status != 0 {
-            // StopHost can clear its static manager before Dispose throws.
-            // Retire this optional target without depending on a second stop.
-            medkit_start_admission::detach(self);
+            // Older hosts do not reliably distinguish refusal from partial stop.
+            // Keep every native lifetime for a retry or the existing force detach.
             return Err(format!("managed shutdown failed: {status}"));
         }
         if let Some(setter) = &self.set_cost_sink {

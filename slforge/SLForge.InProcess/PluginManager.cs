@@ -413,7 +413,7 @@ sealed unsafe partial class PluginManager : IDisposable
     {
         if (System.Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("SLForge is restricted to the server thread");
     }
-    void CheckLifecycle()
+    internal void CheckLifecycle()
     {
         CheckThread();
         if (dispatchDepth != 0) throw new InvalidOperationException("Lifecycle changes during a callback are not allowed");
