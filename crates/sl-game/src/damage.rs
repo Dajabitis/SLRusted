@@ -1520,6 +1520,12 @@ pub struct RagdollInfo {
     pub disguise_role: Option<i8>,
 }
 
+struct TrackedRagdoll {
+    info: RagdollInfo,
+    start_relative: RelativePosition,
+    start_relative_rotation: [f32; 4],
+}
+
 /// Ragdoll prefabs by role.
 #[derive(Default)]
 pub struct Ragdolls {
@@ -1527,7 +1533,7 @@ pub struct Ragdolls {
     /// `RagdollSerialGenerator`.
     last_serial: u16,
     /// Spawned ragdolls by net id.
-    alive: HashMap<u32, RagdollInfo>,
+    alive: HashMap<u32, TrackedRagdoll>,
 }
 
 impl Ragdolls {
@@ -1563,11 +1569,11 @@ impl Ragdolls {
     }
 
     pub fn info(&self, net_id: u32) -> Option<&RagdollInfo> {
-        self.alive.get(&net_id)
+        self.alive.get(&net_id).map(|ragdoll| &ragdoll.info)
     }
 
     pub fn infos(&self) -> impl Iterator<Item = (u32, &RagdollInfo)> {
-        self.alive.iter().map(|(&id, info)| (id, info))
+        self.alive.iter().map(|(&id, ragdoll)| (id, &ragdoll.info))
     }
 
     /// `RagdollManager.OnRemovedRagdoll`: forget a destroyed ragdoll.
@@ -1647,9 +1653,10 @@ impl Ragdolls {
         } else {
             spawn.scale
         };
+        let relative_rotation = waypoints.relative_rotation(relative.waypoint, spawn.rotation);
         let bytes = ragdoll_data(
             &relative,
-            spawn.rotation,
+            relative_rotation,
             scale,
             spawn.role,
             spawn.nickname,
@@ -1681,18 +1688,22 @@ impl Ragdolls {
         let net_id = world.spawn(server, object, None, now);
         self.alive.insert(
             net_id,
-            RagdollInfo {
-                role: spawn.role,
-                nickname: spawn.nickname.to_owned(),
-                handler: spawn.handler.clone(),
-                position: spawn.position,
-                rotation: spawn.rotation,
-                scale,
-                creation_time: now,
-                serial,
-                owner_player_id: spawn.owner_player_id,
-                unit_name_id: spawn.unit_name_id,
-                disguise_role: spawn.disguise_role,
+            TrackedRagdoll {
+                info: RagdollInfo {
+                    role: spawn.role,
+                    nickname: spawn.nickname.to_owned(),
+                    handler: spawn.handler.clone(),
+                    position: spawn.position,
+                    rotation: spawn.rotation,
+                    scale,
+                    creation_time: now,
+                    serial,
+                    owner_player_id: spawn.owner_player_id,
+                    unit_name_id: spawn.unit_name_id,
+                    disguise_role: spawn.disguise_role,
+                },
+                start_relative: relative,
+                start_relative_rotation: relative_rotation,
             },
         );
         Some(net_id)
@@ -1704,16 +1715,18 @@ impl Ragdolls {
     pub fn convert_to_bones(
         &mut self,
         world: &mut World,
-        waypoints: &Waypoints,
+        _waypoints: &Waypoints,
         net_id: u32,
     ) -> Option<()> {
-        let info = self.alive.get_mut(&net_id)?;
+        let ragdoll = self.alive.get_mut(&net_id)?;
+        let info = &mut ragdoll.info;
         let wrapped = DamageHandler::scp3114_ragdoll(&info.handler, false);
         info.handler = wrapped;
-        let relative = waypoints.relative(info.position);
+        // The native converter reuses StartRelativePosition and StartRelativeRotation.
+        // Resolving the old world pose again would move the start frame when the cabin moves.
         let bytes = ragdoll_data(
-            &relative,
-            info.rotation,
+            &ragdoll.start_relative,
+            ragdoll.start_relative_rotation,
             info.scale,
             info.role,
             &info.nickname,
@@ -1768,8 +1781,7 @@ fn ragdoll_data(
     w.write_u8(role as u8).write_string(Some(nickname));
     handler.write_handler(&mut w, velocity);
     relative.write(&mut w);
-    // LowPrecisionQuaternion of the rotation relative to the waypoint (identity for
-    // NetIdWaypoints).
+    // LowPrecisionQuaternion in the start waypoint's frame (world axes for NetIdWaypoints).
     crate::geometry::write_low_precision_quaternion(&mut w, rotation);
     w.write_vector3(scale)
         .write_f64(creation_time)
@@ -1781,6 +1793,118 @@ fn ragdoll_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ragdoll_wire_pose_preserves_the_original_movable_anchor_through_bones_conversion() {
+        use mirror_proto::NetworkReader;
+        use mirror_proto::component::{ComponentState, SyncVars};
+        use sl_proto::templates::BehaviourTemplate;
+
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let mut waypoints = Waypoints::from_net_ids(vec![(5, [0.0; 3])]);
+        waypoints.set_movable(1, [10.0, 0.0, 0.0], yaw_rotation(90.0), [0.0; 3], [5.0; 3]);
+        let mut ragdolls = Ragdolls::default();
+        ragdolls.by_role.insert(
+            role::CLASS_D,
+            (
+                ObjectTemplate {
+                    scene_id: 0,
+                    asset_id: 1,
+                    server_only: false,
+                    object: "Ragdoll".into(),
+                    local_scale: [1.0; 3],
+                    local_position: [0.0; 3],
+                    local_rotation: yaw_rotation(0.0),
+                    net_id_waypoint: false,
+                    colliders: vec![],
+                    behaviours: vec![BehaviourTemplate {
+                        script: "BasicRagdoll".into(),
+                        path: "Ragdoll".into(),
+                        enabled: true,
+                        state: ComponentState::new(SyncVars::new(vec![1], vec![vec![]]), 0),
+                        custom_serialize: None,
+                        unset: vec![],
+                        sync_vars: vec![("Info".into(), "RagdollData".into())],
+                        effects: vec![],
+                        settings: HashMap::new(),
+                        door: None,
+                        blast: None,
+                        elevator: None,
+                        airlock: None,
+                        decontamination: vec![],
+                    }],
+                },
+                RagdollPrefabData {
+                    script: "BasicRagdoll".into(),
+                    object: "Ragdoll".into(),
+                    local_position: [0.0; 3],
+                    local_rotation: yaw_rotation(0.0),
+                    local_scale: [1.0; 3],
+                },
+            ),
+        );
+        let dead = DeadPlayer {
+            conn: 1,
+            player_id: 1,
+            role: role::CLASS_D,
+            nickname: "D".into(),
+            position: [10.0, 0.0, 1.0],
+            yaw: 110.0,
+            velocity: [0.0; 3],
+        };
+        let id = ragdolls
+            .spawn(
+                &mut world,
+                &mut server,
+                &waypoints,
+                &dead,
+                &DamageHandler::universal(100.0, 0),
+                1.0,
+            )
+            .unwrap();
+
+        let read_pose = |world: &World, ragdolls: &Ragdolls| {
+            let swap = world.get(id).unwrap().components[0]
+                .state()
+                .sync_vars
+                .get(0);
+            let mut prefix = NetworkWriter::new();
+            let info = ragdolls.info(id).unwrap();
+            prefix
+                .write_u8(dead.role as u8)
+                .write_string(Some(&dead.nickname));
+            info.handler.write_handler(&mut prefix, dead.velocity);
+            assert!(swap.starts_with(prefix.as_bytes()));
+            let mut wire = NetworkReader::new(&swap[prefix.as_bytes().len()..]);
+            let relative = RelativePosition::read(&mut wire).unwrap();
+            let rotation = crate::geometry::read_low_precision_quaternion(&mut wire).unwrap();
+            (relative, rotation)
+        };
+        let (relative, rotation) = read_pose(&world, &ragdolls);
+        assert_eq!(relative, waypoints.relative(dead.position));
+        assert_eq!(relative.waypoint, 1);
+        assert!((crate::geometry::yaw_of(rotation) - 20.0).abs() < 0.5);
+        assert!(
+            (waypoints.world_yaw(relative.waypoint, crate::geometry::yaw_of(rotation)) - 110.0)
+                .abs()
+                < 0.5
+        );
+        assert_eq!(world.get(id).unwrap().rotation, yaw_rotation(dead.yaw));
+
+        waypoints.set_movable(
+            1,
+            [10.0, 30.0, 0.0],
+            yaw_rotation(180.0),
+            [0.0; 3],
+            [5.0; 3],
+        );
+        assert_ne!(waypoints.relative(dead.position).waypoint, 1);
+        ragdolls
+            .convert_to_bones(&mut world, &waypoints, id)
+            .unwrap();
+        assert_eq!(read_pose(&world, &ragdolls), (relative, rotation));
+    }
 
     #[test]
     fn scp049_handler_includes_base_translation_before_subtype() {
