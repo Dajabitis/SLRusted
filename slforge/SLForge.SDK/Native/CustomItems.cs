@@ -10,9 +10,14 @@ public static unsafe partial class SlForgeGame
         ArgumentException.ThrowIfNullOrEmpty(value);
         if (value.Length > GameText.MaxCustomIdBytes || value.Any(char.IsWhiteSpace) || value.Any(char.IsControl) ||
             value.Contains('/') || value.Contains('\\') || value is "." or "..")
+        {
             throw new ArgumentException($"Invalid custom item identifier '{value}'", paramName);
+        }
         var bytes = GameText.Encode(value);
-        if (bytes.Length > GameText.MaxCustomIdBytes) throw new ArgumentException($"Invalid custom item identifier '{value}'", paramName);
+        if (bytes.Length > GameText.MaxCustomIdBytes)
+        {
+            throw new ArgumentException($"Invalid custom item identifier '{value}'", paramName);
+        }
         return bytes;
     }
 
@@ -20,7 +25,9 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         if (!Enum.IsDefined(appearance))
+        {
             throw new ArgumentOutOfRangeException(nameof(appearance));
+        }
         var idBytes = CustomItemIdBytes(id, nameof(id));
         var ownerBytes = CustomItemIdBytes(owner, nameof(owner));
         generation = 0;
@@ -70,7 +77,10 @@ public static unsafe partial class SlForgeGame
             {
                 return false;
             }
-            if (rawSerial > ushort.MaxValue) throw InvalidResult();
+            if (rawSerial > ushort.MaxValue)
+            {
+                throw InvalidResult();
+            }
             serial = (ushort)rawSerial;
             generation = gen;
         }
@@ -84,7 +94,9 @@ public static unsafe partial class SlForgeGame
         if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z) ||
             !float.IsFinite(rotation.X) || !float.IsFinite(rotation.Y) || !float.IsFinite(rotation.Z) ||
             !float.IsFinite(rotation.W))
+        {
             throw new ArgumentOutOfRangeException(nameof(position), "Custom item pose must be finite");
+        }
         var typeBytes = CustomItemIdBytes(typeId, nameof(typeId));
         serial = 0;
         generation = 0;
@@ -99,7 +111,10 @@ public static unsafe partial class SlForgeGame
             {
                 return false;
             }
-            if (rawSerial > ushort.MaxValue) throw InvalidResult();
+            if (rawSerial > ushort.MaxValue)
+            {
+                throw InvalidResult();
+            }
             serial = (ushort)rawSerial;
             generation = gen;
         }
@@ -110,7 +125,10 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         ArgumentNullException.ThrowIfNull(state);
-        if (state.Contains('\0')) throw new ArgumentException("Custom item state must not contain NUL", nameof(state));
+        if (state.Contains('\0'))
+        {
+            throw new ArgumentException("Custom item state must not contain NUL", nameof(state));
+        }
         var bytes = GameText.Encode(state, GameText.MaxCustomStateBytes, nameof(state));
         fixed (byte* p = bytes)
             return Accepted(gameplayApi.CustomItemSetState(Api.Ctx, serial, generation, p, bytes.Length));
@@ -124,7 +142,10 @@ public static unsafe partial class SlForgeGame
     }
 
     internal static bool CustomItemDestroy(ushort serial, ulong generation)
-    { EnsureGameplayApi(); return Accepted(gameplayApi.CustomItemDestroy(Api.Ctx, serial, generation)); }
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.CustomItemDestroy(Api.Ctx, serial, generation));
+    }
 
     internal static bool TryCustomItemTypeOf(ushort serial, ulong generation, out string typeId)
     {

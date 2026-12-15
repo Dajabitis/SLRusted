@@ -8,7 +8,9 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         if (!float.IsFinite(tickIntervalSeconds) || tickIntervalSeconds < 0.05f || tickIntervalSeconds > 60f)
+        {
             throw new ArgumentOutOfRangeException(nameof(tickIntervalSeconds));
+        }
         var idBytes = CustomItemIdBytes(id, nameof(id));
         var ownerBytes = CustomItemIdBytes(owner, nameof(owner));
         generation = 0;
@@ -72,7 +74,9 @@ public static unsafe partial class SlForgeGame
         ArgumentNullException.ThrowIfNull(state);
         ValidateEffectParameters(intensity, durationSeconds, healPerSecond);
         if (state.Contains('\0'))
+        {
             throw new ArgumentException("Custom effect state must not contain NUL", nameof(state));
+        }
         var typeBytes = CustomItemIdBytes(typeId, nameof(typeId));
         var stateBytes = GameText.Encode(state, GameText.MaxCustomStateBytes, nameof(state));
         generation = 0;
@@ -92,7 +96,10 @@ public static unsafe partial class SlForgeGame
     }
 
     internal static bool CustomEffectRemove(EntityHandle h, ulong incarnation, ulong generation)
-    { EnsureGameplayApi(); return Accepted(gameplayApi.CustomEffectRemove(Api.Ctx, h, incarnation, generation)); }
+    {
+        EnsureGameplayApi();
+        return Accepted(gameplayApi.CustomEffectRemove(Api.Ctx, h, incarnation, generation));
+    }
 
     internal static bool TryCustomEffectInfo(EntityHandle h, ulong incarnation, ulong generation,
         out float intensity, out float remainingSeconds, out float healPerSecond, out string state)
@@ -135,7 +142,9 @@ public static unsafe partial class SlForgeGame
         EnsureGameplayApi();
         ArgumentNullException.ThrowIfNull(state);
         if (state.Contains('\0'))
+        {
             throw new ArgumentException("Custom effect state must not contain NUL", nameof(state));
+        }
         var bytes = GameText.Encode(state, GameText.MaxCustomStateBytes, nameof(state));
         fixed (byte* p = bytes)
             return Accepted(gameplayApi.CustomEffectSetState(Api.Ctx, h, incarnation, generation, p, bytes.Length));
@@ -153,10 +162,16 @@ public static unsafe partial class SlForgeGame
     private static void ValidateEffectParameters(float intensity, float durationSeconds, float healPerSecond)
     {
         if (!float.IsFinite(intensity) || intensity < 0 || intensity > 10000f)
+        {
             throw new ArgumentOutOfRangeException(nameof(intensity));
+        }
         if (!float.IsFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 3600f)
+        {
             throw new ArgumentOutOfRangeException(nameof(durationSeconds));
+        }
         if (!float.IsFinite(healPerSecond) || healPerSecond < 0 || healPerSecond > 1000f)
+        {
             throw new ArgumentOutOfRangeException(nameof(healPerSecond));
+        }
     }
 }

@@ -49,13 +49,20 @@ public static unsafe partial class SlForgeGame
     internal static void VerifyLayout()
     {
         VerifyGeneratedLayout();
-        string[] slots = [ "Ctx", "PlayerInfo", "PlayerGetHealth", "PlayerSetHealth", "ObjectExists", "PlayerHandle", "ObjectHandle" ];
+        string[] slots = ["Ctx", "PlayerInfo", "PlayerGetHealth", "PlayerSetHealth", "ObjectExists", "PlayerHandle", "ObjectHandle"];
         for (int i = 0; i < slots.Length; ++i)
+        {
             if (Marshal.OffsetOf<GameApiNative>(slots[i]) != i * IntPtr.Size)
+            {
                 throw new ArgumentException($"ABI slot mismatch for {slots[i]}");
+            }
+        }
+
         if (sizeof(PlayerInfoNative) != 16 ||
             System.Runtime.InteropServices.Marshal.OffsetOf<PlayerInfoNative>(nameof(PlayerInfoNative.PlayerId)) != 8)
+        {
             throw new ArgumentException("ABI layout mismatch for PlayerInfoNative");
+        }
     }
 
     internal static void SetApi(GameApiNative api)
@@ -64,7 +71,9 @@ public static unsafe partial class SlForgeGame
         // Preserve the ABI-2 layout; reject incomplete tables before publishing them.
         if (api.PlayerInfo == null || api.PlayerGetHealth == null || api.PlayerSetHealth == null ||
             api.ObjectExists == null || api.PlayerHandle == null || api.ObjectHandle == null)
+        {
             throw new ArgumentException("Incomplete game API table", nameof(api));
+        }
         ResetPlayerApi();
         ResetGameplayApi();
         ResetWorldApi();
@@ -72,6 +81,7 @@ public static unsafe partial class SlForgeGame
         System.Threading.Volatile.Write(ref ApiReady, 1);
         System.Threading.Volatile.Write(ref ownerThread, System.Environment.CurrentManagedThreadId);
     }
+
     internal static void Reset()
     {
         System.Threading.Volatile.Write(ref ownerThread, 0);
@@ -86,11 +96,17 @@ public static unsafe partial class SlForgeGame
     {
         int owner = System.Threading.Volatile.Read(ref ownerThread);
         if (owner == 0)
+        {
             throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
+        }
         if (owner != System.Environment.CurrentManagedThreadId)
+        {
             throw new GameApiUnavailableException(GameApiUnavailableReason.WrongThread);
+        }
         if (System.Threading.Volatile.Read(ref ApiReady) == 0)
+        {
             throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
+        }
     }
 
     /// <summary>Resolves a live handle. Returns false and clears the result for a stale or missing player.</summary>
@@ -134,7 +150,11 @@ public static unsafe partial class SlForgeGame
             return false;
         }
         var candidate = new GameObject(handle);
-        if (!candidate.Exists) { obj = default; return false; }
+        if (!candidate.Exists)
+        {
+            obj = default;
+            return false;
+        }
         obj = candidate;
         return true;
     }

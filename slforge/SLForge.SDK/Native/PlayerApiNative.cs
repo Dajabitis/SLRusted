@@ -31,7 +31,9 @@ public static unsafe partial class SlForgeGame
     {
         Ensure();
         if (!HasPlayerApiV1)
+        {
             throw new NotSupportedException("The host does not provide the SLForge player extension V1");
+        }
     }
 
     /// <summary>Count-only probe of the list protocol (no buffer, no entries built).</summary>
@@ -62,7 +64,10 @@ public static unsafe partial class SlForgeGame
             return false;
         }
         if (result.Alive is not (0 or 1) || result.HasHealth is not (0 or 1) ||
-            result.CurrentSerial > ushort.MaxValue) throw InvalidResult();
+            result.CurrentSerial > ushort.MaxValue)
+        {
+            throw InvalidResult();
+        }
         value = result;
         return true;
     }
@@ -93,7 +98,10 @@ public static unsafe partial class SlForgeGame
     internal static void SetPlayerMaxHealth(EntityHandle handle, float value)
     {
         EnsurePlayerApi();
-        if (!float.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(nameof(value));
+        if (!float.IsFinite(value) || value < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(value));
+        }
         Check(playerApi.SetMaxHealth(Api.Ctx, handle, value));
     }
 
@@ -101,7 +109,9 @@ public static unsafe partial class SlForgeGame
     {
         EnsurePlayerApi();
         if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+        {
             throw new ArgumentOutOfRangeException(nameof(position));
+        }
         int status = playerApi.Teleport(Api.Ctx, handle, position.X, position.Y, position.Z);
         return Accepted(status);
     }
