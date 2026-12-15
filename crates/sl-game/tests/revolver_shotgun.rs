@@ -8,7 +8,7 @@ use std::path::Path;
 
 use mirror_proto::NetworkWriter;
 use sl_game::firearms::{
-    AddReason, AmmoBank, Effect, FirearmTemplates, Firearms, Shot, ShotKind, write_autosync,
+    AddReason, AmmoBank, Effect, FirearmTemplates, Firearms, Shot, ShotKind, To, write_autosync,
 };
 use sl_game::fpc::write_player_id;
 use sl_game::inventory::item;
@@ -840,6 +840,162 @@ fn shotgun_rejects_duplicate_reload_without_stopping_active_reload() {
     );
     run(&mut fa, serial, &mut bank, 2.6, 12.0);
     assert!(!fa.get(serial).unwrap().busy());
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShotgunReloadEffect {
+    Start,
+    Stop,
+    ClearAnimation,
+    Phase(i32, bool),
+}
+
+/// Only the reload lifecycle; loadable-ammo notifications and unrelated syncs
+/// are not part of the one-shot animation cleanup contract.
+fn shotgun_reload_effects(reloader: u8, effects: &[Effect]) -> Vec<ShotgunReloadEffect> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::ReloadPhase { phase, unloading } => {
+                Some(ShotgunReloadEffect::Phase(*phase, *unloading))
+            }
+            Effect::Rpc {
+                to: To::All,
+                payload,
+            } => match payload.as_slice() {
+                // AnimatorReloaderModuleBase.ReloaderMessageHeader and
+                // AnimationToggleableReloaderModule.RpcType.StopAnimations.
+                [id, 0] if *id == reloader => Some(ShotgunReloadEffect::Start),
+                [id, 2] if *id == reloader => Some(ShotgunReloadEffect::Stop),
+                [id, 4, 1] if *id == reloader => Some(ShotgunReloadEffect::ClearAnimation),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn equipped_shotgun_for_reload() -> (Firearms, Bank, u16, u8) {
+    // These are strict extracted-fixture tests, even when the ordinary suite
+    // permits other tests in this file to skip a missing fixture.
+    let data = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        std::path::PathBuf::from,
+    );
+    let path = data.join("world/items.json");
+    let json = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("required shotgun fixture {}: {err}", path.display()));
+    let templates = FirearmTemplates::parse(&json).expect("parse the game item fixtures");
+    let reloader = templates
+        .get(item::GUN_SHOTGUN)
+        .expect("required shotgun fixture")
+        .reloader_sync_id();
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank([(item::AMMO_12GAUGE, 20)].into());
+    let serial = 9;
+    fa.on_added(
+        serial,
+        item::GUN_SHOTGUN,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    run(&mut fa, serial, &mut bank, 0.0, 2.5);
+    let gun = fa.get(serial).unwrap();
+    // The first-draw animation opens two tube slots without firing.
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (12, 2));
+    assert!(!gun.busy());
+    (fa, bank, serial, reloader)
+}
+
+#[test]
+fn shotgun_admitted_reload_finishes_and_answers_only_one_late_stop() {
+    use ShotgunReloadEffect::{ClearAnimation, Phase, Start, Stop};
+
+    let (mut fa, mut bank, serial, reloader) = equipped_shotgun_for_reload();
+    let start = fa
+        .on_command(serial, &[reloader, 0], &mut bank, 2.5)
+        .unwrap();
+    assert_eq!(
+        shotgun_reload_effects(reloader, &start),
+        [Start, Phase(0, false)]
+    );
+    let finish = run(&mut fa, serial, &mut bank, 2.5, 5.0);
+    assert_eq!(
+        shotgun_reload_effects(reloader, &finish),
+        [Phase(1, false), Stop]
+    );
+
+    let ammo = |fa: &Firearms, bank: &Bank| {
+        let gun = fa.get(serial).unwrap();
+        assert!(!gun.busy());
+        (
+            gun.magazine_ammo(),
+            gun.chambered(),
+            bank.ammo(item::AMMO_12GAUGE),
+        )
+    };
+    assert_eq!(ammo(&fa, &bank), (14, 2, 18));
+    let late = fa
+        .on_command(serial, &[reloader, 2], &mut bank, 5.0)
+        .unwrap();
+    assert_eq!(shotgun_reload_effects(reloader, &late), [ClearAnimation]);
+    let duplicate = fa
+        .on_command(serial, &[reloader, 2], &mut bank, 5.1)
+        .unwrap();
+    assert!(duplicate.is_empty());
+    assert_eq!(ammo(&fa, &bank), (14, 2, 18));
+}
+
+#[test]
+fn shotgun_cancel_and_holster_leave_no_late_stop_for_the_next_idle_period() {
+    use ShotgunReloadEffect::{ClearAnimation, Phase, Start, Stop};
+
+    let (mut fa, mut bank, serial, reloader) = equipped_shotgun_for_reload();
+    let reload = [reloader, 0];
+    let stop = [reloader, 2];
+    let start = fa.on_command(serial, &reload, &mut bank, 2.5).unwrap();
+    assert_eq!(
+        shotgun_reload_effects(reloader, &start),
+        [Start, Phase(0, false)]
+    );
+    let cancelled = fa.on_command(serial, &stop, &mut bank, 2.6).unwrap();
+    assert_eq!(
+        shotgun_reload_effects(reloader, &cancelled),
+        [Phase(2, false), ClearAnimation]
+    );
+    let finish = run(&mut fa, serial, &mut bank, 2.6, 4.0);
+    assert_eq!(shotgun_reload_effects(reloader, &finish), [Stop]);
+    assert!(!fa.get(serial).unwrap().busy());
+    assert!(
+        fa.on_command(serial, &stop, &mut bank, 4.0)
+            .unwrap()
+            .is_empty()
+    );
+
+    let restart = fa.on_command(serial, &reload, &mut bank, 4.1).unwrap();
+    assert_eq!(
+        shotgun_reload_effects(reloader, &restart),
+        [Start, Phase(0, false)]
+    );
+    let holstered = fa.on_holstered_with_bank(serial, &mut bank);
+    assert_eq!(
+        shotgun_reload_effects(reloader, &holstered),
+        [Phase(2, false), Stop]
+    );
+    // Checking after re-equip is essential: a command while holstered would
+    // be rejected before the reloader saw it, even with a stale token.
+    fa.on_equipped(serial, 4.2);
+    assert!(!fa.get(serial).unwrap().busy());
+    assert!(
+        fa.on_command(serial, &stop, &mut bank, 4.3)
+            .unwrap()
+            .is_empty()
+    );
+    let gun = fa.get(serial).unwrap();
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (12, 2));
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 20);
 }
 
 #[test]
