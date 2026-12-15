@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>GlowPaletteProbe</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>../sdk/SLForge.SDK.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <ProjectReference Include="../wrapper/Generated.csproj" />
+  </ItemGroup>
+</Project>

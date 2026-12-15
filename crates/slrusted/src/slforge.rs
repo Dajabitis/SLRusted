@@ -2080,6 +2080,7 @@ mod tests {
         harness.host = None;
     }
 
+    mod glow_palette;
     mod native_runtime;
     mod public_api;
     use super::*;

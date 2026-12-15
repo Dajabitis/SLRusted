@@ -1,0 +1,6 @@
+{
+  "id": "test.glow-palette",
+  "entryAssembly": "GlowPaletteProbe.dll",
+  "entryType": "SLForge.Fixtures.GlowPalette.GlowPaletteProbe",
+  "apiVersion": 1
+}

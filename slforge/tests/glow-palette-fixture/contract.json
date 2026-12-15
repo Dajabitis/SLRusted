@@ -1,0 +1,44 @@
+{
+  "serviceId": "test.slforge.cosmetic.glow-color",
+  "version": 1,
+  "namespace": "SLForge.Fixture.GlowPaletteWire",
+  "className": "VisualPalette",
+  "dtos": [
+    {
+      "name": "Rgba",
+      "fields": [
+        {
+          "name": "r",
+          "csType": "float"
+        },
+        {
+          "name": "g",
+          "csType": "float"
+        },
+        {
+          "name": "b",
+          "csType": "float"
+        },
+        {
+          "name": "a",
+          "csType": "float"
+        }
+      ]
+    }
+  ],
+  "enums": [],
+  "events": [],
+  "methods": [
+    {
+      "name": "to_glow_color",
+      "csName": "ToGlowColor",
+      "parameters": [
+        {
+          "name": "input",
+          "csType": "Rgba"
+        }
+      ],
+      "result": "Rgba"
+    }
+  ]
+}
