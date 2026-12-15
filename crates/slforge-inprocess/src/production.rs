@@ -27,7 +27,9 @@ use sl_plugin_api::{
 
 mod damage_patch;
 mod medkit_activation;
+mod player_view;
 mod private_point_light;
+pub use player_view::{PlayerViewApiV1, PlayerViewPositionV1};
 pub use private_point_light::{PointLightHandleV1, PointLightStateV1, PrivatePointLightApiV1};
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
@@ -752,6 +754,8 @@ type ManagedSetGameplayApi = unsafe extern "system" fn(u32, u32, *const Gameplay
 
 type SetWorldApiFn = unsafe extern "C" fn(u32, u32, *const WorldApiV1) -> i32;
 type ManagedSetWorldApi = unsafe extern "system" fn(u32, u32, *const WorldApiV1) -> i32;
+type SetPlayerViewApiFn = unsafe extern "C" fn(u32, u32, *const PlayerViewApiV1) -> i32;
+type ManagedSetPlayerViewApi = unsafe extern "system" fn(u32, u32, *const PlayerViewApiV1) -> i32;
 type SetPrivatePointLightApiFn =
     unsafe extern "C" fn(u32, u32, *const PrivatePointLightApiV1) -> i32;
 type ManagedSetPrivatePointLightApi =
@@ -879,6 +883,7 @@ pub struct Host {
     set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
     set_gameplay_api: Option<ManagedFunction<ManagedSetGameplayApi>>,
     set_world_api: Option<ManagedFunction<ManagedSetWorldApi>>,
+    set_player_view_api: Option<ManagedFunction<ManagedSetPlayerViewApi>>,
     set_private_point_light_api: Option<ManagedFunction<ManagedSetPrivatePointLightApi>>,
     set_negotiated_services: Option<ManagedFunction<SetNegotiatedServices>>,
     pending_work: Option<ManagedFunction<ManagedPendingWork>>,
@@ -1421,6 +1426,12 @@ impl Host {
                 pdcstr!("SetWorldApiV1"),
             )
             .ok();
+        let set_player_view_api = loader
+            .get_function_with_unmanaged_callers_only::<SetPlayerViewApiFn>(
+                name,
+                pdcstr!("SetPlayerViewApiV1"),
+            )
+            .ok();
         let set_private_point_light_api = loader
             .get_function_with_unmanaged_callers_only::<SetPrivatePointLightApiFn>(
                 name,
@@ -1679,6 +1690,7 @@ impl Host {
             set_player_api,
             pending_work,
             set_world_api,
+            set_player_view_api,
             set_private_point_light_api,
             set_negotiated_services,
             set_gameplay_api,
@@ -3920,6 +3932,20 @@ impl Host {
         let status = unsafe { (setter)(1, std::mem::size_of::<WorldApiV1>() as u32, &api) };
         if status != 0 {
             return Err(format!("managed world API setup failed: {status}"));
+        }
+        Ok(true)
+    }
+
+    /// Independently versioned optional Ready player view read.
+    pub fn set_player_view_api(&self, api: PlayerViewApiV1) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_player_view_api else {
+            return Ok(false);
+        };
+        // SAFETY: matching trusted managed assembly validates version and exact table size.
+        let status = unsafe { (setter)(1, std::mem::size_of::<PlayerViewApiV1>() as u32, &api) };
+        if status != 0 {
+            return Err(format!("managed player view API setup failed: {status}"));
         }
         Ok(true)
     }

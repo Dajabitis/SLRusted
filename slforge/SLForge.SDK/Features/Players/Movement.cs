@@ -8,6 +8,19 @@ public readonly struct Movement : IEquatable<Movement>
     public EntityHandle Handle { get; }
     internal Movement(EntityHandle handle) => Handle = handle;
 
+    /// <summary>Whether the host offers the optional copied Ready-player view read.</summary>
+    public static bool SupportsEffectiveViewPosition => SlForgeGame.HasPlayerViewApiV1;
+
+    /// <summary>
+    /// Copies this Ready player's effective server-side role position, or that of its
+    /// current player spectating target. Missing or non-player targets use the player's
+    /// own stored role position. This is not a Unity camera or transform.
+    /// </summary>
+    /// <returns>False for absent capability, a missing/stale handle or an unready viewer.</returns>
+    /// <remarks>When supported, requires the existing owner-command read context.</remarks>
+    public bool TryGetEffectiveViewPosition(out Vector3 position) =>
+        SlForgeGame.TryReadEffectiveViewPosition(Handle, out position);
+
     /// <summary>Stored role pose; not the camera or a valid world pose for every role.</summary>
     public Vector3 StoredPosition => PlayerStateSnapshot.RoleOf(SlForgeGame.ReadPlayerState(Handle)).StoredPosition;
     public float StoredYaw => SlForgeGame.ReadPlayerState(Handle).Yaw;

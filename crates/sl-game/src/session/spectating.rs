@@ -4,8 +4,13 @@
 use std::collections::{HashMap, HashSet};
 
 use mirror_proto::NetworkReader;
+use sl_net::world::{HOST_CONNECTION, World};
+use sl_net::{ConnectionId, MirrorServer};
 
-use crate::roles::PlayerRole;
+use super::Session;
+use crate::geometry::Vec3;
+use crate::players::Players;
+use crate::roles::{PlayerRole, role};
 
 pub const SPECTATED_NET_ID_SYNC_MESSAGE: &str =
     "PlayerRoles.Spectating.SpectatorNetworking+SpectatedNetIdSyncMessage";
@@ -148,6 +153,44 @@ impl Spectating {
             self.targets.insert(*observer, 0);
         }
         observers
+    }
+}
+
+impl Session {
+    /// Copies the Ready viewer's server-side role anchor, or the role anchor
+    /// of its currently selected player target. This is not a camera transform.
+    /// Non-player/unresolved targets fall back to the viewer's own role anchor.
+    pub fn ready_effective_player_view_position(
+        &self,
+        viewer: ConnectionId,
+        players: &Players,
+        world: &World,
+        server: &MirrorServer,
+    ) -> Option<Vec3> {
+        if viewer <= HOST_CONNECTION || !server.is_ready(viewer) {
+            return None;
+        }
+        let viewer_handle = players.get(viewer)?;
+        if world.player(viewer) != Some(viewer_handle.net_id)
+            || self.plugin_player_incarnation(viewer) == 0
+        {
+            return None;
+        }
+        let own = self.role(viewer)?;
+        let finite = |position: &Vec3| position.iter().all(|coordinate| coordinate.is_finite());
+        if matches!(own.role, role::SPECTATOR | role::OVERWATCH)
+            && let Some(target_net_id) = self.spectating.target_of(viewer).filter(|id| *id != 0)
+            && let Some(position) = self.player_order().iter().copied().find_map(|conn| {
+                let handle = players.get(conn)?;
+                if handle.net_id != target_net_id || world.player(conn) != Some(target_net_id) {
+                    return None;
+                }
+                self.role(conn).map(|state| state.position).filter(finite)
+            })
+        {
+            return Some(position);
+        }
+        finite(&own.position).then_some(own.position)
     }
 }
 

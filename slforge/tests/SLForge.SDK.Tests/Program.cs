@@ -48,6 +48,12 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_PLAYER_VIEW_CAPABILITY_ONLY") == "1")
+            {
+                PlayerViewCapabilityTests();
+                Console.WriteLine($"PASS: {assertions} player view capability assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_LIGHT_CAPABILITY_ONLY") == "1")
             {
                 PrivatePointLightCapabilityTests();

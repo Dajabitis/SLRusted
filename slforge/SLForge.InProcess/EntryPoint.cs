@@ -593,6 +593,20 @@ public static unsafe class EntryPoint
         catch (Exception) { return 2; }
     }
 
+    /// <summary>Separate optional Ready-player view read; existing ABI tables are unchanged.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetPlayerViewApiV1(uint version, uint size, IntPtr api)
+    {
+        if (manager is null || api == IntPtr.Zero || version != 1 ||
+            size != (uint)sizeof(SLForge.SDK.Native.PlayerViewApiNative)) return 1;
+        try
+        {
+            SLForge.SDK.Native.SlForgeGame.SetPlayerViewApi(*(SLForge.SDK.Native.PlayerViewApiNative*)api);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     /// <summary>Separate optional leaf: no change to the ABI22 or WorldApiV1 table.</summary>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int SetPrivatePointLightApiV1(uint version, uint size, IntPtr api)

@@ -13,6 +13,7 @@ use sl_game::players::Players;
 
 mod gameplay;
 mod native;
+mod player_view_api;
 mod private_point_light_api;
 mod world_api;
 use sl_game::session::Session;
@@ -1527,6 +1528,11 @@ impl Runtime {
             crate::log(
                 "SLForge: managed host has no WorldApiV1 extension; world APIs are unavailable",
             );
+        }
+        match host.set_player_view_api(player_view_api::table()) {
+            Ok(true) => {}
+            Ok(false) => crate::log("SLForge: managed host has no PlayerViewApiV1"),
+            Err(error) => crate::log(format!("SLForge: PlayerViewApiV1 unavailable: {error}")),
         }
         match host.set_private_point_light_api(private_point_light_api::table()) {
             Ok(true) => {}
