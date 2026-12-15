@@ -1,5 +1,6 @@
 //! Public owner-thread scene API through real CLR + Rust Session, without sockets.
 use super::*;
+use sl_plugin_api::damage_patch::DamageArguments;
 
 #[test]
 #[ignore = "run slforge/tests/run-scene.ps1 with the .NET 8 nethost"]
@@ -22,7 +23,24 @@ fn scene_owner_round_trip() {
             "Observer scene intact."
         );
     };
+    let patch_is_live_once = |f: &mut Harness| {
+        let patches = f
+            .server
+            .plugin_events()
+            .active_damage_patches()
+            .expect("scene owner patch registered through the production bridge");
+        assert_eq!(
+            patches.evaluate(DamageArguments {
+                amount: 1.0,
+                multiplier: 1.0,
+            }),
+            3.0,
+            "exactly one live managed prefix"
+        );
+        assert_eq!(patches.rejected(), 0, "a stale patch was invoked");
+    };
     observer_is_live(&mut f); // The linked provider was available in OnEnabled.
+    patch_is_live_once(&mut f);
     f.drain();
     let log = |f: &Harness| f.read("scene-probe/scene.log");
     assert_eq!(log(&f), "verified\n");
@@ -56,6 +74,7 @@ fn scene_owner_round_trip() {
     f.drain();
     assert_eq!(log(&f), "verified\nretired\nverified\n");
     observer_is_live(&mut f); // The same old handle resolves after another owner reloads.
+    patch_is_live_once(&mut f); // The same patch ID now belongs only to the new generation.
     assert_eq!(f.read(timer), "delivered\n", "a retired timer fired");
     queue_timer(&mut f);
     f.drain();
@@ -75,7 +94,13 @@ fn scene_owner_round_trip() {
     f.host("slforge unload scene-probe");
     assert_eq!(log(&f), "verified\nretired\nverified\nrestart\nretired\n");
     assert_eq!(f.session.pickup_views(&f.world).len(), 1);
+    assert!(
+        f.server.plugin_events().active_damage_patches().is_none(),
+        "the retired scene generation left a live damage patch"
+    );
+    observer_is_live(&mut f);
     f.runtime.shutdown();
     assert!(f.runtime.shutdown);
     println!("SLFORGE_SCENE_REAL_OWNER_VERIFIED=1");
+    println!("SLFORGE_LINKED_DAMAGE_SCENE_VERIFIED=1");
 }

@@ -92,6 +92,7 @@ public sealed class SceneProbe : Plugin
 
     public override void OnEnabled()
     {
+        Patches.Damage.Prefix("scene-probe:damage", static args => DamagePrefix.Continue(args.Amount + 2.0f));
         OnServerReady(Run);
         Commands.Register("scene-probe-queue-timer", _ =>
         {
