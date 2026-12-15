@@ -1624,6 +1624,31 @@ impl Dynamics {
         true
     }
 
+    /// Eject a Pocket Dimension pickup with the stock return velocity rather than its old motion.
+    pub fn return_pocket_pickup(
+        &mut self,
+        net_id: u32,
+        position: Vec3,
+        rotation: [f32; 4],
+        lateral_drift: [f32; 2],
+    ) -> bool {
+        let vertical_speed = self.world.gravity.y;
+        let Some(body) = self
+            .items
+            .get(&net_id)
+            .and_then(|&handle| self.world.bodies.get_mut(handle))
+        else {
+            return false;
+        };
+        body.set_linvel(
+            [lateral_drift[0], vertical_speed, lateral_drift[1]].into(),
+            true,
+        );
+        body.set_position(pose(position, rotation), true);
+        self.dirty = true;
+        true
+    }
+
     pub fn apply_impulse(&mut self, net_id: u32, impulse: Vec3) -> bool {
         if let Some(body) = self.dynamic_body_mut(net_id) {
             body.apply_impulse(impulse.into(), true);
@@ -2762,6 +2787,26 @@ mod tests {
             angular_velocity: [0.0, 2.0, 0.0],
             sleeping: false,
         }
+    }
+
+    #[test]
+    fn pocket_return_replaces_linear_velocity_without_losing_spin() {
+        let mut map = world_with_three_part_pickup();
+        let sim = map.dynamics_mut().unwrap();
+        sim.world.gravity.y = -7.25;
+        let before = thrown([0.0, 3.0, 0.0]);
+        assert!(sim.spawn_item(ID, ASSET, before, Some(0.8), false, None));
+
+        let exit_position = [1.0, 12.0, 3.0];
+        let lateral_drift = [0.2, -0.2];
+        assert!(sim.return_pocket_pickup(ID, exit_position, before.rotation, lateral_drift));
+
+        let after = sim.motion(ID).expect("return retains the same pickup");
+        assert_eq!(after.position, exit_position);
+        assert_eq!(after.rotation, before.rotation);
+        assert_eq!(after.velocity, [0.2, -7.25, -0.2]);
+        assert_eq!(after.angular_velocity, before.angular_velocity);
+        assert!(!after.sleeping);
     }
 
     #[test]

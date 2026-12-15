@@ -214,7 +214,15 @@ impl Session {
                             .as_mut()
                             .and_then(sl_physics::PhysicsWorld::dynamics_mut)
                         {
-                            dynamics.teleport(net_id, position, object.rotation);
+                            // As for the other Pocket pickup choices, use the owner thread's
+                            // local randomness, independent of explicitly seeded game streams.
+                            const LATERAL_DRIFT: f32 = 0.2;
+                            let mut rng = rand::thread_rng();
+                            let drift = [
+                                rng.gen_range(-LATERAL_DRIFT..=LATERAL_DRIFT),
+                                rng.gen_range(-LATERAL_DRIFT..=LATERAL_DRIFT),
+                            ];
+                            dynamics.return_pocket_pickup(net_id, position, object.rotation, drift);
                         }
                     }
                     self.pocket_dimension.remove_item(net_id);
