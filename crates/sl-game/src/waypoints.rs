@@ -196,7 +196,9 @@ impl Movable {
             ),
             rotation: multiply(delta, motion.rotation),
             velocity: rotate(delta, motion.velocity),
-            angular_velocity: rotate(delta, motion.angular_velocity),
+            // PickupStandardPhysics.OnWaypointMoved and Dynamics::move_waypoint
+            // rotate linear velocity only. ServerWriteRigidbody sends spin in world axes.
+            angular_velocity: motion.angular_velocity,
             sleeping: motion.sleeping,
         }
     }
@@ -779,6 +781,59 @@ mod tests {
         let ordinary = w.relative_pickup(world_position);
         assert_eq!(ordinary.waypoint, FIRST_ID);
         assert!(crate::geometry::length(sub(w.world(&ordinary), world_position)) < 2.0 / 256.0);
+    }
+
+    #[test]
+    fn pickup_spin_stays_world_aligned_between_cabin_samples() {
+        use crate::geometry::{length, read_low_precision_quaternion, yaw_rotation};
+
+        let mut w = Waypoints::default();
+        let identity = yaw_rotation(0.0);
+        let turn = yaw_rotation(90.0);
+        let spin = [0.5, 2.0, -3.0];
+        let local = [0.0, 1.0, 0.5];
+        let position = [10.5, 1.0, 0.0];
+        w.set_movable(1, [10.0, 0.0, 0.0], turn, [0.0; 3], [5.0; 3]);
+        w.set_physics_sample(1, Motion::at([0.0; 3], identity));
+
+        // Check each direction independently: two inverse spin rotations would
+        // cancel in a round trip, but both intermediate snapshots would be wrong.
+        let solver = w.spawn_motion(Motion {
+            velocity: [2.0, 0.0, 0.0],
+            angular_velocity: spin,
+            ..Motion::at(position, turn)
+        });
+        assert!(length(sub(solver.position, local)) < 1e-5);
+        assert!(length(sub(solver.velocity, [0.0, 0.0, 2.0])) < 1e-5);
+        assert_eq!(solver.angular_velocity, spin);
+
+        let (projected, relative) = w.project_physics(Motion {
+            velocity: [0.0, 0.0, 2.0],
+            angular_velocity: spin,
+            ..Motion::at(local, identity)
+        });
+        assert!(length(sub(projected.position, position)) < 1e-5);
+        assert_eq!(relative.waypoint, 1);
+        assert_eq!(relative.offset(), local);
+        let mut writer = NetworkWriter::new();
+        assert!(crate::pickups::write_relative_motion(
+            &mut writer,
+            7,
+            projected,
+            false,
+            &w,
+            relative,
+        ));
+        let mut reader = NetworkReader::new(writer.as_bytes());
+        assert_eq!(reader.read_u8().unwrap(), 7);
+        assert_eq!(RelativePosition::read(&mut reader).unwrap(), relative);
+        assert_eq!(
+            read_low_precision_quaternion(&mut reader).unwrap(),
+            identity
+        );
+        assert!(length(sub(reader.read_vector3().unwrap(), [2.0, 0.0, 0.0])) < 1e-5);
+        assert_eq!(reader.read_vector3().unwrap(), spin);
+        assert_eq!(reader.remaining(), 0);
     }
 
     #[test]
