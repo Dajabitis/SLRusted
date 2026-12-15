@@ -3860,7 +3860,8 @@ impl Session {
             .destroy_private_primitive(net, recipient, world, server, now)
     }
 
-    pub(crate) fn plugin_spawn_private_point_light(
+    #[doc(hidden)]
+    pub fn plugin_spawn_private_point_light(
         &self,
         spec: crate::admin_toys::PointLightSpec,
         recipient: ConnectionId,
@@ -3872,7 +3873,8 @@ impl Session {
             .spawn_private_point_light(spec, recipient, world, server, now)
     }
 
-    pub(crate) fn plugin_update_private_point_light(
+    #[doc(hidden)]
+    pub fn plugin_update_private_point_light(
         &self,
         net: u32,
         recipient: ConnectionId,
@@ -3881,6 +3883,20 @@ impl Session {
     ) -> Option<()> {
         self.admin_toys
             .update_private_point_light(net, recipient, spec, world)
+    }
+
+    /// Retire the exact private point-light prefab, not a primitive or generic toy.
+    #[doc(hidden)]
+    pub fn plugin_destroy_private_point_light(
+        &self,
+        net: u32,
+        recipient: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        self.admin_toys
+            .destroy_private_point_light(net, recipient, world, server, now)
     }
 
     /// Spawns many public primitives at once (visual-only, physics-only or combined by

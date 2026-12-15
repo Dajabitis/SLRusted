@@ -27,6 +27,8 @@ use sl_plugin_api::{
 
 mod damage_patch;
 mod medkit_activation;
+mod private_point_light;
+pub use private_point_light::{PointLightHandleV1, PointLightStateV1, PrivatePointLightApiV1};
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
 use crate::{MANAGED_ABI_VERSION, Version, managed_loader};
@@ -750,6 +752,10 @@ type ManagedSetGameplayApi = unsafe extern "system" fn(u32, u32, *const Gameplay
 
 type SetWorldApiFn = unsafe extern "C" fn(u32, u32, *const WorldApiV1) -> i32;
 type ManagedSetWorldApi = unsafe extern "system" fn(u32, u32, *const WorldApiV1) -> i32;
+type SetPrivatePointLightApiFn =
+    unsafe extern "C" fn(u32, u32, *const PrivatePointLightApiV1) -> i32;
+type ManagedSetPrivatePointLightApi =
+    unsafe extern "system" fn(u32, u32, *const PrivatePointLightApiV1) -> i32;
 
 /// Separately negotiated method-only extension; never part of ABI 22 tables.
 pub type NegotiatedServiceFn = unsafe extern "C" fn(
@@ -873,6 +879,7 @@ pub struct Host {
     set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
     set_gameplay_api: Option<ManagedFunction<ManagedSetGameplayApi>>,
     set_world_api: Option<ManagedFunction<ManagedSetWorldApi>>,
+    set_private_point_light_api: Option<ManagedFunction<ManagedSetPrivatePointLightApi>>,
     set_negotiated_services: Option<ManagedFunction<SetNegotiatedServices>>,
     pending_work: Option<ManagedFunction<ManagedPendingWork>>,
     stop: ManagedFunction<ManagedStart>,
@@ -1414,6 +1421,12 @@ impl Host {
                 pdcstr!("SetWorldApiV1"),
             )
             .ok();
+        let set_private_point_light_api = loader
+            .get_function_with_unmanaged_callers_only::<SetPrivatePointLightApiFn>(
+                name,
+                pdcstr!("SetPrivatePointLightApiV1"),
+            )
+            .ok();
         let set_damage_patches = loader
             .get_function_with_unmanaged_callers_only::<damage_patch::SetterFn>(
                 name,
@@ -1666,6 +1679,7 @@ impl Host {
             set_player_api,
             pending_work,
             set_world_api,
+            set_private_point_light_api,
             set_negotiated_services,
             set_gameplay_api,
             stop,
@@ -3906,6 +3920,28 @@ impl Host {
         let status = unsafe { (setter)(1, std::mem::size_of::<WorldApiV1>() as u32, &api) };
         if status != 0 {
             return Err(format!("managed world API setup failed: {status}"));
+        }
+        Ok(true)
+    }
+
+    /// Independently versioned, optional light extension. ABI22 is unchanged.
+    pub fn set_private_point_light_api(&self, api: PrivatePointLightApiV1) -> Result<bool, String> {
+        let _guard = self.enter_callback()?;
+        let Some(setter) = &self.set_private_point_light_api else {
+            return Ok(false);
+        };
+        // SAFETY: matching trusted managed assembly validates version and exact table size.
+        let status = unsafe {
+            (setter)(
+                1,
+                std::mem::size_of::<PrivatePointLightApiV1>() as u32,
+                &api,
+            )
+        };
+        if status != 0 {
+            return Err(format!(
+                "managed private point light API setup failed: {status}"
+            ));
         }
         Ok(true)
     }

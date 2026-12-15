@@ -77,6 +77,7 @@ public static unsafe partial class SlForgeGame
         ResetPlayerApi();
         ResetGameplayApi();
         ResetWorldApi();
+        ResetPrivatePointLightApi();
         Api = api;
         System.Threading.Volatile.Write(ref ApiReady, 1);
         System.Threading.Volatile.Write(ref ownerThread, System.Environment.CurrentManagedThreadId);
@@ -88,6 +89,7 @@ public static unsafe partial class SlForgeGame
         ResetPlayerApi();
         ResetGameplayApi();
         ResetWorldApi();
+        ResetPrivatePointLightApi();
         ApiReady = 0;
         Api = default;
     }

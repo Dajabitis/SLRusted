@@ -40,6 +40,14 @@ public readonly struct ClientWorld
 {
     private readonly EntityHandle player;
     internal ClientWorld(EntityHandle player) => this.player = player;
+    /// <summary>Whether this host installed the optional point-light table, not a phase permit.</summary>
+    public static bool SupportsPrivatePointLights => SlForgeGame.HasPrivatePointLightApiV1;
+
+    /// <summary>Spawn for this ready recipient only. False on unsupported host or unavailable scope/recipient.
+    /// No public light, collider or substitute is created. Call in the owner-command phase.</summary>
+    public bool TrySpawnPointLight(PointLightSettings settings, out ClientPointLight light) =>
+        SlForgeGame.TrySpawnPrivatePointLight(player, settings, out light);
+
     public bool TrySpawnPrimitive(PrimitiveShape shape, ObjectPose pose, Vector4 color, out ClientVisual visual)
         => SlForgeGame.SpawnPrivatePrimitive(player, new(shape, pose, color, PrimitiveFlags.Visible), out visual);
 }

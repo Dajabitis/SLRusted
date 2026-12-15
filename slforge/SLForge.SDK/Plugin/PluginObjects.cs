@@ -7,7 +7,7 @@ namespace SLForge.SDK.Plugin;
 /// Destroy cannot leak effects into later generations. Spawns outside any
 /// tagged callback (tag null) are not tracked and stay manual.
 /// </summary>
-internal static class PluginObjectTracker
+internal static partial class PluginObjectTracker
 {
     enum OwnedKind { Pickup, PrimitiveToy, PrivateVisual }
 
@@ -61,7 +61,10 @@ internal static class PluginObjectTracker
     internal static void ForgetRecipient(uint netId)
     {
         lock (Gate)
+        {
             Entries.RemoveAll(e => e.Kind == OwnedKind.PrivateVisual && e.Visual.RecipientNetId == netId);
+            ForgetPointLightRecipientLocked(netId);
+        }
     }
 
     static void Untrack(OwnedKind kind, EntityHandle handle, PrivateVisualNative visual)

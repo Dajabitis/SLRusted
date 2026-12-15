@@ -134,4 +134,24 @@ impl AdminToys {
         object.position = spec.position;
         Some(())
     }
+
+    pub(crate) fn destroy_private_point_light(
+        &self,
+        net: u32,
+        recipient: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(template) = self.templates.get(&ToyKind::LightSource) else {
+            return false;
+        };
+        if !world
+            .get(net)
+            .is_some_and(|object| object.asset_id == template.template.asset_id)
+        {
+            return false;
+        }
+        world.destroy_private_visual(server, net, recipient, now)
+    }
 }

@@ -13,6 +13,7 @@ use sl_game::players::Players;
 
 mod gameplay;
 mod native;
+mod private_point_light_api;
 mod world_api;
 use sl_game::session::Session;
 use sl_net::MirrorServer;
@@ -1526,6 +1527,13 @@ impl Runtime {
             crate::log(
                 "SLForge: managed host has no WorldApiV1 extension; world APIs are unavailable",
             );
+        }
+        match host.set_private_point_light_api(private_point_light_api::table()) {
+            Ok(true) => {}
+            Ok(false) => crate::log("SLForge: managed host has no PrivatePointLightApiV1"),
+            Err(error) => crate::log(format!(
+                "SLForge: PrivatePointLightApiV1 unavailable: {error}"
+            )),
         }
         attach(server.plugin_events(), &host).map_err(|e| e.to_string())?;
         let scopes_result = serde_json::to_string(&scopes)

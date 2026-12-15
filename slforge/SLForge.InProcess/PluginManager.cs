@@ -618,6 +618,7 @@ sealed unsafe partial class PluginManager : IDisposable
             scope=new Context(this,manifest.Id,plugin);
             scope.GenerationTag=generationTag;
             plugin.Attach(scope);
+            PluginObjectTracker.BeginPointLightScope(generationTag);
             SceneObject.BindPlugin(generationTag, plugin.Events);
             Action publishDamage = () => PublishDamageInterest(plugin);
             damageInterestHandlers[plugin] = publishDamage;
@@ -675,6 +676,7 @@ sealed unsafe partial class PluginManager : IDisposable
         {
             EndDamagePatchScope(generationTag);
             EndMedkitActivationScope(generationTag);
+            PluginObjectTracker.EndPointLightScope(generationTag);
             WithTag(generationTag, () => SceneObject.Retire(generationTag));
             NegotiatedService.EndScope(generationTag);
             if(plugin is not null)
@@ -735,6 +737,7 @@ sealed unsafe partial class PluginManager : IDisposable
         RebuildIds();
         EndDamagePatchScope(item.GenerationTag);
         EndMedkitActivationScope(item.GenerationTag);
+        PluginObjectTracker.EndPointLightScope(item.GenerationTag);
         WithTag(item.GenerationTag, () => SceneObject.Retire(item.GenerationTag));
         NegotiatedService.EndScope(item.GenerationTag);
         item.Instance.OwnerWork.Stop();
