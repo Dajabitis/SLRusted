@@ -725,9 +725,8 @@ pub struct Session {
     last_human_target: Option<u32>,
     /// The `Last Human Tracker` scene object registration (`LastHumanTracker`).
     last_human_tracker: Option<LastHumanTrackerObject>,
-    /// Pooled SCP-106 subroutine carryover (sync damage dict, stalk RPC type,
-    /// movement-detector anchor) captured when a state is dropped.
-    scp106_pool_stash: Option<(HashMap<i32, u8>, u8, [f32; 3])>,
+    /// Pooled SCP-106 prefab carryover, including its emergence boost timer.
+    scp106_pool_stash: Option<crate::scp106::PoolState>,
     /// Pooled SCP-096 carryover (charge pair, post-rage cooldown, slap side).
     scp096_pool_stash: Option<crate::scp096::PoolState>,
     /// Doors SCP-106 passed through at exact state 0 this tick
@@ -5956,8 +5955,7 @@ impl Session {
         }
         self.scp096_shield_blocked.remove(&conn);
         if let Some(s) = self.scp106.remove(&conn) {
-            self.scp106_pool_stash =
-                Some((s.sync_damage.clone(), s.stalk_rpc_type(), s.last_position()));
+            self.scp106_pool_stash = Some(s.pool_state());
         }
         self.scp953_queue_gone_disconnect(conn, net_id);
         self.scp953.remove(&conn);
@@ -7991,16 +7989,15 @@ impl Session {
             self.scp096.insert(conn, spawned);
         }
         if let Some(s) = self.scp106.remove(&conn) {
-            self.scp106_pool_stash =
-                Some((s.sync_damage.clone(), s.stalk_rpc_type(), s.last_position()));
+            self.scp106_pool_stash = Some(s.pool_state());
         }
         if r == role::SCP_106
             && let Some(p) = &self.scp106_params
         {
             let position = self.roles.get(&conn).map_or([0.0; 3], |s| s.position);
             let mut spawned = crate::scp106::Scp106::spawn(p, position);
-            if let Some((dict, rpc_type, last)) = self.scp106_pool_stash.take() {
-                spawned.restore_pool_state(dict, rpc_type, last);
+            if let Some(state) = self.scp106_pool_stash.take() {
+                spawned.restore_pool_state(state);
             }
             self.scp106.insert(conn, spawned);
         }

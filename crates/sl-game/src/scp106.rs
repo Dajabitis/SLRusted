@@ -284,6 +284,15 @@ pub struct Scp106 {
     speed_boost_remaining: f32,
 }
 
+/// The scope of state kept when an SCP-106 prefab is reused.
+pub struct PoolState {
+    sync_damage: std::collections::HashMap<i32, u8>,
+    stalk_rpc_type: u8,
+    last_position: Vec3,
+    // Update stops while the native pooled GameObject is inactive.
+    speed_boost_remaining: f32,
+}
+
 impl Scp106 {
     /// `SpawnObject` / `ResetObject`: vigor starts at 0 (`VigorStat.ClassChanged`).
     pub fn spawn(p: &Scp106Params, _position: Vec3) -> Self {
@@ -376,17 +385,21 @@ impl Scp106 {
         self.last_position
     }
 
-    /// Pooled-instance carryover: the vanilla subroutine objects are pooled and
-    /// `ResetObject` never clears `SyncDamage`, `_rpcType`, or `_lastPosition`.
-    pub fn restore_pool_state(
-        &mut self,
-        sync_damage: std::collections::HashMap<i32, u8>,
-        stalk_rpc_type: u8,
-        last_position: Vec3,
-    ) {
-        self.sync_damage = sync_damage;
-        self.stalk_rpc_type = stalk_rpc_type;
-        self.last_position = last_position;
+    /// Capture the last pooled instance's fields that the native reset leaves intact.
+    pub fn pool_state(&self) -> PoolState {
+        PoolState {
+            sync_damage: self.sync_damage.clone(),
+            stalk_rpc_type: self.stalk_rpc_type,
+            last_position: self.last_position,
+            speed_boost_remaining: self.speed_boost_remaining,
+        }
+    }
+
+    pub fn restore_pool_state(&mut self, state: PoolState) {
+        self.sync_damage = state.sync_damage;
+        self.stalk_rpc_type = state.stalk_rpc_type;
+        self.last_position = state.last_position;
+        self.speed_boost_remaining = state.speed_boost_remaining;
     }
 
     /// The room sent with the accepted atlas command (`_syncRoom`).
@@ -1683,10 +1696,62 @@ mod tests {
         a.last_position = [4.0, 5.0, 6.0];
 
         let mut b = Scp106::spawn(&p, [0.0; 3]);
-        b.restore_pool_state(a.sync_damage.clone(), a.stalk_rpc_type(), a.last_position());
+        b.restore_pool_state(a.pool_state());
         assert_eq!(b.sync_damage.get(&7), Some(&42));
         assert_eq!(b.stalk_rpc_type(), stalk_rpc::INACTIVE);
         assert_eq!(b.last_position(), [4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn emergence_boost_pauses_while_the_prefab_is_inactive() {
+        let p = params();
+        let owner = me();
+        let mut a = Scp106::spawn(&p, owner.position);
+        a.vigor = 1.0;
+        let mut out = Vec::new();
+        a.on_stalk(&p, &ctx(1.0), &owner, &mut out);
+        assert!(a.stalk_active);
+        a.update(&p, &ctx(1.0), &owner, &[], &no_room, 0.125, &mut out);
+        assert!(a.submerged);
+        a.on_stalk(&p, &ctx(5.125), &owner, &mut out);
+        assert!(!a.stalk_active);
+        a.update(&p, &ctx(5.125), &owner, &[], &no_room, 0.125, &mut out);
+        for tick in 1..=9 {
+            a.update(
+                &p,
+                &ctx(5.125 + f64::from(tick) * 0.125),
+                &owner,
+                &[],
+                &no_room,
+                0.125,
+                &mut out,
+            );
+        }
+        let boosted = p.normal_speed * SPEED_BOOST_MULTIPLIER;
+        assert_eq!(a.speed(), boosted);
+        assert_eq!(a.speed_boost_remaining, 4.75);
+
+        let mut fresh = Scp106::spawn(&p, owner.position);
+        fresh.update(&p, &ctx(100.0), &owner, &[], &no_room, 0.125, &mut out);
+        assert_eq!(fresh.speed(), p.normal_speed);
+
+        let mut reused = Scp106::spawn(&p, owner.position);
+        reused.restore_pool_state(a.pool_state());
+        for tick in 1..=38 {
+            reused.update(
+                &p,
+                &ctx(100.0 + f64::from(tick) * 0.125),
+                &owner,
+                &[],
+                &no_room,
+                0.125,
+                &mut out,
+            );
+            assert_eq!(reused.speed(), boosted);
+        }
+        assert_eq!(reused.speed_boost_remaining, 0.0);
+        reused.update(&p, &ctx(104.875), &owner, &[], &no_room, 0.125, &mut out);
+        assert_eq!(reused.speed(), p.normal_speed);
     }
 
     #[test]
