@@ -85,6 +85,25 @@ const FULL_RESTART_REJOIN_TIME: f32 = 25.0;
 fn restart_delay_byte(delay: f32) -> u8 {
     delay.clamp(0.0, 255.0).ceil() as u8
 }
+
+/// Admit an administrative round transition once. An in-process restart can wait in the
+/// existing single request flag, letting the owner poll the outstanding collision build
+/// with its original deadline. Whole-process restart and shutdown do not need that world.
+fn take_admin_round_restart_request(
+    pending: &mut bool,
+    restart_scheduled: bool,
+    physics_settled: bool,
+    next_round: NextRoundAction,
+) -> bool {
+    if restart_scheduled {
+        *pending = false;
+        return false;
+    }
+    if !physics_settled && next_round == NextRoundAction::DoNothing {
+        return false;
+    }
+    std::mem::take(pending)
+}
 /// `ServerLogs.AppendLog` writes queued entries every 100 ms.
 const SERVER_LOGS_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 /// `CustomNetworkManager.FastRestartDelay`.
@@ -200,9 +219,9 @@ type CollisionWorld = (
     u64,
 );
 
-/// Monotonic collision-build generation. Every `load_collisions` claims the next value;
-/// a background build whose generation is no longer current stops before the expensive
-/// work and before sending, so rapid restarts never run competing stale builds.
+/// Monotonic collision-build generation. Every `load_collisions` claims the next value.
+/// The worker checks it before expensive work and publication; it cannot interrupt a
+/// running build. The owner defers another in-process restart until physics is settled.
 static COLLISION_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn current_collision_generation() -> u64 {
@@ -234,8 +253,7 @@ fn load_collisions(
     if let Err(e) = std::thread::Builder::new()
         .name("Collision world".into())
         .spawn(move || {
-        // Superseded by a newer round's build: stop before the expensive work so two
-        // builds never compete for CPU on a fast restart.
+        // A superseded worker can skip work it has not started yet.
         if current_collision_generation() != generation {
             return;
         }
@@ -264,8 +282,7 @@ fn load_collisions(
             if !data.has_pit_killer_metadata() {
                 log("WARNING: world/colliders.json lacks PitKiller metadata; lethal pit zones are unavailable. Regenerate it with tools/asset-extract/extract.py ... colliders");
             }
-            // Superseded while parsing: stop before the expensive build so rapid
-            // restarts do not run competing full builds.
+            // If superseded during parsing, do not start building the world.
             if current_collision_generation() != generation {
                 return;
             }
@@ -4750,9 +4767,12 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             return Ok(());
         }
-        if std::mem::take(&mut requests.restart_round)
-            && restart_at.is_none()
-            && session.queue_round_restart_requested(false)
+        if take_admin_round_restart_request(
+            &mut requests.restart_round,
+            restart_at.is_some(),
+            physics_settled,
+            server_info.next_round,
+        ) && session.queue_round_restart_requested(false)
         {
             restart_by_admin = true;
         }
@@ -5115,6 +5135,65 @@ fn metrics_report(metrics: &Metrics) -> Vec<String> {
         metrics.resident_bytes.get() as f64 / (1024.0 * 1024.0)
     ));
     out
+}
+
+#[cfg(test)]
+mod round_restart_admission_tests {
+    use super::{NextRoundAction, take_admin_round_restart_request};
+
+    #[test]
+    fn in_process_restart_waits_for_collision_readiness_and_is_taken_once() {
+        let mut pending = true;
+        for _ in 0..2 {
+            assert!(!take_admin_round_restart_request(
+                &mut pending,
+                false,
+                false,
+                NextRoundAction::DoNothing,
+            ));
+            assert!(pending);
+        }
+
+        assert!(take_admin_round_restart_request(
+            &mut pending,
+            false,
+            true,
+            NextRoundAction::DoNothing,
+        ));
+        assert!(!pending);
+        assert!(!take_admin_round_restart_request(
+            &mut pending,
+            false,
+            true,
+            NextRoundAction::DoNothing,
+        ));
+    }
+
+    #[test]
+    fn whole_process_exit_actions_do_not_wait_for_collision_readiness() {
+        for action in [NextRoundAction::Restart, NextRoundAction::Shutdown] {
+            let mut pending = true;
+            assert!(take_admin_round_restart_request(
+                &mut pending,
+                false,
+                false,
+                action,
+            ));
+            assert!(!pending);
+        }
+    }
+
+    #[test]
+    fn an_already_scheduled_restart_consumes_a_duplicate_request() {
+        let mut pending = true;
+        assert!(!take_admin_round_restart_request(
+            &mut pending,
+            true,
+            true,
+            NextRoundAction::DoNothing,
+        ));
+        assert!(!pending);
+    }
 }
 
 #[cfg(test)]
