@@ -3432,6 +3432,103 @@ fn timed_chaos_waves_hold_spectators_and_all_clocks_until_distinct_deadlines() {
 }
 
 #[test]
+fn timed_miniwaves_use_quarter_of_hub_count_rounded_up() {
+    use sl_game::respawn::Wave;
+
+    // PB1 uses ceil(AllHubs.Count * 0.25), including the dedicated placeholder.
+    // Eight remote hubs plus the placeholder give three places; using 20%
+    // or counting only the eight remote hubs would give just two.
+    for (wave, name, special, regular) in [
+        (
+            Wave::NtfMini,
+            "minintf",
+            role::NTF_SERGEANT,
+            role::NTF_PRIVATE,
+        ),
+        (
+            Wave::ChaosMini,
+            "minici",
+            role::CHAOS_MARAUDER,
+            role::CHAOS_RIFLEMAN,
+        ),
+    ] {
+        let Some(mut f) = fixture() else { return };
+        assert!(f.players.host().is_some());
+        for conn in 3..=8 {
+            f.server.on_connected(conn, 0.0);
+            f.server.set_ready(conn);
+            f.players
+                .on_add_player(&mut f.world, &mut f.server, conn, 0.0)
+                .unwrap()
+                .unwrap();
+            f.session.on_player_added(conn);
+            f.join_order.push(conn);
+        }
+        let ready: Vec<_> = f
+            .join_order
+            .iter()
+            .map(|&conn| (conn, format!("ID_{conn}")))
+            .collect();
+        assert_eq!(ready.len(), 8);
+        let tick = |f: &mut Fixture, now| {
+            f.session
+                .update(&f.players, &mut f.world, &mut f.server, &ready, now);
+        };
+        f.session.config.team_queue = "1".into();
+        assert!(f.session.force_start(&mut f.world, 0.0));
+        tick(&mut f, 1.0);
+
+        let spectators = [5, 6, 7, 8];
+        for conn in spectators {
+            f.session.set_role(
+                conn,
+                role::SPECTATOR,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                1.0,
+                &mut rand::thread_rng(),
+            );
+        }
+        assert_eq!(
+            ready
+                .iter()
+                .filter(|&(conn, _)| f.session.role(*conn).unwrap().role == role::SPECTATOR)
+                .count(),
+            4
+        );
+
+        // Prime only the timer and token; the normal update must choose and
+        // spawn the wave. Rank order is deliberately irrelevant to the count.
+        let elapsed = f.session.wave_debug(wave, 1.0).interval - 1.0;
+        for setting in ["tokens 1".to_owned(), format!("timer {elapsed}")] {
+            let cmd = format!("wave set {name} {setting}");
+            let reply = f.run(&Sender::Console, &cmd, 1.0).unwrap();
+            assert!(reply.starts_with("Set "), "{cmd}: {reply}");
+        }
+        tick(&mut f, 2.0);
+        tick(&mut f, 3.0);
+        assert!(
+            spectators
+                .iter()
+                .all(|&conn| f.session.role(conn).unwrap().role == role::SPECTATOR)
+        );
+        tick(&mut f, 22.0);
+
+        let assigned = spectators.map(|conn| f.session.role(conn).unwrap().role);
+        assert_eq!(assigned.iter().filter(|&&id| id == special).count(), 1);
+        assert_eq!(assigned.iter().filter(|&&id| id == regular).count(), 2);
+        assert_eq!(
+            assigned.iter().filter(|&&id| id == role::SPECTATOR).count(),
+            1
+        );
+        let summary = f.session.wave_debug(wave, 22.0);
+        assert_eq!(summary.max_size, 3);
+        assert_eq!(summary.tokens, 0);
+    }
+}
+
+#[test]
 fn wave_spawn_true_force_spawns_and_updates_the_timer_bookkeeping() {
     use sl_game::respawn::Wave;
 

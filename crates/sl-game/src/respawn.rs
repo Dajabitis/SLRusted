@@ -175,8 +175,8 @@ impl Wave {
     }
 
     pub fn capacity(self, hub_count: usize) -> usize {
-        // PrimaryWaveConfig.SizePercentage (default 0.65).
-        (hub_count as f32 * if self.is_mini() { 0.2 } else { 0.65 }).ceil() as usize
+        // MiniWaveBase.WaveSizeMultiplier / PrimaryWaveConfig.SizePercentage defaults.
+        (hub_count as f32 * if self.is_mini() { 0.25 } else { 0.65 }).ceil() as usize
     }
 
     pub fn roles(self, count: usize) -> impl Iterator<Item = i8> {
