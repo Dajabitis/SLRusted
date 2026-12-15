@@ -312,6 +312,27 @@ fn insert_collection_value(
     Some(path)
 }
 
+/// PB1 Scp127IdleChatterVoiceTrigger stores a sampled duration separately from its stopwatch.
+#[derive(Clone, Debug)]
+struct IdleTimer {
+    started: f64,
+    seconds: f64,
+}
+
+impl IdleTimer {
+    fn sample(now: f64, tmpl: &Template) -> Self {
+        let minutes = if tmpl.idle_max <= tmpl.idle_min {
+            tmpl.idle_min
+        } else {
+            rand::thread_rng().gen_range(tmpl.idle_min..=tmpl.idle_max)
+        };
+        Self {
+            started: now,
+            seconds: f64::from(minutes.max(0.0) * 60.0),
+        }
+    }
+}
+
 /// Per-instance state of the manager and its triggers.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
@@ -326,7 +347,7 @@ pub(crate) struct State {
     picked_up_from_locker: bool,
     pickup_time: f64,
     holster_frames: u8,
-    idle_at: Option<f64>,
+    idle: Option<IdleTimer>,
     missed_shots: i32,
 }
 
@@ -339,6 +360,13 @@ impl State {
         }
         let owner = (ctx.net_id, ctx.player_id);
         if self.registered_owner != Some(owner) {
+            // OnAdded re-arms a returning friend at pickup, even while unequipped.
+            // A locker greeting can already have created a fresh timer before this RPC.
+            if self.registered_owner.is_some() {
+                self.idle = None;
+            } else if self.idle.is_none() && self.has_friendship(ctx) {
+                self.idle = Some(IdleTimer::sample(self.pickup_time, tmpl));
+            }
             self.registered_owner = Some(owner);
             let mut w = NetworkWriter::new();
             sub(&mut w, tmpl.manager, rpc::OWNER_REGISTERED);
@@ -365,15 +393,6 @@ impl State {
     /// The last announced owner, for tests and late join.
     pub fn registered_player_id(&self) -> i32 {
         self.registered_owner.map_or(0, |(_, id)| id)
-    }
-
-    fn next_idle(&self, now: f64, tmpl: &Template) -> f64 {
-        let minutes = if tmpl.idle_max <= tmpl.idle_min {
-            tmpl.idle_min
-        } else {
-            rand::thread_rng().gen_range(tmpl.idle_min..=tmpl.idle_max)
-        };
-        now + f64::from(minutes.max(0.0)) * 60.0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -408,12 +427,9 @@ impl State {
                 trigger as u8
             )));
         }
-        // Every voice line resets `Scp127IdleChatterVoiceTrigger`'s stopwatch.
-        if self
-            .friends
-            .contains(&self.registered_owner.map_or(0, |(net, _)| net))
-        {
-            self.idle_at = Some(self.next_idle(now, tmpl));
+        // ResetIdleTimer restarts elapsed time; it does not call ReRandomizeTimer.
+        if let Some(timer) = &mut self.idle {
+            timer.started = now;
         }
     }
 
@@ -475,7 +491,7 @@ impl State {
         let new = self.friends.insert(ctx.net_id);
         self.new_friendship |= new;
         if new {
-            self.idle_at = Some(self.next_idle(now, tmpl));
+            self.idle = Some(IdleTimer::sample(now, tmpl));
         }
         let g = tmpl.greetings;
         if self.new_friendship {
@@ -547,7 +563,7 @@ impl State {
         self.new_friendship = false;
         self.picked_up_from_locker = false;
         self.holster_frames = 0;
-        self.idle_at = None;
+        self.idle = None;
         self.missed_shots = 0;
     }
 
@@ -608,7 +624,7 @@ impl State {
                 now,
                 out,
             );
-            self.idle_at = None;
+            self.idle = None;
         }
         self.friends.remove(&ctx.net_id);
     }
@@ -783,11 +799,11 @@ impl State {
         if !self.has_friendship(ctx) {
             return;
         }
-        if self.idle_at.is_none() {
-            self.idle_at = Some(self.next_idle(now, tmpl));
-        }
-        if self.idle_at.is_some_and(|deadline| now >= deadline) {
-            self.idle_at = Some(self.next_idle(now, tmpl));
+        let timer = self
+            .idle
+            .get_or_insert_with(|| IdleTimer::sample(now, tmpl));
+        if now - timer.started >= timer.seconds {
+            *timer = IdleTimer::sample(now, tmpl);
             self.emit_collection(
                 tmpl,
                 Trigger::Idle,
@@ -812,7 +828,7 @@ impl State {
             self.new_friendship = false;
             self.picked_up_from_locker = false;
             self.holster_frames = 0;
-            self.idle_at = None;
+            self.idle = None;
             self.missed_shots = 0;
         }
     }
@@ -935,6 +951,79 @@ mod tests {
             chambered.is_empty(),
             "a chambered shot never counts as bad aim"
         );
+    }
+
+    fn assert_single_line(out: &[Effect], manager: u8, trigger: Trigger, priority: u8) {
+        let mut effects = out.iter().filter(|e| !matches!(e, Effect::Log(_)));
+        let Some(Effect::Rpc {
+            to: To::All,
+            payload,
+        }) = effects.next()
+        else {
+            panic!("expected a broadcast voice RPC, got {out:?}");
+        };
+        assert_eq!(
+            payload.as_slice(),
+            [manager, rpc::PLAY_LINE, trigger as u8, 7, priority]
+        );
+        assert!(effects.next().is_none(), "duplicate voice event: {out:?}");
+    }
+
+    #[test]
+    fn idle_chatter_restarts_without_resampling_until_expiry() {
+        let ctx = owner();
+        let mut tmpl = template();
+        let mut state = State::default();
+        let mut out = Vec::new();
+        // Pin successive draws to opposite ends of the extracted range, without an RNG mock.
+        tmpl.idle_max = 2.0;
+        state.set_owner(&tmpl, &ctx, &mut out);
+        state.on_equipped(&tmpl, &ctx, 0.0, &mut out);
+        out.clear();
+        tmpl.idle_min = 3.0;
+        tmpl.idle_max = 3.0;
+        state.on_rank_up(&tmpl, &ctx, 60.0, &mut out);
+        assert_single_line(&out, tmpl.manager, Trigger::RankUp, priority::HIGH);
+        out.clear();
+        for (now, due) in [
+            (120.0, false),
+            (179.99, false),
+            (180.0, true),
+            (300.0, false),
+            (360.0, true),
+        ] {
+            state.always_update(&tmpl, &ctx, true, now, &mut out);
+            if due {
+                assert_single_line(&out, tmpl.manager, Trigger::Idle, priority::NORMAL);
+            } else {
+                assert!(out.is_empty(), "premature idle RPC at {now}");
+            }
+            out.clear();
+        }
+    }
+
+    #[test]
+    fn idle_chatter_rearms_at_pickup_for_returning_friend() {
+        let ctx = owner();
+        let mut tmpl = template();
+        let mut state = State::default();
+        let mut out = Vec::new();
+        tmpl.idle_max = 2.0;
+        state.set_owner(&tmpl, &ctx, &mut out);
+        state.on_equipped(&tmpl, &ctx, 0.0, &mut out);
+        state.on_dropped(&tmpl, &ctx, 5.0, &mut out);
+        tmpl.idle_min = 3.0;
+        tmpl.idle_max = 3.0;
+        state.on_picked_up(false, 10.0);
+        state.set_owner(&tmpl, &ctx, &mut out);
+        out.clear();
+        state.always_update(&tmpl, &ctx, false, 130.0, &mut out);
+        assert!(
+            out.is_empty(),
+            "previous idle interval must not survive a drop"
+        );
+        state.always_update(&tmpl, &ctx, false, 190.0, &mut out);
+        assert_single_line(&out, tmpl.manager, Trigger::Idle, priority::NORMAL);
     }
 
     #[test]
