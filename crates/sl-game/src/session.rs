@@ -6113,19 +6113,7 @@ impl Session {
                 );
             }
         }
-        // 15.0 `SendElapsedTime` on player added.
-        if self.decontamination.is_some() {
-            let elapsed = self
-                .decontamination
-                .as_ref()
-                .and_then(|d| d.elapsed(now))
-                .unwrap_or(0.0) as f32;
-            let msg = pack(
-                message_id("LightContainmentZoneDecontamination.DecontaminationElapsedMessage"),
-                &elapsed.to_le_bytes(),
-            );
-            server.send_packed(conn, &msg, RELIABLE, now);
-        }
+        self.send_decontamination_initial(conn, server, now);
         self.send_wave_state(conn, server, None, now);
         // `SpectatableVisibilityManager.OnPlayerAdded`: the hidden players this client missed.
         self.send_hidden_spectatables(conn, players, server, now);

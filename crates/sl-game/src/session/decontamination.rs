@@ -25,6 +25,12 @@ const GROUPS_TO_LOCK: [i32; 4] = [
 /// `DisableElevators` sends every locked chamber to this level.
 const EVACUATION_LEVEL: usize = 1;
 
+const ELAPSED_MESSAGE: &str = "LightContainmentZoneDecontamination.DecontaminationElapsedMessage";
+
+fn elapsed_packet(elapsed: f32) -> Vec<u8> {
+    pack(message_id(ELAPSED_MESSAGE), &elapsed.to_le_bytes())
+}
+
 impl Session {
     /// Enables the LCZ decontamination with the scene's controller.
     pub fn set_decontamination(&mut self, net_id: u32, template: &ObjectTemplate) -> bool {
@@ -39,6 +45,28 @@ impl Session {
 
     pub fn decontamination(&self) -> Option<&Decontamination> {
         self.decontamination.as_ref()
+    }
+
+    /// PB1 `SendElapsedTime`: a newcomer sees the same clock as existing players.
+    pub(super) fn send_decontamination_initial(
+        &self,
+        conn: ConnectionId,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if let Some(controller) = &self.decontamination {
+            let elapsed = controller.elapsed(now).unwrap_or(0.0) as f32;
+            server.send_packed(conn, &elapsed_packet(elapsed), RELIABLE, now);
+        }
+    }
+
+    fn broadcast_decontamination_elapsed(&self, elapsed: f32, server: &mut MirrorServer, now: f64) {
+        let packet = elapsed_packet(elapsed);
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION && server.is_ready(conn) {
+                server.send_packed(conn, &packet, RELIABLE, now);
+            }
+        }
     }
 
     /// Supplies the game's `auto_decon_broadcast_*` setting and the `Broadcast` RPC target.
@@ -129,7 +157,7 @@ impl Session {
                         );
                     }
                 }
-                Event::Broadcast { .. } => {}
+                Event::Broadcast { .. } | Event::ElapsedSync(_) => {}
                 Event::Evacuate => doors
                     .trigger_event(world, OpenerEvent::DeconEvac, |p| rooms.zone_at(p, physics)),
                 Event::Finish => {
@@ -246,18 +274,15 @@ impl Session {
                         ),
                         &(index as i32).to_le_bytes(),
                     );
-                    let elapsed_msg = pack(
-                        message_id(
-                            "LightContainmentZoneDecontamination.DecontaminationElapsedMessage",
-                        ),
-                        &elapsed.to_le_bytes(),
-                    );
                     for &conn in &self.order {
                         if conn != HOST_CONNECTION && server.is_ready(conn) {
                             server.send_packed(conn, &announcement, RELIABLE, now);
-                            server.send_packed(conn, &elapsed_msg, RELIABLE, now);
                         }
                     }
+                    self.broadcast_decontamination_elapsed(elapsed, server, now);
+                }
+                Event::ElapsedSync(elapsed) => {
+                    self.broadcast_decontamination_elapsed(elapsed, server, now);
                 }
                 Event::Evacuate => logs.push("LCZ decontamination: checkpoints open".into()),
                 Event::Finish => {
@@ -302,5 +327,159 @@ impl Session {
             }
         }
         logs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use mirror_proto::{unbatch, unpack};
+    use sl_proto::templates::{BehaviourTemplate, DecontaminationPhase};
+    use sl_proto::{Schema, Templates};
+
+    use super::*;
+    use crate::player::PlayerFactory;
+    use crate::spawnpoints::RoleSpawnpoints;
+    use crate::waypoints::Waypoints;
+
+    fn identity(object: &str, scripts: &[&str]) -> ObjectTemplate {
+        ObjectTemplate {
+            scene_id: 0,
+            asset_id: 1,
+            server_only: false,
+            object: object.into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: scripts
+                .iter()
+                .map(|&script| BehaviourTemplate {
+                    script: script.into(),
+                    path: object.into(),
+                    enabled: true,
+                    state: Default::default(),
+                    custom_serialize: None,
+                    unset: Vec::new(),
+                    sync_vars: Vec::new(),
+                    effects: Vec::new(),
+                    settings: Default::default(),
+                    door: None,
+                    blast: None,
+                    elevator: None,
+                    airlock: None,
+                    decontamination: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn elapsed_deliveries(server: &mut MirrorServer, now: f64) -> Vec<(ConnectionId, f32)> {
+        server.flush(now);
+        let mut received = Vec::new();
+        while let Some(tx) = server.poll_transmit() {
+            for packet in unbatch(&tx.data).unwrap().1 {
+                let (id, payload) = unpack(packet).unwrap();
+                // PB1 schema: message 24416, one Single written with WriteFloat.
+                if id == 24_416 {
+                    assert_eq!(tx.channel, RELIABLE);
+                    received.push((tx.conn, f32::from_le_bytes(payload.try_into().unwrap())));
+                }
+            }
+        }
+        received.sort_unstable_by_key(|&(conn, _)| conn);
+        received
+    }
+
+    #[test]
+    fn pb1_decon_disabled_clock_is_shared_with_existing_and_late_join_clients() {
+        let schema: Arc<Schema> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let mut scene = identity("Decontamination", &[crate::decontamination::COMPONENT]);
+        scene.behaviours[0]
+            .decontamination
+            .push(DecontaminationPhase {
+                time_trigger: 10.0,
+                function: 0,
+                announcement: false,
+            });
+        let player = identity(
+            "Player",
+            &[
+                "ReferenceHub",
+                "PlayerEffectsController",
+                "InventorySystem.Inventory",
+                "CharacterClassManager",
+                "NicknameSync",
+                "CentralAuth.PlayerAuthenticationManager",
+                "EncryptedChannelManager",
+                "ServerTime",
+            ],
+        );
+        let templates = Templates {
+            prefabs: [(player.asset_id, player)].into(),
+            ..Default::default()
+        };
+        let mut session = Session::new(
+            Default::default(),
+            schema.clone(),
+            RoleSpawnpoints::new(&[], &Default::default(), &mut rand::thread_rng()),
+            Waypoints::from_net_ids(Vec::new()),
+            None,
+            20,
+        );
+        let players = Players::new(
+            PlayerFactory::new(schema.clone(), &templates, Default::default(), 0).unwrap(),
+            "clock-test".into(),
+        );
+        let mut world = World::new();
+        let mut doors = Doors::new(schema.clone());
+        let mut server = MirrorServer::new(Default::default());
+        server.on_connected(1, 10.0);
+        server.set_ready(1);
+        session.on_player_added(1);
+        server.on_connected(3, 10.0);
+        session.on_player_added(3);
+
+        assert!(session.set_decontamination(42, &scene));
+        session.start_decontamination(&mut world, 10.0);
+        let tick = |session: &mut Session, world: &mut World, now, delta| {
+            assert!(
+                session
+                    .decontamination
+                    .as_mut()
+                    .unwrap()
+                    .update_with_delta(&schema, world, now, delta)
+                    .is_empty()
+            );
+        };
+        tick(&mut session, &mut world, 13.0, 2.0);
+        assert!(session.set_decontamination_status(Status::Disabled, &mut world, &mut doors));
+        session.update_decontamination(&players, &mut world, &mut server, 13.0, 2.0);
+        assert_eq!(elapsed_deliveries(&mut server, 13.0), [(1, 2.0)]);
+        tick(&mut session, &mut world, 15.0, 1.0);
+
+        server.on_connected(2, 15.0);
+        server.set_ready(2);
+        session.on_player_added(2);
+        let _ = session.on_ready_client(2, &players, &mut world, &mut server, 15.0);
+        assert_eq!(elapsed_deliveries(&mut server, 15.0), [(2, 2.0)]);
+
+        assert!(session.set_decontamination_status(Status::None, &mut world, &mut doors));
+        session.update_decontamination(&players, &mut world, &mut server, 16.0, 3.0);
+        assert_eq!(elapsed_deliveries(&mut server, 16.0), [(1, 2.0), (2, 2.0)]);
+        tick(&mut session, &mut world, 16.5, 0.25);
+
+        server.on_connected(4, 16.5);
+        server.set_ready(4);
+        session.on_player_added(4);
+        let _ = session.on_ready_client(4, &players, &mut world, &mut server, 16.5);
+        assert_eq!(elapsed_deliveries(&mut server, 16.5), [(4, 2.25)]);
     }
 }

@@ -1,5 +1,6 @@
-//! `DecontaminationController`: the Light Containment Zone's countdown. Clients play the
-//! announcements from `RoundStartTime`; the server follows the same phases to send subtitles,
+//! `DecontaminationController`: the Light Containment Zone's countdown. PB1 clients receive
+//! the elapsed clock in a message instead of the old `RoundStartTime` SyncVar. The server follows
+//! the same phases to send subtitles,
 //! open the zone's doors for the evacuation and, at the end, lock the zone, send its elevators
 //! up and give everyone left inside `Decontaminating`.
 
@@ -63,6 +64,8 @@ pub enum Event {
     /// A phase boundary was crossed (15.0): the session sends the phase's
     /// `DecontaminationAnnouncementMessage` and the elapsed-time message.
     PhaseAdvanced { index: usize, elapsed: f32 },
+    /// PB1 broadcasts its current elapsed clock when the override is set.
+    ElapsedSync(f32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +102,9 @@ pub struct Decontamination {
     template: ObjectTemplate,
     phases: Vec<Phase>,
     round_start: f64,
+    /// PB1 replaces the start-time SyncVar with an accumulated Unity delta clock.
+    /// Older schemas retain their original network-time clock.
+    pb1_elapsed: Option<f32>,
     time_offset: f32,
     just_joined_cooldown: f32,
     last_update: Option<f64>,
@@ -130,6 +136,10 @@ impl Decontamination {
             template: template.clone(),
             phases,
             round_start: 0.0,
+            pb1_elapsed: behaviour
+                .sync_var_index("RoundStartTime")
+                .is_none()
+                .then_some(0.0),
             time_offset: 0.0,
             just_joined_cooldown: 0.0,
             last_update: None,
@@ -170,13 +180,14 @@ impl Decontamination {
         self.auto_broadcast = config;
     }
 
-    /// Seconds into the countdown (`GetServerTime`).
+    /// Seconds into the countdown. PB1's value advances only on simulation updates.
     pub fn elapsed(&self, now: f64) -> Option<f64> {
-        (self.round_start > 0.0).then_some(server_time_elapsed(
-            now,
-            self.round_start,
-            self.time_offset,
-        ))
+        (self.round_start > 0.0).then(|| {
+            self.pb1_elapsed.map_or_else(
+                || server_time_elapsed(now, self.round_start, self.time_offset),
+                f64::from,
+            )
+        })
     }
 
     /// `ServersideSetup` once the round has started: `RoundStartTime` is set.
@@ -196,7 +207,8 @@ impl Decontamination {
     ) {
         if !round_started
             || self.stop_updating
-            || self.status != Status::None
+            || self.status == Status::Disabled
+            || (self.pb1_elapsed.is_none() && self.status != Status::None)
             || self.round_start != 0.0
         {
             return;
@@ -205,6 +217,9 @@ impl Decontamination {
         // 15.0 removed the RoundStartTime/_timeOffset SyncVars: the elapsed clock
         // is internal and synchronised with DecontaminationElapsedMessage instead.
         self.round_start = now.max(f64::MIN_POSITIVE);
+        if self.pb1_elapsed.is_some() {
+            self.last_update = Some(now);
+        }
         // Historical schemas only. set_var ignores fields absent in 15.0.
         self.set_var(schema, world, "RoundStartTime", json!(self.round_start));
     }
@@ -213,6 +228,9 @@ impl Decontamination {
     pub fn set_time_offset(&mut self, schema: &Schema, world: &mut World, value: f32, now: f64) {
         if !value.is_finite() {
             return;
+        }
+        if let Some(elapsed) = &mut self.pb1_elapsed {
+            *elapsed += value - self.time_offset;
         }
         self.time_offset = value;
         self.set_var(schema, world, "_timeOffset", json!(value));
@@ -229,7 +247,7 @@ impl Decontamination {
             "_decontaminationOverride",
             json!(status as u8),
         );
-        match status {
+        let mut events = match status {
             Status::Forced => {
                 let first_start = !self.begun;
                 self.begun = true;
@@ -245,7 +263,11 @@ impl Decontamination {
                 events
             }
             Status::None | Status::Disabled => vec![Event::Reset],
+        };
+        if let Some(elapsed) = self.pb1_elapsed {
+            events.push(Event::ElapsedSync(elapsed));
         }
+        events
     }
 
     /// `UpdateTime`: at most one phase per frame, as the original.
@@ -264,6 +286,14 @@ impl Decontamination {
         dt: f32,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        if let Some(elapsed) = &mut self.pb1_elapsed {
+            // PB1 UpdateCountdown stops only for Disabled, including after a forced finish.
+            // Still sample disabled frames so their elapsed time cannot leak into a later update.
+            self.last_update = Some(now);
+            if self.round_start > 0.0 && self.status != Status::Disabled {
+                *elapsed += dt;
+            }
+        }
         if self.stop_updating || self.status != Status::None {
             return events;
         }
