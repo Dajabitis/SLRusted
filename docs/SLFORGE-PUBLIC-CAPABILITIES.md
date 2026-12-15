@@ -121,3 +121,47 @@ Tested the source subsequently committed as `5c1bf6ee` in `D:\SLRusted-next-publ
 | `cargo clippy --locked --offline --jobs 2 -p sl-game --test custom_items -p slrusted --bin slrusted -- -D warnings`; `cargo fmt --all -- --check` | Both clean. Clippy scope is the named targets, not the entire workspace. |
 
 The SDK tests use simulated calls; the Rust and managed fixtures exercise the real game logic without a transport. The managed harness checks exact targeted output, a receipt after the owner drain, no receipt for the old occupant and no additional receipt on reload. These are execution-time observations, **not** identities of whatever binary now occupies the shared target. On a new worktree verify the actual compile path and the sender checks, not just reused names or the six-scenario marker. Old binary consumer, full workspace, performance, cross-platform, live network and original client acceptance remain **NOT TESTED**. No broad parity or custom-role completion claim.
+
+## Timer contract: cancel until owner delivery
+
+`RunOnce` posts one synchronous owner callback after the requested delay.
+`RunEvery` waits the full period after the previous attempt settles: it has at
+most one queued or running callback per timer and does not catch up missed
+ticks. Both use the same bounded owner queue. If the queue is full, the SDK
+logs the refusal: a one-shot ends; a repeating timer waits its normal period
+before trying again. A plugin action that throws is logged and does not stop
+the periodic timer.
+
+Disposing the returned token before the owner claims the callback skips it,
+including after enqueue. Unload also cancels it. An already started callback
+can finish. These timers are not player or object lifetimes; keep the caller's
+player-incarnation or object-generation guard. No MEC segment-ordering or
+Rust timer parity is implied. The signatures and ABI22 are unchanged.
+
+Validation on Windows, 2026-12-15:
+
+- `32e55879d01deb2af6399e9c7788ee7d0c20e1c8`: Release SDK, SDK.Tests and
+  InProcess Host compiled with zero errors and warnings from the isolated SDK
+  worktree and existing local restore assets. The first targeted execution
+  exposed a test clock reused by two fixtures, not a production scheduler
+  failure. `bbc37926548c18c87f88e4d1bf0171ac672d2a14` resets only that test
+  clock; no production SDK or Host source difference.
+- On `bbc37926`, SDK.Tests Release build with `--no-restore -p:UseSharedCompilation=false -m:2 -nodeReuse:false --nologo -c Release`
+  passed with zero warnings/errors. `SLFORGE_OWNER_SCHEDULE_ONLY=1` then
+  executing `slforge/tests/SLForge.SDK.Tests/bin/Release/net8.0/SLForge.SDK.Tests.dll`
+  produced `PASS: 25 owner schedule assertions` (exit 0). Expected logs:
+  one deliberately thrown periodic action, one refusal at queue capacity.
+  Covered cancellation before deadline, cancellation after enqueue,
+  already-running callback completion, fixed delay after owner completion,
+  bounded refusal, continued ticks after a fault, and retiring the timer
+  generation. No unrelated tests were rerun.
+- SDK SHA-256 `3FFC71FD3E5460B7DB3B2BD032BB13331F290CBF6F30B3E600E97ADD04128EE5`;
+  targeted test DLL SHA-256 `939839606AC283BD043C849D929801D4A8B7245A9C531590C1F119B81A63D47B`.
+  Host stayed at its first Release build:
+  `E34C3CFE7D3CA39FA34CCE53D8045C9DE6F7D42F79A06A7A0B592FBF0F655CC9`.
+  The SDK beside that Host embeds `32e55879`, whereas the SDK in the test
+  output embeds `bbc37926`; do not treat those as byte-identical.
+- No restore, Cargo, server, client, network, or original plugin run. This is
+  a focused test of the actual managed owner queue and schedulers, with a
+  manually controlled delay for deterministic ordering, not a live-server
+  timing claim.
