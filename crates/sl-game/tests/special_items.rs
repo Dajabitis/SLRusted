@@ -357,6 +357,15 @@ fn candy_use_rechecks_active_speed_modifiers() {
         &s.players,
         &mut s.world,
     ));
+    assert!(s.session.set_effect_state_for_test(
+        2,
+        "CustomPlayerEffects.AntiScp207",
+        1,
+        30.0,
+        remove_at,
+        &s.players,
+        &mut s.world,
+    ));
     s.step(remove_at);
 
     s.step(start + use_time * 0.22);
@@ -366,8 +375,10 @@ fn candy_use_rechecks_active_speed_modifiers() {
     s.step(start + use_time * 0.25);
     assert_eq!(s.candy(1, first), None);
     assert_eq!(s.candy(2, second), Some([Candy::Red].as_slice()));
-    // After 1/1.4 of the base duration, with only SCP-1853 still active.
+    // With SCP-1853 and Anti-207 the second bag finishes near 1/(1.4*0.75).
     s.step(start + use_time * 0.75);
+    assert_eq!(s.candy(2, second), Some([Candy::Red].as_slice()));
+    s.step(start + use_time * 0.97);
     assert_eq!(s.candy(2, second), None);
 }
 

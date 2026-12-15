@@ -350,6 +350,9 @@ impl Session {
             if effects.intensity(conn, Effect::SlowMetabolism) > 0 {
                 speed *= 3.0;
             }
+            if effects.intensity(conn, Effect::AntiScp207) > 0 {
+                speed *= 0.75;
+            }
             if !still_held || now >= eating.started + eating.use_time / f64::from(speed) {
                 completed.push((conn, *eating, still_held));
                 false
