@@ -327,16 +327,22 @@ fn candy_use_rechecks_active_speed_modifiers() {
         assert!(s.select(conn, bag, 1, start));
     }
     let effects_at = start + use_time * 0.05;
-    for conn in [1, 2] {
+    // The full Session update recalculates SCP-1853 from tracked danger later
+    // in the frame. Pin the desired intensity before each measured candy update.
+    let boost = |s: &mut Setup, conn, now| {
         assert!(s.session.set_effect_state_for_test(
             conn,
             "CustomPlayerEffects.Scp1853",
             20,
             30.0,
-            effects_at,
+            now,
             &s.players,
             &mut s.world,
         ));
+        assert_eq!(s.session.effect_intensity(conn, "Scp1853"), 20);
+    };
+    for conn in [1, 2] {
+        boost(&mut s, conn, effects_at);
         assert!(s.session.set_effect_state_for_test(
             conn,
             "CustomPlayerEffects.SlowMetabolism",
@@ -368,17 +374,27 @@ fn candy_use_rechecks_active_speed_modifiers() {
     ));
     s.step(remove_at);
 
-    s.step(start + use_time * 0.22);
+    let now = start + use_time * 0.22;
+    boost(&mut s, 1, now);
+    boost(&mut s, 2, now);
+    s.step(now);
     assert_eq!(s.candy(1, first), Some([Candy::Red].as_slice()));
     assert_eq!(s.candy(2, second), Some([Candy::Red].as_slice()));
     // After 1/4.2 of the base duration, but before 1/3: both multipliers are needed.
-    s.step(start + use_time * 0.25);
+    let now = start + use_time * 0.25;
+    boost(&mut s, 1, now);
+    boost(&mut s, 2, now);
+    s.step(now);
     assert_eq!(s.candy(1, first), None);
     assert_eq!(s.candy(2, second), Some([Candy::Red].as_slice()));
     // With SCP-1853 and Anti-207 the second bag finishes near 1/(1.4*0.75).
-    s.step(start + use_time * 0.75);
+    let now = start + use_time * 0.75;
+    boost(&mut s, 2, now);
+    s.step(now);
     assert_eq!(s.candy(2, second), Some([Candy::Red].as_slice()));
-    s.step(start + use_time * 0.97);
+    let now = start + use_time * 0.97;
+    boost(&mut s, 2, now);
+    s.step(now);
     assert_eq!(s.candy(2, second), None);
 }
 
