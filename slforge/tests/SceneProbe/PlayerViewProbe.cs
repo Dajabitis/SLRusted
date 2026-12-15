@@ -50,8 +50,15 @@ public sealed class PlayerViewProbe : Plugin
         string result = ok
             ? FormattableString.Invariant($"{position.X:R}\t{position.Y:R}\t{position.Z:R}")
             : "unavailable";
-        Directory.CreateDirectory(DataDirectory!);
-        File.AppendAllText(Path.Combine(DataDirectory!, "viewpoints.tsv"), result + "\n");
+        // Directory load is intentionally used after selection. The legacy load
+        // command does not pass scoped storage, so this test writes to its own
+        // isolated runner directory rather than falling back to a real plugin path.
+        var root = System.Environment.GetEnvironmentVariable("SLFORGE_PUBLIC_API_FIXTURE");
+        if (root is null || !Path.IsPathFullyQualified(root) || !Directory.Exists(root))
+            throw new InvalidOperationException("Missing isolated view fixture directory.");
+        var data = Path.Combine(root, "data", "player-view-probe");
+        Directory.CreateDirectory(data);
+        File.AppendAllText(Path.Combine(data, "viewpoints.tsv"), result + "\n");
     }
 
     public override void OnDisabled() { }
