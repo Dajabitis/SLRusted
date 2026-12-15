@@ -585,6 +585,8 @@ impl Session {
                     if team != crate::roles::team::SCPS as i32
                         && team != crate::roles::team::DEAD as i32
                         && role.is_alive()
+                        // TargetFinder.ApplyEffect skips an already enabled AnomalousTarget.
+                        && self.effects.intensity(other, Status::AnomalousTarget) == 0
                     {
                         self.effects.enable(
                             other,
@@ -1619,12 +1621,24 @@ mod tests {
         assert_eq!(session.effect_intensity(1, "AnomalousTarget"), 0);
 
         assert!(session.set_extra_round_targets(3, &mut world));
+        assert!(session.enable_effect(1, "AnomalousTarget", 7.5, &players, &mut world));
         let eligible = session
             .interact_tree(5, 1, &players, &mut world, &mut server, open_at)
             .expect("a second SCP opened a gift with five round targets");
         assert!(eligible.ends_with("gift: TargetFinder"), "{eligible}");
+        let remaining = |conn| {
+            session
+                .effects
+                .time_left(conn, Status::AnomalousTarget, open_at)
+        };
         assert_eq!(session.effect_intensity(1, "AnomalousTarget"), 1);
+        assert_eq!(remaining(1), Some(7.5), "the existing mark stays unchanged");
         assert_eq!(session.effect_intensity(2, "AnomalousTarget"), 1);
+        assert_eq!(
+            remaining(2),
+            Some(15.0),
+            "the new mark uses the normal duration"
+        );
         assert_eq!(session.effect_intensity(3, "AnomalousTarget"), 0);
         assert_eq!(session.effect_intensity(5, "AnomalousTarget"), 0);
     }
