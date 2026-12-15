@@ -1404,7 +1404,10 @@ impl Runtime {
             settings,
             scopes,
             server,
-            &[&slforge_modules::CounterModule, &slforge_modules::scene::SceneModule],
+            &[
+                &slforge_modules::CounterModule,
+                &slforge_modules::scene::SceneModule,
+            ],
         )
     }
 
