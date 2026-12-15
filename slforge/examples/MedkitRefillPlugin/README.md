@@ -18,8 +18,17 @@ grant. Using the replacement expires the allowance. Issued refill
 serials cannot be enrolled again in the same round and plugin generation.
 Drop, non-use removal, a new player life, round restart, or unload retires
 the enrollment. The example does not persist doses across transfers,
-rounds, or reloads. Ordinary item serials are not durable IDs; wrapping
-onto a remembered refill serial makes enrollment conservatively ineligible.
+rounds, or reloads. Selecting the first of several held Medkits is outside
+this sample; enrollment instead requires one unambiguous appearance.
+
+The fixture uses a fresh inventory serial counter (starts at 0) and a
+few grants, so the allocator advances without wrap and B differs from A.
+Serial-space exhaustion and wrap are not tested. If a pathological wrap
+does return A's serial, the native grant may already have taken place:
+the sample does not enroll or select that result. A wrapped serial already
+remembered as a refill is ineligible for enrollment. The example does
+not attempt to undo or retry a grant or selection after an ambiguous
+native failure; it cannot promise rollback of a partial native write.
 
 Medicine activation, HP changes, native cleanse, animation and timing
 remain vanilla. Admission, injuries, hints and treatment scheduling are
@@ -27,7 +36,9 @@ outside this sample. The original source can veto a use before it starts
 (`EventHandlers.cs:133–156`, e.g. active bleeding intensity above 50).
 The existing `ItemUseStarted` is after-only; the separate Medkit activation
 policy suppresses heal/cleanse only. Neither can implement the source
-admission rule. This sample adds no hook or required ABI entry.
+admission rule, including denial of exhausted items. The replacement B
+finishes normally without a third item. This sample adds no hook or
+required ABI entry.
 
 Run the exact embedded CoreCLR/Session fixture on Windows with the
 existing shared `CARGO_TARGET_DIR`:
