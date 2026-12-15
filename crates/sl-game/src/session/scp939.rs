@@ -15,6 +15,7 @@ use crate::players::Players;
 use crate::roles::role;
 use crate::scp173::{Recipients, TARGET_BACKTRACKING};
 use crate::scp939::{self, Action, Collisions, Context, Destructible, Me, Target};
+use crate::scp939_mimicry::{MimicPoint, point_rpc};
 use crate::subroutines::SubroutineMessage;
 use crate::waypoints::RelativePosition;
 
@@ -866,22 +867,20 @@ impl Session {
             let Some(s) = self.scp939.get_mut(&owner) else {
                 return Ok(true);
             };
-            let mut writer = mirror_proto::NetworkWriter::new();
-            if s.mimicry.point.take().is_some() {
-                // MimicPointController.RpcStateMsg.RemovedByUser
-                writer.write_u8(crate::scp939_mimicry::point_rpc::REMOVED_BY_USER);
+            s.mimicry.point = if s.mimicry.point.position().is_some() {
+                MimicPoint::RemovedByUser
             } else if position.waypoint != 0 && !position.out_of_range {
-                s.mimicry.point = Some(position);
-                // MimicPointController.RpcStateMsg.PlacedByUser
-                writer.write_u8(crate::scp939_mimicry::point_rpc::PLACED_BY_USER);
-                position.write(&mut writer);
+                MimicPoint::Placed(position)
             } else {
                 return Ok(true);
-            }
+            };
+            let Some(payload) = s.mimicry.point.snapshot() else {
+                return Ok(true);
+            };
             self.send_subroutine(
                 owner,
                 msg.index,
-                writer.into_bytes(),
+                payload,
                 &Recipients::All,
                 players,
                 server,
@@ -985,18 +984,18 @@ impl Session {
             if let (Some(index), Some(max_distance), Some(point)) = (
                 p.mimic_point,
                 p.mimic_point_max_distance,
-                self.scp939[&owner].mimicry.point,
+                self.scp939[&owner].mimicry.point.position(),
             ) && sqr_distance(self.position_of(owner), self.waypoints.world(&point))
                 >= max_distance * max_distance
             {
                 if let Some(s) = self.scp939.get_mut(&owner) {
-                    s.mimicry.point = None;
+                    s.mimicry.point = MimicPoint::Absent;
                 }
                 // MimicPointController.RpcStateMsg.DestroyedByDistance
                 self.send_subroutine(
                     owner,
                     index,
-                    vec![crate::scp939_mimicry::point_rpc::DESTROYED_BY_DISTANCE],
+                    vec![point_rpc::DESTROYED_BY_DISTANCE],
                     &Recipients::All,
                     players,
                     server,
@@ -1216,14 +1215,17 @@ impl Session {
             return;
         };
         for (&owner, state) in &self.scp939 {
-            if let Some(point) = state.mimicry.point {
-                let mut writer = mirror_proto::NetworkWriter::new();
-                writer.write_u8(25);
-                point.write(&mut writer);
+            // OnHubAdded addresses only the new hub and ignores pooled roles.
+            if let MimicPoint::RemovedByUser = state.mimicry.point
+                && !server.is_ready(receiver)
+            {
+                continue;
+            }
+            if let Some(payload) = state.mimicry.point.snapshot() {
                 self.send_subroutine(
                     owner,
                     index,
-                    writer.into_bytes(),
+                    payload,
                     &Recipients::Only(vec![receiver]),
                     players,
                     server,

@@ -89,7 +89,9 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -769,6 +771,94 @@ fn mimic_point_is_replayed_to_late_join_and_removed_at_max_distance() {
     f.update(2.0);
     let removed = f.rpcs(1, index, 2.0);
     assert_eq!(removed, vec![vec![27]]);
+}
+
+#[test]
+fn normal_mimic_point_removal_replays_only_to_the_fresh_ready_hub() {
+    let Some(mut f) = fixture() else {
+        assert_ne!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+            Ok("1"),
+            "missing SCP-939 fixtures"
+        );
+        return;
+    };
+    let data = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_939)).unwrap();
+    let index = (data
+        .subroutines
+        .iter()
+        .position(|s| s.script.ends_with(".MimicPointController"))
+        .unwrap()
+        + 1) as u8;
+    let add_ready = |f: &mut Fixture, conn, now| {
+        f.server.on_connected(conn, now);
+        let handle = f
+            .players
+            .on_add_player(&mut f.world, &mut f.server, conn, now)
+            .unwrap()
+            .unwrap();
+        assert!(f.server.is_ready(conn));
+        f.session.on_player_added(conn);
+        let _ = f
+            .session
+            .on_ready_client(conn, &f.players, &mut f.world, &mut f.server, now);
+        f.ready.push((conn, format!("ID_Offline_{conn}")));
+        handle
+    };
+    let deliveries = |f: &mut Fixture, now| {
+        f.messages(now)
+            .into_iter()
+            .filter_map(|(conn, packet)| {
+                let (id, body) = unpack(&packet).unwrap();
+                if id != message_id(SUBROUTINE_MESSAGE) {
+                    return None;
+                }
+                let msg = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                (msg.index == index).then_some((conn, msg.target, msg.role, msg.payload))
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let original = f.players.get(1).unwrap();
+    assert!(f.server.is_ready(1) && f.server.is_ready(2));
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    let _ = deliveries(&mut f, 1.0);
+    f.command(1, index, &[], 1.1);
+    let placed = f.rpcs(1, index, 1.1);
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0][0], 25);
+    f.command(1, index, &[], 1.4);
+    assert_eq!(f.rpcs(1, index, 1.4), [vec![26]]);
+
+    // Exactly one replay of the one-byte inactive state, with no position.
+    let _ = add_ready(&mut f, 3, 1.5);
+    f.update(1.6);
+    assert_eq!(
+        deliveries(&mut f, 1.6),
+        [(3, original.player_id, role::SCP_939, vec![26])]
+    );
+
+    // A replacement owner reusing a connection id must not inherit removal history.
+    f.session.on_disconnected(1, Some(original.net_id));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 1, 1.7);
+    f.server.on_disconnected(1);
+    f.ready.retain(|(conn, _)| *conn != 1);
+    let replacement = add_ready(&mut f, 1, 1.8);
+    assert_ne!(replacement.net_id, original.net_id);
+    f.session.set_role(
+        1,
+        role::SCP_939,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.8,
+        &mut f.rng,
+    );
+    let _ = add_ready(&mut f, 4, 1.9);
+    f.update(2.0);
+    assert!(deliveries(&mut f, 2.0).is_empty());
 }
 
 fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {

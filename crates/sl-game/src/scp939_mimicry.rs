@@ -21,11 +21,43 @@ const SURFACE_RIPPLE_COOLDOWN: f64 = 10.0;
 const PICKUP_RIPPLE_LIMIT: usize = 8;
 const PICKUP_RIPPLE_WINDOW: f64 = 0.2_f32 as f64;
 
-/// `MimicPointController.RpcStateMsg` values in the 14.2.9 schema.
+/// `MimicPointController.RpcStateMsg` values (unchanged in PB1).
 pub(crate) mod point_rpc {
     pub const PLACED_BY_USER: u8 = 25;
     pub const REMOVED_BY_USER: u8 = 26;
     pub const DESTROYED_BY_DISTANCE: u8 = 27;
+}
+
+/// This role instance's point state. A normal removal leaves only its reason, not a position.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum MimicPoint {
+    #[default]
+    Absent,
+    Placed(RelativePosition),
+    RemovedByUser,
+}
+
+impl MimicPoint {
+    pub(crate) fn position(self) -> Option<RelativePosition> {
+        match self {
+            Self::Placed(position) => Some(position),
+            Self::Absent | Self::RemovedByUser => None,
+        }
+    }
+
+    /// The PB1 join RPC writes the removal reason with no position.
+    pub(crate) fn snapshot(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Absent => None,
+            Self::Placed(position) => {
+                let mut writer = NetworkWriter::new();
+                writer.write_u8(point_rpc::PLACED_BY_USER);
+                position.write(&mut writer);
+                Some(writer.into_bytes())
+            }
+            Self::RemovedByUser => Some(vec![point_rpc::REMOVED_BY_USER]),
+        }
+    }
 }
 
 pub(crate) fn consent(flags: Option<u8>) -> bool {
@@ -55,7 +87,7 @@ pub(crate) struct Mimicry {
     // (last time, whether natural)
     ripples: HashMap<ConnectionId, (f64, bool)>,
     pickup_ripples: VecDeque<f64>,
-    pub(crate) point: Option<RelativePosition>,
+    pub(crate) point: MimicPoint,
     pub(crate) environmental: AbilityCooldown,
 }
 
