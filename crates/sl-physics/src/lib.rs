@@ -12,6 +12,7 @@
 //! overlaps at its start, while `sphere_cast_all` reports initial overlaps at distance 0 as
 //! `Physics.SphereCastAll` does.
 
+pub mod body_batch;
 pub mod bvh;
 pub mod data;
 pub mod dynamics;
@@ -599,6 +600,7 @@ pub struct PhysicsWorld {
     body_bounds: Vec<Aabb>,
     /// The colliders of every body where it is now; hit indices continue after `instances`.
     dynamic: Vec<Instance>,
+    dynamic_rebuilds: u64,
     /// Shared meshes built from `ColliderFile.meshes` on demand (admin toy bodies).
     shared_data_meshes: HashMap<usize, u32>,
     dynamics: Option<Box<Dynamics>>,
@@ -623,6 +625,7 @@ impl Clone for PhysicsWorld {
             bodies: self.bodies.clone(),
             body_bounds: self.body_bounds.clone(),
             dynamic: self.dynamic.clone(),
+            dynamic_rebuilds: 0,
             shared_data_meshes: self.shared_data_meshes.clone(),
             dynamics: self.dynamics.clone(),
             revision: self.revision,
@@ -851,6 +854,7 @@ impl PhysicsWorld {
             bodies: Vec::new(),
             body_bounds: Vec::new(),
             dynamic: Vec::new(),
+            dynamic_rebuilds: 0,
             shared_data_meshes: HashMap::new(),
             dynamics: None,
             revision: 0,
@@ -1262,6 +1266,7 @@ impl PhysicsWorld {
 
     /// The dynamic collider list, rebuilt from the bodies' current poses and scales.
     fn rebuild_dynamic(&mut self) {
+        self.dynamic_rebuilds = self.dynamic_rebuilds.saturating_add(1);
         self.dynamic.clear();
         for body in &mut self.bodies {
             body.first = self.dynamic.len();
@@ -1311,9 +1316,24 @@ impl PhysicsWorld {
         let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
             return false;
         };
+        if self.move_body_at(index, position, rotation, scale) {
+            Self::bump_revision(&mut self.world_id, &mut self.revision);
+        }
+        true
+    }
+
+    /// The batch path resolves all indices before mutating; do not linearly re-find each id.
+    fn move_body_at(
+        &mut self,
+        index: usize,
+        position: Vec3,
+        rotation: [f32; 4],
+        scale: Option<Vec3>,
+    ) -> bool {
+        let id = self.bodies[index].id;
         let scale = scale.unwrap_or(self.bodies[index].scale);
         if self.bodies[index].pose == (position, rotation) && self.bodies[index].scale == scale {
-            return true;
+            return false;
         }
         self.bodies[index].pose = (position, rotation);
         let rescaled = self.bodies[index].scale != scale;
@@ -1345,7 +1365,6 @@ impl PhysicsWorld {
             }
         }
         self.update_body_bounds(index);
-        Self::bump_revision(&mut self.world_id, &mut self.revision);
         true
     }
 

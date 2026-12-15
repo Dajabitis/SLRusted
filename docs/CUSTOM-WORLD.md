@@ -101,15 +101,31 @@ connection. Private shape changes are not applied by the update path;
 color/pose updates are. Private visuals are destroyed when the recipient
 disconnects and are not restored on reconnect.
 
-Batches (`spawn_primitives_batch`, `spawn_private_primitives_batch`,
-`update_private_primitives_batch`, `destroy_admin_toys_batch`, and the C#
-`Visuals.CreatePrimitivesBatch` / `PhysicsBodies.CreatePrimitivesBatch` loops)
-apply the per-object path in order and return the successful ids; invalid
-specs are skipped. Batches do **not** bound work internally: every spawn
-replicates immediately to all ready clients, and body creation rebuilds all
-dynamic instances (quadratic over a large spawn; see §7). Large worlds
-should spawn across ticks — that spreads the cost, it does not reduce it.
-(C# drain budgets bound callbacks *between* calls, not work inside one.)
+An installed Rust world accepts **atomic physics-only** edits through
+`Session::apply_physics_batch(Vec<PhysicsColliderEdit>)`. `Spawn` takes local
+placements, position, xyzw rotation and optional scale; `Move` takes the
+existing handle and pose (`None` retains scale); `Destroy` takes a handle.
+Success yields new handles only, in spawn order. Limits are 8192 operations
+**and** 8192 affected placements, including moved and removed bodies. Duplicate
+edits, stale or pending handles, conflicts, bad poses, unplaceable shapes and
+unavailable worlds reject the whole request before publication. Numeric ids
+are registry-local: don't reconstruct a handle from a query id. A private
+registry stamp rejects handles from earlier sessions even when ids coincide.
+The backend validates query geometry and preflights required solver shapes
+with a scratch Rapier shape cache. It reserves collection capacity before
+commit; this is not recovery from a process-level OOM or panic. No C# ABI
+slot or automatic SDK resource tracking is implied by this Rust backend API.
+
+Public and private **replication** still have separate best-effort batch
+semantics: invalid specs are skipped, spawns are immediate and callers must
+bound work per tick. `spawn_primitives_batch` now attaches eligible solid
+bodies together in chunks, not inside each spawn. Public flag 1 is hidden
+but replicated; only a physics-only handle skips networking completely.
+Rust SDK private updates require the current player **and** the actual
+recipient. No change to private capacity, visibility or traffic budgets.
+Legacy C# `Visuals.CreatePrimitivesBatch` / `PhysicsBodies.CreatePrimitivesBatch`
+loops, `update_private_primitives_batch` and `destroy_admin_toys_batch`
+are not atomic calls. C# callback budgets cannot bound work within a call.
 
 Groups: public toys can be parented (`set_parent` / `AdminToy` parent state),
 which is the grouping mechanism today. Private visuals and physics-only
@@ -249,16 +265,40 @@ Release measurements (Windows, this branch, `--jobs 2`):
   objects ≈ 58 µs/tick. Static decor is nearly free *per observer at this
   scale*; moving everything every tick is the expensive case, and
   5000-object late-join bursts are a known spike (per-object spawn messages).
-- Visual-only objects create no physics bodies (raycast-proven in tests);
-  combined objects pay body creation at spawn and linear dynamic scans per
-  query. Body spawn/destroy/attach/clear each rebuild all dynamic instances:
-  O(N²) over a large batch build or teardown. That — not per-tick steady
-  state — is the first wall a big custom map hits; chunk spawns across ticks
-  and prefer static placements when building at load time.
+- Visual-only objects add no physics bodies. Dynamic scans per query still
+  cost linear work. A successful strict structural batch rebuilds the
+  dynamic instance array once; pose-only batches update slots in place.
+  Pending physics-only attachment and cleanup use placement-sized chunks.
+  Oversized or inconsistent legacy records can still fall back to individual
+  operations. Repeating single spawns/destroys or destroying public admin toys
+  individually can still be quadratic. Prefer static placement for static maps.
 
 Not measured: a 100-player custom map. Do not extrapolate these numbers to it.
 
 ## Validation boundaries
+
+**P0 backend check (Windows Release, 2026-12-15).** Three targeted in-memory
+suites passed with strict 15.0.0 fixtures: `physics_only_colliders` 9/9,
+`custom_world_batch` 1/1 and `custom_world_demo` 1/1, no skips. For 100,
+1000 and 5000 one-box bodies, the full rebuild counter advanced by 1, 0,
+1 on create, move and destroy respectively; Rapier collider and registry
+counts returned to zero. The tests also reject a malformed batch tail and
+a failed convex build without publishing changes, check handle reuse across
+sessions, and verify that a wrong recipient changes neither SyncVar bytes
+nor dirty bits. The two-sample capsule sweep misses a thin obstacle; three
+samples hit it in this fixture. This is **approximate**, not a parity claim.
+
+Reproduce with `SLRUSTED_STRICT_FIXTURES=1` and `SLRUSTED_TEST_DATA` set to
+the local root containing `schema/schema.json` and `world/{identities,roles,items,colliders}.json`:
+
+```sh
+cargo test --release --locked --offline --jobs 2 -p sl-game --test physics_only_colliders --test custom_world_batch --test custom_world_demo -- --nocapture --test-threads=1
+```
+
+This gate does not include Clippy, latency percentiles, RSS, client rendering
+or socket delivery. To profile separately, set `SLFORGE_BATCH_PROFILE=1` and
+run only `batch_create_move_destroy_has_one_zero_one_rebuilds`: 100 fresh
+worlds per size, timing the owner calls only, excluding input construction.
 
 The targeted strict Rust regression
 `environment::tests::late_join_fog_serializes_priority_transitions_for_the_correct_player`

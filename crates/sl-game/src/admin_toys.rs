@@ -27,6 +27,9 @@ use crate::players::Players;
 use crate::roles::PlayerRole;
 use crate::waypoints::Waypoints;
 
+mod physics_batch;
+pub use physics_batch::{PhysicsBatchError, PhysicsColliderEdit};
+
 /// `WaypointToy.MaxBounds`.
 const MAX_BOUNDS: f32 = 255.9961;
 /// `SearchCoordinator.rayDistance` squared times `serverRayDistanceThreshold`.
@@ -381,11 +384,23 @@ pub type CameraToyInfo = (u32, u16, String, (f32, f32), (f32, f32), (f32, f32));
 /// `0x8000_0000` — so a handle can never alias a replicated object or a locker group.
 const PHYSICS_ONLY_ID_BASE: u32 = 0xC000_0000;
 
+// Body ids restart at PHYSICS_ONLY_ID_BASE in a replacement session. Scope the raw Rust
+// handle as well as the SDK wrapper, so a stale batch cannot edit a new same-id body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PhysicsRegistryId(u64);
+
+impl Default for PhysicsRegistryId {
+    fn default() -> Self {
+        Self(crate::resources::next_world_id())
+    }
+}
+
 /// Handle of a physics-only collider: a server-side collision body with no replicated
 /// NetObject (no template, no spawn message, nothing for late joiners to receive).
 /// The id is also the body id, group and owner in queries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhysicsColliderHandle {
+    registry: PhysicsRegistryId,
     id: u32,
 }
 
@@ -431,6 +446,7 @@ pub struct AdminToys {
     toys: HashMap<u32, Toy>,
     /// Physics-only colliders by handle id, spawned before the physics world arrived included.
     physics_only: HashMap<u32, PhysicsOnlyCollider>,
+    physics_registry: PhysicsRegistryId,
     next_physics_only: u32,
     searches: HashMap<ConnectionId, ToySearch>,
     /// `RateLimit` of the player's `SearchSessionPipe`.
@@ -639,21 +655,18 @@ impl AdminToys {
         server: &mut MirrorServer,
         now: f64,
     ) -> Vec<u32> {
-        let mut physics = physics;
-        specs
+        // Replication still runs in input order. Attach only collidable primitives, once per
+        // bounded physics chunk instead of rebuilding all bodies inside each spawn.
+        let ids: Vec<_> = specs
             .into_iter()
             .filter_map(|spec| {
-                self.spawn_plugin_primitive(
-                    spec,
-                    None,
-                    physics.as_deref_mut(),
-                    world,
-                    waypoints,
-                    server,
-                    now,
-                )
+                self.spawn_plugin_primitive(spec, None, None, world, waypoints, server, now)
             })
-            .collect()
+            .collect();
+        if let Some(physics) = physics {
+            self.attach_toy_bodies(&ids, physics, world);
+        }
+        ids
     }
 
     /// Spawns many private (per-recipient, visual-only) primitives in one call.
@@ -1164,13 +1177,16 @@ impl AdminToys {
 
     /// Adds collision bodies for toys spawned before the physics world arrived.
     pub fn attach_physics(&mut self, physics: &mut PhysicsWorld, world: &World) {
-        let pending: Vec<u32> = self
+        let (mut primitives, others): (Vec<_>, Vec<_>) = self
             .toys
             .iter()
             .filter(|(_, t)| !t.body)
-            .map(|(id, _)| *id)
-            .collect();
-        for net_id in pending {
+            .map(|(&id, _)| id)
+            .partition(|id| self.toys[id].kind == ToyKind::PrimitiveObject);
+        primitives.sort_unstable();
+        self.attach_toy_bodies(&primitives, physics, world);
+        // Keep prefab/vanilla toys on their established attachment path.
+        for net_id in others {
             let added = self
                 .toys
                 .get(&net_id)
@@ -1179,25 +1195,7 @@ impl AdminToys {
                 toy.body = true;
             }
         }
-        // Physics-only colliders spawned before the world arrived attach the same way.
-        let pending: Vec<u32> = self
-            .physics_only
-            .iter()
-            .filter(|(_, entry)| !entry.attached)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in pending {
-            let Some(entry) = self.physics_only.get_mut(&id) else {
-                continue;
-            };
-            if physics.add_body_placements(id, entry.placements.clone()) == 0 {
-                // Nothing placeable in this world (e.g. foreign mesh indices): stay
-                // pending instead of reporting a collider that does not exist.
-                continue;
-            }
-            physics.set_body_transform(id, entry.position, entry.rotation, entry.scale);
-            entry.attached = true;
-        }
+        self.attach_pending_colliders(physics);
     }
 
     /// Spawns a physics-only collider: a server-side body created directly in the physics
@@ -1244,7 +1242,10 @@ impl AdminToys {
                 attached,
             },
         );
-        Some(PhysicsColliderHandle { id })
+        Some(PhysicsColliderHandle {
+            registry: self.physics_registry,
+            id,
+        })
     }
 
     /// Moves a physics-only collider (stored pending poses move too, unattached ones included).
@@ -1256,6 +1257,9 @@ impl AdminToys {
         scale: Option<Vec3>,
         physics: Option<&mut PhysicsWorld>,
     ) -> bool {
+        if handle.registry != self.physics_registry {
+            return false;
+        }
         let rotation = match valid_collider_pose(position, rotation, scale) {
             Some(rotation) => rotation,
             None => return false,
@@ -1280,6 +1284,9 @@ impl AdminToys {
         handle: PhysicsColliderHandle,
         physics: Option<&mut PhysicsWorld>,
     ) -> bool {
+        if handle.registry != self.physics_registry {
+            return false;
+        }
         let Some(entry) = self.physics_only.remove(&handle.id) else {
             return false;
         };
@@ -1293,15 +1300,11 @@ impl AdminToys {
 
     /// Removes every physics-only collider (round restart removes the whole custom world).
     pub fn clear_physics_colliders(&mut self, physics: Option<&mut PhysicsWorld>) -> usize {
-        let entries: Vec<(u32, PhysicsOnlyCollider)> = self.physics_only.drain().collect();
-        let count = entries.len();
+        let count = self.physics_only.len();
         if let Some(physics) = physics {
-            for (id, entry) in &entries {
-                if entry.attached {
-                    physics.remove_body(*id);
-                }
-            }
+            self.remove_attached_colliders(physics);
         }
+        self.physics_only.clear();
         count
     }
 
@@ -1310,7 +1313,7 @@ impl AdminToys {
     }
 
     pub fn has_physics_collider(&self, handle: PhysicsColliderHandle) -> bool {
-        self.physics_only.contains_key(&handle.id)
+        handle.registry == self.physics_registry && self.physics_only.contains_key(&handle.id)
     }
 
     /// The toy's colliders in its own space, or none when it has no server-side collision.

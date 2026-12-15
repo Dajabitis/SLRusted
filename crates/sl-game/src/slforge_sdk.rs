@@ -914,6 +914,9 @@ impl Game<'_> {
         if !spec.valid() {
             return Err(Error::Invalid);
         }
+        if self.world.private_visual_recipient(net_id) != Some(recipient.conn) {
+            return Err(Error::Rejected);
+        }
         accepted(
             self.session
                 .plugin_update_private_primitive(net_id, spec, self.world),

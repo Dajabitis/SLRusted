@@ -2,7 +2,8 @@
 //! per-recipient spawns (never toys, never physics bodies), and batched private
 //! updates — over the real extracted templates (skipped without data).
 
-use std::path::Path;
+mod scp_fixtures;
+
 use std::sync::Arc;
 
 use sl_game::admin_toys::{AdminToys, PluginPrimitive};
@@ -24,14 +25,9 @@ fn spec(position: [f32; 3], flags: u8) -> PluginPrimitive {
 
 #[test]
 fn batch_spawns_public_and_private_primitives() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     if !root.join("world/identities.json").exists() || !root.join("schema/schema.json").exists() {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: extracted data missing");
+        scp_fixtures::missing("required extracted custom world data missing");
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
@@ -56,13 +52,15 @@ fn batch_spawns_public_and_private_primitives() {
         Vec::new(),
     );
 
-    // Public batch: visual-only cube, combined cube in the ray path, one invalid spec.
+    // The invisible but collidable public toy (flag 1) still has a replicated identity.
+    let before = physics.dynamic_rebuild_count();
     let mut invalid = spec([9.0, 9.0, 9.0], 3);
     invalid.shape = 99;
     let ids = toys.spawn_primitives_batch(
         [
             spec([0.0, 0.0, -5.0], 2), // visual-only
             spec([0.0, 0.0, 5.0], 3),  // combined (collidable + visible)
+            spec([13.0, 0.0, 5.0], 1),
             invalid,
         ],
         Some(&mut physics),
@@ -71,9 +69,15 @@ fn batch_spawns_public_and_private_primitives() {
         &mut server,
         0.0,
     );
-    assert_eq!(ids.len(), 2, "invalid spec skipped: {ids:?}");
+    assert_eq!(ids.len(), 3, "invalid spec skipped: {ids:?}");
     assert!(ids.iter().all(|id| toys.contains(*id)));
 
+    assert_eq!(physics.dynamic_rebuild_count(), before + 1);
+    assert_eq!(
+        physics.bodies().iter().map(|b| b.0).collect::<Vec<_>>(),
+        ids[1..]
+    );
+    let stamp = physics.batch_stamp();
     // The combined cube blocks the ray under its own net id; the visual-only one does not.
     let hit = physics
         .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1u32)
@@ -131,4 +135,23 @@ fn batch_spawns_public_and_private_primitives() {
     assert_eq!(moved, 1);
     assert_eq!(world.get(private_ids[0]).unwrap().position, [7.0, 3.0, 0.0]);
     assert_eq!(world.get(private_ids[1]).unwrap().position, [8.0, 0.0, 0.0]);
+
+    // A late join sees public visuals, never the existing private ones. These are
+    // observer sets in an in-memory world, not a claim about packet delivery.
+    server.on_connected(2, 1.0);
+    world
+        .add_player(&mut server, 2, NetObject::new(0, 1, vec![]), 1.0)
+        .unwrap();
+    for &id in &ids {
+        let mut observers = world.get(id).unwrap().observers().collect::<Vec<_>>();
+        observers.sort_unstable();
+        assert_eq!(observers, [1, 2]);
+    }
+    for &id in &private_ids {
+        assert_eq!(world.get(id).unwrap().observers().collect::<Vec<_>>(), [1]);
+    }
+    world.on_disconnected(&mut server, 1, 2.0);
+    assert!(private_ids.iter().all(|&id| world.get(id).is_none()));
+    assert_eq!(physics.batch_stamp(), stamp);
+    assert_eq!(physics.dynamic_rebuild_count(), before + 1);
 }
