@@ -56,7 +56,7 @@ public sealed class StationaryPuddleLightProbe : Plugin
     {
         // The dynamic load path does not install a scoped managed DataDirectory.
         // This probe is staged only by the runner, under its unique in-memory root.
-        var root = Environment.GetEnvironmentVariable("SLFORGE_PUBLIC_API_FIXTURE")
+        var root = global::System.Environment.GetEnvironmentVariable("SLFORGE_PUBLIC_API_FIXTURE")
             ?? throw new InvalidOperationException("Missing stationary light fixture root.");
         var directory = Path.Combine(root, "data", "stationary-puddle-probe");
         Directory.CreateDirectory(directory);
