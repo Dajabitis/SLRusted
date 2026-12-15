@@ -1828,6 +1828,14 @@ public static unsafe class EntryPoint
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int ManagedServiceCall(ManagedServiceCallArgs* args)
     {
+        // Catch failures in the error handler too. Native callers still owe
+        // valid pointers and spans for the duration of this synchronous call.
+        try { return ManagedServiceCallCore(args); }
+        catch (Exception) { return 2; }
+    }
+
+    static int ManagedServiceCallCore(ManagedServiceCallArgs* args)
+    {
         try
         {
             if (args == null || args->OutWritten == null) return 2;
@@ -1862,8 +1870,22 @@ public static unsafe class EntryPoint
         }
     }
 
-    static int WriteAbiError(byte* outPtr, int outLen, int* outWritten, string code, string message)
+    // Keep the existing native MANAGED_OUTPUT_MAX frame limit, including two
+    // little-endian lengths. Do not truncate or reclassify a valid error.
+    const int MaxManagedErrorTextBytes = 1024 * 1024 - 2 * sizeof(uint);
+
+    static int WriteAbiError(byte* outPtr, int outLen, int* outWritten, string? code, string? message)
     {
+        if (code is null || message is null || code.Length > MaxManagedErrorTextBytes ||
+            message.Length > MaxManagedErrorTextBytes - code.Length)
+            return 2;
+
+        var utf8 = System.Text.Encoding.UTF8;
+        var codeBytes = utf8.GetByteCount(code);
+        if (codeBytes > MaxManagedErrorTextBytes ||
+            utf8.GetByteCount(message) > MaxManagedErrorTextBytes - codeBytes)
+            return 2;
+
         var w = new SLForge.SDK.Plugin.AbiWriter();
         w.String(code);
         w.String(message);
