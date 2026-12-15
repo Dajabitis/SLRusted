@@ -1100,10 +1100,38 @@ type Joined = Arc<dyn Fn(&mut Game<'_>, Player) -> Result + Send + Sync>;
 pub struct Command<'a> {
     pub args: &'a [String],
     pub is_server_console: bool,
+    sender: Option<(i32, u64)>,
     action: Option<Action>,
 }
 
 impl Command<'_> {
+    /// Stage one private action for the player who issued this command.
+    /// No game access occurs during command dispatch. A missing player identity
+    /// (including console/query) returns [Error::Unavailable]. An old life,
+    /// reused slot, or unloaded plugin silently drops the queued callback.
+    /// A successful command reply indicates queue admission, not execution.
+    pub fn defer_for_sender(
+        &mut self,
+        action: impl FnOnce(&mut Game<'_>, Player) -> Result + Send + 'static,
+    ) -> Result {
+        let (conn, incarnation) = self.sender.ok_or(Error::Unavailable)?;
+        self.defer(move |game| {
+            let Some(h) = game.players.get(conn) else {
+                return Ok(());
+            };
+            let player = Player {
+                conn,
+                net: h.net_id,
+                id: h.player_id,
+                incarnation,
+            };
+            if player.is_current(game) {
+                action(game, player)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn defer(
         &mut self,
         action: impl FnOnce(&mut Game<'_>) -> Result + Send + 'static,
@@ -1698,6 +1726,14 @@ impl Registration<'_> {
             let mut command = Command {
                 args: &e.args,
                 is_server_console: e.sender_kind == raw::command_sender::SERVER_CONSOLE,
+                sender: match (e.sender_kind, e.connection_id, e.player_incarnation) {
+                    (
+                        raw::command_sender::REMOTE_ADMIN | raw::command_sender::CLIENT_CONSOLE,
+                        Some(conn),
+                        incarnation,
+                    ) if conn >= 0 && incarnation != 0 => Some((conn, incarnation)),
+                    _ => None,
+                },
                 action: None,
             };
             let result = guarded(|| handler(&mut command)).and_then(|reply| {

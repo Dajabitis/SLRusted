@@ -117,6 +117,23 @@ impl Plugin for AdminCommands {
     const ID: &'static str = "admin-commands";
 
     fn register(&self, cx: &mut Registration<'_>) -> Result {
+        cx.command("rp-status", &[], "", |cmd| {
+            if !cmd.args.is_empty() {
+                return Ok("Usage: rp-status".into());
+            }
+            match cmd.defer_for_sender(|game, player| {
+                let text = if player.is_alive(game) {
+                    "On duty."
+                } else {
+                    "Off duty."
+                };
+                player.broadcast(game, text, 5)
+            }) {
+                Ok(()) => Ok("Status queued.".into()),
+                Err(Error::Unavailable) => Ok("Status not queued.".into()),
+                Err(err) => Err(err),
+            }
+        })?;
         cx.command("rp-notice", &["rp-msg"], "Broadcasting", |cmd| {
             let message = cmd.args.join(" ");
             let message = message.trim();
