@@ -12,6 +12,7 @@ use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
+use sl_game::seasonal::holiday;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
@@ -40,6 +41,10 @@ fn step(
 }
 
 fn setup() -> Option<Setup> {
+    setup_with_holiday(holiday::NONE)
+}
+
+fn setup_with_holiday(active_holiday: i32) -> Option<Setup> {
     let root = scp_fixtures::root();
     let paths = [
         "schema/schema.json",
@@ -76,7 +81,10 @@ fn setup() -> Option<Setup> {
     }
     let mut rng = rand::thread_rng();
     let mut session = Session::new(
-        SessionConfig::default(),
+        SessionConfig {
+            active_holiday,
+            ..SessionConfig::default()
+        },
         schema.clone(),
         RoleSpawnpoints::new(&roles, &facility, &mut rng),
         Waypoints::from_net_ids(anchors),
@@ -86,7 +94,7 @@ fn setup() -> Option<Setup> {
     session.set_inventories(Inventories::new(item_data));
     session.set_grenade_templates(&templates);
     let mut players = Players::new(
-        PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
+        PlayerFactory::new(schema, &templates, PlayerConfig::default(), active_holiday).unwrap(),
         "salt".into(),
     );
     players.spawn_host(&mut world, &mut server, 0.0).unwrap();
@@ -313,7 +321,8 @@ fn anti_coke(s: &mut Setup) {
 
 #[test]
 fn anti_cola_and_metal_use_stock_medicine_timers() {
-    let Some(mut s) = setup() else {
+    // Metal is a Halloween-only effect; recognizing its name does not enable it out of season.
+    let Some(mut s) = setup_with_holiday(holiday::HALLOWEEN) else {
         return;
     };
     anti_coke(&mut s);
@@ -326,6 +335,7 @@ fn anti_cola_and_metal_use_stock_medicine_timers() {
         s.session
             .enable_effect(1, "Metal", 30.0, &s.players, &mut s.world)
     );
+    assert_eq!(s.session.effect_intensity(1, "Metal"), 1);
     for _ in 1..53 {
         s.step();
     }
