@@ -52,6 +52,7 @@ const SHOT_TIMEOUT: f64 = 0.22;
 const POST_CANCEL_LIMIT: f64 = 0.7;
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Default))]
 pub struct Template {
     pub action: u8,
     pub reloader: u8,
@@ -316,6 +317,8 @@ pub struct State {
     pump_job: Option<Job>,
     /// The reload/unload state machine (`DBB_reloadStart` → loop → end).
     reload: Option<ReloadJob>,
+    /// One Stop from this reload may arrive after natural completion.
+    late_stop_pending: bool,
     /// `_postCancelLimiter`: reload requests are ignored until this time after a cancel.
     post_cancel_until: f64,
     loadable_sent: i32,
@@ -510,6 +513,7 @@ impl State {
         self.pump_delay = 0.0;
         self.pump_job = None;
         self.queue.clear();
+        self.late_stop_pending = false;
         if let Some(job) = self.reload.take() {
             if !job.cancelled {
                 out.push(Effect::ReloadPhase {
@@ -595,14 +599,19 @@ impl State {
                             job.next = 0;
                         }
                         self.post_cancel_until = now + POST_CANCEL_LIMIT;
-                        let mut w = NetworkWriter::new();
-                        sub(&mut w, tmpl.reloader, reloader::CUSTOM);
-                        w.write_u8(reloader::STOP_ANIMATIONS);
-                        out.push(Effect::Rpc {
-                            to: To::All,
-                            payload: w.into_bytes(),
-                        });
+                        self.late_stop_pending = false;
+                    } else if !std::mem::take(&mut self.late_stop_pending) {
+                        return Ok(true);
                     }
+                    // The Public Beta also clears the animation flags when the
+                    // stop command arrives just after the server finished reloading.
+                    let mut w = NetworkWriter::new();
+                    sub(&mut w, tmpl.reloader, reloader::CUSTOM);
+                    w.write_u8(reloader::STOP_ANIMATIONS);
+                    out.push(Effect::Rpc {
+                        to: To::All,
+                        payload: w.into_bytes(),
+                    });
                     return Ok(true);
                 }
                 reloader::RELOAD | reloader::UNLOAD => {}
@@ -639,6 +648,7 @@ impl State {
             } else {
                 tmpl.unload_start.clone()
             };
+            self.late_stop_pending = true;
             self.reload = Some(ReloadJob {
                 unloading: !reload,
                 cancelled: false,
@@ -1145,5 +1155,105 @@ impl State {
         _now: f64,
         _out: &mut Vec<Effect>,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct EmptyReserve;
+
+    impl AmmoBank for EmptyReserve {
+        fn ammo(&self, _: i32) -> u16 {
+            0
+        }
+
+        fn add_ammo(&mut self, _: i32, _: i32) {
+            panic!("stopping an animation must not change reserve ammo");
+        }
+    }
+
+    #[test]
+    fn shotgun_stop_after_reload_still_clears_client_animation() {
+        let template = Template {
+            reloader: 7,
+            ..Template::default()
+        };
+        let mut state = State {
+            late_stop_pending: true,
+            reload: Some(ReloadJob {
+                unloading: false,
+                cancelled: false,
+                stage: Stage::End,
+                started: 1.0,
+                speed: 1.0,
+                sequence: Sequence {
+                    length: 0.1,
+                    ..Sequence::default()
+                },
+                next: 0,
+                loops: 0,
+            }),
+            ..State::default()
+        };
+        let mut out = Vec::new();
+        state.update_reload(
+            &template,
+            &AttachmentTable::default(),
+            1,
+            0,
+            &mut EmptyReserve,
+            &OwnerContext::default(),
+            1.5,
+            &mut out,
+        );
+        assert!(state.reload.is_none());
+        assert!(matches!(
+            out.as_slice(),
+            [
+                Effect::ReloadPhase { phase: 1, unloading: false },
+                Effect::Rpc { to: To::All, payload },
+            ] if payload == &[template.reloader, reloader::STOP]
+        ));
+        out.clear();
+        stop(&mut state, &template, &mut out);
+        assert!(matches!(
+            out.as_slice(),
+            [Effect::Rpc { to: To::All, payload }]
+                if payload == &[template.reloader, reloader::CUSTOM, reloader::STOP_ANIMATIONS]
+        ));
+        assert!(state.reload.is_none());
+        assert_eq!(state.post_cancel_until, 0.0);
+
+        out.clear();
+        stop(&mut state, &template, &mut out);
+        assert!(
+            out.is_empty(),
+            "idle duplicates must not elicit another broadcast"
+        );
+    }
+
+    fn stop(state: &mut State, template: &Template, out: &mut Vec<Effect>) {
+        let handled = state
+            .on_command(
+                template,
+                &AttachmentTable::default(),
+                &inaccuracy::Template::default(),
+                &mut inaccuracy::State::default(),
+                &audio_penalty::Template::default(),
+                &mut audio_penalty::State,
+                1,
+                crate::inventory::item::GUN_SHOTGUN,
+                0,
+                template.reloader,
+                &mut NetworkReader::new(&[reloader::STOP]),
+                &mut EmptyReserve,
+                &OwnerContext::default(),
+                2.0,
+                out,
+            )
+            .unwrap();
+        assert!(handled);
     }
 }
