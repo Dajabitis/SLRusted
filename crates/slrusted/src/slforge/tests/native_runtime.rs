@@ -1,7 +1,9 @@
 //! Embedded tests use MirrorServer directly; no driver, sockets or game executable.
 use super::*;
 use sl_config::slforge::Mode;
-use slforge_modules::{CounterModule, GameModule, ModuleContext, counter_contract};
+use slforge_modules::{
+    CounterModule, GameModule, ModuleContext, counter_contract, scene::SceneModule,
+};
 
 fn settings(mode: Mode) -> SlForgeSettings {
     SlForgeSettings {
@@ -232,7 +234,7 @@ fn activation_rolls_back_subscriptions_and_services_then_retires_in_reverse_orde
     let mut server = MirrorServer::new(Default::default());
     let trace = Trace::default();
     let provider = probe("z", &[], &trace);
-    let mut dependent = probe("a", &[("z", 1)], &trace);
+    let mut dependent = probe("a", &[("z", 1), ("slforge.scene.lifecycle", 1)], &trace);
     dependent.fail = true;
     let mut app = GameApp::default();
     let expected = [
@@ -245,7 +247,7 @@ fn activation_rolls_back_subscriptions_and_services_then_retires_in_reverse_orde
         native::Linked::start(
             &mut app,
             server.plugin_events(),
-            &[&dependent, &CounterModule, &provider]
+            &[&dependent, &CounterModule, &provider, &SceneModule]
         )
         .is_err()
     );
@@ -255,7 +257,7 @@ fn activation_rolls_back_subscriptions_and_services_then_retires_in_reverse_orde
     // The failed hybrid startup must retire linked modules registered before host lookup.
     lock(&trace).clear();
     dependent.fail = false;
-    let modules: &[&dyn GameModule] = &[&dependent, &CounterModule, &provider];
+    let modules: &[&dyn GameModule] = &[&dependent, &CounterModule, &provider, &SceneModule];
     assert!(
         Runtime::start_with_modules(&settings(Mode::Hybrid), vec![], &mut server, modules)
             .is_none()

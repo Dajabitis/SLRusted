@@ -15,6 +15,14 @@ fn scene_owner_round_trip() {
             "SceneModule is not linked in production Hybrid"
         );
     }
+    let observer_is_live = |f: &mut Harness| {
+        assert_eq!(f.read("scene-observer/observer.log"), "enabled\n");
+        assert_eq!(
+            f.command(Sender::Console, "scene-observer-check"),
+            "Observer scene intact."
+        );
+    };
+    observer_is_live(&mut f); // The linked provider was available in OnEnabled.
     f.drain();
     let log = |f: &Harness| f.read("scene-probe/scene.log");
     assert_eq!(log(&f), "verified\n");
@@ -29,6 +37,7 @@ fn scene_owner_round_trip() {
     f.host("slforge reload scene-probe");
     f.drain();
     assert_eq!(log(&f), "verified\nretired\nverified\n");
+    observer_is_live(&mut f); // The same old handle resolves after another owner reloads.
     let pickups = f.session.pickup_views(&f.world);
     assert_eq!(
         pickups.len(),

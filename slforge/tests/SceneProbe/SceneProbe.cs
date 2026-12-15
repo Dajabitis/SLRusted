@@ -168,3 +168,22 @@ public sealed class SceneProbe : Plugin
         File.AppendAllText(LogPath, "retired\n");
     }
 }
+
+/// <summary>A different plugin epoch whose original logical object survives scene-probe reload.</summary>
+public sealed class SceneObserver : Plugin
+{
+    public override void OnEnabled()
+    {
+        // This is a logical scene only: on startup no live Game API borrow is published.
+        var retained = SceneObject.Create("Independent consumer");
+        retained.Transform.Position = Vector3.One;
+        Commands.Register("scene-observer-check", _ =>
+            retained.Name == "Independent consumer" && retained.Transform.Position == Vector3.One
+                ? "Observer scene intact."
+                : "Observer scene changed.");
+        Directory.CreateDirectory(DataDirectory!);
+        File.AppendAllText(Path.Combine(DataDirectory!, "observer.log"), "enabled\n");
+    }
+
+    public override void OnDisabled() { }
+}

@@ -27,15 +27,20 @@ try {
     $env:SLRUSTED_STRICT_FIXTURES = '1'
     $env:SLFORGE_PUBLIC_API_FIXTURE = Join-Path $target "scene-fixture/$([guid]::NewGuid())"
     $local = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'empty-local-feed'
-    $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'plugins/scene-probe'
-    New-Item -ItemType Directory -Force -Path $local, $plugin | Out-Null
+    New-Item -ItemType Directory -Force -Path $local | Out-Null
     foreach ($project in 'slforge/SLForge.InProcess', 'slforge/tests/SceneProbe') {
         dotnet build $project -c Release --nologo --disable-build-servers -m:2 '-p:UseSharedCompilation=false' '-p:NuGetAudit=false' "-p:RestoreSources=$local"
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
     $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll').Path
-    Copy-Item -LiteralPath 'slforge/tests/SceneProbe/bin/Release/net8.0/SceneProbe.dll' -Destination $plugin
-    [IO.File]::WriteAllText((Join-Path $plugin 'plugin.json'), '{"id":"scene-probe","entryAssembly":"SceneProbe.dll","entryType":"SceneProbe","apiVersion":1}')
+    $entries = [ordered]@{'scene-probe'='SceneProbe'; 'scene-observer'='SceneObserver'}
+    foreach ($id in $entries.Keys) {
+        $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
+        New-Item -ItemType Directory -Path $plugin | Out-Null
+        Copy-Item -LiteralPath 'slforge/tests/SceneProbe/bin/Release/net8.0/SceneProbe.dll' -Destination $plugin
+        $manifest = @{id=$id; entryAssembly='SceneProbe.dll'; entryType=$entries[$id]; apiVersion=1} | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $plugin 'plugin.json'), $manifest)
+    }
     Write-Output "Managed fixture: $env:SLFORGE_PUBLIC_API_FIXTURE"
     $output = cargo test --offline --locked --jobs 2 -p slrusted --bin slrusted -- --ignored --exact slforge::tests::public_api::scene_fixture::scene_owner_round_trip --test-threads 1 --nocapture
     $code = $LASTEXITCODE
