@@ -74,6 +74,13 @@ struct Generator {
     activator: Option<(ConnectionId, HubFootprint)>,
 }
 
+impl Generator {
+    /// Engagement ends the pending activation, but does not reset the replicated lever.
+    fn activation_pending(&self) -> bool {
+        self.flags & (ACTIVATING | ENGAGED) == ACTIVATING
+    }
+}
+
 #[derive(Default)]
 pub struct Generators {
     entries: HashMap<u32, Generator>,
@@ -109,7 +116,7 @@ impl Generators {
                 (
                     g.flags & OPEN != 0,
                     g.flags & UNLOCKED != 0,
-                    g.flags & ACTIVATING != 0,
+                    g.activation_pending(),
                 )
             })
     }
@@ -132,7 +139,7 @@ impl Generators {
     pub fn is_activating(&self, net_id: u32) -> bool {
         self.entries
             .get(&net_id)
-            .is_some_and(|g| g.flags & ACTIVATING != 0)
+            .is_some_and(Generator::activation_pending)
     }
 
     pub fn handles(&self, net_id: u32) -> bool {
@@ -487,7 +494,8 @@ impl Generators {
                     .is_some_and(|start| now - start > g.lever_delay as f64);
             if activation_ready {
                 if was_full && g.flags & ENGAGED == 0 {
-                    g.flags = (g.flags | ENGAGED) & !ACTIVATING;
+                    // GeneratorBase.Engaged changes only its own SyncVar bit.
+                    g.flags |= ENGAGED;
                     let actor = g.activator.take();
                     g.activation_started = None;
                     events.push(Activated { net_id, actor });
@@ -541,9 +549,9 @@ impl Generators {
                 if g.flags & ENGAGED == 0 {
                     newly_engaged.push(id);
                 }
+                // Forced engagement leaves the lever and its stopwatch alone, even
+                // mid-countdown. The ENGAGED guard prevents another completion event.
                 g.flags |= ENGAGED;
-                g.flags &= !ACTIVATING;
-                g.activation_started = None;
                 g.activator = None;
                 Self::sync(g, world, id);
             }
@@ -810,6 +818,94 @@ mod tests {
         let events = generators.update_with_simulation(&mut world, 1.0, 0.01);
         assert_eq!(events.len(), 1);
         assert!(events[0].actor.is_none());
+    }
+
+    #[test]
+    fn generator_engagement_keeps_the_replicated_lever_after_timed_completion() {
+        let flags = OPEN | UNLOCKED | ACTIVATING;
+        let (mut world, id) = world_generator(flags, 1);
+        let mut generators = Generators::default();
+        let mut g = generator(flags, 99.75);
+        g.sync_time = 1;
+        g.activator = Some((3, HubFootprint::new("p", 1)));
+        generators.entries.insert(id, g);
+
+        // The frame reaching full progress is not the engagement frame.
+        assert!(
+            generators
+                .update_with_simulation(&mut world, 1.0, 0.25)
+                .is_empty()
+        );
+        assert!(generators.is_activating(id));
+        let events = generators.update_with_simulation(&mut world, 1.25, 0.25);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].actor.as_ref().map(|(conn, _)| *conn), Some(3));
+        assert_eq!(generators.state_flags(id), (true, true, false));
+        assert!(!generators.is_activating(id));
+        let vars = &world.get(id).unwrap().components[0].state().sync_vars;
+        assert_eq!(vars.get(0), &[flags | ENGAGED]);
+        assert!(
+            generators
+                .update_with_simulation(&mut world, 1.5, 0.25)
+                .is_empty()
+        );
+        assert!(generators.engage_all(&mut world).is_empty());
+    }
+
+    #[test]
+    fn generator_engagement_preserves_switch_and_clock_when_forced() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        for flags in [OPEN, OPEN | ACTIVATING] {
+            let (mut world, id) = world_generator(flags, 100);
+            let mut generators = Generators::default();
+            let mut g = generator(flags, 0.0);
+            g.lever_delay = 0.5;
+            g.colliders = vec![Collider {
+                id: collider::SWITCH,
+                point: [0.0; 3],
+            }];
+            generators.entries.insert(id, g);
+
+            assert_eq!(generators.engage_all(&mut world), vec![id]);
+            assert!(generators.engage_all(&mut world).is_empty());
+            assert!(!generators.is_activating(id));
+            for role_is_scp in [false, true] {
+                assert_eq!(
+                    generators.interact(
+                        id,
+                        collider::SWITCH,
+                        Interactor {
+                            position: [0.0; 3],
+                            alive: true,
+                            permissions: 0,
+                            bypass: false,
+                        },
+                        role_is_scp,
+                        1,
+                        HubFootprint::new("p", 1),
+                        0.25,
+                        &mut world,
+                        &mut server,
+                    ),
+                    Interaction::Ignored
+                );
+            }
+            assert!(
+                generators
+                    .update_with_simulation(&mut world, 0.5, 0.25)
+                    .is_empty()
+            );
+            assert_eq!(generators.entries[&id].progress, 0.0);
+            assert!(
+                generators
+                    .update_with_simulation(&mut world, 0.75, 0.25)
+                    .is_empty()
+            );
+            let expected = if flags & ACTIVATING != 0 { 0.25 } else { 0.0 };
+            assert_eq!(generators.entries[&id].progress, expected);
+            let vars = &world.get(id).unwrap().components[0].state().sync_vars;
+            assert_eq!(vars.get(0), &[flags | ENGAGED]);
+        }
     }
 
     /// engage_all reports only newly engaged generators, exactly once.
