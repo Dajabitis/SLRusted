@@ -3378,6 +3378,60 @@ fn dummy_action_catalogue_keeps_each_item_block_before_movement_groups() {
 }
 
 #[test]
+fn timed_chaos_waves_hold_spectators_and_all_clocks_until_distinct_deadlines() {
+    use sl_game::respawn::Wave;
+
+    // PB1 WaveManager gates Spawn on IsAnimationPlaying and pauses every timer
+    // for the active wave's AnimationDuration, not a shared Chaos duration.
+    for (wave, name, duration, assigned) in [
+        (Wave::Chaos, "chaos", 15.5_f32, role::CHAOS_RIFLEMAN),
+        (Wave::ChaosMini, "minici", 13.49_f32, role::CHAOS_MARAUDER),
+    ] {
+        let Some(mut f) = fixture() else { return };
+        f.session.config.team_queue = "1".into();
+        let ready = [(1, "ID_1".to_owned()), (2, "ID_2".to_owned())];
+        let tick = |f: &mut Fixture, now| {
+            f.session
+                .update(&f.players, &mut f.world, &mut f.server, &ready, now);
+        };
+        assert!(f.session.force_start(&mut f.world, 0.0));
+        tick(&mut f, 1.0);
+        f.session.set_role(
+            2,
+            role::SPECTATOR,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            1.0,
+            &mut rand::thread_rng(),
+        );
+
+        // Only prime the clocks via RA. Do not force a spawn or play an animation.
+        let elapsed = f.session.wave_debug(wave, 1.0).interval - 1.0;
+        for setting in ["tokens 1".to_owned(), format!("timer {elapsed}")] {
+            let cmd = format!("wave set {name} {setting}");
+            let reply = f.run(&Sender::Console, &cmd, 1.0).unwrap();
+            assert!(reply.starts_with("Set "), "{cmd}: {reply}");
+        }
+        tick(&mut f, 2.0);
+        let arrival = 2.0 + f64::from(duration);
+        for clock in Wave::ALL {
+            assert_eq!(
+                f.session.wave_debug(clock, 2.0).pause_time_left,
+                f64::from(duration),
+                "{wave:?} triggered: {clock:?}"
+            );
+        }
+        tick(&mut f, arrival.next_down());
+        assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+        assert_eq!(f.session.wave_debug(wave, arrival).tokens, 1);
+        tick(&mut f, arrival);
+        assert_eq!(f.session.role(2).unwrap().role, assigned);
+        assert_eq!(f.session.wave_debug(wave, arrival).tokens, 0);
+    }
+}
+
+#[test]
 fn wave_spawn_true_force_spawns_and_updates_the_timer_bookkeeping() {
     use sl_game::respawn::Wave;
 

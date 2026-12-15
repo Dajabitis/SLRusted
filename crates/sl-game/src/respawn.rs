@@ -168,7 +168,9 @@ impl Wave {
             Self::Ntf => f64::from(14.1_f32),
             // NtfMiniWave.AnimationDuration still uses the previous timing.
             Self::NtfMini => f64::from(17.95_f32),
-            _ => 13.49,
+            // PB1 ChaosSpawnWave waits for the car; only ChaosMiniWave uses 13.49 s.
+            Self::Chaos => 15.5,
+            Self::ChaosMini => f64::from(13.49_f32),
         }
     }
 
