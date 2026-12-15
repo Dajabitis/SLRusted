@@ -33,3 +33,28 @@ keep their existing effects. Other medicines are not handled.
 With the matching local host/SDK and fixture data, use the opt-in CoreCLR
 validation command in `slforge/tests/run-medkit-pulse.ps1`. No stock client or
 running network server is needed.
+
+## Verified local gate
+
+Source `5a995d691197b640ed98625e3e6d7fe474c31ab9`, parent
+`8cdd1fe4f340d58b40d382c4de411f44bd692ef2`. Host and example built in Release
+with zero warnings/errors and only an empty local restore feed. The fresh Debug
+Embedded CoreCLR/Session acceptance test passed **1/1**, 0 ignored (62 filtered),
+`SLFORGE_MEDKIT_PULSE=ok`, 4.60 s including a real delayed owner pulse. The
+five extracted inputs were read without modification and individually matched
+the local unified data hashes.
+
+The admitted stock use completed and consumed exactly once at 99 HP; the distinct
+owner task then applied one +1 pulse. The test rejected a duplicated completion,
+kept the ordinary ineligible use's +65, preserved cancellation without consumption,
+and left the late, overlapping and custom-item cases vanilla. Prior callbacks
+could not heal after either reload or same-role reassignment. No original client,
+network server, full medical system or aggregate launch was tested. The frozen
+SLRusted release candidate was not changed or rebuilt for this example.
+
+| Local artifact | SHA-256 |
+| --- | --- |
+| `slrusted-813b90db4eeaca50.exe` | `B8F21F3B18C2AF6343828F2566371B95F74B23B910831975219B07C7BE622D0E` |
+| `SLForge.InProcess.dll` | `7A2DF7ED0E2CF5C6C2480D1D9A272DC096D4D987478D48E56DD11827B1E60940` |
+| `SLForge.SDK.dll` | `18D19B49358AE47FF60FAD109337CD7FD3A63D8B06C2EE798B47B1E300EE88F4` |
+| `MedkitPulsePlugin.dll` | `EB5DC47F747646389B26FB62E86E3900FA86FD1504001B16B360837C649A72A4` |
