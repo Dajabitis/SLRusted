@@ -2,7 +2,8 @@
 //! to the maximum, mixing it with Anti-SCP-207 explodes the drinker and SCP-500 cures the
 //! effect. Needs the extracted data (skipped otherwise).
 
-use std::path::Path;
+mod scp_fixtures;
+
 use std::sync::Arc;
 
 use sl_game::damage::{DamageHandler, translation};
@@ -39,7 +40,7 @@ fn step(
 }
 
 fn setup() -> Option<Setup> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let paths = [
         "schema/schema.json",
         "world/identities.json",
@@ -49,7 +50,7 @@ fn setup() -> Option<Setup> {
     ]
     .map(|p| root.join(p));
     if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+        scp_fixtures::missing("extracted cola fixtures missing");
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -146,8 +147,7 @@ impl Setup {
         );
     }
 
-    /// Gives and selects `item`, starts its use and waits for the activation and consumption.
-    fn drink(&mut self, item_type: i32) {
+    fn start_use(&mut self, item_type: i32) -> u16 {
         let serial = {
             let inv = self.session.inventories_mut().unwrap();
             let serial = inv
@@ -171,6 +171,11 @@ impl Setup {
             self.session
                 .on_usable(1, &payload, &mut self.server, self.now)
         );
+        serial
+    }
+
+    fn drink(&mut self, item_type: i32) {
+        self.start_use(item_type);
         for _ in 0..40 {
             self.step();
         }
@@ -304,6 +309,55 @@ fn anti_coke(s: &mut Setup) {
         1,
         "the anti-cola did not activate"
     );
+}
+
+#[test]
+fn anti_cola_and_metal_use_stock_medicine_timers() {
+    let Some(mut s) = setup() else {
+        return;
+    };
+    anti_coke(&mut s);
+
+    // Medkit: 4 s activation and duration. Anti-cola is active from the start, but Metal
+    // arrives on the next frame and must affect completion, not the running stopwatch.
+    let serial = s.start_use(item::MEDKIT);
+    s.step();
+    assert!(
+        s.session
+            .enable_effect(1, "Metal", 30.0, &s.players, &mut s.world)
+    );
+    for _ in 1..53 {
+        s.step();
+    }
+    assert!(!s.session.inventories().unwrap().allow_holster(serial));
+    s.step(); // 5.4 s, just beyond 4 / 0.75
+    assert!(s.session.inventories().unwrap().allow_holster(serial));
+    assert_eq!(s.session.health(1).unwrap().health, 100.0);
+    for _ in 54..106 {
+        s.step();
+    }
+    assert_eq!(
+        s.session.inventories().unwrap().current(1),
+        Some((serial, item::MEDKIT))
+    );
+    s.step(); // 10.7 s, just beyond 4 / (0.75 * 0.5)
+    assert!(!s.session.inventories().unwrap().has_item(1, item::MEDKIT));
+
+    // SCP-500 is an SCP item, not Medical. Anti-cola slows activation to 0.8 / 0.75;
+    // activation cures it, so completion returns to the ordinary 1.35 s duration.
+    s.start_use(item::SCP500);
+    for _ in 0..10 {
+        s.step();
+    }
+    assert_eq!(s.session.effect_intensity(1, "AntiScp207"), 1);
+    s.step();
+    assert_eq!(s.session.effect_intensity(1, "AntiScp207"), 0);
+    assert!(s.session.inventories().unwrap().has_item(1, item::SCP500));
+    for _ in 11..14 {
+        s.step();
+    }
+    assert!(!s.session.inventories().unwrap().has_item(1, item::SCP500));
+    assert_eq!(s.session.effect_intensity(1, "Metal"), 1);
 }
 
 fn hit(s: &mut Setup, damage: f32, translation_id: u8) -> bool {

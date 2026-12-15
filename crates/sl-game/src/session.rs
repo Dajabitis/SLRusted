@@ -4885,6 +4885,36 @@ impl Session {
         }
     }
 
+    /// UsableItemModifierEffectExtensions multiplies the enabled modifiers. The medicine
+    /// request captures activation speed; the handler re-reads it for cancellation and finish.
+    fn medicine_use_speed(
+        effects: &Effects,
+        inventory: Option<&Inventories>,
+        conn: ConnectionId,
+        item_type: i32,
+    ) -> f32 {
+        let mut speed = crate::scp1853::usable_speed_multiplier(
+            effects.intensity(conn, Status::Scp1853),
+            item_type,
+        );
+        // AntiScp207.AffectedItems also lists SCP-330, handled separately by update_candy.
+        if matches!(
+            item_type,
+            item::MEDKIT | item::ADRENALINE | item::PAINKILLERS | item::SCP500
+        ) && effects.intensity(conn, Status::AntiScp207) > 0
+        {
+            speed *= 0.75;
+        }
+        // Metal.TryGetSpeed uses the prefab category, not the set of healing items.
+        if effects.intensity(conn, Status::Metal) > 0
+            && inventory.and_then(|inv| inv.item_category(item_type))
+                == Some(crate::inventory::category::MEDICAL)
+        {
+            speed *= 0.5;
+        }
+        speed
+    }
+
     pub fn on_usable(
         &mut self,
         conn: ConnectionId,
@@ -4974,13 +5004,10 @@ impl Session {
                 Err(_) => false,
             };
         }
-        let speed_mult = held.map_or(1.0, |(_, item)| {
-            crate::scp1853::usable_speed_multiplier(
-                self.effects.intensity(conn, Status::Scp1853),
-                item,
-            )
-        });
         let inventory = self.inventories.as_ref();
+        let speed_mult = held.map_or(1.0, |(_, item)| {
+            Self::medicine_use_speed(&self.effects, inventory, conn, item)
+        });
         let player_meta = &self.player_meta;
         let effects = &self.effects;
         let transition = match self.medicines.request_with_stock_medkit_admission(
@@ -5107,12 +5134,12 @@ impl Session {
             }
         }
         let effects = &self.effects;
+        let inventory = self.inventories.as_ref();
         let events =
             self.medicines
                 .advance_with_speeds(&held, now, simulation_now, |conn, item| {
-                    Some(f64::from(crate::scp1853::usable_speed_multiplier(
-                        effects.intensity(conn, Status::Scp1853),
-                        item,
+                    Some(f64::from(Self::medicine_use_speed(
+                        effects, inventory, conn, item,
                     )))
                 });
         for event in events {
