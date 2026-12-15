@@ -49,7 +49,8 @@ struct Eating {
     serial: u16,
     index: usize,
     candy: Candy,
-    finish: f64,
+    started: f64,
+    use_time: f64,
 }
 
 #[derive(Default)]
@@ -266,11 +267,6 @@ impl Session {
                 );
             }
         } else if let Some(use_time) = inv.scp330_use_time().filter(|t| t.is_finite() && *t > 0.0) {
-            let speed = crate::scp1853::usable_speed_multiplier(
-                self.effects.intensity(conn, Effect::Scp1853),
-                item::SCP330,
-            )
-            .max(1e-4);
             if let Some(inv) = self.inventories.as_mut() {
                 inv.use_lock(message.serial, Some(false));
             }
@@ -280,7 +276,8 @@ impl Session {
                     serial: message.serial,
                     index: message.index,
                     candy,
-                    finish: now + use_time / f64::from(speed),
+                    started: now,
+                    use_time,
                 },
             );
             self.dispatch_item_use_started(conn, message.serial, item::SCP330);
@@ -341,10 +338,20 @@ impl Session {
         doors: Option<&crate::doors::Doors>,
     ) {
         let mut completed = Vec::new();
+        let effects = &self.effects;
         self.candy.eating.retain(|&conn, eating| {
-            let held = self.inventories.as_ref().and_then(|inv| inv.current(conn));
-            if held != Some((eating.serial, item::SCP330)) || now >= eating.finish {
-                completed.push((conn, *eating, held == Some((eating.serial, item::SCP330))));
+            let still_held = self.inventories.as_ref().and_then(|inv| inv.current(conn))
+                == Some((eating.serial, item::SCP330));
+            // Vanilla evaluates the current modifiers each update, against the original start.
+            let mut speed = crate::scp1853::usable_speed_multiplier(
+                effects.intensity(conn, Effect::Scp1853),
+                item::SCP330,
+            );
+            if effects.intensity(conn, Effect::SlowMetabolism) > 0 {
+                speed *= 3.0;
+            }
+            if !still_held || now >= eating.started + eating.use_time / f64::from(speed) {
+                completed.push((conn, *eating, still_held));
                 false
             } else {
                 true

@@ -312,6 +312,65 @@ fn selection_is_timed_and_individual_candy_is_transferable() {
     assert_eq!(s.candy(2, new_serial), Some([Candy::Yellow].as_slice()));
 }
 
+#[test]
+fn candy_use_rechecks_active_speed_modifiers() {
+    let mut s = setup_with_holiday(sl_game::seasonal::holiday::HALLOWEEN)
+        .expect("extracted 15.0 game fixtures are required for candy-use parity");
+    let use_time = s.session.inventories().unwrap().scp330_use_time().unwrap();
+    assert!(use_time.is_finite() && use_time > 0.0);
+
+    let start = 10.0;
+    let first = s.grant(1, Candy::Red);
+    let second = s.grant(2, Candy::Red);
+    for (conn, bag) in [(1, first), (2, second)] {
+        s.equip(conn, bag);
+        assert!(s.select(conn, bag, 1, start));
+    }
+    let effects_at = start + use_time * 0.05;
+    for conn in [1, 2] {
+        assert!(s.session.set_effect_state_for_test(
+            conn,
+            "CustomPlayerEffects.Scp1853",
+            20,
+            30.0,
+            effects_at,
+            &s.players,
+            &mut s.world,
+        ));
+        assert!(s.session.set_effect_state_for_test(
+            conn,
+            "CustomPlayerEffects.SlowMetabolism",
+            1,
+            30.0,
+            effects_at,
+            &s.players,
+            &mut s.world,
+        ));
+    }
+    let remove_at = start + use_time * 0.10;
+    assert!(s.session.set_effect_state_for_test(
+        2,
+        "CustomPlayerEffects.SlowMetabolism",
+        0,
+        0.0,
+        remove_at,
+        &s.players,
+        &mut s.world,
+    ));
+    s.step(remove_at);
+
+    s.step(start + use_time * 0.22);
+    assert_eq!(s.candy(1, first), Some([Candy::Red].as_slice()));
+    assert_eq!(s.candy(2, second), Some([Candy::Red].as_slice()));
+    // After 1/4.2 of the base duration, but before 1/3: both multipliers are needed.
+    s.step(start + use_time * 0.25);
+    assert_eq!(s.candy(1, first), None);
+    assert_eq!(s.candy(2, second), Some([Candy::Red].as_slice()));
+    // After 1/1.4 of the base duration, with only SCP-1853 still active.
+    s.step(start + use_time * 0.75);
+    assert_eq!(s.candy(2, second), None);
+}
+
 /// `Scp330NetworkHandler.ServerSelectCandy` replaces `CurrentUsable` unconditionally:
 /// selecting another candy mid-eat restarts the use timer with the new candy and leaves
 /// the previously selected one in the bag (no eating-in-progress guard in the handler).
