@@ -1,6 +1,4 @@
 using System.Numerics;
-using System.Text;
-using SLForge.SDK.Events;
 using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
@@ -12,9 +10,7 @@ public static unsafe partial class SlForgeGame
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (name.Contains('\0') || name.Trim() != name)
             throw new ArgumentException("Expected an exact effect name", nameof(name));
-        var bytes = new UTF8Encoding(false, true).GetBytes(name);
-        if (bytes.Length > 256) throw new ArgumentOutOfRangeException(nameof(name));
-        return bytes;
+        return GameText.Encode(name, 256, nameof(name));
     }
 
     internal static bool SetRole(EntityHandle h, RoleTypeId role, RoleSpawnFlags flags)
@@ -151,9 +147,7 @@ public static unsafe partial class SlForgeGame
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         if (text.Contains('\0')) throw new ArgumentException("Broadcast text must not contain NUL", nameof(text));
-        var bytes = new UTF8Encoding(false, true).GetBytes(text);
-        if (bytes.Length > 16384) throw new ArgumentOutOfRangeException(nameof(text));
-        return bytes;
+        return GameText.Encode(text, 16384, nameof(text));
     }
 
     internal static ushort BroadcastDuration(float seconds)
@@ -284,8 +278,7 @@ public static unsafe partial class SlForgeGame
         ArgumentException.ThrowIfNullOrWhiteSpace(content);
         if (content.Contains('\0')) throw new ArgumentException("Cassie content must not contain NUL", nameof(content));
         if (!float.IsFinite(priority)) throw new ArgumentOutOfRangeException(nameof(priority));
-        var bytes = new UTF8Encoding(false, true).GetBytes(content);
-        if (bytes.Length > 16384) throw new ArgumentOutOfRangeException(nameof(content));
+        var bytes = GameText.Encode(content, 16384, nameof(content));
         fixed (byte* p = bytes)
             return Accepted(gameplayApi.CassieEnqueue(Api.Ctx, p, bytes.Length, background ? 1 : 0, automaticSubtitles ? 1 : 0, priority));
     }

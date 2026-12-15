@@ -1,6 +1,4 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
-using System.Text;
 using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
@@ -129,8 +127,7 @@ public static unsafe partial class SlForgeGame
     {
         EnsureWorldApi(); ArgumentNullException.ThrowIfNull(text);
         if(text.Contains('\0')) throw new ArgumentException("NUL is not allowed",nameof(text));
-        byte[] bytes=new UTF8Encoding(false,true).GetBytes(text);
-        if(bytes.Length>4096) throw new ArgumentOutOfRangeException(nameof(text));
+        byte[] bytes = GameText.Encode(text, 4096, nameof(text));
         byte empty=0;
         fixed(byte* ptr=bytes) return Accepted(worldApi.ToyText(Api.Ctx,handle,bytes.Length==0?&empty:ptr,bytes.Length));
     }

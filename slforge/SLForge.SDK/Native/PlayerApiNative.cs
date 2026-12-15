@@ -1,6 +1,4 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
-using System.Text;
 using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
@@ -79,7 +77,7 @@ public static unsafe partial class SlForgeGame
     {
         EnsurePlayerApi();
         var bytes = ReadBuffer<byte>((p, n, c) => playerApi.Nickname(Api.Ctx, handle, p, n, c), MaxPlayerText);
-        return new UTF8Encoding(false, true).GetString(bytes);
+        return GameText.Decode(bytes, bytes.Length);
     }
 
     internal static InventoryEntry[] ReadInventory(EntityHandle handle)

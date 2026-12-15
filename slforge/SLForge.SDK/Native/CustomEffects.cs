@@ -1,4 +1,3 @@
-using System.Text;
 using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
@@ -71,17 +70,11 @@ public static unsafe partial class SlForgeGame
     {
         EnsureGameplayApi();
         ArgumentNullException.ThrowIfNull(state);
-        if (!float.IsFinite(intensity) || intensity < 0 || intensity > 10000f)
-            throw new ArgumentOutOfRangeException(nameof(intensity));
-        if (!float.IsFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 3600f)
-            throw new ArgumentOutOfRangeException(nameof(durationSeconds));
-        if (!float.IsFinite(healPerSecond) || healPerSecond < 0 || healPerSecond > 1000f)
-            throw new ArgumentOutOfRangeException(nameof(healPerSecond));
+        ValidateEffectParameters(intensity, durationSeconds, healPerSecond);
         if (state.Contains('\0'))
             throw new ArgumentException("Custom effect state must not contain NUL", nameof(state));
         var typeBytes = CustomItemIdBytes(typeId, nameof(typeId));
-        var stateBytes = new UTF8Encoding(false, true).GetBytes(state);
-        if (stateBytes.Length > 16384) throw new ArgumentOutOfRangeException(nameof(state));
+        var stateBytes = GameText.Encode(state, GameText.MaxCustomStateBytes, nameof(state));
         generation = 0;
         fixed (byte* typePtr = typeBytes)
         fixed (byte* statePtr = stateBytes)
@@ -117,20 +110,19 @@ public static unsafe partial class SlForgeGame
         {
             return false;
         }
-        ValidateCount(written, 16384);
-        var bytes = new byte[written];
-        if (bytes.Length > 0)
+        ValidateCount(written, GameText.MaxCustomStateBytes);
+        if (written > 0)
         {
-            int written2 = 0;
+            var bytes = new byte[written];
+            int copied = 0;
             fixed (byte* p = bytes)
                 status = gameplayApi.CustomEffectInfo(Api.Ctx, h, incarnation, generation,
-                    &rawIntensity, &rawRemaining, &rawHeal, p, bytes.Length, &written2);
+                    &rawIntensity, &rawRemaining, &rawHeal, p, bytes.Length, &copied);
             if (!Accepted(status))
             {
                 return false;
             }
-            ValidateCount(written2, bytes.Length);
-            state = new UTF8Encoding(false, true).GetString(bytes, 0, written2);
+            state = GameText.Decode(bytes, copied);
         }
         intensity = rawIntensity;
         remainingSeconds = rawRemaining;
@@ -144,8 +136,7 @@ public static unsafe partial class SlForgeGame
         ArgumentNullException.ThrowIfNull(state);
         if (state.Contains('\0'))
             throw new ArgumentException("Custom effect state must not contain NUL", nameof(state));
-        var bytes = new UTF8Encoding(false, true).GetBytes(state);
-        if (bytes.Length > 16384) throw new ArgumentOutOfRangeException(nameof(state));
+        var bytes = GameText.Encode(state, GameText.MaxCustomStateBytes, nameof(state));
         fixed (byte* p = bytes)
             return Accepted(gameplayApi.CustomEffectSetState(Api.Ctx, h, incarnation, generation, p, bytes.Length));
     }
@@ -154,13 +145,18 @@ public static unsafe partial class SlForgeGame
         float intensity, float durationSeconds, float healPerSecond)
     {
         EnsureGameplayApi();
+        ValidateEffectParameters(intensity, durationSeconds, healPerSecond);
+        return Accepted(gameplayApi.CustomEffectUpdateParams(Api.Ctx, h, incarnation, generation,
+            intensity, durationSeconds, healPerSecond));
+    }
+
+    private static void ValidateEffectParameters(float intensity, float durationSeconds, float healPerSecond)
+    {
         if (!float.IsFinite(intensity) || intensity < 0 || intensity > 10000f)
             throw new ArgumentOutOfRangeException(nameof(intensity));
         if (!float.IsFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 3600f)
             throw new ArgumentOutOfRangeException(nameof(durationSeconds));
         if (!float.IsFinite(healPerSecond) || healPerSecond < 0 || healPerSecond > 1000f)
             throw new ArgumentOutOfRangeException(nameof(healPerSecond));
-        return Accepted(gameplayApi.CustomEffectUpdateParams(Api.Ctx, h, incarnation, generation,
-            intensity, durationSeconds, healPerSecond));
     }
 }

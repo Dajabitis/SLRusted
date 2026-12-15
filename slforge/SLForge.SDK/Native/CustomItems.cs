@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Text;
 using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
@@ -9,11 +8,11 @@ public static unsafe partial class SlForgeGame
     internal static byte[] CustomItemIdBytes(string value, string paramName)
     {
         ArgumentException.ThrowIfNullOrEmpty(value);
-        if (value.Length > 128 || value.Any(char.IsWhiteSpace) || value.Any(char.IsControl) ||
+        if (value.Length > GameText.MaxCustomIdBytes || value.Any(char.IsWhiteSpace) || value.Any(char.IsControl) ||
             value.Contains('/') || value.Contains('\\') || value is "." or "..")
             throw new ArgumentException($"Invalid custom item identifier '{value}'", paramName);
-        var bytes = new UTF8Encoding(false, true).GetBytes(value);
-        if (bytes.Length > 128) throw new ArgumentException($"Invalid custom item identifier '{value}'", paramName);
+        var bytes = GameText.Encode(value);
+        if (bytes.Length > GameText.MaxCustomIdBytes) throw new ArgumentException($"Invalid custom item identifier '{value}'", paramName);
         return bytes;
     }
 
@@ -112,8 +111,7 @@ public static unsafe partial class SlForgeGame
         EnsureGameplayApi();
         ArgumentNullException.ThrowIfNull(state);
         if (state.Contains('\0')) throw new ArgumentException("Custom item state must not contain NUL", nameof(state));
-        var bytes = new UTF8Encoding(false, true).GetBytes(state);
-        if (bytes.Length > 16384) throw new ArgumentOutOfRangeException(nameof(state));
+        var bytes = GameText.Encode(state, GameText.MaxCustomStateBytes, nameof(state));
         fixed (byte* p = bytes)
             return Accepted(gameplayApi.CustomItemSetState(Api.Ctx, serial, generation, p, bytes.Length));
     }
@@ -121,30 +119,8 @@ public static unsafe partial class SlForgeGame
     internal static bool TryCustomItemGetState(ushort serial, ulong generation, out string state)
     {
         EnsureGameplayApi();
-        state = string.Empty;
-        int written = 0;
-        int status = gameplayApi.CustomItemGetState(Api.Ctx, serial, generation, null, 0, &written);
-        if (!Accepted(status))
-        {
-            return false;
-        }
-        ValidateCount(written, 16384);
-        var bytes = new byte[written];
-        if (bytes.Length == 0)
-        {
-            state = string.Empty;
-            return true;
-        }
-        int written2 = 0;
-        fixed (byte* p = bytes)
-            status = gameplayApi.CustomItemGetState(Api.Ctx, serial, generation, p, bytes.Length, &written2);
-        if (!Accepted(status))
-        {
-            return false;
-        }
-        ValidateCount(written2, bytes.Length);
-        state = new UTF8Encoding(false, true).GetString(bytes, 0, written2);
-        return true;
+        return TryReadCustomItemText(gameplayApi.CustomItemGetState, serial, generation,
+            GameText.MaxCustomStateBytes, emptyProbeIsSuccess: true, out state);
     }
 
     internal static bool CustomItemDestroy(ushort serial, ulong generation)
@@ -153,25 +129,41 @@ public static unsafe partial class SlForgeGame
     internal static bool TryCustomItemTypeOf(ushort serial, ulong generation, out string typeId)
     {
         EnsureGameplayApi();
-        typeId = string.Empty;
+        return TryReadCustomItemText(gameplayApi.CustomItemTypeOf, serial, generation,
+            GameText.MaxCustomIdBytes, emptyProbeIsSuccess: false, out typeId);
+    }
+
+    // These two ABI slots share a signature, not the list retry protocol.
+    // Avoid capturing serial/generation in a managed delegate on each read.
+    private static bool TryReadCustomItemText(
+        delegate* unmanaged[Cdecl]<IntPtr, uint, ulong, byte*, int, int*, int> copy,
+        ushort serial, ulong generation, int limit, bool emptyProbeIsSuccess, out string result)
+    {
+        result = string.Empty;
+        int count = 0;
+        if (!Accepted(copy(Api.Ctx, serial, generation, null, 0, &count)))
+        {
+            return false;
+        }
+
+        ValidateCount(count, limit);
+        if (count == 0)
+        {
+            // Empty state is valid; a type identifier is required.
+            return emptyProbeIsSuccess;
+        }
+
+        var bytes = new byte[count];
         int written = 0;
-        int status = gameplayApi.CustomItemTypeOf(Api.Ctx, serial, generation, null, 0, &written);
-        if (!Accepted(status))
+        fixed (byte* pointer = bytes)
         {
-            return false;
+            if (!Accepted(copy(Api.Ctx, serial, generation, pointer, count, &written)))
+            {
+                return false;
+            }
         }
-        ValidateCount(written, 128);
-        var bytes = new byte[written];
-        if (bytes.Length == 0) return false;
-        int written2 = 0;
-        fixed (byte* p = bytes)
-            status = gameplayApi.CustomItemTypeOf(Api.Ctx, serial, generation, p, bytes.Length, &written2);
-        if (!Accepted(status))
-        {
-            return false;
-        }
-        ValidateCount(written2, bytes.Length);
-        typeId = new UTF8Encoding(false, true).GetString(bytes, 0, written2);
+
+        result = GameText.Decode(bytes, written);
         return true;
     }
 
