@@ -1,6 +1,8 @@
 //! Civilians leave the surface exit, keep eligible gear and drop it if killed later.
 
-use std::{path::Path, sync::Arc};
+mod scp_fixtures;
+
+use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
 use sl_game::{
@@ -19,7 +21,7 @@ use sl_net::{MirrorServer, ServerConfig, world::World};
 
 #[test]
 fn escape_changes_teams_and_death_drops_the_same_items() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let paths = [
         "schema/schema.json",
         "world/identities.json",
@@ -29,6 +31,7 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
     ]
     .map(|p| root.join(p));
     if paths.iter().any(|p| !p.exists()) {
+        scp_fixtures::missing("PB1 map and role fixtures missing");
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -41,7 +44,15 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
     let items = ItemData::parse(&std::fs::read_to_string(&paths[4]).unwrap()).unwrap();
     let db = sl_world::ItemDatabase::load(&paths[4], &paths[0]).unwrap();
     let mut rng = rand::thread_rng();
-    let exit = [124.0, 289.0, 31.0];
+    let surface = facility
+        .rooms
+        .iter()
+        .find(|room| room.prefab == "SurfaceZone_ArtPass")
+        .expect("PB1 surface");
+    assert_eq!(surface.position, [0.0, 300.0, 0.0]);
+    assert_eq!(surface.rotation, [0.0, 0.0, 0.0, 1.0]);
+    let exit = [-22.08, 296.0, -71.8];
+    let outside_exit = [exit[0] - 13.0, exit[1], exit[2]];
     let mut session = Session::new(
         SessionConfig::default(),
         schema.clone(),
@@ -108,6 +119,16 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
     session.update(&players, &mut world, &mut server, &ready, 10.99);
     assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
     assert_eq!(session.role(2).unwrap().role, role::SCIENTIST);
+    // Past the alive-time gate but just outside the new surface exit.
+    for conn in [1, 2] {
+        assert!(session.teleport(conn, outside_exit, &mut server, 10.995));
+    }
+    session.update(&players, &mut world, &mut server, &ready, 11.01);
+    assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
+    assert_eq!(session.role(2).unwrap().role, role::SCIENTIST);
+    for conn in [1, 2] {
+        assert!(session.teleport(conn, exit, &mut server, 11.015));
+    }
     // A cancelled escape must not put a phantom notice before the next valid one.
     let token = server
         .plugin_events()

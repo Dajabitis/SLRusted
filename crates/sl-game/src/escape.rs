@@ -6,10 +6,20 @@ use crate::geometry::{Bounds, Vec3};
 use crate::roles::role;
 
 pub const MESSAGE: &str = "Escape+EscapeMessage";
-// Escape.DefaultEscapeZone: center (124, 289, 31), size (25, 25, 25).
+// PB1 Escape.DefaultEscapeZone divides the 25 m size around this world-space center.
+const ZONE_CENTER: Vec3 = [-22.08, 296.0, -71.8];
+const ZONE_EXTENT: f32 = 12.5;
 const ZONE: Bounds = Bounds {
-    min: [111.5, 276.5, 18.5],
-    max: [136.5, 301.5, 43.5],
+    min: [
+        ZONE_CENTER[0] - ZONE_EXTENT,
+        ZONE_CENTER[1] - ZONE_EXTENT,
+        ZONE_CENTER[2] - ZONE_EXTENT,
+    ],
+    max: [
+        ZONE_CENTER[0] + ZONE_EXTENT,
+        ZONE_CENTER[1] + ZONE_EXTENT,
+        ZONE_CENTER[2] + ZONE_EXTENT,
+    ],
 };
 // Escape.MinAliveTime.
 const MIN_ALIVE_TIME: f64 = 10.0;
@@ -91,7 +101,11 @@ mod tests {
             None
         );
         assert_eq!(
-            Scenario::for_player(role::SCIENTIST, [124.0, 263.0, 31.0], 10.0),
+            Scenario::for_player(
+                role::SCIENTIST,
+                [ZONE_CENTER[0], ZONE.min[1].next_down(), ZONE_CENTER[2]],
+                10.0
+            ),
             None
         );
         assert_eq!(
