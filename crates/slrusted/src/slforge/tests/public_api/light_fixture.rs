@@ -2,6 +2,8 @@
 use super::*;
 use mirror_proto::NetworkReader;
 
+mod stationary_puddle;
+
 const A: ConnectionId = 1;
 const B: ConnectionId = 2;
 const START: [f32; 3] = [90.0, 2.0, 5.0];
@@ -10,6 +12,14 @@ const INITIAL_COLOR: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
 const MOVED_COLOR: [f32; 4] = [0.5, 0.25, 0.125, 1.0];
 
 fn envelopes(f: &mut Harness, tracked: &[u32]) -> Vec<(ConnectionId, Message)> {
+    light_envelopes(f, tracked, None)
+}
+
+fn light_envelopes(
+    f: &mut Harness,
+    tracked: &[u32],
+    light_asset: Option<u32>,
+) -> Vec<(ConnectionId, Message)> {
     f.now += 0.125;
     let (now, world) = (f.now, &mut f.world);
     assert!(f.server.broadcast_packed(now, |conn, emit| {
@@ -30,7 +40,9 @@ fn envelopes(f: &mut Harness, tracked: &[u32]) -> Vec<(ConnectionId, Message)> {
                 Message::Rpc(call) => call.net_id,
                 _ => continue,
             };
-            if tracked.contains(&id) {
+            if tracked.contains(&id)
+                || matches!(&message, Message::Spawn(s) if light_asset == Some(s.asset_id))
+            {
                 messages.push((transmit.conn, message));
             }
         }

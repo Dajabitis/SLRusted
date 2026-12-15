@@ -22,6 +22,8 @@ before the owner's disabled callback, even if the plugin never disposes it.
 For the isolated packet/lease proof, use [run-private-point-light.ps1](../../tests/run-private-point-light.ps1).
 Successful serialization does not establish stock-client appearance.
 
+For a separate source-derived example of a fixed-position light and its one-time audience, see [Stationary PuddleFire light](STATIONARY-PUDDLE.md).
+
 ## Verified offline gate
 
 Windows source `04cfb3df49cab2a158bc2653e7c73ef62f48ea78` on

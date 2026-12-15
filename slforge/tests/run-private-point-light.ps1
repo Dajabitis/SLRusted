@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Nethost,
-    [Parameter(Mandatory = $true)][string]$Data
+    [Parameter(Mandatory = $true)][string]$Data,
+    [switch]$StationaryPuddle
 )
 # Embedded CoreCLR/Session fixture only. No sockets, server, client, or external restore.
 $ErrorActionPreference = 'Stop'
@@ -30,10 +31,13 @@ try {
     $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = '1'
     $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = '1'
     $env:SLRUSTED_STRICT_FIXTURES = '1'
-    $env:SLFORGE_PUBLIC_API_FIXTURE = Join-Path $target "managed-fire-light-fixture/$([guid]::NewGuid())"
+    $fixtureKind = if ($StationaryPuddle) { 'stationary-puddle-fixture' } else { 'managed-fire-light-fixture' }
+    $env:SLFORGE_PUBLIC_API_FIXTURE = Join-Path $target "$fixtureKind/$([guid]::NewGuid())"
     $local = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE 'empty-local-feed'
     New-Item -ItemType Directory -Force -Path $local | Out-Null
-    foreach ($project in 'slforge/SLForge.InProcess', 'slforge/examples/FireLightPlugin', 'slforge/tests/FireLightProbe', 'slforge/tests/SLForge.SDK.Tests') {
+    $projects = @('slforge/SLForge.InProcess', 'slforge/examples/FireLightPlugin', 'slforge/tests/FireLightProbe')
+    if (!$StationaryPuddle) { $projects += 'slforge/tests/SLForge.SDK.Tests' }
+    foreach ($project in $projects) {
         dotnet restore $project --source $local -p:NuGetAudit=false --disable-parallel --nologo
         if ($LASTEXITCODE) { throw "Local restore failed for $project" }
         dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false
@@ -44,26 +48,34 @@ try {
     $env:SLFORGE_DAMAGE_MATRIX = '0'
     $env:SLFORGE_DX_BENCH = '0'
     $env:SLFORGE_BENCH = '0'
-    $capability = dotnet slforge/tests/SLForge.SDK.Tests/bin/Release/net8.0/SLForge.SDK.Tests.dll
-    $capabilityExit = $LASTEXITCODE
-    $capability | Write-Output
-    if ($capabilityExit -or !($capability -match '^PASS: [0-9]+ private point-light capability assertions$')) {
-        throw 'Focused optional-absence assertion did not pass'
+    if ($StationaryPuddle) {
+        $entries = [ordered]@{'stationary-puddle-probe'='StationaryPuddleLightProbe'; 'fire-light-control'='FireLightControl'}
+        $name = 'slforge::tests::public_api::light_fixture::stationary_puddle::source_stationary_puddle_round_trip'
+        $marker = '^SLFORGE_STATIONARY_PUDDLE_LIGHT_VERIFIED=1$'
+    } else {
+        $capability = dotnet slforge/tests/SLForge.SDK.Tests/bin/Release/net8.0/SLForge.SDK.Tests.dll
+        $capabilityExit = $LASTEXITCODE
+        $capability | Write-Output
+        if ($capabilityExit -or !($capability -match '^PASS: [0-9]+ private point-light capability assertions$')) {
+            throw 'Focused optional-absence assertion did not pass'
+        }
+        $entries = [ordered]@{'fire-light-probe'='FireLightProbe'; 'fire-light-control'='FireLightControl'}
+        $name = 'slforge::tests::public_api::light_fixture::private_point_light_managed_round_trip'
+        $marker = '^SLFORGE_MANAGED_PRIVATE_POINT_LIGHT_VERIFIED=1$'
     }
-    $entries = [ordered]@{'fire-light-probe'='FireLightProbe'; 'fire-light-control'='FireLightControl'}
     foreach ($id in $entries.Keys) {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
         New-Item -ItemType Directory -Path $plugin | Out-Null
         Copy-Item -LiteralPath 'slforge/tests/FireLightProbe/bin/Release/net8.0/FireLightProbe.dll' -Destination $plugin
         $manifest = @{id=$id; entryAssembly='FireLightProbe.dll'; entryType=$entries[$id]; apiVersion=1} | ConvertTo-Json -Compress
-        [IO.File]::WriteAllText((Join-Path $plugin 'plugin.json'), $manifest)
+        $manifestName = if ($id -eq 'stationary-puddle-probe') { 'plugin.pending.json' } else { 'plugin.json' }
+        [IO.File]::WriteAllText((Join-Path $plugin $manifestName), $manifest)
     }
     Write-Output "Managed fixture: $env:SLFORGE_PUBLIC_API_FIXTURE"
-    $name = 'slforge::tests::public_api::light_fixture::private_point_light_managed_round_trip'
     $output = cargo test --offline --locked --jobs 2 -p slrusted --bin slrusted -- --ignored --exact $name --test-threads 1 --nocapture
     $code = $LASTEXITCODE
     $output | Write-Output
-    if ($code -or !($output -match '^SLFORGE_MANAGED_PRIVATE_POINT_LIGHT_VERIFIED=1$') -or
+    if ($code -or !($output -match $marker) -or
         !($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
         throw 'Real private point-light lifecycle checks failed or the exact test did not run'
     }

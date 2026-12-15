@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
     <Compile Include="../../examples/FireLightPlugin/FireLightLease.cs" Link="FireLightLease.cs" />
+    <Compile Include="../../examples/FireLightPlugin/StationaryPuddleLight.cs" Link="StationaryPuddleLight.cs" />
   </ItemGroup>
 </Project>
