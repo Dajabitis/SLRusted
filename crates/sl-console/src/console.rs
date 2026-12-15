@@ -155,6 +155,9 @@ pub fn timestamped_line(now: &chrono::DateTime<chrono::FixedOffset>, text: &str)
     format!("{stamp} {}", text.replace('\n', &indent))
 }
 
+const STDIN_QUEUE_CAPACITY: usize = 64;
+const STDIN_COMMANDS_PER_POLL: usize = 32;
+
 enum Input {
     Tcp(TcpConsole),
     Stdin(mpsc::Receiver<String>),
@@ -239,8 +242,9 @@ impl Console {
         matches!(self.input, Input::Tcp(_))
     }
 
-    /// The commands typed since the last call (`ServerConsole.PrompterQueue` as drained by
-    /// `FixedUpdate`; whitespace-only lines are skipped). Also sends the heartbeat when due.
+    /// The commands ready to handle (`ServerConsole.PrompterQueue` as drained by `FixedUpdate`;
+    /// whitespace-only lines are skipped). Standalone stdin leaves any remainder queued.
+    /// Also sends the LocalAdmin heartbeat when due.
     pub fn poll_commands(&mut self) -> Vec<String> {
         if let Some(heartbeat) = &mut self.heartbeat
             && heartbeat.due(Instant::now())
@@ -255,9 +259,7 @@ impl Console {
                 }
             }
             Input::Stdin(rx) => {
-                while let Ok(command) = rx.try_recv() {
-                    commands.push(command);
-                }
+                commands.extend(rx.try_iter().take(STDIN_COMMANDS_PER_POLL));
             }
         }
         commands.retain(|c| !c.trim().is_empty());
@@ -276,18 +278,28 @@ impl Console {
     }
 }
 
-/// Lines typed on stdin, without their line ending.
+fn stdin_command_channel() -> (mpsc::SyncSender<String>, mpsc::Receiver<String>) {
+    mpsc::sync_channel(STDIN_QUEUE_CAPACITY)
+}
+
+/// Lines typed on stdin, without their line ending. Only the reader waits for queue space.
+/// This does not interrupt an OS stdin read or limit the bytes in an individual line.
 fn spawn_stdin_reader() -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = stdin_command_channel();
     if let Err(e) = std::thread::Builder::new()
         .name("Server console input".into())
         .spawn(move || {
             let stdin = io::stdin();
             let mut line = String::new();
-            while stdin.lock().read_line(&mut line).is_ok_and(|n| n > 0) {
+            loop {
+                // Release the stdin lock before potentially waiting for the owner.
+                let read = stdin.lock().read_line(&mut line);
+                if !read.is_ok_and(|n| n > 0) {
+                    break;
+                }
                 let command = line.trim_end_matches(['\n', '\r']).to_owned();
                 if tx.send(command).is_err() {
-                    return;
+                    break;
                 }
                 line.clear();
             }
@@ -309,6 +321,41 @@ mod tests {
     use std::io::Read;
     use std::net::{Ipv4Addr, TcpListener};
     use std::time::Duration;
+
+    #[test]
+    fn stdin_queue_bounds_owner_batch_and_preserves_fifo() {
+        let (tx, rx) = stdin_command_channel();
+        let mut console = Console {
+            logger: Logger::stdout(),
+            input: Input::Stdin(rx),
+            heartbeat: None,
+            lost: false,
+        };
+        let expected: Vec<_> = (0..STDIN_QUEUE_CAPACITY)
+            .map(|index| format!("status {index}"))
+            .collect();
+        for line in &expected {
+            tx.try_send(line.clone()).unwrap();
+        }
+        assert!(matches!(
+            tx.try_send("help".to_owned()),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        for batch in expected.chunks(STDIN_COMMANDS_PER_POLL) {
+            assert_eq!(console.poll_commands().as_slice(), batch);
+        }
+        tx.try_send("help".to_owned()).unwrap();
+        assert_eq!(console.poll_commands(), ["help"]);
+        assert!(console.poll_commands().is_empty());
+    }
+
+    #[test]
+    fn stdin_queue_sender_observes_receiver_close() {
+        let (tx, rx) = stdin_command_channel();
+        tx.try_send("status".to_owned()).unwrap();
+        drop(rx);
+        assert_eq!(tx.send("help".to_owned()).unwrap_err().0, "help");
+    }
 
     #[test]
     fn local_admin_timestamp_format() {
