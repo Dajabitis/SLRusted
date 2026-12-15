@@ -32,6 +32,9 @@ pub use sl_plugin_api::damage_patch::{
 };
 pub use sl_plugin_api::medkit_activation::{MedkitActivation, MedkitDecision, MedkitPolicyError};
 
+mod private_point_light;
+pub use private_point_light::{PointLightSpec, PrivatePointLight};
+
 pub type Result<T = ()> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -92,6 +95,16 @@ enum TrackedObject {
         net: u32,
         recipient: sl_net::ConnectionId,
     },
+    PrivatePointLight {
+        scene: u64,
+        net: u32,
+        recipient: Player,
+    },
+}
+
+struct ActiveScope {
+    group: SubscriptionGroup,
+    spawned: Rc<RefCell<Vec<TrackedObject>>>,
 }
 
 /// Short-lived exclusive access, deliberately neither Send nor Sync.
@@ -102,8 +115,8 @@ pub struct Game<'a> {
     server: &'a mut MirrorServer,
     now: f64,
     doors: Option<&'a mut Doors>,
-    /// The running plugin's tracked-spawn sink (set by `Plugins` around callbacks).
-    tracked_sink: Option<Rc<RefCell<Vec<TrackedObject>>>>,
+    /// Set by `Plugins` around callbacks, never attached to an unscoped host call.
+    active_scope: Option<ActiveScope>,
     owner: PhantomData<Rc<()>>,
 }
 
@@ -122,14 +135,14 @@ impl<'a> Game<'a> {
             server,
             now,
             doors: None,
-            tracked_sink: None,
+            active_scope: None,
             owner: PhantomData,
         }
     }
 
     fn track(&self, object: TrackedObject) {
-        if let Some(sink) = &self.tracked_sink {
-            sink.borrow_mut().push(object);
+        if let Some(scope) = &self.active_scope {
+            scope.spawned.borrow_mut().push(object);
         }
     }
 
@@ -1177,7 +1190,7 @@ enum Callback {
 impl Callback {
     fn run(self, game: &mut Game<'_>, plugins: &mut Plugins, lease: &Weak<()>) -> Result {
         // Route this callback's tracked spawns to its owning plugin's scope.
-        let sink = plugins
+        let scope = plugins
             .scopes
             .values()
             .find(|scope| {
@@ -1185,14 +1198,14 @@ impl Callback {
                     .upgrade()
                     .is_some_and(|live| Arc::ptr_eq(&live, &scope.lease))
             })
-            .map(|scope| scope.spawned.clone());
-        game.tracked_sink = sink;
+            .map(Scope::active);
+        game.active_scope = scope;
         // A panicking handler must not leave another plugin's sink attached to the
         // reused Game: clear first, then resume the unwind for the caller's guard.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.dispatch(game, plugins, lease)
         }));
-        game.tracked_sink = None;
+        game.active_scope = None;
         match result {
             Ok(result) => result,
             Err(unwind) => std::panic::resume_unwind(unwind),
@@ -1274,6 +1287,13 @@ struct Scope {
 }
 
 impl Scope {
+    fn active(&self) -> ActiveScope {
+        ActiveScope {
+            group: self.group,
+            spawned: self.spawned.clone(),
+        }
+    }
+
     fn retire(self, game: &mut Game<'_>, owner: &str) {
         if let Some(policy) = game.server.plugin_events().active_medkit_policy() {
             let _ = policy.retire(&self.lease);
@@ -1301,6 +1321,22 @@ impl Scope {
                 TrackedObject::PrivateVisual { net, recipient } => {
                     game.world
                         .destroy_private_visual(game.server, net, recipient, game.now);
+                }
+                TrackedObject::PrivatePointLight {
+                    scene,
+                    net,
+                    recipient,
+                } => {
+                    if scene == game.session.world_id()
+                        && game.world.player(recipient.conn) == Some(recipient.net)
+                    {
+                        game.world.destroy_private_visual(
+                            game.server,
+                            net,
+                            recipient.conn,
+                            game.now,
+                        );
+                    }
                 }
             }
         }
@@ -1381,7 +1417,7 @@ impl Plugins {
             commands: Vec::new(),
             spawned: Rc::default(),
         };
-        game.tracked_sink = Some(scope.spawned.clone());
+        game.active_scope = Some(scope.active());
         let result = guarded(|| {
             plugin.register(&mut Registration {
                 id: P::ID,
@@ -1393,7 +1429,7 @@ impl Plugins {
             })?;
             plugin.on_ready(game)
         });
-        game.tracked_sink = None;
+        game.active_scope = None;
         if let Err(error) = result {
             scope.retire(game, P::ID);
             return Err(error);

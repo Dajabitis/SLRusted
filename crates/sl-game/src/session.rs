@@ -3848,6 +3848,29 @@ impl Session {
         self.admin_toys.update_private_primitive(id, spec, world)
     }
 
+    pub(crate) fn plugin_spawn_private_point_light(
+        &self,
+        spec: crate::admin_toys::PointLightSpec,
+        recipient: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u32> {
+        self.admin_toys
+            .spawn_private_point_light(spec, recipient, world, server, now)
+    }
+
+    pub(crate) fn plugin_update_private_point_light(
+        &self,
+        net: u32,
+        recipient: ConnectionId,
+        spec: crate::admin_toys::PointLightSpec,
+        world: &mut World,
+    ) -> Option<()> {
+        self.admin_toys
+            .update_private_point_light(net, recipient, spec, world)
+    }
+
     /// Spawns many public primitives at once (visual-only, physics-only or combined by
     /// each spec's flags). Invalid specs are skipped; returns the spawned ids in order.
     pub fn spawn_primitives_batch(

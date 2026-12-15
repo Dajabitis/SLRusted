@@ -29,6 +29,8 @@ use crate::waypoints::Waypoints;
 
 mod physics_batch;
 pub use physics_batch::{PhysicsBatchError, PhysicsColliderEdit};
+mod private_point_light;
+pub use private_point_light::PointLightSpec;
 
 /// `WaypointToy.MaxBounds`.
 const MAX_BOUNDS: f32 = 255.9961;
