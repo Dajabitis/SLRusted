@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
 
@@ -85,26 +86,16 @@ public static unsafe partial class SlForgeGame
             throw new GameApiUnavailableException(GameApiUnavailableReason.HostNotConfigured);
     }
 
-    static void Check(int status)
-    {
-        if (status == 0) return;
-        throw status switch
-        {
-            1 => new GameApiUnavailableException(GameApiUnavailableReason.ContextRejected),
-            2 => new GameEntityUnavailableException("Entity or requested component is missing or stale"),
-            3 => new GameApiArgumentException(),
-            _ => new GameApiCallException(status)
-        };
-    }
-
     public static bool TryGetPlayer(EntityHandle handle, out Player player)
     {
         Ensure();
         var info = default(PlayerInfoNative);
         var status = Api.PlayerInfo(Api.Ctx, handle, &info);
-        if (status == 2) { player = default; return false; }
-        Check(status);
-        if (info.Exists == 0) { player = default; return false; }
+        if (!Accepted(status) || info.Exists == 0)
+        {
+            player = default;
+            return false;
+        }
         player = new Player(handle, info.ConnectionId, info.NetId, info.PlayerId);
         return true;
     }
@@ -114,8 +105,11 @@ public static unsafe partial class SlForgeGame
         Ensure();
         var handle = default(EntityHandle);
         var status = Api.PlayerHandle(Api.Ctx, connectionId, &handle);
-        if (status == 2) { player = default; return false; }
-        Check(status);
+        if (!Accepted(status))
+        {
+            player = default;
+            return false;
+        }
         return TryGetPlayer(handle, out player);
     }
 
@@ -124,8 +118,11 @@ public static unsafe partial class SlForgeGame
         Ensure();
         var handle = default(EntityHandle);
         var status = Api.ObjectHandle(Api.Ctx, netId, &handle);
-        if (status == 2) { obj = default; return false; }
-        Check(status);
+        if (!Accepted(status))
+        {
+            obj = default;
+            return false;
+        }
         var candidate = new GameObject(handle);
         if (!candidate.Exists) { obj = default; return false; }
         obj = candidate;
@@ -146,8 +143,11 @@ public static unsafe partial class SlForgeGame
         Ensure();
         float nativeValue = 0;
         var status = Api.PlayerGetHealth(Api.Ctx, handle, &nativeValue);
-        if (status == 2) { value = default; return false; }
-        Check(status);
+        if (!Accepted(status))
+        {
+            value = default;
+            return false;
+        }
         value = nativeValue;
         return true;
     }
@@ -163,8 +163,6 @@ public static unsafe partial class SlForgeGame
         Ensure();
         int exists = 0;
         var status = Api.ObjectExists(Api.Ctx, handle, &exists);
-        if (status == 2) return false;
-        Check(status);
-        return exists != 0;
+        return Accepted(status) && exists != 0;
     }
 }

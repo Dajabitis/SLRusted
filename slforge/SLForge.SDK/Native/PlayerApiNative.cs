@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
+using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
 
@@ -37,42 +38,13 @@ public static unsafe partial class SlForgeGame
             throw new NotSupportedException("The host does not provide the SLForge player extension V1");
     }
 
-    // The operation is synchronous on the owner thread. The two calls cannot overlap a tick.
-    // Status 4 is reserved for an undersized buffer in this extension only. Never return partial data.
-    private unsafe delegate int CopyBuffer<T>(T* output, int capacity, int* count) where T : unmanaged;
-
-    private static T[] ReadBuffer<T>(CopyBuffer<T> call, int limit) where T : unmanaged
-    {
-        int count = 0;
-        Check(call(null, 0, &count));
-        for (int attempt = 0; attempt < 2; attempt++)
-        {
-            if (count < 0 || count > limit) throw new GameApiCallException(3);
-            if (count == 0) return Array.Empty<T>();
-            var result = new T[count];
-            int written = 0;
-            int status;
-            fixed (T* pointer = result) status = call(pointer, count, &written);
-            if (status == 4 && written > count)
-            {
-                count = written;
-                continue;
-            }
-            Check(status);
-            if (written < 0 || written > count) throw new GameApiCallException(3);
-            if (written != count) Array.Resize(ref result, written);
-            return result;
-        }
-        throw new GameApiCallException(4);
-    }
-
     /// <summary>Count-only probe of the list protocol (no buffer, no entries built).</summary>
     internal static int ReadPlayerHandleCount()
     {
         EnsurePlayerApi();
         int count = 0;
         Check(playerApi.List(Api.Ctx, null, 0, &count));
-        if (count < 0 || count > MaxPlayerEntries) throw new GameApiCallException(3);
+        ValidateCount(count, MaxPlayerEntries);
         return count;
     }
 
@@ -89,10 +61,12 @@ public static unsafe partial class SlForgeGame
         value = default;
         var result = default(PlayerStateNative);
         int status = playerApi.State(Api.Ctx, handle, &result);
-        if (status == 2) return false;
-        Check(status);
+        if (!Accepted(status))
+        {
+            return false;
+        }
         if (result.Alive is not (0 or 1) || result.HasHealth is not (0 or 1) ||
-            result.CurrentSerial > ushort.MaxValue) throw new GameApiCallException(3);
+            result.CurrentSerial > ushort.MaxValue) throw InvalidResult();
         value = result;
         return true;
     }
@@ -133,8 +107,6 @@ public static unsafe partial class SlForgeGame
         if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
             throw new ArgumentOutOfRangeException(nameof(position));
         int status = playerApi.Teleport(Api.Ctx, handle, position.X, position.Y, position.Z);
-        if (status == 2) return false;
-        Check(status);
-        return true;
+        return Accepted(status);
     }
 }

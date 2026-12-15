@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
+using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
 

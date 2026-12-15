@@ -1,19 +1,12 @@
 using System.Numerics;
 using System.Text;
 using SLForge.SDK.Events;
+using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
 
 public static unsafe partial class SlForgeGame
 {
-    // Status 2 means stale/missing/declined by the game. Do not mask context or ABI errors.
-    private static bool Accepted(int status)
-    {
-        if (status == 2) return false;
-        Check(status);
-        return true;
-    }
-
     private static byte[] EffectName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -41,7 +34,7 @@ public static unsafe partial class SlForgeGame
         if ((int)item < 0) throw new ArgumentOutOfRangeException(nameof(item));
         uint raw = 0;
         bool ok = Accepted(gameplayApi.GiveItem(Api.Ctx, h, (int)item, ammo, &raw));
-        if (ok && raw > ushort.MaxValue) throw new GameApiCallException(3);
+        if (ok && raw > ushort.MaxValue) throw InvalidResult();
         serial = ok ? (ushort)raw : (ushort)0;
         return ok;
     }
@@ -62,7 +55,7 @@ public static unsafe partial class SlForgeGame
         int raw = 0;
         bool ok;
         fixed (byte* p = bytes) ok = Accepted(gameplayApi.EffectIntensity(Api.Ctx, h, p, bytes.Length, &raw));
-        if (ok && raw is < 0 or > 255) throw new GameApiCallException(3);
+        if (ok && raw is < 0 or > 255) throw InvalidResult();
         intensity = ok ? (byte)raw : (byte)0;
         return ok;
     }

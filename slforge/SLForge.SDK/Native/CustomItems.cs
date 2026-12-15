@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text;
+using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
 
@@ -30,8 +31,10 @@ public static unsafe partial class SlForgeGame
             ulong gen = 0;
             int status = gameplayApi.CustomItemRegister(Api.Ctx, idPtr, idBytes.Length, (int)appearance,
                 ownerPtr, ownerBytes.Length, &gen);
-            if (status == 2) return false;
-            Check(status);
+            if (!Accepted(status))
+            {
+                return false;
+            }
             generation = gen;
             return true;
         }
@@ -45,8 +48,10 @@ public static unsafe partial class SlForgeGame
         fixed (byte* ownerPtr = ownerBytes)
         {
             int status = gameplayApi.CustomItemUnregisterOwner(Api.Ctx, ownerPtr, ownerBytes.Length, &destroyed);
-            if (status == 2) return 0;
-            Check(status);
+            if (!Accepted(status))
+            {
+                return 0;
+            }
             return destroyed;
         }
     }
@@ -62,9 +67,11 @@ public static unsafe partial class SlForgeGame
             uint rawSerial = 0;
             ulong gen = 0;
             int status = gameplayApi.CustomItemSpawnPlayer(Api.Ctx, h, typePtr, typeBytes.Length, &rawSerial, &gen);
-            if (status == 2) return false;
-            Check(status);
-            if (rawSerial > ushort.MaxValue) throw new GameApiCallException(3);
+            if (!Accepted(status))
+            {
+                return false;
+            }
+            if (rawSerial > ushort.MaxValue) throw InvalidResult();
             serial = (ushort)rawSerial;
             generation = gen;
         }
@@ -89,9 +96,11 @@ public static unsafe partial class SlForgeGame
             int status = gameplayApi.CustomItemSpawnWorld(Api.Ctx, typePtr, typeBytes.Length,
                 position.X, position.Y, position.Z, rotation.X, rotation.Y, rotation.Z, rotation.W,
                 &rawSerial, &gen);
-            if (status == 2) return false;
-            Check(status);
-            if (rawSerial > ushort.MaxValue) throw new GameApiCallException(3);
+            if (!Accepted(status))
+            {
+                return false;
+            }
+            if (rawSerial > ushort.MaxValue) throw InvalidResult();
             serial = (ushort)rawSerial;
             generation = gen;
         }
@@ -115,9 +124,11 @@ public static unsafe partial class SlForgeGame
         state = string.Empty;
         int written = 0;
         int status = gameplayApi.CustomItemGetState(Api.Ctx, serial, generation, null, 0, &written);
-        if (status == 2) return false;
-        Check(status);
-        if (written < 0 || written > 16384) throw new GameApiCallException(3);
+        if (!Accepted(status))
+        {
+            return false;
+        }
+        ValidateCount(written, 16384);
         var bytes = new byte[written];
         if (bytes.Length == 0)
         {
@@ -127,9 +138,11 @@ public static unsafe partial class SlForgeGame
         int written2 = 0;
         fixed (byte* p = bytes)
             status = gameplayApi.CustomItemGetState(Api.Ctx, serial, generation, p, bytes.Length, &written2);
-        if (status == 2) return false;
-        Check(status);
-        if (written2 < 0 || written2 > bytes.Length) throw new GameApiCallException(3);
+        if (!Accepted(status))
+        {
+            return false;
+        }
+        ValidateCount(written2, bytes.Length);
         state = new UTF8Encoding(false, true).GetString(bytes, 0, written2);
         return true;
     }
@@ -143,17 +156,21 @@ public static unsafe partial class SlForgeGame
         typeId = string.Empty;
         int written = 0;
         int status = gameplayApi.CustomItemTypeOf(Api.Ctx, serial, generation, null, 0, &written);
-        if (status == 2) return false;
-        Check(status);
-        if (written < 0 || written > 128) throw new GameApiCallException(3);
+        if (!Accepted(status))
+        {
+            return false;
+        }
+        ValidateCount(written, 128);
         var bytes = new byte[written];
         if (bytes.Length == 0) return false;
         int written2 = 0;
         fixed (byte* p = bytes)
             status = gameplayApi.CustomItemTypeOf(Api.Ctx, serial, generation, p, bytes.Length, &written2);
-        if (status == 2) return false;
-        Check(status);
-        if (written2 < 0 || written2 > bytes.Length) throw new GameApiCallException(3);
+        if (!Accepted(status))
+        {
+            return false;
+        }
+        ValidateCount(written2, bytes.Length);
         typeId = new UTF8Encoding(false, true).GetString(bytes, 0, written2);
         return true;
     }

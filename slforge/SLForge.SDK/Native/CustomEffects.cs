@@ -1,4 +1,5 @@
 using System.Text;
+using static SLForge.SDK.Native.GameInterop;
 
 namespace SLForge.SDK.Native;
 
@@ -18,8 +19,10 @@ public static unsafe partial class SlForgeGame
             ulong gen = 0;
             int status = gameplayApi.CustomEffectRegister(Api.Ctx, idPtr, idBytes.Length,
                 ownerPtr, ownerBytes.Length, tickIntervalSeconds, &gen);
-            if (status == 2) return false;
-            Check(status);
+            if (!Accepted(status))
+            {
+                return false;
+            }
             generation = gen;
             return true;
         }
@@ -33,8 +36,10 @@ public static unsafe partial class SlForgeGame
         fixed (byte* ownerPtr = ownerBytes)
         {
             int status = gameplayApi.CustomEffectUnregisterOwner(Api.Ctx, ownerPtr, ownerBytes.Length, &removed);
-            if (status == 2) return 0;
-            Check(status);
+            if (!Accepted(status))
+            {
+                return 0;
+            }
             return removed;
         }
     }
@@ -84,8 +89,10 @@ public static unsafe partial class SlForgeGame
             ulong gen = 0;
             int status = gameplayApi.CustomEffectApply(Api.Ctx, h, typePtr, typeBytes.Length,
                 intensity, durationSeconds, healPerSecond, statePtr, stateBytes.Length, &gen);
-            if (status == 2) return false;
-            Check(status);
+            if (!Accepted(status))
+            {
+                return false;
+            }
             generation = gen;
             return true;
         }
@@ -106,9 +113,11 @@ public static unsafe partial class SlForgeGame
         int written = 0;
         int status = gameplayApi.CustomEffectInfo(Api.Ctx, h, incarnation, generation,
             &rawIntensity, &rawRemaining, &rawHeal, null, 0, &written);
-        if (status == 2) return false;
-        Check(status);
-        if (written < 0 || written > 16384) throw new GameApiCallException(3);
+        if (!Accepted(status))
+        {
+            return false;
+        }
+        ValidateCount(written, 16384);
         var bytes = new byte[written];
         if (bytes.Length > 0)
         {
@@ -116,9 +125,11 @@ public static unsafe partial class SlForgeGame
             fixed (byte* p = bytes)
                 status = gameplayApi.CustomEffectInfo(Api.Ctx, h, incarnation, generation,
                     &rawIntensity, &rawRemaining, &rawHeal, p, bytes.Length, &written2);
-            if (status == 2) return false;
-            Check(status);
-            if (written2 < 0 || written2 > bytes.Length) throw new GameApiCallException(3);
+            if (!Accepted(status))
+            {
+                return false;
+            }
+            ValidateCount(written2, bytes.Length);
             state = new UTF8Encoding(false, true).GetString(bytes, 0, written2);
         }
         intensity = rawIntensity;
