@@ -9,6 +9,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const PATIENT: i32 = 1;
+const VANILLA_CLEANSES: [&str; 2] = ["CustomPlayerEffects.Burned", "CustomPlayerEffects.Bleeding"];
+const ADRENALINE_EFFECT: &str = "CustomPlayerEffects.Invigorated";
 
 #[derive(Default)]
 struct Events {
@@ -146,7 +148,7 @@ fn hp(f: &Fixture) -> f32 {
 }
 
 fn effects(f: &mut Fixture) {
-    for effect in ["Burned", "Bleeding"] {
+    for effect in VANILLA_CLEANSES {
         assert!(f.session.set_effect_state_for_test(
             PATIENT,
             effect,
@@ -290,7 +292,7 @@ fn cancellation_does_not_run_policy_and_payload_restores_cleanse_after_unload() 
     use_one(&mut f, serial, item::MEDKIT, &events);
     assert_eq!(calls.lock().unwrap().len(), 1);
     assert!(events.lock().unwrap().heals.is_empty());
-    for name in ["Burned", "Bleeding"] {
+    for name in VANILLA_CLEANSES {
         assert_eq!(f.session.effect_intensity_for_test(PATIENT, name), 1);
     }
     plugins.unload::<Medical>(&mut game(&mut f)).unwrap();
@@ -298,7 +300,7 @@ fn cancellation_does_not_run_policy_and_payload_restores_cleanse_after_unload() 
     prepare(&mut f, 80., &events);
     let fresh = give(&mut f, item::MEDKIT);
     use_one(&mut f, fresh, item::MEDKIT, &events);
-    for name in ["Burned", "Bleeding"] {
+    for name in VANILLA_CLEANSES {
         assert_eq!(f.session.effect_intensity_for_test(PATIENT, name), 0);
     }
     assert_eq!(calls.lock().unwrap().len(), 1, "retired policy ran");
@@ -361,7 +363,8 @@ fn custom_and_other_stock_bypass_and_errors_fall_back_to_one_native_commit() {
     let adrenaline = give(&mut f, item::ADRENALINE);
     use_one(&mut f, adrenaline, item::ADRENALINE, &events);
     assert_eq!(
-        f.session.effect_intensity_for_test(PATIENT, "Invigorated"),
+        f.session
+            .effect_intensity_for_test(PATIENT, ADRENALINE_EFFECT),
         1
     );
     assert_eq!(hp(&f), 20.);
