@@ -130,6 +130,8 @@ impl<'a> Collisions<'a> {
 pub struct Context<'a> {
     pub waypoints: &'a Waypoints,
     pub collisions: Option<Collisions<'a>>,
+    /// Checks the sight segment against active SCP-244 pickups in the session.
+    pub fog_blocks_sight: Option<&'a dyn Fn(Vec3, Vec3) -> bool>,
     pub now: f64,
 }
 
@@ -483,9 +485,12 @@ impl Scp0492 {
             return Ok(());
         }
         self.consume_completion = ctx.now + CONSUME_DURATION;
-        // OnProgressSet: ForceBloodlustSpeed and SimulatedStare = Duration.
+        // ZombieConsumeAbility.OnProgressSet always forces speed, but only
+        // seeds the simulated stare when no previous timer remains active.
         self.speed = p.bloodlust_speed;
-        self.simulated_stare_until = ctx.now + CONSUME_DURATION;
+        if self.simulated_stare_until <= ctx.now {
+            self.simulated_stare_until = ctx.now + CONSUME_DURATION;
+        }
         out.push(self.consume_rpc(p));
         Ok(())
     }
@@ -524,11 +529,14 @@ impl Scp0492 {
         let now = ctx.now;
         let simulated = now < self.simulated_stare_until;
         let vision = ctx.collisions.map(|c| c.vision);
-        let any = targets.iter().any(|t| {
-            t.fpc
-                && is_human(t.role)
-                && !t.invisible
-                && is_looking(
+        let looking = simulated
+            || targets.iter().any(|t| {
+                if !t.fpc || !is_human(t.role) || t.invisible {
+                    return false;
+                }
+                // VisionInformation.TargetInCustomViewDirection checks active SCP-244
+                // clouds; the shared distance/angle helper does not own those objects.
+                is_looking(
                     &me.camera,
                     me.position,
                     me.x_screen_edge,
@@ -537,9 +545,10 @@ impl Scp0492 {
                     p.max_view_distance,
                     true,
                     vision,
-                )
-        });
-        let looking = simulated || any;
+                ) && ctx
+                    .fog_blocks_sight
+                    .is_none_or(|blocks| !blocks(me.camera.position, t.position))
+            });
         // RefreshChaseState sends the confirmation every frame.
         self.looking_at_target = looking;
         out.push(self.bloodlust_rpc(p));
@@ -688,6 +697,7 @@ mod tests {
         Context {
             waypoints: &W,
             collisions: None,
+            fog_blocks_sight: None,
             now,
         }
     }
@@ -1032,6 +1042,73 @@ mod tests {
         }
         assert!(!s.looking_at_target());
         assert!((s.speed() - p.normal_speed).abs() < 1e-4);
+    }
+
+    #[test]
+    fn bloodlust_does_not_see_through_scp244_fog() {
+        let p = params();
+        let mut s = Scp0492::spawn(&p);
+        let me = me();
+        let targets = [target(5, [0.0, 0.9, 15.0])];
+        let fog = |origin, destination| {
+            assert_eq!(origin, me.camera.position);
+            assert_eq!(destination, targets[0].position);
+            true
+        };
+        let blocked = Context {
+            fog_blocks_sight: Some(&fog),
+            ..ctx(1.0)
+        };
+        let out = s.update(&p, &blocked, &me, &targets, &[], &|_| false, 1.0);
+        assert!(!s.looking_at_target());
+        assert_eq!(s.speed(), p.normal_speed);
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Rpc { index, payload, .. }
+                if *index == p.bloodlust && payload.as_slice() == [0]
+        )));
+
+        // Identical pose and unobstructed geometry, with no fog on the sight line.
+        s.update(&p, &ctx(2.0), &me, &targets, &[], &|_| false, 1.0);
+        assert!(s.looking_at_target());
+        assert!(s.speed() > p.normal_speed);
+    }
+
+    #[test]
+    fn consume_preserves_an_active_simulated_stare() {
+        let p = params();
+        let mut payload = NetworkWriter::new();
+        payload.write_u32(90).write_u8(0);
+        let corpses = [corpse(90, role::CLASS_D)];
+
+        // Finishing a short stare before the consume ends must still stop
+        // LookingAtTarget. A longer pre-existing stare survives the consume.
+        for (duration, check_at, expected) in [(2.0, 3.0, false), (12.0, 9.0, true)] {
+            let mut s = Scp0492::spawn(&p);
+            s.set_simulated_stare(duration, 0.0);
+            s.on_command(
+                &p,
+                &ctx(1.0),
+                p.consume,
+                payload.as_bytes(),
+                &me(),
+                &[],
+                &corpses,
+                &[],
+                &|_| false,
+                &|_| false,
+            )
+            .unwrap();
+            assert!(s.consume_in_progress());
+            assert_eq!(s.speed(), p.bloodlust_speed);
+            let out = s.update(&p, &ctx(check_at), &me(), &[], &corpses, &|_| false, 0.1);
+            assert_eq!(s.looking_at_target(), expected);
+            assert!(out.iter().any(|a| matches!(
+                a,
+                Action::Rpc { index, payload, .. }
+                    if *index == p.bloodlust && payload.as_slice() == [u8::from(expected)]
+            )));
+        }
     }
 
     #[test]

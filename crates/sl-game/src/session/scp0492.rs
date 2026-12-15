@@ -20,6 +20,7 @@ impl Session {
         Context {
             waypoints: &self.waypoints,
             collisions: self.physics.as_ref().map(Collisions::new),
+            fog_blocks_sight: None,
             now,
         }
     }
@@ -210,9 +211,15 @@ impl Session {
             let Some(mut s) = self.scp0492.remove(&conn) else {
                 continue;
             };
+            let fog_blocks_sight =
+                |observer, target| self.searches.fog_blocks_sight(observer, target, world);
+            let context = Context {
+                fog_blocks_sight: Some(&fog_blocks_sight),
+                ..self.scp0492_context(now)
+            };
             let actions = s.update(
                 &p,
-                &self.scp0492_context(now),
+                &context,
                 &me,
                 &targets,
                 &corpses,
