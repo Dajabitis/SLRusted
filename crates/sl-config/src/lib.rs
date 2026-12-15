@@ -578,11 +578,12 @@ pub enum RuntimeMode {
     BoundedHybrid,
 }
 
-/// Startup-only settings for the optional in-process managed plugin host.
+/// Startup-only settings for linked Rust modules and the optional managed host.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SlForgeSettings {
     pub enabled: bool,
+    pub mode: slforge::Mode,
     pub host: PathBuf,
     pub nethost: PathBuf,
     pub plugins: PathBuf,
@@ -592,6 +593,7 @@ impl Default for SlForgeSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            mode: slforge::Mode::default(),
             host: "slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll".into(),
             nethost: if cfg!(windows) {
                 "nethost.dll"
@@ -1111,7 +1113,7 @@ impl Config {
             text.push_str(line);
             text.push('\n');
         }
-        text.push_str("\n# [slforge]\n# enabled = false\n# host = \"slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll\"\n# nethost = \"nethost.dll\"\n# plugins = \"plugins\"\n");
+        text.push_str("\n# [slforge]\n# enabled = false\n# mode = \"hybrid\" # core-only, rust-only, managed-only, hybrid\n# host = \"slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll\"\n# nethost = \"nethost.dll\"\n# plugins = \"plugins\"\n");
         text
     }
 
