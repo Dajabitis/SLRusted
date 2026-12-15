@@ -34,10 +34,32 @@ fn scene_owner_round_trip() {
     );
     assert!(pickups.iter().any(|p| p.net_id == original));
 
+    let timer = "scene-probe/timer.log";
+    let queue_timer = |f: &mut Harness| {
+        assert_eq!(
+            f.command(Sender::Console, "scene-probe-queue-timer"),
+            "Scene timer queued."
+        );
+        assert!(
+            f.runtime.has_pending_work(),
+            "timer is not waiting for owner delivery"
+        );
+    };
+    queue_timer(&mut f);
+    assert!(!f.root.join("data").join(timer).exists());
+    f.drain();
+    assert_eq!(f.read(timer), "delivered\n");
+
+    // Retire while the old timer is still in its owner queue.
+    queue_timer(&mut f);
     f.host("slforge reload scene-probe");
     f.drain();
     assert_eq!(log(&f), "verified\nretired\nverified\n");
     observer_is_live(&mut f); // The same old handle resolves after another owner reloads.
+    assert_eq!(f.read(timer), "delivered\n", "a retired timer fired");
+    queue_timer(&mut f);
+    f.drain();
+    assert_eq!(f.read(timer), "delivered\ndelivered\n");
     let pickups = f.session.pickup_views(&f.world);
     assert_eq!(
         pickups.len(),

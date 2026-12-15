@@ -90,7 +90,17 @@ public sealed class SceneProbe : Plugin
         protected override void OnDestroy() => Trace.Add("retired");
     }
 
-    public override void OnEnabled() => OnServerReady(Run);
+    public override void OnEnabled()
+    {
+        OnServerReady(Run);
+        Commands.Register("scene-probe-queue-timer", _ =>
+        {
+            // Deliberately keep the timer owned by this plugin generation.
+            RunOnce(TimeSpan.Zero, () =>
+                File.AppendAllText(Path.Combine(DataDirectory!, "timer.log"), "delivered\n"));
+            return "Scene timer queued.";
+        });
+    }
 
     void Run()
     {
