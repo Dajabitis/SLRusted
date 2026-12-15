@@ -700,17 +700,14 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        let mut entries: Vec<(ConnectionId, Vec3)> =
-            self.scales.iter().map(|(&c, &s)| (c, s)).collect();
-        entries.sort_by_key(|(c, _)| *c);
-        for (target, scale) in entries {
-            // The C# sends only the scales of players with an IFpcRole right now.
+        // Role membership determines the snapshot, not whether a scale was changed.
+        for target in players.connections() {
             if self
                 .roles
                 .get(&target)
                 .is_some_and(|r| crate::roles::is_fpc(r.role))
             {
-                self.send_scale(conn, target, scale, players, server, now);
+                self.send_scale(conn, target, self.scale(target), players, server, now);
             }
         }
     }

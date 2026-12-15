@@ -161,13 +161,17 @@ impl Fixture {
 
     /// ScaleMessage payloads sent to `conn`: (player id, scale).
     fn scale_messages(&mut self, conn: ConnectionId, now: f64) -> Vec<(i32, [f32; 3])> {
+        self.scale_deliveries(now)
+            .into_iter()
+            .filter_map(|(recipient, id, scale)| (recipient == conn).then_some((id, scale)))
+            .collect()
+    }
+
+    fn scale_deliveries(&mut self, now: f64) -> Vec<(ConnectionId, i32, [f32; 3])> {
         self.server.flush(now);
         let wanted = message_id(SCALE_MESSAGE);
         let mut out = Vec::new();
         while let Some(t) = self.server.poll_transmit() {
-            if t.conn != conn {
-                continue;
-            }
             for m in unbatch(&t.data).unwrap().1 {
                 if let Ok((id, payload)) = mirror_proto::unpack(m)
                     && id == wanted
@@ -179,7 +183,7 @@ impl Fixture {
                         r.read_f32().unwrap(),
                         r.read_f32().unwrap(),
                     ];
-                    out.push((pid, scale));
+                    out.push((t.conn, pid, scale));
                 }
             }
         }
@@ -311,5 +315,56 @@ fn scalechange_sends_the_scale_to_every_ready_client() {
         f.run(&Sender::Console, "scalechange 99 1 1 1", 3.0)
             .unwrap(),
         "No player(s) found"
+    );
+}
+
+#[test]
+fn ready_client_gets_default_and_custom_fpc_scales_only() {
+    let mut f = fixture().expect("extracted map and player fixtures must exist");
+    let existing_default = 1;
+    let existing_spectator = 2;
+    let existing_custom = 3;
+    let newcomer = 4;
+    let now = 1.0;
+    f.server.on_connected(existing_custom, now);
+    f.server.set_ready(existing_custom);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, existing_custom, now)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(existing_custom);
+    f.session.set_role(
+        existing_custom,
+        role::FACILITY_GUARD,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        now,
+        &mut rand::thread_rng(),
+    );
+    let custom = [2.0, 3.0, 2.0];
+    f.session
+        .set_scale(existing_custom, custom, &f.players, &mut f.server, now);
+    f.session
+        .set_scale(existing_spectator, custom, &f.players, &mut f.server, now);
+    let _ = f.scale_deliveries(now);
+
+    let now = 2.0;
+    f.server.on_connected(newcomer, now);
+    f.server.set_ready(newcomer);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, newcomer, now)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(newcomer);
+    f.session
+        .on_ready_client(newcomer, &f.players, &mut f.world, &mut f.server, now);
+
+    assert_eq!(
+        f.scale_deliveries(now),
+        [
+            (newcomer, f.pid(existing_default), [1.0; 3]),
+            (newcomer, f.pid(existing_custom), custom),
+        ],
     );
 }
