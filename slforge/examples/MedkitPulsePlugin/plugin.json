@@ -1,0 +1,8 @@
+{
+  "id": "example.medkit-pulse",
+  "entryAssembly": "MedkitPulsePlugin.dll",
+  "entryType": "SlForge.Examples.MedkitPulse.MedkitPulsePlugin",
+  "apiVersion": 1,
+  "dependencies": [],
+  "sharedAssemblies": []
+}
