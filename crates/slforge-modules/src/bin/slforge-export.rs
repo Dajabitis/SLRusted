@@ -419,6 +419,14 @@ fn check_file(path: &Path, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn read_contract(input: &Path) -> Result<Contract, String> {
+    let file = std::fs::File::open(input).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > 1024 * 1024 {
+        return Err("contract file exceeds 1 MiB".into());
+    }
+    serde_json::from_reader(file).map_err(|e| e.to_string())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let (tables_path, fingerprint_path) = game_tables_paths();
@@ -430,6 +438,23 @@ fn run() -> Result<(), String> {
         check_file(&tables_path, &game_bindings())?;
         return check_file(&fingerprint_path, &fingerprint_file());
     }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--contract-v1-sdk-dll")
+    {
+        let [_, input, kit, pin] = args.as_slice() else {
+            return Err(
+                "usage: slforge-export --contract-v1-sdk-dll CONTRACT_JSON KIT_DIR SDK_SHA256"
+                    .into(),
+            );
+        };
+        let pin = pin
+            .to_str()
+            .ok_or("SDK SHA-256 must be ASCII hexadecimal")?;
+        let contract = read_contract(Path::new(input))?;
+        return export::generate_negotiated_sdk_dll(&contract, Path::new(kit), pin);
+    }
+
     let (contracts, sdk, negotiated) = match args.as_slice() {
         [output, sdk] => {
             let mut app = GameApp::default();
@@ -442,11 +467,7 @@ fn run() -> Result<(), String> {
         }
         [mode, input, output, sdk] if mode == "--contract" || mode == "--contract-check"
                 || mode == "--contract-v1" || mode == "--contract-v1-check" => {
-            let file = std::fs::File::open(input).map_err(|e| e.to_string())?;
-            if file.metadata().map_err(|e| e.to_string())?.len() > 1024 * 1024 {
-                return Err("contract file exceeds 1 MiB".into());
-            }
-            let contract: Contract = serde_json::from_reader(file).map_err(|e| e.to_string())?;
+            let contract = read_contract(Path::new(input))?;
             if mode == "--contract-check" {
                 return export::check(&contract, Path::new(output), Path::new(sdk));
             }

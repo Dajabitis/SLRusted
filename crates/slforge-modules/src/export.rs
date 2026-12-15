@@ -1,5 +1,9 @@
 //! Managed wrappers for opt-in, explicit, statically registered contracts.
+use std::fs;
+use std::io::{Read, Write};
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use crate::Contract;
 
@@ -178,6 +182,19 @@ fn render(contract: &Contract, sdk: &Path) -> Result<OutputFiles, String> {
 }
 
 fn render_mode(contract: &Contract, sdk: &Path, negotiated: bool) -> Result<OutputFiles, String> {
+    render_with_sdk(contract, SdkReference::Project(sdk), negotiated)
+}
+
+enum SdkReference<'a> {
+    Project(&'a Path),
+    KitDll,
+}
+
+fn render_with_sdk(
+    contract: &Contract,
+    sdk: SdkReference<'_>,
+    negotiated: bool,
+) -> Result<OutputFiles, String> {
     if negotiated && !contract.events.is_empty() {
         return Err(
             "NegotiatedServiceV1 supports method-only contracts; strict events are unavailable"
@@ -396,18 +413,29 @@ fn render_mode(contract: &Contract, sdk: &Path, negotiated: bool) -> Result<Outp
     code.push_str(&helpers);
     code.push_str("}\n");
 
-    let sdk_path = sdk.canonicalize().map_err(|e| e.to_string())?;
-    let sdk_path = sdk_path.to_string_lossy();
-    let sdk = sdk_path
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&sdk_path)
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    let (reference, prerequisite) = match sdk {
+        SdkReference::Project(sdk) => {
+            let sdk_path = sdk.canonicalize().map_err(|e| e.to_string())?;
+            let sdk_path = sdk_path.to_string_lossy();
+            let sdk = sdk_path
+                .strip_prefix(r"\\?\")
+                .unwrap_or(&sdk_path)
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            (format!("<ProjectReference Include=\"{sdk}\" />"), "")
+        }
+        // Literal, single-purpose MSBuild values. Neither the absolute kit path
+        // nor any user-supplied path/XML/MSBuild expression enters this project.
+        SdkReference::KitDll => (
+            r#"<Reference Include="SLForge.SDK"><HintPath>../sdk/SLForge.SDK.dll</HintPath><Private>false</Private></Reference>"#.to_owned(),
+            r#"<Target Name="RequireStandaloneSLForgeSdk" BeforeTargets="ResolveAssemblyReferences"><Error Code="SLFSDK001" Condition="!Exists('../sdk/SLForge.SDK.dll')" Text="SLForge.SDK.dll is missing; expected ../sdk/SLForge.SDK.dll relative to this generated project." /></Target>"#,
+        ),
+    };
     let project = format!(
-        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AssemblyName>{}</AssemblyName></PropertyGroup><ItemGroup><ProjectReference Include=\"{}\" /></ItemGroup></Project>",
-        contract.namespace, sdk
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AssemblyName>{}</AssemblyName></PropertyGroup><ItemGroup>{reference}</ItemGroup>{prerequisite}</Project>",
+        contract.namespace
     );
     Ok([
         ("Generated.cs", code.into_bytes()),
@@ -427,6 +455,119 @@ pub fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), Strin
 /// Opt in to enforce the independently versioned method-only bridge at construction.
 pub fn generate_negotiated(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
     write_files(render_mode(contract, sdk, true)?, out)
+}
+
+/// Generate, but do not build, a strict wrapper in a new `wrapper/` directory.
+/// The kit already contains the pinned SDK at `sdk/SLForge.SDK.dll`. The output
+/// refers to that file relative to the generated project, not to this machine.
+pub fn generate_negotiated_sdk_dll(
+    contract: &Contract,
+    kit: &Path,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("SDK SHA-256 must be 64 hexadecimal digits".into());
+    }
+    if kit
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err("kit path must not contain parent traversal".into());
+    }
+    require_plain_entry(kit, true)?;
+    let kit = kit.canonicalize().map_err(|error| error.to_string())?;
+    let sdk_dir = kit.join("sdk");
+    let sdk = sdk_dir.join("SLForge.SDK.dll");
+    let missing_sdk = || format!("SDK DLL missing; expected {}", sdk.display());
+    if !has_exact_entry(&kit, "sdk")? {
+        return Err(missing_sdk());
+    }
+    require_plain_entry(&sdk_dir, true)?;
+    if !has_exact_entry(&sdk_dir, "SLForge.SDK.dll")? {
+        return Err(missing_sdk());
+    }
+    require_plain_entry(&sdk, false)?;
+    if sdk.canonicalize().map_err(|error| error.to_string())? != sdk {
+        return Err("SDK DLL must resolve to the exact file inside the kit".into());
+    }
+    if has_exact_entry(&kit, "wrapper")? {
+        return Err("wrapper output already exists; use a fresh kit".into());
+    }
+
+    let mut sdk_file = fs::File::open(&sdk).map_err(|error| error.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let count = sdk_file
+            .read(&mut buffer)
+            .map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected_sha256) {
+        return Err("SDK DLL SHA-256 mismatch; use the SDK from the pinned receipt".into());
+    }
+
+    // Render/validate the complete contract before any output is opened.
+    let files = render_with_sdk(contract, SdkReference::KitDll, true)?;
+    let out = kit.join("wrapper");
+    fs::create_dir(&out).map_err(|error| format!("{}: {error}", out.display()))?;
+    for (name, bytes) in files {
+        let path = out.join(name);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn has_exact_entry(parent: &Path, name: &str) -> Result<bool, String> {
+    let mut found = false;
+    for entry in fs::read_dir(parent).map_err(|error| format!("{}: {error}", parent.display()))? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let file_name = entry.file_name();
+        if let Some(text) = file_name.to_str()
+            && text.eq_ignore_ascii_case(name)
+        {
+            if found || text != name {
+                return Err(format!("ambiguous or incorrectly cased kit entry: {name}"));
+            }
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+fn require_plain_entry(path: &Path, directory: bool) -> Result<(), String> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = false;
+    let wrong_kind = if directory {
+        !metadata.is_dir()
+    } else {
+        !metadata.is_file()
+    };
+    if reparse || metadata.file_type().is_symlink() || wrong_kind {
+        return Err(format!(
+            "expected a real {}: {}",
+            if directory { "directory" } else { "file" },
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn write_files(files: OutputFiles, out: &Path) -> Result<(), String> {
@@ -468,6 +609,108 @@ mod tests {
 
     fn test_sdk() -> &'static Path {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+    }
+
+    #[test]
+    fn standalone_sdk_project_changes_only_the_project_reference() {
+        let mut contract = counter_contract();
+        contract.events.clear();
+        let original = render_mode(&contract, test_sdk(), true).unwrap();
+        let portable = render_with_sdk(&contract, SdkReference::KitDll, true).unwrap();
+        assert_eq!(portable[0], original[0]);
+        assert_eq!(portable[2], original[2]);
+        let original_project = std::str::from_utf8(&original[1].1).unwrap();
+        let portable_project = std::str::from_utf8(&portable[1].1).unwrap();
+        assert!(original_project.contains("<ProjectReference Include="));
+        assert!(!portable_project.contains("<ProjectReference"));
+        assert!(portable_project.contains("<AssemblyName>SLForge.Counter</AssemblyName>"));
+        assert!(
+            portable_project
+                .contains("<HintPath>../sdk/SLForge.SDK.dll</HintPath><Private>false</Private>")
+        );
+        assert!(portable_project.contains(r#"Code="SLFSDK001""#));
+        assert!(!portable_project.contains(env!("CARGO_MANIFEST_DIR")));
+    }
+
+    #[test]
+    fn standalone_sdk_kit_requires_the_exact_pin_and_a_new_output() {
+        struct Kit(std::path::PathBuf);
+        impl Drop for Kit {
+            fn drop(&mut self) {
+                for file in [
+                    "wrapper/Generated.cs",
+                    "wrapper/Generated.csproj",
+                    "wrapper/contract.json",
+                    "sdk/SLForge.SDK.dll",
+                ] {
+                    let _ = fs::remove_file(self.0.join(file));
+                }
+                for dir in ["wrapper", "Wrapper", "sdk"] {
+                    let _ = fs::remove_dir(self.0.join(dir));
+                }
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("slforge-dll-kit-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let kit = Kit(path);
+        let out = kit.0.join("wrapper");
+        let fixture_bytes = b"standalone generator fixture, not a loaded assembly";
+        let pin = format!("{:x}", Sha256::digest(fixture_bytes));
+        let mut contract = counter_contract();
+        contract.events.clear();
+        assert!(
+            generate_negotiated_sdk_dll(&contract, &kit.0, &pin)
+                .unwrap_err()
+                .contains("SDK DLL missing")
+        );
+        assert!(!out.exists());
+        fs::create_dir(kit.0.join("sdk")).unwrap();
+        fs::write(kit.0.join("sdk/SLForge.SDK.dll"), fixture_bytes).unwrap();
+        assert!(
+            generate_negotiated_sdk_dll(&contract, &kit.0, "not-a-pin")
+                .unwrap_err()
+                .contains("64 hexadecimal")
+        );
+        assert!(
+            generate_negotiated_sdk_dll(&contract, &kit.0, &"0".repeat(64))
+                .unwrap_err()
+                .contains("SHA-256 mismatch")
+        );
+        assert!(
+            generate_negotiated_sdk_dll(&contract, &kit.0.join("sdk/.."), &pin)
+                .unwrap_err()
+                .contains("parent traversal")
+        );
+        assert!(
+            generate_negotiated_sdk_dll(&counter_contract(), &kit.0, &pin)
+                .unwrap_err()
+                .contains("method-only")
+        );
+        assert!(!out.exists());
+
+        fs::create_dir(kit.0.join("Wrapper")).unwrap();
+        assert!(
+            generate_negotiated_sdk_dll(&contract, &kit.0, &pin)
+                .unwrap_err()
+                .contains("incorrectly cased")
+        );
+        fs::remove_dir(kit.0.join("Wrapper")).unwrap();
+        generate_negotiated_sdk_dll(&contract, &kit.0, &pin.to_ascii_uppercase()).unwrap();
+        let project_path = out.join("Generated.csproj");
+        let project = fs::read(&project_path).unwrap();
+        assert!(
+            generate_negotiated_sdk_dll(&contract, &kit.0, &pin)
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert_eq!(fs::read(project_path).unwrap(), project);
+        assert_eq!(
+            fs::read(kit.0.join("sdk/SLForge.SDK.dll"))
+                .unwrap()
+                .as_slice(),
+            fixture_bytes
+        );
     }
 
     #[test]

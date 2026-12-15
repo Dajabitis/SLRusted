@@ -24,6 +24,32 @@ fingerprint guarantee without reevaluating immutable schema bytes.
 | Add or reinterpret slots in ABI 22, or send a magic legacy method name | Existing assemblies and version checks might be broken; old callers could invoke an extension by accident. | The legacy call frame has no caller epoch and the shared drain has no provider generation. A different method name does not solve either. Reject this design. |
 | Separately negotiated SetNegotiatedServiceDispatchV1 optional export | An old managed host simply lacks the export, as for other optional extension tables. An old plugin continues to use SetServiceDispatch. Explicitly strict wrappers refuse an old host without trying the legacy lane. | An owner-thread host retains caller-epoch and provider-binding capabilities through calls and cache replay. Use this design. |
 
+## Generate for a standalone SDK DLL
+
+For a compile-only, out-of-tree managed project, place an existing, matching
+`SLForge.SDK.dll` at `sdk/SLForge.SDK.dll` in a fresh local kit. Use the SHA-256
+from its verified build receipt, not a hash from an unknown replacement DLL:
+
+```text
+slforge-export --contract-v1-sdk-dll CONTRACT_JSON KIT_DIR SDK_SHA256
+```
+
+This checks the SDK pin and generates `wrapper/Generated.cs`,
+`wrapper/Generated.csproj` and `wrapper/contract.json`. The output directory
+must not already exist. The generated project references
+`../sdk/SLForge.SDK.dll` without copying it locally; keep the two directories
+together when moving the kit. A missing SDK stops managed builds with
+`SLFSDK001` rather than resolving a different SDK. Recheck the SDK hash if
+you move the kit before building it. The exporter does not invoke `dotnet`
+in this mode. Restore/build the generated .NET 8 project explicitly under
+the intended local NuGet configuration.
+
+The wrapper source and contract are the same as the standard
+`--contract-v1` mode, which still uses the SDK project reference. Compilation
+does not load the native module, prove service dispatch or add a runtime
+dependency to a host. Strict V1 still needs a matching registered provider
+and an active negotiated caller scope.
+
 ### First deliverable: complete method lane or no feature
 
 Limit the first increment to strict **method-only** contract bindings. No event
