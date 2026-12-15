@@ -1,6 +1,6 @@
 # SLForge P0 next gate: suppress stock Medkit effects without cancelling use
 
-**Status: Rust-only implementation and focused test code; local execution pending.**
+**Status: Rust-only targeted tests passed; not integrated or exposed to C#.**
 
 ## Why this seam
 
@@ -109,3 +109,16 @@ Both commands run local socket-free checks. The second runs the existing Session
 against five read-only extracted JSON inputs. Missing data is a failure with strict
 fixtures, not a counted pass. The implementation and tests do not load a managed host,
 publish assets, or launch SLRusted or SCP:SL.
+
+## Targeted Windows result
+
+- Registry: 2/2 passed at `a318aef70e6468ed08be647bee09c21df666cfe1`, no ignored tests.
+- Fresh Session compile on that commit: 1/3 passed. Two fixture checks used short effect
+  names that the script lookup does not accept. They were corrected without changing the
+  assertions or any production file in `d368695ed69d1f3c183dd9da61463fb4cb600948`.
+- Replayed only the two failed Session cases: 2/2 passed, no ignored tests. Thus all three
+  Session scenarios passed across the two runs with identical production code. Five inputs
+  were read directly; their SHA-256 values matched the corresponding local unified dataset.
+- Replayed test driver `custom_items-11b9e40b918838c5.exe` SHA-256
+  `AE0306BF60F5492D2C0EA5CB38D6DE507B531A85CCE4164D8C9903C74162322A`. The driver is not an SLRusted release build.
+- No C# bridge, live QA, release build, Clippy, workspace run or embedded Busy test in this gate.
