@@ -4865,7 +4865,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     driver.mirror.send_packed(conn, &clear, RELIABLE, now);
                 }
             }
-            driver.mirror.begin_scene_reload(now);
+            world.begin_scene_reload(&mut driver.mirror, now);
             if let Some(runtime) = &mut tick_runtime {
                 runtime.reset_round();
             }

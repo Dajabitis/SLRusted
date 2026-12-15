@@ -576,6 +576,23 @@ impl World {
         self.plan.entries.len()
     }
 
+    /// Mirror's SetAllClientsNotReady removes vanilla observers before NotReady.
+    pub fn begin_scene_reload(&mut self, server: &mut MirrorServer, now: f64) {
+        let mut changed = false;
+        for object in self.objects.values_mut() {
+            // SLForge private visuals are not vanilla identities. Preserve their sole
+            // recipient for the existing explicit destroy when the old world is retired.
+            if object.private_visual_recipient.is_none() && !object.observers.is_empty() {
+                object.observers.clear();
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_revision();
+        }
+        server.begin_scene_reload(now);
+    }
+
     /// The scene reload removes these identities on each client. Net IDs remain monotonic.
     pub fn clear_scene(&mut self) {
         self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
@@ -2068,6 +2085,78 @@ mod tests {
         assert!(packed_states(&mut world, 2, 4.2).is_empty());
         world.on_disconnected(&mut server, 1, 4.3);
         assert!(world.get(id).is_none());
+    }
+
+    #[test]
+    fn scene_reload_detaches_vanilla_observers_before_destroy() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        ready_observers(&mut server, &mut world, 2);
+        let ordinary = world.spawn(
+            &mut server,
+            NetObject::new(0xAA, 7, vec![component(1)]),
+            None,
+            1.0,
+        );
+        let private = world
+            .spawn_private_visual(&mut server, NetObject::new(0, 7, vec![]), 1, 1.0)
+            .unwrap();
+        let initial = sent(&mut server, 1.0);
+        for conn in [1, 2] {
+            assert!(initial[&conn].iter().any(|message| matches!(
+                message, Message::Spawn(spawn) if spawn.net_id == ordinary
+            )));
+        }
+        assert_eq!(
+            world.get(ordinary).unwrap().observers().collect::<Vec<_>>(),
+            [1, 2]
+        );
+        world.get_mut(ordinary).unwrap().components[0]
+            .state_mut()
+            .sync_vars
+            .set(0, vec![7]);
+        assert_eq!(packed_states(&mut world, 1, 2.0).len(), 1);
+        assert_eq!(packed_states(&mut world, 2, 2.0).len(), 1);
+
+        world.begin_scene_reload(&mut server, 2.0);
+        assert!(world.get(ordinary).unwrap().observers().next().is_none());
+        assert!(packed_states(&mut world, 1, 2.0).is_empty());
+        assert!(packed_states(&mut world, 2, 2.0).is_empty());
+        for conn in [1, 2] {
+            assert!(!server.is_ready(conn));
+        }
+        let not_ready = sent(&mut server, 2.0);
+        assert_eq!(not_ready[&1], [Message::NotReady]);
+        assert_eq!(not_ready[&2], [Message::NotReady]);
+
+        world.destroy(&mut server, ordinary, 2.1);
+        assert_eq!(world.destroy_all_private_visuals(&mut server, 2.1), 1);
+        let during_reload = sent(&mut server, 2.1);
+        assert_eq!(
+            during_reload[&1],
+            [Message::ObjectDestroy { net_id: private }]
+        );
+        assert!(!during_reload.contains_key(&2));
+
+        world.clear_scene();
+        server.finish_scene_reload(2.2);
+        let fresh = world.spawn(&mut server, NetObject::new(0xBB, 8, vec![]), None, 2.2);
+        for conn in [1, 2] {
+            world.add_player(&mut server, conn, NetObject::new(0, 99, vec![]), 3.0);
+        }
+        let after = sent(&mut server, 3.0);
+        for conn in [1, 2] {
+            let ids: Vec<_> = after[&conn]
+                .iter()
+                .filter_map(|message| match message {
+                    Message::Spawn(spawn) => Some(spawn.net_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids.iter().filter(|&&id| id == fresh).count(), 1);
+            assert!(!ids.contains(&ordinary));
+            assert!(!ids.contains(&private));
+        }
     }
 
     #[test]
