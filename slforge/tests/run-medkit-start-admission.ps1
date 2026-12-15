@@ -5,7 +5,8 @@ param(
 )
 # One Windows embedded .NET/Session fixture. No sockets or game executable.
 $ErrorActionPreference = 'Stop'
-Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../..'))
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+Push-Location -LiteralPath $repo
 $previous = @{}
 foreach ($name in 'SLFORGE_NETHOST', 'SLFORGE_MEDKIT_START_HOST', 'SLFORGE_MEDKIT_START_CASES',
     'SLFORGE_MEDKIT_START_TRACE', 'SLFORGE_MEDKIT_START_SOURCE', 'SLRUSTED_TEST_DATA',
@@ -43,7 +44,6 @@ try {
     if (!(Test-Path -LiteralPath (Join-Path $rustHome 'toolchains/1.99.1-x86_64-pc-windows-msvc/bin/cargo.exe') -PathType Leaf)) {
         throw 'Rust 1.99.1 x64 MSVC must already be installed.'
     }
-    if ((dotnet --version) -ne '8.0.419' -or $LASTEXITCODE) { throw 'Use the already installed .NET SDK 8.0.419.' }
 
     $run = Join-Path $target "managed-medkit-start/$([guid]::NewGuid().ToString('N'))"
     if (Test-Path -LiteralPath $run) { throw 'Fixture directory already exists.' }
@@ -62,13 +62,22 @@ try {
     Write-Output "managed fixture SOURCE=$SourceCommit evidence=$run"
     $props = @("-p:ArtifactsPath=$managed", '-p:ImportDirectoryBuildProps=false',
         '-p:ImportDirectoryBuildTargets=false', '-p:ImportDirectoryPackagesProps=false')
-    foreach ($project in 'slforge/SLForge.InProcess/SLForge.InProcess.csproj',
-        'slforge/tests/MedkitStartAdmissionFixture/MedkitStartAdmissionFixture.csproj') {
-        dotnet restore $project --configfile $nuget --source $feed --packages $packages --no-cache --disable-parallel -p:NuGetAudit=false -p:Configuration=Release @props
-        if ($LASTEXITCODE) { throw "Local restore failed for $project" }
-        dotnet build $project --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false "-p:SourceRevisionId=$SourceCommit" @props
-        if ($LASTEXITCODE) { throw "Build failed for $project" }
-    }
+    # The checkout intentionally lacks global.json, and Windows may have newer
+    # .NET SDKs. Pin only this fresh launcher directory, not the repository.
+    [IO.File]::WriteAllText((Join-Path $run 'global.json'),
+        '{"sdk":{"version":"8.0.419","rollForward":"disable","allowPrerelease":false}}', $encoding)
+    Push-Location -LiteralPath $run
+    try {
+        if ((dotnet --version) -ne '8.0.419' -or $LASTEXITCODE) { throw 'Use the already installed .NET SDK 8.0.419.' }
+        foreach ($project in 'slforge/SLForge.InProcess/SLForge.InProcess.csproj',
+            'slforge/tests/MedkitStartAdmissionFixture/MedkitStartAdmissionFixture.csproj') {
+            $projectPath = Join-Path $repo $project
+            dotnet restore $projectPath --configfile $nuget --source $feed --packages $packages --no-cache --disable-parallel -p:NuGetAudit=false -p:Configuration=Release @props
+            if ($LASTEXITCODE) { throw "Local restore failed for $project" }
+            dotnet build $projectPath --no-restore -c Release --nologo -m:2 -nodeReuse:false -p:UseSharedCompilation=false "-p:SourceRevisionId=$SourceCommit" @props
+            if ($LASTEXITCODE) { throw "Build failed for $project" }
+        }
+    } finally { Pop-Location }
     $env:SLFORGE_MEDKIT_START_HOST = (Resolve-Path (Join-Path $managed 'bin/SLForge.InProcess/release')).Path
     $probe = Join-Path $managed 'bin/MedkitStartAdmissionFixture/release/MedkitStartAdmissionFixture.dll'
     foreach ($id in 'medkit-start-absent','medkit-start-rule','medkit-start-throw') {
