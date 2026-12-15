@@ -1118,6 +1118,7 @@ impl Effects {
             Effect::SugarCrave,
             Effect::SugarRush,
             Effect::Metal,
+            Effect::Hexed,
         ] {
             if self.active(conn, effect, now) {
                 let rainbow =
@@ -1520,6 +1521,13 @@ mod tests {
 
     fn player_harness_with_holiday(active_holiday: i32) -> Option<(Players, World, MirrorServer)> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        player_harness_from(&root, active_holiday)
+    }
+
+    fn player_harness_from(
+        root: &Path,
+        active_holiday: i32,
+    ) -> Option<(Players, World, MirrorServer)> {
         if !root.join("world/identities.json").exists() {
             return None;
         }
@@ -1898,6 +1906,49 @@ mod tests {
         assert!((modifiers.movement_speed_multiplier - 1.55).abs() < 1e-6);
         assert!(modifiers.sprinting_disabled);
         assert_eq!(modifiers.movement_speed_limit, f32::MAX);
+    }
+
+    #[test]
+    fn hexed_increases_sprint_stamina_use_only_while_active() {
+        use crate::motor::{Stamina, StaminaSettings};
+
+        let root = std::env::var_os("SLRUSTED_TEST_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let Some((players, mut world, _)) = player_harness_from(&root, 0) else {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing or invalid player effect fixture under {}",
+                root.display()
+            );
+            return;
+        };
+        let mut effects = Effects::default();
+        let sprint_drain = |effects: &Effects, time: f64| {
+            let mods = effects.mobility(1, time, 1.0);
+            let mut stamina = Stamina::new(true, &StaminaSettings::default(), 0.0);
+            let state = stamina.update_with_regen(
+                crate::motor::state::SPRINTING,
+                1.0,
+                time,
+                mods.stamina_usage_multiplier,
+                mods.stamina_regen_multiplier,
+                mods.sprinting_disabled,
+                time,
+            );
+            assert_eq!(state, crate::motor::state::SPRINTING);
+            1.0 - stamina.value
+        };
+
+        let normal = sprint_drain(&effects, 4.0);
+        assert!((normal - 0.05).abs() < 1e-6);
+        effects.enable(1, Effect::Hexed, 2.0, 4.0, &players, &mut world);
+        assert_eq!(effects.intensity(1, Effect::Hexed), 1);
+        assert!((sprint_drain(&effects, 5.0) - normal * 1.2).abs() < 1e-6);
+        effects.advance(6.0, &players, &mut world);
+        assert_eq!(effects.intensity(1, Effect::Hexed), 0);
+        assert!((sprint_drain(&effects, 6.0) - normal).abs() < 1e-6);
     }
 
     #[test]
