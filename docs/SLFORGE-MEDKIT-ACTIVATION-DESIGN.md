@@ -1,0 +1,84 @@
+# SLForge P0 next gate: suppress stock Medkit effects without cancelling use
+
+**Status: design verified against source; no production implementation, new ABI or test claim.**
+
+## Why this seam
+
+AnacondaFullRP source at `85bede890e5834f826a946700dff3369901f008c`:
+
+- `Modules/MedicalSystemModul/Patch/MED.cs:17–25` suppresses the stock Medkit activation
+  body and substitutes zero native healing.
+- `Modules/MedicalSystemModul/Handlers/EventHandlers.cs:219–250` handles a successful item
+  completion separately, ignores custom items, starts `MedkitHealing`, decrements the current
+  serial's use count, and replaces a spent item when configured uses remain. An application API
+  must let normal completion happen; cancelling item use is not equivalent.
+- `Modules/MedicalSystemModul/Abstract/HealingHandler.cs:84–129,159–171` schedules injury/HP work
+  separately; suppression of the native payload is not implementation of that module.
+
+On SLRusted `2095fc7b`, `inventory.rs::medicine_effects` gives the stock Medkit 65 instant
+HP, zero AHP and no regeneration. `effects.rs::Effect::heals_with` maps Medkit to Burned
+and Bleeding removal. `Session::update_medicines` drives an owner-thread
+`medicines::Event::Activated` after the existing usable-item state machine committed activation;
+it runs those effects/native healing. The same `update_medicines` loop later handles
+`Event::Consume`, captures the completion identity and consumes the item. Existing
+`ItemUseActivated` and `ItemUseCompleted` delivery cannot prevent those effects. A later HP
+write cannot preserve a single authoritative healing result or cleanly restore a cured effect.
+
+## Proposed typed contract
+
+| Field | V1 contract |
+| --- | --- |
+| Target / schema | `Medicine.MedkitActivation` / `1` (proposed name, not exported) |
+| Eligible target | The authoritative stock `MEDKIT` activation of the current held/owned item. Read the attached custom registry for that serial at activation; if it is a custom instance, missing, or no longer in scope, do not call the policy. Never reinterpret an appearance type as custom identity. |
+| Input | Read-only copied activation snapshot: current player incarnation, item serial, native instant-heal amount and vanilla-cleanse flag. No mutable game handle or arbitrary object, resource, effect, or delegate pointer. |
+| Output | `UseVanilla`, or `SuppressVanillaPayload`. Suppress only the ordinary Medkit instant heal and stock Burned/Bleeding cleanse. No arbitrary heal value or effect list needed for this call site. |
+| Placement | `Event::Activated`, after existing eligibility/timing and `use_lock` update; immediately before `effects.use_medicine` and the native instant-health proposal. The existing native event/commit code remains responsible for all effects and health writes. |
+| Lifecycle | One explicit owner-generation policy per target. Reject a second registration, stale/invalid registration or off-owner mutation. Retire on failed load, unload/reload and shutdown before owner cleanup; an old generation never sets the result. No allocation, callback, or managed transition with no policy. |
+| Failure | Missing/stale, recursive/busy, a handler error or caught exception loses only the one proposal and leaves the original payload. No game-state writes from the callback. |
+
+Unchanged: use start, timer, use lock, activation/completion timing, native item consumption,
+ordinary notices/after-events, client appearance/animation messages, all other item types,
+and gameplay outside the activation payload. Suppression is not `cancel`, not retain-item,
+not a second heal, and not a promise of C#/Rust module, regeneration or injury/timer parity.
+The game does not wait on policy or start background work for it. Keep owner-thread and
+generation semantics from the verified damage target; no general patching VM, event slot,
+or new native/managed ABI in this draft.
+
+Stock-only is an explicit narrower migration decision: the old Medkit patch is global by
+Unity type while its completion handler ignores a custom instance. This design does not
+silently suppress the payload of another plugin's item that merely looks like a Medkit.
+It also does not port that source's separate SCP-500, Painkillers, Adrenaline or SCP-021-J hooks.
+
+## Acceptance, before expanding the catalogue
+
+Use the trusted local `custom_items::Fixture` (`fixture_from` five read-only inputs, strict
+fixtures), a real Session and in-memory MirrorServer, never a live server or client.
+Drive inventory give/select and ordinary Session usable start/cancel/tick, using the item
+data's clocks rather than forcing Activated or completing by direct event injection. Count
+`ItemUseActivated/Completed/Cancelled` and `PlayerHealed` through the real bus.
+
+1. Unregistered stock: 20→85 HP from one native gain; stock Burned/Bleeding cleared;
+   0 policy calls; one activation and completion for the original serial, then consumed.
+   Prove the HP/heal count in a no-damage-over-time fixture; separately prove cleanse from
+   explicit active effects (short checkpoints rather than allowing natural expiry).
+2. Suppress stock: no native healing/cleanse, still one activation and completion, same
+   serial lifecycle. Delayed update spanning activation+completion does not repeat either
+   phase. A subsequent owner-queued demo heal applies once, only after completion, reporting
+   just its actual delta. Do not model this as an HP rollback after applying vanilla.
+3. Early cancellation: no policy, heal or cleanse; one cancellation, no activation/completion
+   or consumption. Successful activation then an allowed native change in held state keeps
+   existing post-activation consumption behavior.
+4. Type/isolation: a custom item with stock Medkit appearance and one different stock
+   consumable keep their current behavior and do not call this policy. Check exact recorded
+   consumed identity, not a serial lookup after removal; don't add any new mixed behavior.
+5. Ownership/failures: second registration rejected without stealing current policy;
+   error during policy = vanilla, exactly one commit; unload → vanilla/no stale callback;
+   fresh registration same identifier → one new callback. Guard is owner-only and nested
+   evaluate falls through. Retired callback count remains unchanged.
+
+Acceptance order: Rust seam + real Session fixture first. Review contract with integration;
+only then expose a C# option, using the approved optional bridge/lifecycle and the same
+scenario in embedded CoreCLR. No changes to mandatory ABI 22 or existing Damage V1. Local
+targeted checks only when the shared build slot is granted. Scheduler/on-use medical logic,
+injuries/hints, replacement items, custom registry policy and full source-plugin migration
+are later distinct gates.
