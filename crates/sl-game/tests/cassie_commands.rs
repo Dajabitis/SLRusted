@@ -3,6 +3,8 @@
 //! cassiewords lists (and filters) the clip database. Uses a synthetic clip database, so no
 //! extracted data is needed beyond the schema and identities for the player fixtures.
 
+mod scp_fixtures;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -39,13 +41,13 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let (schema_path, identities_path) = (
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
     );
     if !schema_path.exists() || !identities_path.exists() {
-        eprintln!("skipped: extracted data missing");
+        scp_fixtures::missing("extracted CASSIE protocol and prefab fixtures missing");
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&schema_path).unwrap());
@@ -380,6 +382,97 @@ fn wave_announcements_go_through_the_queue() {
     // carry glitch words, but always starts with the wave line.
     assert_eq!(msgs[0].1, 130);
     assert!(msgs[0].0.starts_with("ATTENTIONALLPERSONNEL"));
+}
+
+#[test]
+fn timed_christmas_ntf_wave_queues_native_cassie_line_and_subtitle() {
+    use sl_game::{announcements::mode, roles::role, seasonal::holiday};
+
+    let Some(mut f) = fixture() else { return };
+    let path = scp_fixtures::root().join("world/cassie.json");
+    if !path.is_file() {
+        scp_fixtures::missing("extracted PB1 CASSIE clip database missing");
+        return;
+    }
+    let db = Database::load(&path).unwrap();
+    for word in ["XMAS_EPSILON11", "XMAS_HASENTERED", "XMAS_SCPSUBJECTS"] {
+        assert!(
+            db.get(word).is_some_and(|clip| clip.duration > 0.0),
+            "{word}"
+        );
+    }
+    f.session.set_cassie_database(db);
+
+    f.session.config.active_holiday = holiday::CHRISTMAS;
+    f.session.config.team_queue = "1".into();
+    assert!(f.session.force_start(&mut f.world, 0.0));
+    f.update(1.0);
+    f.session.set_role(
+        2,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut rand::thread_rng(),
+    );
+    let response = f
+        .run(&Sender::Console, "wave set ntf timer 329", 1.0)
+        .unwrap();
+    assert_eq!(response, "Set NtfSpawnWave's Timer to 329.");
+    f.update(2.0);
+    f.update(3.0);
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert!(f.cassie_messages(1, 3.0).is_empty());
+    f.update(18.0);
+    assert_eq!(f.session.role(2).unwrap().role, role::NTF_PRIVATE);
+
+    f.server.flush(18.0);
+    let mut payloads = Vec::new();
+    while let Some(t) = f.server.poll_transmit() {
+        if t.conn == 1 {
+            for message in unbatch(&t.data).unwrap().1 {
+                let (id, payload) = mirror_proto::unpack(message).unwrap();
+                if id == message_id(CASSIE_TTS_PAYLOAD) {
+                    payloads.push(payload.to_vec());
+                }
+            }
+        }
+    }
+    assert_eq!(payloads.len(), 1);
+    let mut reader = NetworkReader::new(&payloads[0]);
+    let line = reader.read_string().unwrap().unwrap();
+    assert_eq!(
+        reader.read_u8().unwrap(),
+        mode::BACKGROUND + mode::TRANSLATION
+    );
+    assert_eq!(reader.read_u8().unwrap(), 1, "only the entrance subtitle");
+    assert_eq!(
+        reader.read_u8().unwrap(),
+        1,
+        "subtitle carries the callsign"
+    );
+    let callsign = reader.read_string().unwrap().unwrap();
+    assert_eq!(reader.read_u8().unwrap(), 0, "SubtitleType.NTFEntrance");
+    assert_eq!(reader.remaining(), 0);
+    let (unit, number) = callsign.split_once('-').unwrap();
+    let nato = format!("NATO_{}", unit.chars().next().unwrap());
+    // OnStartedPlaying may insert glitch/stutter modifiers but keeps every spoken word.
+    let words: Vec<_> = line
+        .split_whitespace()
+        .filter(|w| !w.starts_with(".G") && !w.starts_with("$STUTTER_"))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "XMAS_EPSILON11",
+            nato.as_str(),
+            number,
+            "XMAS_HASENTERED",
+            "0",
+            "XMAS_SCPSUBJECTS",
+        ]
+    );
 }
 
 #[test]

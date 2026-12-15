@@ -4,6 +4,7 @@ use mirror_proto::{NetworkWriter, message_id, pack};
 
 use crate::respawn::Wave;
 use crate::roles;
+use crate::seasonal::holiday;
 use crate::subtitles::ty;
 
 const CASSIE_TTS_PAYLOAD: &str = "Cassie.CassieTtsPayload";
@@ -121,8 +122,18 @@ pub fn wave_payload(
     scp_count: usize,
     spawned_count: usize,
 ) -> Payload {
+    wave_payload_for_holiday(wave, callsign, scp_count, spawned_count, holiday::NONE)
+}
+
+pub(crate) fn wave_payload_for_holiday(
+    wave: Wave,
+    callsign: Option<&str>,
+    scp_count: usize,
+    spawned_count: usize,
+    active_holiday: i32,
+) -> Payload {
     let (content, parts) = match wave {
-        Wave::Ntf => ntf_primary(callsign, scp_count),
+        Wave::Ntf => ntf_primary(callsign, scp_count, active_holiday == holiday::CHRISTMAS),
         Wave::Chaos => (
             format!(
                 "ATTENTIONALLPERSONNEL . DETECTED {spawned_count} CHAOSINSURGENCY FORCES AT GATE A . LETHALFORCEAUTHORIZED"
@@ -206,18 +217,26 @@ pub fn clear_packet() -> Vec<u8> {
     custom_tts_packet("", "", false)
 }
 
-fn ntf_primary(callsign: Option<&str>, scp_count: usize) -> (String, Vec<Part>) {
+fn ntf_primary(callsign: Option<&str>, scp_count: usize, christmas: bool) -> (String, Vec<Part>) {
     let Some(callsign) = callsign else {
         // Native returns null subtitles when the team's naming rule is unavailable.
         return (String::new(), Vec::new());
     };
     let translated = translate_ntf_callsign(callsign);
-    let mut content =
-        format!("MTFUNIT EPSILON 11 DESIGNATED {translated} HASENTERED ALLREMAINING ");
     let mut parts = vec![Part {
         kind: subtitle::NTF_ENTRANCE,
         data: vec![callsign.to_owned()],
     }];
+    // PB1 NtfWaveAnnouncement's Christmas line always speaks the count; it
+    // keeps the entrance subtitle alone rather than adding a threat status.
+    if christmas {
+        return (
+            format!("XMAS_EPSILON11 {translated} XMAS_HASENTERED {scp_count} XMAS_SCPSUBJECTS"),
+            parts,
+        );
+    }
+    let mut content =
+        format!("MTFUNIT EPSILON 11 DESIGNATED {translated} HASENTERED ALLREMAINING ");
     append_scp_status(&mut content, &mut parts, scp_count);
     (content, parts)
 }

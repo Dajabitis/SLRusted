@@ -6649,8 +6649,13 @@ impl Session {
             let callsign = self.unit_names.current_name();
             // WaveAnnouncementBase.PlayAnnouncement: the wave announcement is queued
             // (default priority 0, glitch scale 1), not sent at once.
-            let payload =
-                crate::announcements::wave_payload(wave, callsign.as_deref(), scps, count);
+            let payload = crate::announcements::wave_payload_for_holiday(
+                wave,
+                callsign.as_deref(),
+                scps,
+                count,
+                self.config.active_holiday,
+            );
             use crate::firearms::scp127_voice::faction;
             let faction = if wave.primary() == Wave::Ntf {
                 faction::FOUNDATION_STAFF
