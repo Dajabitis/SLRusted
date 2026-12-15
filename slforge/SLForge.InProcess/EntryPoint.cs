@@ -1917,6 +1917,7 @@ public static unsafe class EntryPoint
             return ManagedTerminalStop.Run(host.CheckLifecycle,
                 () =>
                 {
+                    host.RetireServiceEventLifetime();
                     stopping = true;
                     manager = null;
                     detached = true;

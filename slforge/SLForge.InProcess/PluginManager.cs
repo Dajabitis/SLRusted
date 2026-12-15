@@ -30,6 +30,8 @@ sealed unsafe partial class PluginManager : IDisposable
     readonly Dictionary<Type, (Context Owner, object Value)> services = new();
     readonly Dictionary<(string Id, uint Version), (Context Owner, ISlForgeAbiService Service)> abiServices = new();
     readonly Dictionary<string, (Assembly Assembly, string Hash)> shared = new(StringComparer.OrdinalIgnoreCase);
+    // All plugin generations in this manager share one revocable event lifetime.
+    readonly ServiceEventLifetime serviceEventLifetime = new();
     int dispatchDepth;
     IntPtr costContext;
     delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> costSink;
@@ -413,6 +415,8 @@ sealed unsafe partial class PluginManager : IDisposable
     {
         if (System.Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("SLForge is restricted to the server thread");
     }
+    internal void RetireServiceEventLifetime() => serviceEventLifetime.Retire();
+
     internal void CheckLifecycle()
     {
         CheckThread();
@@ -605,7 +609,7 @@ sealed unsafe partial class PluginManager : IDisposable
         var dir=prepared.Directory;
         Plugin? plugin=null;
         Context? scope=null;
-        var generationTag=new object();
+        var generationTag = serviceEventLifetime.NewTag();
         bool enabledEntered=false;
         try
         {

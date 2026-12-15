@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using SLForge.InProcess;
 using SLForge.SDK.Plugin;
 
@@ -9,6 +10,7 @@ static unsafe class Program
     static int Main()
     {
         VerifyCleanupContract();
+        VerifyServiceEventLifetime();
         VerifyNormalHostLifecycle();
         Console.WriteLine("SLFORGE_MANAGED_TERMINAL_STOP=ok");
         return 0;
@@ -45,6 +47,26 @@ static unsafe class Program
             trace.SequenceEqual(["preflight", "detach", "unload", "cost", "interest",
                 "mask", "legacy", "negotiated", "game"]),
             "all terminal steps must run exactly once after a cleanup error");
+    }
+
+    static void VerifyServiceEventLifetime()
+    {
+        var stoppingHost = new ServiceEventLifetime();
+        var firstTag = stoppingHost.NewTag();
+        var secondTag = stoppingHost.NewTag();
+        var freshTag = new ServiceEventLifetime().NewTag();
+        Require(!ReferenceEquals(firstTag, secondTag) &&
+            !ServiceEventLifetime.IsTerminalTag(firstTag) &&
+            !ServiceEventLifetime.IsTerminalTag(secondTag),
+            "live plugin generations use distinct event tags");
+
+        stoppingHost.Retire();
+        Require(Task.Run(() =>
+            ServiceEventLifetime.IsTerminalTag(firstTag) &&
+            ServiceEventLifetime.IsTerminalTag(secondTag) &&
+            !ServiceEventLifetime.IsTerminalTag(freshTag) &&
+            !ServiceEventLifetime.IsTerminalTag(null)).GetAwaiter().GetResult(),
+            "worker observes retired host tags, but not a fresh or untagged subscription");
     }
 
     static void VerifyNormalHostLifecycle()

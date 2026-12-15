@@ -181,7 +181,7 @@ public static unsafe class SlForgeNative
         lock (EventGate)
         {
             // A continuation that outlived its generation must not resurrect a dead handler.
-            if (IsRetiredTag(tag)) return InertSubscription.Instance;
+            if (ServiceEventLifetime.IsTerminalTag(tag) || IsRetiredTag(tag)) return InertSubscription.Instance;
             var entry = new EventEntry(service, version, name, handler, tag);
             EventHandlers.Add(entry);
             return new Subscription(entry);
@@ -229,7 +229,7 @@ public static unsafe class SlForgeNative
                     // subscription. Do not execute user code under the registry lock.
                     lock (EventGate)
                     {
-                        if (!EventHandlers.Contains(handler)) continue;
+                        if (ServiceEventLifetime.IsTerminalTag(handler.Tag) || !EventHandlers.Contains(handler)) continue;
                     }
                     var previousTag = SubscriptionTag;
                     SubscriptionTag = handler.Tag;

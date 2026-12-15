@@ -9,5 +9,6 @@
   <ItemGroup>
     <ProjectReference Include="../../SLForge.InProcess/SLForge.InProcess.csproj" />
     <Compile Include="../../SLForge.InProcess/ManagedTerminalStop.cs" Link="ManagedTerminalStop.cs" />
+    <Compile Include="../../SLForge.SDK/Plugin/ServiceEventLifetime.cs" Link="ServiceEventLifetime.cs" />
   </ItemGroup>
 </Project>
