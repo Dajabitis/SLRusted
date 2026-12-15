@@ -59,6 +59,8 @@ public sealed class CosmeticProbe : Plugin
 {
     const int MaxMarkers = 2;
     readonly Dictionary<int, Marker> markers = new(MaxMarkers);
+    PlayerIncarnationIdentity replacementB;
+    uint retiredBVisual;
 
     public override void OnEnabled()
     {
@@ -73,6 +75,8 @@ public sealed class CosmeticProbe : Plugin
                 "stale-b" => RejectReusedB,
                 "swap" => SwapRecipient,
                 "move-c" => MoveC,
+                "subscribe-b" => SubscribeReplacementB,
+                "move-b" => MoveReplacementB,
                 "queue-c" => UnexpectedRetiredUpdate,
                 _ => null,
             };
@@ -115,6 +119,8 @@ public sealed class CosmeticProbe : Plugin
         Require(!previous.Recipient.TryResolve(out _), "Old recipient resolved after reconnect");
         Require(!previous.Visual.TryUpdate(Pose(B), Vector4.One), "Old visual accepted mutation");
         Require(!previous.Visual.TryDestroy(), "Old visual still existed");
+        replacementB = replacement;
+        retiredBVisual = previous.Visual.NetId;
         markers.Remove(B);
         Record(DataDirectory!, "stale-b-rejected");
     }
@@ -132,6 +138,24 @@ public sealed class CosmeticProbe : Plugin
     {
         Move(markers[C], C);
         Record(DataDirectory!, "moved-c");
+    }
+
+    // Positive control after the packet-silent stale check: the same connection
+    // can still receive a newly subscribed marker, but never the retired one.
+    void SubscribeReplacementB()
+    {
+        Require(replacementB.IsComplete && replacementB.TryResolve(out _), "Replacement B not ready");
+        Require(markers.Count == 1 && markers.ContainsKey(C), "Subscribe after the A-to-C swap");
+        Add(B);
+        Require(markers[B].Recipient == replacementB && markers[B].Visual.NetId != retiredBVisual,
+            "Expected a new marker for the validated replacement B");
+        Record(DataDirectory!, "subscribed-b");
+    }
+
+    void MoveReplacementB()
+    {
+        Move(markers[B], B);
+        Record(DataDirectory!, "moved-b");
     }
 
     void UnexpectedRetiredUpdate()
