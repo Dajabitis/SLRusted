@@ -302,9 +302,9 @@ impl Session {
         };
         d.active.retain(|a| !matches!(a.phase, Phase::Idle));
         d.waiting.retain(|c| players.get(*c).is_some());
-        if d.active.is_empty() && d.waiting.is_empty() {
+        let departing = d.active.is_empty() && d.waiting.is_empty();
+        if departing {
             d.running = false;
-            self.sync_ntf_flight(world, Wave::Ntf, -now);
         } else {
             d.cooldown = (d.cooldown - dt).max(0.0);
             if d.cooldown == 0.0
@@ -347,6 +347,11 @@ impl Session {
             }
         }
         self.deployment = Some(d);
+        if departing {
+            // sync_ntf_flight also stops the server-side rope solver on departure.
+            // It must see the rig after the last crew member has been released.
+            self.sync_ntf_flight(world, Wave::Ntf, -now);
+        }
     }
 }
 

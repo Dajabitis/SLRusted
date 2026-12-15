@@ -180,6 +180,156 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spent_ntf_ropes_stop_until_the_next_flight() {
+        use crate::objects::instantiate;
+        use crate::player::PlayerFactory;
+        use crate::players::Players;
+        use crate::respawn::Wave;
+        use crate::roles::role;
+        use crate::session::{NTF_ANIMATOR, Session};
+        use crate::spawnpoints::RoleSpawnpoints;
+        use sl_net::{MirrorServer, world::World};
+        use sl_proto::{Schema, Templates};
+        use std::{path::PathBuf, sync::Arc};
+
+        let root = std::env::var_os("SLRUSTED_TEST_DATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let schema = root.join("schema/schema.json");
+        let identities = root.join("world/identities.json");
+        if !schema.exists() || !identities.exists() {
+            assert!(
+                std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
+                "missing NTF fixtures"
+            );
+            eprintln!("skipped: missing NTF fixtures");
+            return;
+        }
+        let schema = Arc::new(Schema::load(&schema).unwrap());
+        let templates = Templates::load(&schema, &identities).unwrap();
+        let (_, template) = templates
+            .nested
+            .iter()
+            .find(|((room, _), t)| {
+                room == "SurfaceZone_ArtPass" && t.behaviour_index(NTF_ANIMATOR).is_some()
+            })
+            .expect("stock NTF flight");
+        let index = template.behaviour_index(NTF_ANIMATOR).unwrap();
+        let field = template.behaviours[index]
+            .sync_var_index("_syncTime")
+            .unwrap();
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        let id = world.spawn(&mut server, instantiate(template), None, 0.0);
+        let mut players = Players::new(
+            PlayerFactory::new(schema.clone(), &templates, Default::default(), 0).unwrap(),
+            "flight-test".into(),
+        );
+        let mut rng = rand::thread_rng();
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            RoleSpawnpoints::new(&[], &Default::default(), &mut rng),
+            Default::default(),
+            None,
+            20,
+        );
+        session.register_facility_object(
+            id,
+            template,
+            [0.0; 3],
+            template.local_rotation,
+            None,
+            &mut world,
+        );
+        let mut ready = Vec::new();
+        for name in ["NTF1", "NTF2"] {
+            let (c, _) = players
+                .spawn_dummy(&mut world, &mut server, name, 0.0)
+                .unwrap();
+            session.on_player_added(c);
+            session.set_role(
+                c,
+                role::SPECTATOR,
+                &players,
+                &mut world,
+                &mut server,
+                0.0,
+                &mut rng,
+            );
+            ready.push((c, name.to_owned()));
+        }
+        session.trigger_wave_animation(Wave::Ntf, &mut world, &mut server, 10.0);
+        assert_eq!(
+            session.force_spawn_wave(Wave::Ntf, &players, &mut world, &mut server, &ready, 24.1),
+            2
+        );
+        assert!(
+            ready
+                .iter()
+                .all(|(c, _)| session.effect_intensity(*c, "Rappelling") == 1)
+        );
+        let mut saw_active_solver = false;
+        let mut now = 24.1;
+        for _ in 0..1200 {
+            now += 1.0 / 120.0;
+            session.update(&players, &mut world, &mut server, &[], now);
+            let d = session.deployment.as_ref().unwrap();
+            if !d.running {
+                break;
+            }
+            assert!(d.rig.motion.start.is_some());
+            saw_active_solver |=
+                !d.active.is_empty() && d.rig.motion.lines.iter().any(|l| !l.nodes.is_empty());
+        }
+        assert!(saw_active_solver);
+        let departure = (-now).to_le_bytes();
+        for at in [now, now + 5.0] {
+            if at > now {
+                session.update(&players, &mut world, &mut server, &[], at);
+            }
+            let d = session.deployment.as_ref().unwrap();
+            assert!(!d.running && d.active.is_empty() && d.waiting.is_empty());
+            assert!(d.rig.motion.start.is_none());
+            assert_eq!(d.rig.motion.frame, 0);
+            assert!(
+                d.rig
+                    .motion
+                    .lines
+                    .iter()
+                    .all(|l| l.nodes.is_empty() && l.previous.is_empty())
+            );
+            assert_eq!(
+                world.get(id).unwrap().components[index]
+                    .state()
+                    .sync_vars
+                    .get(field),
+                departure
+            );
+            assert!(
+                ready
+                    .iter()
+                    .all(|(c, _)| session.effect_intensity(*c, "Rappelling") == 0)
+            );
+        }
+
+        session.trigger_wave_animation(Wave::Ntf, &mut world, &mut server, now + 10.0);
+        let next = session
+            .deployment
+            .as_ref()
+            .unwrap()
+            .rig
+            .motion
+            .start
+            .unwrap();
+        session.update(&players, &mut world, &mut server, &[], next + 1.0);
+        let d = session.deployment.as_ref().unwrap();
+        assert!(d.rig.motion.frame > 0 && d.rig.motion.lines.iter().any(|l| !l.nodes.is_empty()));
+        assert!(!d.running && d.waiting.is_empty() && d.active.is_empty());
+    }
+
     #[test]
     fn deployed_line_respects_anchor_and_reach_after_ejection() {
         let mut line = Line {
