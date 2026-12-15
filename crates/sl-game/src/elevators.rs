@@ -320,9 +320,15 @@ fn evaluate_opt(curve: &Option<AnimationCurveData>, t: f32) -> f32 {
 }
 
 impl ChamberData {
-    fn phase_duration(&self, arriving: bool) -> f32 {
+    fn uses_trip_clock(&self) -> bool {
         // 14.x stored a duration per half. 15.0 stores the whole trip and its split point.
-        if self.teleport_relative_time <= 0.0 || self.travel_time <= 0.0 {
+        self.travel_time > 0.0
+            && self.teleport_relative_time > 0.0
+            && self.teleport_relative_time < 1.0
+    }
+
+    fn phase_duration(&self, arriving: bool) -> f32 {
+        if !self.uses_trip_clock() {
             return (self.animation_time - self.lag_compensation).max(0.01);
         }
         let fraction = if arriving {
@@ -339,8 +345,11 @@ impl ChamberData {
         dest: FloorDoor,
         going_up: bool,
         arriving: bool,
-        f: f32,
+        phase_progress: f32,
     ) -> (Vec3, [f32; 4]) {
+        // The last departure frame may cross the split. Hold the shaft endpoint,
+        // but do not freeze the whole-trip rotation at the exact split time.
+        let f = phase_progress.clamp(0.0, 1.0);
         let door = if arriving { dest } else { last };
         let shaft_end = door.shaft_end(going_up != arriving);
         if self.chamber_kind == "Interactables.Interobjects.DiagonalCargoElevatorChamber" {
@@ -377,7 +386,7 @@ impl ChamberData {
                 * if arriving {
                     split + f * (1.0 - split)
                 } else {
-                    f * split
+                    phase_progress * split
                 };
             inverse_lerp(
                 self.rotation_time,
@@ -932,7 +941,14 @@ impl Elevators {
                     let arriving = c.sequence == Sequence::Arriving;
                     let dest = c.doors[c.destination];
                     let last = c.doors[c.last_arrived.unwrap_or(c.destination)];
-                    let f = (elapsed / c.data.phase_duration(arriving)).clamp(0.0, 1.0);
+                    // UpdateSequence uses one stopwatch across both 15.0 shafts.
+                    // An uneven frame at the split must not extend the ride.
+                    let f = if arriving && c.data.uses_trip_clock() {
+                        let split = c.data.phase_duration(false);
+                        inverse_lerp(split, c.data.travel_time - lag, elapsed)
+                    } else {
+                        elapsed / c.data.phase_duration(arriving)
+                    };
                     let (position, rotation) =
                         c.data.travel_pose(last, dest, c.going_up, arriving, f);
                     if arriving {
@@ -954,7 +970,9 @@ impl Elevators {
                         }
                     } else if f >= 1.0 {
                         c.sequence = Sequence::Arriving;
-                        c.started = now;
+                        if !c.data.uses_trip_clock() {
+                            c.started = now;
+                        }
                         c.pending_relocation = true;
                     }
                     c.position = position;

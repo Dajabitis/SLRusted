@@ -348,6 +348,14 @@ impl Fixture {
         self.session.elevators().states()[self.chamber_index].2
     }
 
+    /// Sample the map and its moving colliders without stepping a player across a long frame.
+    fn map_at(&mut self, now: f64) {
+        let dt = (now - self.t) as f32;
+        self.t = now;
+        self.session
+            .update_map_with_simulation(&mut self.world, &mut self.doors, now, dt);
+    }
+
     /// Advance the real map, animated door physics and player motors without teleporting.
     fn passenger_step(
         &mut self,
@@ -681,6 +689,43 @@ fn local_of(relative: RelativePosition) -> [f32; 3] {
         f32::from(relative.y) / 256.0,
         f32::from(relative.z) / 256.0,
     ]
+}
+
+#[test]
+fn parity15_lift_gate_a_keeps_the_trip_clock_across_an_uneven_split() {
+    let Some(mut f) = Fixture::new(&[]) else {
+        return;
+    };
+    let (door, _) = f.session.elevators().chamber(f.chamber_index).unwrap();
+    let forward = [0.0, 0.0, 1.0];
+    let start = rotate(f.chamber_rotation(), forward);
+    assert!(
+        f.session
+            .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+    );
+    f.map_at(0.0);
+    assert_eq!(f.sequence(), Sequence::DoorClosing);
+    f.map_at(2.0);
+    assert_eq!(f.sequence(), Sequence::MovingAway);
+
+    // Gate A: 5.5 s of travel. Cross the 2.75 s split by 50 ms.
+    f.map_at(4.74);
+    assert_eq!(f.sequence(), Sequence::MovingAway);
+    f.map_at(4.80);
+    assert_eq!(f.sequence(), Sequence::Arriving);
+    let at_split = rotate(f.chamber_rotation(), forward);
+    let before_transfer = f.chamber();
+    f.map_at(4.85);
+    assert!(length(sub(f.chamber(), before_transfer)) > 100.0);
+    f.map_at(7.49);
+    assert_eq!(f.sequence(), Sequence::Arriving);
+    assert_eq!(f.inner_door_progress(), 0.0);
+    f.map_at(7.50);
+    assert_eq!(f.sequence(), Sequence::DoorOpening);
+    let end = rotate(f.chamber_rotation(), forward);
+    assert!(length(sub(at_split, end)) + 0.01 < length(sub(at_split, start)));
+    f.map_at(7.60);
+    assert!(f.inner_door_progress() > 0.0);
 }
 
 /// The player's server motor, not a test teleport, must follow the Gate A cabin.
