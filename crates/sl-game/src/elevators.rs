@@ -23,12 +23,13 @@ use crate::objects::{instantiate, set_sync_var};
 use crate::waypoints::Waypoints;
 
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
+const MINIWAVE: &str = "Interactables.Interobjects.MiniwaveElevatorChamber";
 /// 15.0 made `ElevatorChamber` abstract; concrete chamber prefabs carry a
 /// subclass script instead. The chamber SyncVars live on the base class and
 /// are flattened into each subclass template by the schema hierarchy.
 const CHAMBER_SCRIPTS: [&str; 4] = [
     "Interactables.Interobjects.StandardElevatorChamber",
-    "Interactables.Interobjects.MiniwaveElevatorChamber",
+    MINIWAVE,
     "Interactables.Interobjects.DiagonalCargoElevatorChamber",
     CHAMBER,
 ];
@@ -410,13 +411,21 @@ impl ChamberData {
         )
     }
 
+    fn spawnpoint_level(&self) -> usize {
+        // Older extracts omit the level; all five stock groups use the same level-1 prefab.
+        self.spawnpoint_destination_level.unwrap_or(1)
+    }
+
+    fn inner_door_opens_at(&self, level: usize) -> bool {
+        self.chamber_kind != MINIWAVE || level == self.spawnpoint_level()
+    }
+
     fn waypoint_size(&self, doors: &[FloorDoor]) -> Vec3 {
         let Some(length_scale) = self.bounds_length_scale else {
             return [self.bounds_size, self.bounds_height, self.bounds_size];
         };
         // Miniwave caches localScale from the spawn handler's configured arrival floor.
-        // Existing 15.0 extracts omit the level; all five stock groups use the same level-1 prefab.
-        let level = self.spawnpoint_destination_level.unwrap_or(1);
+        let level = self.spawnpoint_level();
         let [x, y, z] = doors.get(level).map_or([0.0; 3], |d| d.local_scale);
         [
             self.bounds_size * (x * length_scale),
@@ -428,7 +437,9 @@ impl ChamberData {
 
 impl Chamber {
     fn ready_for_input(&self) -> bool {
-        self.sequence == Sequence::Ready && self.queued.is_none()
+        self.data.chamber_kind != MINIWAVE
+            && self.sequence == Sequence::Ready
+            && self.queued.is_none()
     }
 
     /// `ElevatorChamber.UpdateDynamicLock`: apply it on arrival or an explicit admin toggle.
@@ -453,6 +464,12 @@ impl Chamber {
     /// original uses the same `_doorAnimator` bool, whose clips last `_doorCloseTime` and
     /// `_doorOpenTime`, so the collider progress follows those serialized timings.
     fn inner_door_progress(&self, elapsed: f32) -> f32 {
+        // Miniwave only opens at the spawnpoint. The floor we just left still
+        // controls the closing animation until the next arrival.
+        let level = self.last_arrived.unwrap_or(self.destination);
+        if !self.data.inner_door_opens_at(level) {
+            return 0.0;
+        }
         match self.sequence {
             Sequence::Ready | Sequence::StartingSequence => 1.0,
             Sequence::DoorClosing => {
@@ -608,6 +625,7 @@ impl Elevators {
                 template: template.clone(),
                 waypoint,
                 bounds_size: chamber.waypoint_size(doors),
+                door_progress: f32::from(chamber.inner_door_opens_at(destination)),
                 data: chamber,
                 doors: doors.clone(),
                 destination,
@@ -616,7 +634,6 @@ impl Elevators {
                 queued: None,
                 sequence: Sequence::Ready,
                 started: now,
-                door_progress: 1.0,
                 dynamic_lock: false,
                 going_up: false,
                 pending_relocation: false,
@@ -930,7 +947,14 @@ impl Elevators {
             let lag = c.data.lag_compensation;
             match c.sequence {
                 Sequence::StartingSequence if elapsed >= lag => {
-                    c.sequence = Sequence::DoorClosing;
+                    // MiniwaveElevatorChamber.InitialSequence: already closed at staging.
+                    c.sequence = if c.data.chamber_kind == MINIWAVE
+                        && c.destination == c.data.spawnpoint_level()
+                    {
+                        Sequence::MovingAway
+                    } else {
+                        Sequence::DoorClosing
+                    };
                     c.started = now;
                 }
                 Sequence::DoorClosing if elapsed >= c.data.door_close_time => {

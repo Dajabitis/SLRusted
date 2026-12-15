@@ -728,6 +728,62 @@ fn parity15_lift_gate_a_keeps_the_trip_clock_across_an_uneven_split() {
     assert!(f.inner_door_progress() > 0.0);
 }
 
+#[test]
+fn parity15_lift_miniwave_skips_launch_close_and_stays_shut_at_staging() {
+    let Some(mut f) = Fixture::new(&[]) else {
+        return;
+    };
+    let group = group::SZ_MINIWAVE_SPAWN_01;
+    f.chamber_index = f.session.elevators().chamber_index(group).unwrap();
+    let stops = f.session.elevators().group_doors(group);
+    assert!(stops[1].1[1] > stops[0].1[1]);
+
+    // Park at the lower floor regardless of the initial random destination.
+    if f.level() != 0 {
+        f.session
+            .set_elevator_destination(group, 0, true, &mut f.world);
+        for at in [0.0, 3.5, 5.5, 7.5, 11.0] {
+            f.map_at(at);
+        }
+    }
+    assert_eq!(f.sequence(), Sequence::Ready);
+    assert_eq!(f.inner_door_progress(), 0.0);
+    assert!(!f.session.elevators().chamber_ready(group));
+
+    // The spawn handler launches directly, without 3.5 s of closing.
+    f.session
+        .set_elevator_destination(group, 1, false, &mut f.world);
+    f.map_at(12.0);
+    assert_eq!(f.sequence(), Sequence::MovingAway);
+    f.map_at(14.0);
+    assert_eq!(f.sequence(), Sequence::Arriving);
+    f.map_at(16.0);
+    assert_eq!(f.sequence(), Sequence::DoorOpening);
+    f.map_at(19.5);
+    assert_eq!(f.sequence(), Sequence::Ready);
+    assert_eq!(f.inner_door_progress(), 1.0);
+    assert!(!f.session.elevators().chamber_ready(group));
+
+    // Reset really closes the inner leaves, and only the floor door reopens.
+    f.session
+        .set_elevator_destination(group, 0, true, &mut f.world);
+    f.map_at(20.0);
+    assert_eq!(f.sequence(), Sequence::DoorClosing);
+    f.map_at(21.75);
+    assert_eq!(f.inner_door_progress(), 0.5);
+    f.map_at(23.5);
+    assert_eq!(f.sequence(), Sequence::MovingAway);
+    f.map_at(25.5);
+    f.map_at(27.5);
+    assert_eq!(f.sequence(), Sequence::DoorOpening);
+    f.map_at(29.25);
+    assert_eq!(f.inner_door_progress(), 0.0);
+    f.map_at(31.0);
+    assert_eq!(f.sequence(), Sequence::Ready);
+    assert_eq!(f.inner_door_progress(), 0.0);
+    assert!(f.doors.open_states(&f.world).contains(&(stops[0].0, true)));
+}
+
 /// The player's server motor, not a test teleport, must follow the Gate A cabin.
 #[test]
 fn passenger_rides_surface_elevator_without_position_overrides() {
