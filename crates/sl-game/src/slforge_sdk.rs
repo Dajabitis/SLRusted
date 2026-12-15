@@ -944,10 +944,13 @@ impl Game<'_> {
     /// Destroys one of the recipient's private visuals.
     pub fn destroy_private_primitive(&mut self, net_id: u32, recipient: Player) -> Result {
         recipient.check(self)?;
-        accepted(
-            self.world
-                .destroy_private_visual(self.server, net_id, recipient.conn, self.now),
-        )
+        accepted(self.session.plugin_destroy_private_primitive(
+            net_id,
+            recipient.conn,
+            self.world,
+            self.server,
+            self.now,
+        ))
     }
 
     /// Destroys one public admin toy by net id.

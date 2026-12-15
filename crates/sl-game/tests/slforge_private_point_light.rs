@@ -5,6 +5,7 @@ mod scp_fixtures;
 use std::sync::{Arc, Mutex, mpsc};
 
 use mirror_proto::{Message, NetworkReader, unbatch};
+use sl_game::admin_toys::PluginPrimitive;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::session::{Session, SessionConfig};
@@ -305,6 +306,23 @@ fn private_point_light_checks_owner_and_recipient_and_emits_only_to_its_viewer()
     f.call::<false, _>(move |game| {
         assert_eq!(light.update(game, MOVED), Err(Error::Rejected));
         assert_eq!(light.destroy(game), Err(Error::Rejected));
+        let primitive = PluginPrimitive {
+            shape: 3,
+            position: MOVED.position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            color: MOVED.color,
+            flags: 2,
+        };
+        // Neither the old primitive facade nor the typed light facade grants
+        // another owner authority over a private light by its numeric id.
+        assert_eq!(
+            game.update_private_primitive(old, primitive, a),
+            Err(Error::Rejected)
+        );
+        assert_eq!(game.destroy_private_primitive(old, a), Err(Error::Rejected));
+        let genuine = game.spawn_private_primitive(primitive, a).unwrap();
+        assert_eq!(game.destroy_private_primitive(genuine, a), Ok(()));
     });
     f.call::<true, _>(move |game| {
         assert_eq!(

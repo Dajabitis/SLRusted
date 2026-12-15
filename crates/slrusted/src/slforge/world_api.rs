@@ -374,10 +374,11 @@ unsafe extern "C" fn private_destroy(ctx: *mut (), id: PrivateVisualV1) -> i32 {
         let Some(conn) = private_recipient(api, id) else {
             return 2;
         };
-        accepted((&mut *api.world).destroy_private_visual(
-            &mut *api.server,
+        accepted((&*api.session).plugin_destroy_private_primitive(
             id.net_id,
             conn,
+            &mut *api.world,
+            &mut *api.server,
             api.now,
         ))
     })

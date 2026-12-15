@@ -3848,6 +3848,18 @@ impl Session {
         self.admin_toys.update_private_primitive(id, spec, world)
     }
 
+    pub fn plugin_destroy_private_primitive(
+        &self,
+        net: u32,
+        recipient: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        self.admin_toys
+            .destroy_private_primitive(net, recipient, world, server, now)
+    }
+
     pub(crate) fn plugin_spawn_private_point_light(
         &self,
         spec: crate::admin_toys::PointLightSpec,

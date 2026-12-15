@@ -1098,6 +1098,28 @@ impl AdminToys {
         Ok(net_id)
     }
 
+    /// Destroy only a private PrimitiveObjectToy. Other private prefab types have
+    /// their own typed ownership and retirement path.
+    pub(crate) fn destroy_private_primitive(
+        &self,
+        id: u32,
+        recipient: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(template) = self.templates.get(&ToyKind::PrimitiveObject) else {
+            return false;
+        };
+        if !world
+            .get(id)
+            .is_some_and(|object| object.asset_id == template.template.asset_id)
+        {
+            return false;
+        }
+        world.destroy_private_visual(server, id, recipient, now)
+    }
+
     /// Private primitive transforms and color are replicated by World, without a physics body.
     /// All encoding is staged first so a missing field does not partially mutate live state.
     pub fn update_private_primitive(
