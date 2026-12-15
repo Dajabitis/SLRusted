@@ -116,6 +116,28 @@ impl Medicines {
         now: f64,
         simulation_now: f64,
     ) -> Result<Option<(u16, bool)>, mirror_proto::ReadError> {
+        self.request_with_stock_medkit_admission(
+            conn,
+            payload,
+            held,
+            speed_multiplier,
+            (now, simulation_now),
+            |_| false,
+        )
+    }
+
+    /// The optional check sees only an otherwise valid Medkit start. It can
+    /// refuse it, but cannot create or change a use.
+    pub(crate) fn request_with_stock_medkit_admission(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        held: Option<(u16, i32)>,
+        speed_multiplier: f32,
+        clocks: (f64, f64),
+        deny_medkit_start: impl FnOnce(u16) -> bool,
+    ) -> Result<Option<(u16, bool)>, mirror_proto::ReadError> {
+        let (now, simulation_now) = clocks;
         let mut r = NetworkReader::new(payload);
         let status = r.read_u8()?;
         let serial = r.read_u16()?;
@@ -131,6 +153,9 @@ impl Medicines {
         let speed = f64::from(speed_multiplier.max(1e-4));
         match status {
             0 if !self.active.contains_key(&conn) => {
+                if item == crate::inventory::item::MEDKIT && deny_medkit_start(s) {
+                    return Ok(None);
+                }
                 self.active.insert(
                     conn,
                     Use {

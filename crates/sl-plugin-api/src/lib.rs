@@ -9,6 +9,7 @@
 
 pub mod damage_patch;
 pub mod medkit_activation;
+pub mod medkit_start_admission;
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -71,6 +72,7 @@ struct Subscription {
 pub struct EventBus {
     damage_patches: Option<std::sync::Arc<damage_patch::DamagePatches>>,
     medkit_policy: Option<std::sync::Arc<medkit_activation::MedkitPolicy>>,
+    medkit_start_policy: Option<Box<medkit_start_admission::MedkitStartPolicy>>,
     handlers: HashMap<TypeId, Vec<Subscription>>,
 }
 

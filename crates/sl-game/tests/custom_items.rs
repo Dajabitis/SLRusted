@@ -32,6 +32,8 @@ mod damage_patch;
 mod examples;
 #[path = "custom_items/medkit_activation.rs"]
 mod medkit_activation;
+#[path = "custom_items/medkit_start_admission.rs"]
+mod medkit_start_admission;
 #[path = "slforge_sdk/acceptance.rs"]
 mod public_api;
 

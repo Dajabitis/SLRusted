@@ -4980,13 +4980,36 @@ impl Session {
                 item,
             )
         });
-        let transition = match self.medicines.request_with_clocks(
+        let inventory = self.inventories.as_ref();
+        let player_meta = &self.player_meta;
+        let effects = &self.effects;
+        let transition = match self.medicines.request_with_stock_medkit_admission(
             conn,
             payload,
             held,
             speed_mult,
-            now,
-            simulation_now,
+            (now, simulation_now),
+            |serial| {
+                use sl_plugin_api::medkit_start_admission::{
+                    MedkitStartAdmission, MedkitStartDecision,
+                };
+
+                let Some(policy) = server.plugin_events().active_medkit_start_policy() else {
+                    return false;
+                };
+                if inventory.is_none_or(|inv| {
+                    inv.item_by_serial(conn, serial) != Some(item::MEDKIT)
+                        || inv.custom_items.type_id_of(serial).is_some()
+                }) {
+                    return false;
+                }
+                policy.evaluate(MedkitStartAdmission {
+                    connection_id: conn,
+                    player_incarnation: player_meta.incarnation(conn).unwrap_or(0),
+                    serial,
+                    bleeding_intensity: effects.intensity(conn, Status::Bleeding),
+                }) == MedkitStartDecision::DenyStart
+            },
         ) {
             Ok(t) => t,
             Err(_) => return false,

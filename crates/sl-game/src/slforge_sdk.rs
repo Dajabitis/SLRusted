@@ -31,6 +31,9 @@ pub use sl_plugin_api::damage_patch::{
     DamageArguments, DamagePatch, DamagePatchError, DamagePrefix,
 };
 pub use sl_plugin_api::medkit_activation::{MedkitActivation, MedkitDecision, MedkitPolicyError};
+pub use sl_plugin_api::medkit_start_admission::{
+    MedkitStartAdmission, MedkitStartDecision, MedkitStartPolicyError,
+};
 
 mod private_point_light;
 pub use private_point_light::{PointLightSpec, PrivatePointLight};
@@ -1298,6 +1301,9 @@ impl Scope {
     }
 
     fn retire(self, game: &mut Game<'_>, owner: &str) {
+        if let Some(policy) = game.server.plugin_events().active_medkit_start_policy() {
+            let _ = policy.retire(&self.lease);
+        }
         if let Some(policy) = game.server.plugin_events().active_medkit_policy() {
             let _ = policy.retire(&self.lease);
         }
@@ -1544,6 +1550,32 @@ impl Registration<'_> {
                 MedkitPolicyError::InvalidSchema => Error::Invalid,
                 MedkitPolicyError::Conflict => Error::Conflict,
                 MedkitPolicyError::Stale => Error::Stale,
+                _ => Error::Unavailable,
+            })
+    }
+
+    /// Register one optional, exclusive decision before a stock Medkit starts.
+    /// The callback receives copied values only and cannot force a native start.
+    pub fn medkit_start_admission(
+        &mut self,
+        decide: impl Fn(
+            MedkitStartAdmission,
+        ) -> std::result::Result<MedkitStartDecision, MedkitStartPolicyError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result {
+        self.bus
+            .medkit_start_policy()
+            .register(
+                raw::medkit_start_admission::SCHEMA,
+                Arc::downgrade(&self.scope.lease),
+                decide,
+            )
+            .map_err(|error| match error {
+                MedkitStartPolicyError::InvalidSchema => Error::Invalid,
+                MedkitStartPolicyError::Conflict => Error::Conflict,
+                MedkitStartPolicyError::Stale => Error::Stale,
                 _ => Error::Unavailable,
             })
     }
