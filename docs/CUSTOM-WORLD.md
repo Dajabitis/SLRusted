@@ -132,6 +132,37 @@ which is the grouping mechanism today. Private visuals and physics-only
 colliders have no parenting; move them explicitly. A dedicated group registry
 is future work.
 
+### Rust-only private point lights (P1)
+
+An owner callback can call
+`game.spawn_private_point_light(PointLightSpec { position, color, intensity, range }, player)`
+to create a dynamic, unparented `LightSourceToy` with shadows off for exactly
+one current, ready player. The first Spawn already contains the intended
+position, RGBA color, intensity and illumination range. Bounds are finite
+coordinates within ±100,000, color components 0–1, and intensity and range
+0–100. The illumination range is not a delivery radius. There is no automatic
+viewer selection, broadcast fallback, spectator tracking or dedicated TTL.
+
+`PrivatePointLight::update` stages all four values before changing live state;
+`destroy` retires the handle. Both require the plugin generation, world and
+recipient incarnation that created it. Owner unload and recipient disconnect
+retire the visual; reconnect does not restore it. The existing private-visual
+caps still apply, and lights do not enter the toy/physics registry. The SDK
+primitive update/destroy paths reject the light's prefab, including the
+existing managed primitive-destroy adapter. Trusted World teardown remains
+generic; this is not a plugin sandbox. No managed light methods or ABI22
+changes were made.
+
+On source `d954e8f9`, the exact strict Release Rust test
+`slforge_private_point_light` decoded one viewer's Spawn/State/Destroy and
+covered another owner, an invalid update, no collider, disconnect/reuse and
+unload. The existing embedded managed cosmetic test passed against the
+unchanged RC Host/SDK and prebuilt probe, exercising legitimate primitive
+destruction through the forwarded callback. A negative raw managed call with
+a light id was not exercised; the shared helper's wrong-prefab rejection was
+covered in the Rust fixture. These are in-memory host checks, not transport,
+stock-client illumination or a migration of all CEA behavior.
+
 ## 3. Physics API
 
 Query world (`sl-physics::PhysicsWorld`, BVH + posed bodies; Rapier for

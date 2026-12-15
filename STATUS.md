@@ -1,5 +1,9 @@
 # SLRusted — актуальное состояние
 
+## SLForge P1 · scoped Rust point light (isolated candidate, 15 December 2026)
+
+Source d954e8f955a63e6d26695001a4f239486bd3ecbe on the separate P1 branch, based on d56b49db. One strict Windows Release point-light test and one embedded managed cosmetic test passed; scoped strict Clippy and touched-file rustfmt were clean. The managed test proves legitimate primitive destruction through the existing callback, not a raw managed wrong-prefab call. See [the contract and limits](docs/CUSTOM-WORLD.md#rust-only-private-point-lights-p1). The frozen 36b06210 RC was not changed; there is no C# light API, production launch or original-client rendering evidence.
+
 ## Custom World · feature/slforge-custom-world · 14 декабря 2026 (локально, не опубликовано)
 
 Отдельный worktree `D:\SLRusted-custom-world` от базы `ddcf4352` (Unified). Контрольная Alpha 5 не изменена. Коммиты: `12b72fc1` disabled generation, `cb811492` physics, `751ce77b` zones/fog/batch, `1260c0e2` Rust SDK + demo, `e8dd7c4d` C# facades, `100e4a55` фиксы шести ревью и документация; бинарь собран из `100e4a55`.
