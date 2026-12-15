@@ -47,3 +47,42 @@ unchanged healing, custom/non-Medkit bypass, the current life and an
 error after reload. It only inspects in-memory Mirror output; it does not
 test a real client's local animation or any network connection. No
 managed adapter, client or server process is needed.
+
+## Verified local receipt
+
+Source `0bcbc55a9053e7a67367222b64e17eb29fcbf6fa` on Windows. The two
+commands above each ran exactly one test: policy **1 passed**, 14
+filtered; Session **1 passed**, 21 filtered, 1.00 s. Neither failed nor
+ignored a selected test. The Session printed
+`SLFORGE_MEDKIT_START_ADMISSION=ok`.
+
+- At intensity 51 the held serial remained after the native use interval.
+  It did not receive the normal start lock, start status to either of
+  two ready test recipients, native use lifecycle callbacks, inventory
+  removal or treatment.
+- The same serial and incarnation at 50 entered normal use, with the
+  start lock and exactly one packed start status per recipient. An
+  immediate duplicate did not invoke the decision or send another
+  status. The item consumed once, with +65 HP and native Burned cleanse.
+  Bleeding was cleared after admitting the use to avoid independent
+  bleed tick damage in the HP measurement.
+- A custom Medkit appearance and Adrenaline bypassed the decision.
+  Reassigning the same role changed the input incarnation; old per-life
+  data did not veto the new life. The new lease received one call after
+  reload and its handler error continued to native use; the old lease
+  was retired. The unit checked an absent slot, exact ownership, wrong
+  thread, nonblocking busy, stale lease and error/unwind fallbacks.
+
+Rust compiled the changed crates from the dedicated checkout. The five
+extracted inputs were read in place and matched the corresponding
+Unified SHA-256 values. Full terminal receipt, including source hashes:
+`D:\SLRusted-build-cache\medkit-start-admission-0bcbc55a-gate.txt`,
+SHA-256 `E7DFD6C65D8DA2DBE40AF800AC04CCF27232A8F495EE1EE1998C1A05BAB9DFE1`.
+
+| Debug test binary (shared target) | SHA-256 at validation |
+| --- | --- |
+| `sl_plugin_api-56d0bb0feb551cc1.exe` | `B52A59DA4845E6E09C60FCCF4A216DF54774E4D71C1040A49636E62E99959B45` |
+| `custom_items-11b9e40b918838c5.exe` | `A07DBD49B276203406B46223513F0759466F396753DA404AAE8FB2D098DC4998` |
+
+No managed checks, live client/server, sockets, prior Medkit tests, or
+full suite were run. The frozen release and ABI22 were not changed.
