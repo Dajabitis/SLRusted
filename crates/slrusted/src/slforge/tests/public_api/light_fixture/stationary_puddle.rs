@@ -87,6 +87,16 @@ fn copies(f: &Harness, asset: u32) -> Vec<u32> {
     recipients.into_iter().map(|(_, id)| id).collect()
 }
 
+fn collision_counts(f: &Harness) -> (usize, usize, usize, Option<usize>) {
+    let physics = f.session.physics().unwrap();
+    (
+        f.session.physics_collider_count(),
+        physics.instances().len(),
+        physics.dynamic_count(),
+        physics.dynamics().map(|solver| solver.collider_count()),
+    )
+}
+
 fn packets(f: &mut Harness, ids: &[u32], asset: u32) -> Vec<(ConnectionId, Message)> {
     let mut messages = light_envelopes(f, ids, Some(asset));
     messages.sort_by_key(|(viewer, _)| *viewer);
@@ -221,11 +231,11 @@ fn source_stationary_puddle_round_trip() {
     act(&mut f, "stop", "stop:0:0");
     assert!(packets(&mut f, &[], asset).is_empty());
 
-    let colliders = f.session.physics().unwrap().collider_count();
+    let colliders = collision_counts(&f);
     act(&mut f, "start", "start:Started:1:3");
     let ids = copies(&f, asset);
     assert_spawns(&mut f, &ids, asset);
-    assert_eq!(f.session.physics().unwrap().collider_count(), colliders);
+    assert_eq!(collision_counts(&f), colliders);
     act(&mut f, "start", "start:AlreadyActive:1:3");
     assert!(packets(&mut f, &ids, asset).is_empty());
 
@@ -238,7 +248,7 @@ fn source_stationary_puddle_round_trip() {
     assert_deltas(&mut f, &ids, asset);
     act(&mut f, "stop", "stop:0:0");
     assert_destroyed(&mut f, &ids, asset);
-    assert_eq!(f.session.physics().unwrap().collider_count(), colliders);
+    assert_eq!(collision_counts(&f), colliders);
 
     // Independent scope remains active during our unload. This also proves a
     // subsequent start after returning the rent, not merely a one-use guard.
@@ -266,7 +276,7 @@ fn source_stationary_puddle_round_trip() {
     update(&mut f, &[control], OUTSIDE, control, [105.0, 2.0, 7.0]);
     f.host("slforge unload fire-light-control");
     destroy(&mut f, &[control], OUTSIDE, control);
-    assert_eq!(f.session.physics().unwrap().collider_count(), colliders);
+    assert_eq!(collision_counts(&f), colliders);
     f.runtime.shutdown();
     assert!(f.runtime.shutdown);
     println!("SLFORGE_STATIONARY_PUDDLE_LIGHT_VERIFIED=1");
