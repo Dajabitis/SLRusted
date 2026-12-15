@@ -456,7 +456,9 @@ impl Chamber {
     }
 
     fn next_level(&self) -> usize {
-        (self.destination + 1) % self.doors.len()
+        // PB1 NextLevel reads DestinationLevel, not the pending SyncVar. Until
+        // UpdateDestination starts the trip, same-frame calls request the same stop.
+        (self.last_set.unwrap_or(self.destination) + 1) % self.doors.len()
     }
 
     /// `ElevatorChamber.SetInnerDoor`: the leaves stay open through `StartingSequence`, close

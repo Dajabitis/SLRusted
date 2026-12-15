@@ -692,6 +692,42 @@ fn local_of(relative: RelativePosition) -> [f32; 3] {
 }
 
 #[test]
+fn parity15_gate_a_same_frame_calls_keep_the_trip() {
+    let Some(mut f) = Fixture::new(&[]) else {
+        return;
+    };
+    let stops = f.session.elevators().group_doors(group::GATE_A01);
+    assert_eq!(stops.len(), 2);
+    let from = f.level();
+    let to = 1 - from;
+    let door = stops[from].0;
+
+    // Two accepted calls before the owner processes UpdateDestination must not
+    // cancel one another. Sample the live gate, not a synthetic chamber.
+    for _ in 0..2 {
+        assert!(
+            f.session
+                .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+        );
+        assert_eq!(f.sequence(), Sequence::Ready);
+        assert_eq!(f.level(), to);
+    }
+    f.map_at(0.0);
+    assert_eq!(f.sequence(), Sequence::DoorClosing);
+    assert_eq!(
+        f.session.elevators().next_level(group::GATE_A01),
+        Some(from)
+    );
+    for now in [2.0, 5.0, 8.0, 12.0] {
+        f.map_at(now);
+    }
+    assert_eq!(f.sequence(), Sequence::Ready);
+    assert_eq!(f.level(), to);
+    assert_eq!(f.doors.target_states(&f.world, door), vec![false]);
+    assert_eq!(f.doors.target_states(&f.world, stops[to].0), vec![true]);
+}
+
+#[test]
 fn parity15_lift_gate_a_keeps_the_trip_clock_across_an_uneven_split() {
     let Some(mut f) = Fixture::new(&[]) else {
         return;
