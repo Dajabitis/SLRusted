@@ -67,6 +67,7 @@ internal sealed class SceneScope(object tag)
     readonly int thread = System.Environment.CurrentManagedThreadId;
     bool retired;
     long inside;
+    bool terminalCallback;
     bool destroyRequested;
 
     internal static T Done<T>(Task<T> reply) => reply.IsCompleted
@@ -90,7 +91,11 @@ internal sealed class SceneScope(object tag)
     internal void Destroy(long id)
     {
         Check();
-        if (inside == id) { destroyRequested = true; return; }
+        if (inside == id)
+        {
+            if (!terminalCallback) destroyRequested = true;
+            return;
+        }
         CheckMutation();
         Dispatch(Done(Wire.Destroy(id)));
     }
@@ -111,6 +116,12 @@ internal sealed class SceneScope(object tag)
         {
             if (!Instances.TryGetValue(signal.Id, out var item)) continue;
             bool failed = false;
+            // Native removal emits adjacent Disable/Destroy for the same component.
+            // A plain Disable remains allowed to request deferred self-destruction.
+            bool terminal = signal.Phase == ScenePhase.Destroy ||
+                (signal.Phase == ScenePhase.Disable && stack.TryPeek(out var next) &&
+                    next.Id == signal.Id && next.Phase == ScenePhase.Destroy);
+            terminalCallback = terminal;
             inside = item.Owner.Id;
             destroyRequested = false;
             try { item.Invoke(signal.Phase, delta); }
@@ -118,13 +129,14 @@ internal sealed class SceneScope(object tag)
             finally
             {
                 inside = 0;
+                terminalCallback = false;
                 if (signal.Phase == ScenePhase.Destroy) Instances.Remove(signal.Id);
             }
-            if (retired || signal.Phase == ScenePhase.Destroy) continue;
+            if (retired || terminal) continue;
             try
             {
-                if (destroyRequested) Push(Done(Wire.Destroy(item.Owner.Id)));
-                else if (failed) Push(Done(Wire.Remove(item.Key)));
+                if (failed) Push(Done(Wire.Remove(item.Key)));
+                else if (destroyRequested) Push(Done(Wire.Destroy(item.Owner.Id)));
             }
             catch (ServiceCallException e) when (e.Code == "stale_scene_handle")
             {

@@ -119,7 +119,10 @@ impl Component<Log> for Probe {
     fn on_phase(&mut self, phase: Phase, cx: &mut Context<'_, Log>) -> Result {
         cx.owner.push((self.0, phase));
         match (self.0, phase) {
-            (4, Phase::Awake) => return Err(Error::Callback),
+            (4, Phase::Awake) => {
+                cx.destroy();
+                return Err(Error::Callback);
+            }
             (5, Phase::Update(_)) => cx.destroy(),
             (6, Phase::Update(_)) => panic!("isolated callback"),
             (7, Phase::Enable) => cx.destroy(),

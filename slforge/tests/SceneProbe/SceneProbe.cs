@@ -55,9 +55,34 @@ public sealed class SceneProbe : Plugin
 
     public sealed class Failed : Component
     {
-        protected override void Awake() => throw new InvalidOperationException("fixture init failure");
+        protected override void Awake()
+        {
+            Object.Destroy();
+            throw new InvalidOperationException("fixture init failure");
+        }
         protected override void OnEnable() => Trace.Add("unexpected");
         protected override void OnDestroy() => Trace.Add("failed-destroy");
+    }
+
+    public sealed class RemoveOnly : Component
+    {
+        protected override void OnDisable()
+        {
+            Trace.Add("terminal-disable");
+            Object.Destroy();
+        }
+
+        protected override void OnDestroy()
+        {
+            Trace.Add("terminal-destroy");
+            Object.Destroy();
+        }
+    }
+
+    public sealed class StopOnDisable : Component
+    {
+        protected override void OnDisable() => Object.Destroy();
+        protected override void OnDestroy() => Trace.Add("idle-destroy");
     }
 
     public sealed class Sentinel : Component
@@ -88,6 +113,16 @@ public sealed class SceneProbe : Plugin
         Require(root.Children.Single().Equals(child) && child.Parent!.Equals(root), "Bad parent");
         Require(Vector3.Distance(child.Transform.LocalPosition, Vector3.UnitX) < 0.001f, "Bad local pose");
 
+        Trace.Clear();
+        var check = SceneObject.Create("Lifecycle");
+        var terminal = check.AddComponent<RemoveOnly>();
+        var sibling = check.AddComponent<StopOnDisable>();
+        check.RemoveComponent(terminal);
+        Require(Trace.SequenceEqual(["terminal-disable", "terminal-destroy"]), "Terminal callbacks diverged");
+        Require(check.GetComponent<StopOnDisable>() == sibling, "Terminal disable retired a sibling");
+        check.ActiveSelf = false;
+        Require(Trace.SequenceEqual(["terminal-disable", "terminal-destroy", "idle-destroy"]), "Normal disable lost deferred destroy");
+        Reject(() => _ = check.ActiveSelf, "stale_scene_handle");
         Trace.Clear();
         try { child.AddComponent<Failed>(); throw new Exception("Failed Awake accepted"); }
         catch (InvalidOperationException e) when (e.InnerException?.Message == "fixture init failure") { }

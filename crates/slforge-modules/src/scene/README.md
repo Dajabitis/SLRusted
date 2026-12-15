@@ -77,9 +77,11 @@ the world. Drop alone is not a callback. The retired registry rejects reuse.
   A failed Awake skips Enable/Disable. A failing callback retires that
   component; remaining notifications still run before reporting the error.
   During terminal callbacks use cached resource handles, not the old transform.
-* Destroying the current object in a callback is deferred until that callback
-  returns. Remaining stale notifications are skipped. Schedule other structural
-  edits outside callbacks. Repeated destroy rejects the stale handle.
+* Destroying the current object from a non-terminal callback is deferred
+  until that callback returns successfully. Terminal Disable/Destroy do not
+  repeat destruction. If a callback fails, only its component is retired.
+  Remaining stale notifications are skipped. Schedule other structural edits
+  outside callbacks. Repeated destroy rejects the stale handle.
 * Update is opt-in (`wants_update` or `ReceivesUpdates`). Call
   `advance` / `SceneObject.Advance` explicitly from an owner scheduler phase
   with positive finite seconds and a bounded callback budget. A rotating cursor
