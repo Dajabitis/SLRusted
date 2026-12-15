@@ -115,6 +115,7 @@ impl Harness {
         };
         let settings = SlForgeSettings {
             enabled: true,
+            mode: Default::default(),
             host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
                 .expect("managed host")
                 .into(),

@@ -3092,6 +3092,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             if let Some(query) = query_server.take() {
                 query.stop();
             }
+            if let Some(sf) = slforge.as_mut() {
+                sf.shutdown_with_bus(driver.mirror.plugin_events());
+            }
             return Ok(());
         }
 
@@ -4742,6 +4745,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             log("Shutting down the server...");
             session.note_shutdown();
+            if let Some(sf) = slforge.as_mut() {
+                sf.shutdown_with_bus(driver.mirror.plugin_events());
+            }
             return Ok(());
         }
         if std::mem::take(&mut requests.restart_round)
@@ -4809,6 +4815,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Some(query) = query_server.take() {
                     query.stop();
+                }
+                if let Some(sf) = slforge.as_mut() {
+                    sf.shutdown_with_bus(driver.mirror.plugin_events());
                 }
                 return Ok(());
             }

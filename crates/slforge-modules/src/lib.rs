@@ -147,6 +147,7 @@ pub struct GameApp {
 
 pub struct ModuleContext<'a> {
     owner: &'a str,
+    dependencies: &'a [(&'a str, u32)],
     app: &'a mut GameApp,
     bus: Option<&'a mut EventBus>,
     group: Option<SubscriptionGroup>,
@@ -154,6 +155,29 @@ pub struct ModuleContext<'a> {
 }
 
 impl ModuleContext<'_> {
+    /// Bind an exported service only from an explicitly declared dependency.
+    /// Registration may acquire a capability, never mutate an earlier provider.
+    pub fn bind_dependency(&self, contract: &Contract) -> Result<ServiceBinding, ServiceError> {
+        let provider = self.app.services.get(&contract.service_id).ok_or_else(|| {
+            ServiceError::new("not_found", "dependency service is not registered")
+        })?;
+        if !self
+            .dependencies
+            .iter()
+            .any(|(id, _)| *id == provider.owner.as_str())
+        {
+            return Err(ServiceError::new(
+                "undeclared_dependency",
+                "provider is not a dependency",
+            ));
+        }
+        self.app.bind_service(
+            &contract.service_id,
+            contract.version,
+            contract.fingerprint()?,
+        )
+    }
+
     pub fn register_service(
         &mut self,
         contract: Contract,
@@ -224,7 +248,7 @@ impl GameApp {
     /// and removed by `unregister_module_with_bus`.
     pub fn register_module_with_bus(
         &mut self,
-        module: &impl GameModule,
+        module: &(impl GameModule + ?Sized),
         bus: Option<&mut EventBus>,
     ) -> Result<(), String> {
         let id = module.id();
@@ -245,12 +269,19 @@ impl GameApp {
         };
         let mut context = ModuleContext {
             owner: id,
+            dependencies: module.dependencies(),
             app: self,
             bus,
             group,
             lifetime: lifetime.clone(),
         };
-        if let Err(error) = module.register(&mut context) {
+        // A failed trusted initializer must not leave a partially registered service or
+        // live callback. This is not a sandbox and cannot recover from aborting modules.
+        let registered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            module.register(&mut context)
+        }))
+        .unwrap_or_else(|_| Err(format!("module {id} panicked during registration")));
+        if let Err(error) = registered {
             if let (Some(bus_ref), Some(group)) = (context.bus.as_deref_mut(), group) {
                 bus_ref.unsubscribe_group(group);
             }
@@ -639,6 +670,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_runtime_requires_declared_providers_and_rolls_back_panics() {
+        struct Broken;
+        impl GameModule for Broken {
+            fn id(&self) -> &str {
+                "broken"
+            }
+            fn version(&self) -> u32 {
+                1
+            }
+            fn register(&self, cx: &mut ModuleContext<'_>) -> Result<(), String> {
+                let mut contract = counter_contract();
+                contract.service_id = self.id().into();
+                cx.register_service(contract, CounterService::default())?;
+                panic!("fixture: registration interrupted")
+            }
+        }
+
+        let mut app = GameApp::default();
+        app.register_module(&CounterModule).unwrap();
+        let context = ModuleContext {
+            owner: "not-a-consumer",
+            dependencies: &[],
+            app: &mut app,
+            bus: None,
+            group: None,
+            lifetime: None,
+        };
+        let err = context.bind_dependency(&counter_contract()).unwrap_err();
+        assert_eq!(err.code, "undeclared_dependency");
+        assert!(
+            app.register_module(&Broken)
+                .unwrap_err()
+                .contains("panicked")
+        );
+        assert!(!app.unregister_module("broken"));
+        assert_eq!(app.contracts(), vec![counter_contract()]);
+        assert!(app.unregister_module(CounterModule.id()));
+    }
+
+    #[test]
     fn counter_event_backlog_is_bounded_and_losses_are_reported() {
         let mut app = GameApp::default();
         app.register_module(&CounterModule).unwrap();
@@ -659,6 +730,7 @@ mod tests {
         contract.events[0].name = "x".repeat(MAX_EVENT_NAME_BYTES + 1);
         let mut context = ModuleContext {
             owner: "test",
+            dependencies: &[],
             app: &mut app,
             bus: None,
             group: None,

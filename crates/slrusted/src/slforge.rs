@@ -1,4 +1,4 @@
-//! In-process managed plugin lifecycle; game state remains owned by Rust.
+//! In-process native and managed plugin lifecycle; game state remains owned by Rust.
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -12,6 +12,7 @@ use sl_game::doors::Doors;
 use sl_game::players::Players;
 
 mod gameplay;
+mod native;
 mod world_api;
 use sl_game::session::Session;
 use sl_net::MirrorServer;
@@ -1378,6 +1379,7 @@ unsafe fn drain_service_events(
 }
 
 pub struct Runtime {
+    linked: Option<native::Linked>,
     host: Option<Arc<Host>>,
     plugin_roots: Vec<PathBuf>,
     service_ctx: Option<Rc<RefCell<ServiceContext>>>,
@@ -1391,62 +1393,90 @@ impl Runtime {
         scopes: Vec<ManagedScope>,
         server: &mut MirrorServer,
     ) -> Option<Self> {
-        if !settings.enabled {
+        Self::start_with_modules(settings, scopes, server, &[&slforge_modules::CounterModule])
+    }
+
+    fn start_with_modules(
+        settings: &SlForgeSettings,
+        scopes: Vec<ManagedScope>,
+        server: &mut MirrorServer,
+        providers: &[&dyn slforge_modules::GameModule],
+    ) -> Option<Self> {
+        use sl_config::slforge::Mode;
+        if !settings.enabled || settings.mode == Mode::CoreOnly {
             return None;
         }
         if !claim_runtime() {
             crate::log("SLForge disabled: a runtime is already active");
             return None;
         }
-        let mut app = GameApp::default();
-        if let Err(error) =
-            slforge_modules::register_builtin_modules_with_bus(&mut app, server.plugin_events())
-        {
-            crate::log(format!("SLForge disabled: {error}"));
-            release_runtime();
-            return None;
-        }
         let service_ctx = Rc::new(RefCell::new(ServiceContext {
-            app,
+            app: GameApp::default(),
             negotiated: NegotiatedServices::default(),
             host: None,
             pending: None,
             pending_rejections: 0,
             last_request_id: 0,
         }));
-        let service_token = match issue_token(TokenContext::Service(Rc::clone(&service_ctx))) {
-            Ok(token) => token,
-            Err(error) => {
-                crate::log(format!("SLForge disabled: {error}"));
-                release_runtime();
-                return None;
-            }
+        // From here every error retires the native graph and releases the claim.
+        let mut runtime = Self {
+            host: None,
+            plugin_roots: Vec::new(),
+            service_ctx: Some(Rc::clone(&service_ctx)),
+            game_api: None,
+            linked: None,
+            shutdown: false,
         };
+        if settings.mode != Mode::ManagedOnly {
+            let result = native::Linked::start(
+                &mut service_ctx.borrow_mut().app,
+                server.plugin_events(),
+                providers,
+            );
+            match result {
+                Ok(linked) => runtime.linked = Some(linked),
+                Err(error) => {
+                    crate::log(format!("SLForge disabled: {error}"));
+                    return None;
+                }
+            }
+        }
+        // No nethost lookup, managed token, host assembly or CoreCLR in this branch.
+        if settings.mode != Mode::RustOnly
+            && let Err(error) = runtime.start_managed(settings, scopes, server, service_ctx)
+        {
+            crate::log(format!("SLForge disabled: {error}"));
+            runtime.shutdown_with_bus(server.plugin_events());
+            return None;
+        }
+        Some(runtime)
+    }
+
+    fn start_managed(
+        &mut self,
+        settings: &SlForgeSettings,
+        scopes: Vec<ManagedScope>,
+        server: &mut MirrorServer,
+        service_ctx: Rc<RefCell<ServiceContext>>,
+    ) -> Result<(), String> {
+        let service_token = issue_token(TokenContext::Service(Rc::clone(&service_ctx)))?;
         let dispatch = Some((
             service_call as ServiceCallFn,
             service_drain as ServiceDrainFn,
             service_token,
         ));
-        let host = match (|| -> Result<Arc<Host>, String> {
-            let nethost = settings
-                .nethost
-                .canonicalize()
-                .map_err(|e| format!("nethost: {e}"))?;
-            let assembly = settings
-                .host
-                .canonicalize()
-                .map_err(|e| format!("managed assembly: {e}"))?;
-            let config = assembly.with_file_name("SLForge.InProcess.runtimeconfig.json");
-            unsafe { Host::start(&nethost, &assembly, &config, dispatch, None) }
-        })() {
-            Ok(host) => host,
-            Err(error) => {
-                crate::log(format!("SLForge disabled: {error}"));
-                invalidate_tokens();
-                release_runtime();
-                return None;
-            }
-        };
+        let nethost = settings
+            .nethost
+            .canonicalize()
+            .map_err(|e| format!("nethost: {e}"))?;
+        let assembly = settings
+            .host
+            .canonicalize()
+            .map_err(|e| format!("managed assembly: {e}"))?;
+        let config = assembly.with_file_name("SLForge.InProcess.runtimeconfig.json");
+        // SAFETY: token ownership stays on this owner thread through host teardown.
+        let host = unsafe { Host::start(&nethost, &assembly, &config, dispatch, None) }?;
+        self.host = Some(Arc::clone(&host));
         service_ctx.borrow_mut().host = Some(Arc::clone(&host));
         // SAFETY: service_token is owned by this runtime through managed teardown.
         match unsafe { host.set_negotiated_services(negotiated_service, service_token) } {
@@ -1455,16 +1485,8 @@ impl Runtime {
             Err(error) => crate::log(format!("SLForge: NegotiatedServiceV1 unavailable: {error}")),
         }
         let game_api = Rc::new(RefCell::new(GameApiContext::new(Arc::clone(&host))));
-        let game_token = match issue_token(TokenContext::Game(Rc::clone(&game_api))) {
-            Ok(token) => token,
-            Err(error) => {
-                crate::log(format!("SLForge disabled: {error}"));
-                invalidate_tokens();
-                let _ = host.shutdown();
-                release_runtime();
-                return None;
-            }
-        };
+        let game_token = issue_token(TokenContext::Game(Rc::clone(&game_api)))?;
+        self.game_api = Some(game_api);
         let api = GameApi {
             ctx: game_token,
             player_info,
@@ -1474,114 +1496,76 @@ impl Runtime {
             player_handle,
             object_handle,
         };
-        if let Err(error) = host.set_game_api(api) {
-            crate::log(format!("SLForge disabled: {error}"));
-            invalidate_tokens();
-            let _ = host.shutdown();
-            release_runtime();
-            return None;
-        }
-        // Optional extensions degrade loudly, not silently: a legacy ABI-2 host
-        // keeps working on the base table, but operators must see what is missing.
-        match host.set_player_api(player_api_v1()) {
-            Ok(true) => {}
-            Ok(false) => crate::log(
+        host.set_game_api(api)?;
+        if !host.set_player_api(player_api_v1())? {
+            crate::log(
                 "SLForge: managed host has no PlayerApiV1 extension; inventory/role APIs are unavailable",
-            ),
-            Err(error) => {
-                crate::log(format!("SLForge disabled: {error}"));
-                invalidate_tokens();
-                let _ = host.shutdown();
-                release_runtime();
-                return None;
-            }
+            );
         }
-        match host.set_gameplay_api(gameplay::table()) {
-            Ok(true) => {}
-            Ok(false) => crate::log(
+        if !host.set_gameplay_api(gameplay::table())? {
+            crate::log(
                 "SLForge: managed host has no GameplayApiV1 extension; gameplay APIs are unavailable",
-            ),
-            Err(error) => {
-                crate::log(format!("SLForge disabled: {error}"));
-                invalidate_tokens();
-                let _ = host.shutdown();
-                release_runtime();
-                return None;
-            }
+            );
         }
-        match host.set_world_api(world_api::table()) {
-            Ok(true) => {}
-            Ok(false) => crate::log(
+        if !host.set_world_api(world_api::table())? {
+            crate::log(
                 "SLForge: managed host has no WorldApiV1 extension; world APIs are unavailable",
-            ),
-            Err(error) => {
-                crate::log(format!("SLForge disabled: {error}"));
-                invalidate_tokens();
-                let _ = host.shutdown();
-                release_runtime();
-                return None;
-            }
+            );
         }
-        if let Err(error) = attach(server.plugin_events(), &host) {
-            crate::log(format!("SLForge disabled: {error}"));
-            invalidate_tokens();
-            if let Err(error) = host.shutdown() {
-                crate::log(format!("SLForge shutdown: {error}"));
-            }
-            release_runtime();
-            return None;
-        }
+        attach(server.plugin_events(), &host).map_err(|e| e.to_string())?;
         let scopes_result = serde_json::to_string(&scopes)
             .map_err(|error| error.to_string())
             .and_then(|layout| host.command(5, &layout));
-        let plugin_roots: Vec<_> = scopes.into_iter().map(|scope| scope.plugins).collect();
+        self.plugin_roots = scopes.into_iter().map(|scope| scope.plugins).collect();
         if let Err(error) = scopes_result {
             crate::log(format!(
                 "SLForge scoped loading unavailable: {error}; using legacy loading"
             ));
-            for root in &plugin_roots {
+            for root in &self.plugin_roots {
                 load_plugins(&host, root);
             }
         }
-        Some(Self {
-            host: Some(host),
-            plugin_roots,
-            service_ctx: Some(service_ctx),
-            game_api: Some(game_api),
-            shutdown: false,
-        })
+        Ok(())
+    }
+
+    pub fn shutdown_with_bus(&mut self, bus: &mut sl_plugin_api::EventBus) {
+        self.stop(Some(bus));
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stop(None);
     }
 
     /// Idempotent after success. If the managed host refuses to stop, tokens and the runtime
     /// claim stay live so a retry can still clean up; only game pointers are hidden immediately.
-    pub fn shutdown(&mut self) {
+    fn stop(&mut self, bus: Option<&mut sl_plugin_api::EventBus>) {
         if self.shutdown {
             return;
         }
-        // Hide authoritative pointers before calling into managed code, but keep the contexts
-        // alive until `Host::shutdown` has actually succeeded.
         if let Some(game_api) = self.game_api.as_ref()
             && let Ok(mut game_api) = game_api.try_borrow_mut()
         {
             let _ = game_api.clear();
         }
-        let Some(host) = self.host.as_ref() else {
-            self.shutdown = true;
-            invalidate_tokens();
-            release_runtime();
-            return;
-        };
-        if let Err(error) = host.shutdown() {
+        if let Some(host) = self.host.as_ref()
+            && let Err(error) = host.shutdown()
+        {
             crate::log(format!("SLForge shutdown: {error}"));
             return;
         }
         self.shutdown = true;
         self.game_api = None;
         invalidate_tokens();
-        // Dropping these ends every borrow of game state and releases the managed host graph.
+        self.retire_linked(bus);
         self.service_ctx = None;
         self.host = None;
         release_runtime();
+    }
+
+    fn retire_linked(&mut self, bus: Option<&mut sl_plugin_api::EventBus>) {
+        if let (Some(linked), Some(ctx)) = (self.linked.take(), &self.service_ctx) {
+            linked.shutdown(&mut ctx.borrow_mut().app, bus);
+        }
     }
 
     /// Drain per-plugin call costs for the adaptive scheduler. No game state is exposed here.
@@ -1611,6 +1595,21 @@ impl Runtime {
             return true;
         }
         let subcommand = words.next().map(str::to_ascii_lowercase);
+        if self.host.is_none()
+            && let (Some(linked), Some(ctx)) = (&self.linked, &self.service_ctx)
+        {
+            match (subcommand.as_deref(), words.next()) {
+                (Some("list" | "status"), None) => match ctx.try_borrow_mut() {
+                    Ok(mut services) => match linked.report(&mut services.app) {
+                        Ok(report) => crate::log(format!("SLForge: {report}")),
+                        Err(error) => crate::log(format!("SLForge: {}", error.message)),
+                    },
+                    Err(_) => crate::log("SLForge: service registry is busy"),
+                },
+                _ => crate::log("SLForge Rust-only mode: use slforge status or slforge list"),
+            }
+            return true;
+        }
         // Text-returning queries (list/info/status) log managed output lines directly.
         {
             let mut probe = command.split_whitespace();
@@ -1814,6 +1813,7 @@ impl Drop for Runtime {
                 host.force_detach();
             }
             invalidate_tokens();
+            self.retire_linked(None);
             self.host = None;
             self.service_ctx = None;
             self.game_api = None;
@@ -2057,6 +2057,7 @@ mod tests {
         harness.host = None;
     }
 
+    mod native_runtime;
     mod public_api;
     use super::*;
     use slforge_inprocess::resources::ResourceSet;
@@ -2243,6 +2244,7 @@ mod tests {
         };
         let settings = SlForgeSettings {
             enabled: true,
+            mode: Default::default(),
             host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
                 .expect("managed host")
                 .into(),
@@ -2427,6 +2429,7 @@ mod tests {
         };
         let settings = SlForgeSettings {
             enabled: true,
+            mode: Default::default(),
             host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
                 .expect("managed host")
                 .into(),
@@ -2909,6 +2912,7 @@ mod tests {
         std::fs::create_dir_all(&plugin_dir).unwrap();
         let settings = SlForgeSettings {
             enabled: true,
+            mode: Default::default(),
             host: dir.join("SLForge.InProcess.dll"),
             nethost: nethost.into(),
             plugins: plugin_dir.clone(),
@@ -2918,6 +2922,18 @@ mod tests {
             let mut runtime =
                 Runtime::start(&settings, Vec::new(), &mut server).expect("runtime starts");
             assert!(Runtime::start(&settings, Vec::new(), &mut server).is_none());
+            assert!(runtime.linked.is_some(), "legacy enabled means hybrid");
+            assert!(
+                runtime
+                    .service_ctx
+                    .as_ref()
+                    .unwrap()
+                    .borrow()
+                    .app
+                    .contracts()
+                    .iter()
+                    .any(|c| c.service_id == "slforge.example.counter")
+            );
             let weak = Arc::downgrade(runtime.host.as_ref().unwrap());
             let token = TOKENS.with(|entries| entries.borrow()[0].id);
             runtime.shutdown();
@@ -2934,6 +2950,26 @@ mod tests {
                 0
             );
         }
+        let managed_only = SlForgeSettings {
+            mode: sl_config::slforge::Mode::ManagedOnly,
+            ..settings
+        };
+        let mut runtime =
+            Runtime::start(&managed_only, Vec::new(), &mut server).expect("managed-only startup");
+        assert!(runtime.host.as_ref().is_some_and(|host| host.is_active()));
+        assert!(runtime.linked.is_none());
+        assert!(
+            runtime
+                .service_ctx
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .app
+                .contracts()
+                .is_empty()
+        );
+        runtime.shutdown_with_bus(server.plugin_events());
+        assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
         std::fs::remove_dir(plugin_dir).unwrap();
     }
 
