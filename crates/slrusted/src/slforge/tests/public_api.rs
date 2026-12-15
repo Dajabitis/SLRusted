@@ -28,8 +28,21 @@ struct Harness {
     now: f64,
 }
 
+mod scene_fixture;
+
 impl Harness {
     fn new() -> Self {
+        let (mut f, original) = Self::with_map();
+        f.drain();
+        assert_eq!(f.read("world-interaction/world.txt").trim(), "verified");
+        let pickups = f.session.pickup_views(&f.world);
+        assert_eq!(pickups.len(), 1, "temporary pickup not retired");
+        assert_eq!(pickups[0].net_id, original, "original pickup replaced");
+        assert!(!f.doors.ra_doors(&f.world).is_empty());
+        f
+    }
+
+    fn with_map() -> (Self, u32) {
         let data = std::env::var_os("SLRUSTED_TEST_DATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
@@ -123,7 +136,7 @@ impl Harness {
             plugins: scope.plugins.clone(),
         };
         let runtime = Runtime::start(&settings, vec![scope], &mut server).expect("managed runtime");
-        let mut f = Self {
+        let f = Self {
             runtime,
             schema,
             root,
@@ -135,13 +148,7 @@ impl Harness {
             ready: [(PLAYER, "ID_Offline_1".into())],
             now: 0.0,
         };
-        f.drain();
-        assert_eq!(f.read("world-interaction/world.txt").trim(), "verified");
-        let pickups = f.session.pickup_views(&f.world);
-        assert_eq!(pickups.len(), 1, "temporary pickup not retired");
-        assert_eq!(pickups[0].net_id, original, "original pickup replaced");
-        assert!(!f.doors.ra_doors(&f.world).is_empty());
-        f
+        (f, original)
     }
 
     fn read(&self, relative: &str) -> String {

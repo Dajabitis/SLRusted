@@ -1,0 +1,170 @@
+using System.Numerics;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Items;
+using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
+
+// Public APIs only. The real Rust harness independently checks net IDs/counts
+// around owner drain, reload, restart and unload (no sockets).
+public sealed class SceneProbe : Plugin
+{
+    static readonly List<string> Trace = [];
+    SceneTransform? retained;
+    string LogPath => Path.Combine(DataDirectory!, "scene.log");
+
+    static void Require(bool ok, string why)
+    {
+        if (!ok) throw new InvalidOperationException(why);
+    }
+
+    static void Reject(Action call, string code)
+    {
+        try { call(); }
+        catch (ServiceCallException error) when (error.Code == code) { return; }
+        throw new InvalidOperationException("Did not reject " + code);
+    }
+
+    public sealed class Supply : Component
+    {
+        Pickup pickup;
+        protected override bool ReceivesUpdates => true;
+        protected override void Awake() => Trace.Add("awake");
+        protected override void OnEnable()
+        {
+            Trace.Add("enable");
+            if (pickup.IsAssigned) return;
+            var world = Transform.World;
+            pickup = Pickups.Spawn(ItemTypeId.Medkit, world.Position, world.Rotation);
+            Require(pickup.Exists, "Spawned item missing in the live pickup registry");
+        }
+        protected override void OnDisable() => Trace.Add("disable");
+        protected override void OnUpdate(float deltaSeconds)
+        {
+            Require(deltaSeconds == 0.125f, "Wrong server delta");
+            Trace.Add("update");
+            Object.Destroy();
+            Require(pickup.Exists, "Nested destroy ran inside callback");
+            Trace.Add("returned");
+        }
+        protected override void OnDestroy()
+        {
+            if (pickup.IsAssigned) pickup.Destroy();
+            Trace.Add("destroy");
+        }
+    }
+
+    public sealed class Failed : Component
+    {
+        protected override void Awake()
+        {
+            Object.Destroy();
+            throw new InvalidOperationException("fixture init failure");
+        }
+        protected override void OnEnable() => Trace.Add("unexpected");
+        protected override void OnDestroy() => Trace.Add("failed-destroy");
+    }
+
+    public sealed class RemoveOnly : Component
+    {
+        protected override void OnDisable()
+        {
+            Trace.Add("terminal-disable");
+            Object.Destroy();
+        }
+
+        protected override void OnDestroy()
+        {
+            Trace.Add("terminal-destroy");
+            Object.Destroy();
+        }
+    }
+
+    public sealed class StopOnDisable : Component
+    {
+        protected override void OnDisable() => Object.Destroy();
+        protected override void OnDestroy() => Trace.Add("idle-destroy");
+    }
+
+    public sealed class Sentinel : Component
+    {
+        protected override void OnDestroy() => Trace.Add("retired");
+    }
+
+    public override void OnEnabled() => OnServerReady(Run);
+
+    void Run()
+    {
+        Directory.CreateDirectory(DataDirectory!);
+        bool first = !File.Exists(LogPath);
+        SceneObject.Advance(0.125f, 1); // No objects yet.
+        var original = Map.Pickups.Single();
+        var root = SceneObject.Create("Entrance");
+        var child = SceneObject.Create("MedicalStation");
+        var anchor = original.Position;
+        root.Transform.World = new(anchor, Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2), new(2, 1, 1));
+        child.Transform.LocalPosition = Vector3.UnitX;
+        child.SetParent(root, false);
+        var world = child.Transform.Position;
+        Require(Vector3.Distance(world, anchor - Vector3.UnitZ * 2) < 0.001f, "Bad TRS");
+        Reject(() => root.SetParent(child, false), "parent_cycle");
+        child.SetParent(null, true);
+        Require(Vector3.Distance(child.Transform.Position, world) < 0.001f, "World drift");
+        child.SetParent(root, true);
+        Require(root.Children.Single().Equals(child) && child.Parent!.Equals(root), "Bad parent");
+        Require(Vector3.Distance(child.Transform.LocalPosition, Vector3.UnitX) < 0.001f, "Bad local pose");
+
+        Trace.Clear();
+        var check = SceneObject.Create("Lifecycle");
+        var terminal = check.AddComponent<RemoveOnly>();
+        var sibling = check.AddComponent<StopOnDisable>();
+        check.RemoveComponent(terminal);
+        Require(Trace.SequenceEqual(["terminal-disable", "terminal-destroy"]), "Terminal callbacks diverged");
+        Require(check.GetComponent<StopOnDisable>() == sibling, "Terminal disable retired a sibling");
+        check.ActiveSelf = false;
+        Require(Trace.SequenceEqual(["terminal-disable", "terminal-destroy", "idle-destroy"]), "Normal disable lost deferred destroy");
+        Reject(() => _ = check.ActiveSelf, "stale_scene_handle");
+        Trace.Clear();
+        try { child.AddComponent<Failed>(); throw new Exception("Failed Awake accepted"); }
+        catch (InvalidOperationException e) when (e.InnerException?.Message == "fixture init failure") { }
+        Require(!child.HasComponent<Failed>(), "Failed init still registered");
+        var supply = child.AddComponent<Supply>();
+        Require(child.TryGetComponent<Supply>(out var same) && ReferenceEquals(supply, same), "Typed lookup");
+        supply.Enabled = false;
+        SceneObject.Advance(0.125f, 1);
+        supply.Enabled = true;
+        root.ActiveSelf = false;
+        Require(child.ActiveSelf && !child.ActiveInHierarchy, "Inactive parent ignored");
+        SceneObject.Advance(0.125f, 1);
+        root.ActiveSelf = true;
+        var stale = child.Transform;
+        SceneObject.Advance(0.125f, 1);
+        Require(Trace.SequenceEqual(["failed-destroy", "awake", "enable", "disable", "enable", "disable",
+            "enable", "update", "returned", "disable", "destroy"]), string.Join(",", Trace));
+        Require(Map.Pickups.Single().Equals(original), "Nested destruction harmed a foreign pickup");
+        Reject(() => _ = stale.Position, "stale_scene_handle");
+        Reject(() => _ = child.Transform, "stale_scene_handle");
+        Reject(() => _ = supply.Enabled, "stale_scene_handle");
+        Reject(() => child.AddComponent<Supply>(), "stale_scene_handle");
+
+        root.AddComponent<Sentinel>();
+        if (first) root.AddComponent<Supply>(); // Leave a live resource for reload.
+        retained = root.Transform;
+        File.AppendAllText(LogPath, "verified\n");
+    }
+
+    public override void OnRoundRestarted(RoundRestartedEvent args)
+    {
+        Reject(() => _ = retained!.Position, "stale_epoch");
+        Require(Trace.Count(s => s == "retired") == 1, "Previous round not retired exactly once");
+        retained = SceneObject.Create("Fresh round").Transform;
+        File.AppendAllText(LogPath, "restart\n");
+    }
+
+    public override void OnDisabled()
+    {
+        Reject(() => _ = retained!.Position, "stale_epoch");
+        Require(Trace.Count(s => s == "retired") == 1, "Unload cleanup missing or duplicated");
+        Require(Trace.Count(s => s == "destroy") == Trace.Count(s => s == "awake"), "Pickup release missing");
+        File.AppendAllText(LogPath, "retired\n");
+    }
+}

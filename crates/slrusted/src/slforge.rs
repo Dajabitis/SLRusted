@@ -1253,15 +1253,22 @@ unsafe extern "C" fn negotiated_service(
                 negotiated.open_epoch().map(handle_bytes)
             }
             1 if epoch != 0 && binding == 0 && request == 0 && input.is_empty() => {
+                slforge_modules::scene::retire_caller(app, epoch);
                 negotiated.close_epoch(epoch);
                 Ok(empty())
             }
             2 if epoch != 0 && binding == 0 && request == 0 && out_len >= 8 => {
                 negotiated.bind(app, epoch, input).map(handle_bytes)
             }
-            3 if epoch != 0 && binding != 0 && request != 0 => {
-                negotiated.invoke(app, epoch, binding, request, input, out_len as usize)
-            }
+            3 if epoch != 0 && binding != 0 && request != 0 => slforge_modules::scene::invoke(
+                negotiated,
+                app,
+                epoch,
+                binding,
+                request,
+                input,
+                out_len as usize,
+            ),
             4 if epoch != 0 && binding != 0 && request == 0 && input.is_empty() => {
                 negotiated.close_binding(epoch, binding);
                 Ok(empty())
