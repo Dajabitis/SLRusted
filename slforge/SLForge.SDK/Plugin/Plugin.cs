@@ -663,68 +663,29 @@ public abstract partial class Plugin
     }
 
     /// <summary>
-    /// Runs <paramref name="action"/> on the owner thread every <paramref name="period"/>
-    /// (fixed delay: the next tick waits for the previous one). Cancelled automatically
-    /// on unload; dispose the returned token to stop early. A discarded token still
-    /// runs until unload — that is the intended plugin-lifetime behavior.
+    /// Runs <paramref name="action"/> on the owner thread after <paramref name="period"/>,
+    /// then waits a full period again after each callback completes. Slow owner
+    /// drains do not accumulate callbacks from one timer. Dispose the returned
+    /// token to skip pending callbacks. Unload also cancels it. A callback that
+    /// has already begun may finish.
     /// </summary>
     protected IDisposable RunEvery(TimeSpan period, Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
         if (period <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(period));
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken);
-        _ = Task.Run(async () =>
-        {
-            using var timer = new PeriodicTimer(period);
-            try
-            {
-                while (await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
-                {
-                    _ = RunOnServerAsync(() =>
-                    {
-                        try { action(); }
-                        catch (Exception error) { Log.Error($"Periodic action failed: {error}"); }
-                    }, cts.Token);
-                }
-            }
-            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
-            finally { cts.Dispose(); }
-        }, cts.Token);
-        return new CTSRegistration(cts);
+        return new OwnerSchedule(OwnerWork, LifetimeToken, Log, period, action, repeat: true);
     }
 
-    /// <summary>Runs <paramref name="action"/> once after <paramref name="delay"/> on the owner
-    /// thread. Cancelled automatically on unload.</summary>
+    /// <summary>
+    /// Runs <paramref name="action"/> once after <paramref name="delay"/> on the
+    /// owner thread. Disposing the token or unloading the plugin cancels it even
+    /// if queued but not yet running. A callback that has begun may finish.
+    /// </summary>
     protected IDisposable RunOnce(TimeSpan delay, Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
         if (delay < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(delay));
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken);
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(delay, cts.Token).ConfigureAwait(false);
-                _ = RunOnServerAsync(() =>
-                {
-                    try { action(); }
-                    catch (Exception error) { Log.Error($"Delayed action failed: {error}"); }
-                }, cts.Token);
-            }
-            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
-            finally { cts.Dispose(); }
-        }, cts.Token);
-        return new CTSRegistration(cts);
-    }
-
-    sealed class CTSRegistration(CancellationTokenSource source) : IDisposable
-    {
-        // Cancel only: the loop owns disposal in its finally, so a dispose racing
-        // WaitForNextTickAsync cannot surface ObjectDisposedException there.
-        public void Dispose()
-        {
-            try { source.Cancel(); } catch (ObjectDisposedException) { }
-        }
+        return new OwnerSchedule(OwnerWork, LifetimeToken, Log, delay, action, repeat: false);
     }
 
     public abstract void OnEnabled();

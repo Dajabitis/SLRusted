@@ -47,6 +47,12 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_OWNER_SCHEDULE_ONLY") == "1")
+            {
+                OwnerScheduleTests();
+                Console.WriteLine($"PASS: {assertions} owner schedule assertions");
+                return 0;
+            }
             Check(sizeof(EntityHandle) == 8, "handle ABI size");
             Check(sizeof(PlayerInfoNative) == 16, "player info ABI size");
             Check(sizeof(GameApiNative) == 7 * IntPtr.Size, "ABI 2 game table size");
@@ -63,6 +69,7 @@ internal static unsafe partial class Program
             WrongThread();
             GenerationReuse();
             PluginTests();
+            OwnerScheduleTests();
             SlForgeGame.Reset();
             Check(!SlForgeGame.HasPlayerApiV1, "extension reset");
             Check(!SlForgeGame.HasGameplayApiV1, "gameplay reset");
