@@ -174,6 +174,10 @@ fn upper_first(value: &str) -> String {
         .unwrap_or_default()
 }
 
+fn managed_field(field: &str) -> String {
+    field.split('_').map(upper_first).collect()
+}
+
 fn quoted(value: &str) -> String {
     serde_json::to_string(value).expect("string serialization")
 }
@@ -221,10 +225,7 @@ fn game_bindings() -> String {
     }
     macro_rules! emit_field {
         ($name:expr, $field:ident, $ty:ty) => {{
-            let field = stringify!($field)
-                .split('_')
-                .map(upper_first)
-                .collect::<String>();
+            let field = managed_field(stringify!($field));
             let ty = stringify!($ty).replace(' ', "");
             let fields = match ($name, field.as_str()) {
                 ("InventoryEntry" | "AmmoEntry", "ItemType") => {
@@ -274,7 +275,7 @@ fn game_bindings() -> String {
             $(
                 code.push_str(&format!("\n[StructLayout(LayoutKind.Sequential)]\ninternal unsafe struct {}\n{{\n", managed_type(stringify!($name))));
                 $(
-                    let field = stringify!($field).split('_').map(upper_first).collect::<String>();
+                    let field = managed_field(stringify!($field));
                     let types = [$(managed_type(stringify!($arg)),)* managed_type(stringify!($ret))];
                     code.push_str(&format!("    public delegate* unmanaged[Cdecl]<{}> {field};\n", types.join(", ")));
                 )*
@@ -329,7 +330,7 @@ fn game_bindings() -> String {
         };
         let mut entries = Vec::new();
         for (rust_field, ty, offset, falign) in *fields {
-            let pascal = rust_field.split('_').map(upper_first).collect::<String>();
+            let pascal = managed_field(rust_field);
             for (member, delta) in cs_members(&cs_name, &pascal, ty) {
                 entries.push(format!("(\"{member}\", {}, {falign})", offset + delta));
             }
@@ -345,7 +346,7 @@ fn game_bindings() -> String {
             .iter()
             .enumerate()
             .map(|(slot, (field, _))| {
-                let name = field.split('_').map(upper_first).collect::<String>();
+                let name = managed_field(field);
                 format!(
                     "(nameof({cs_name}.{name}), {}, {align})",
                     slot * std::mem::size_of::<usize>()
@@ -357,8 +358,32 @@ fn game_bindings() -> String {
             "    Check<{cs_name}>({size}, {align}, {entries});\n"
         ));
     }
-    code.push_str("    }\n}\n}\n");
+    code.push_str("    }\n");
+    emit_required_slots(&mut code);
+    code.push_str("}\n}\n");
     code
+}
+
+// V1 tables are optional, but every slot is required when a table is installed.
+// Keep checks in declaration order, without reflection or boxing in the SDK.
+fn emit_required_slots(code: &mut String) {
+    for (rust_name, _, _, functions) in TABLE_LAYOUTS {
+        let table = managed_type(rust_name);
+        let extension = rust_name
+            .strip_suffix("ApiV1")
+            .expect("required slot policy is specific to V1 tables")
+            .to_ascii_lowercase();
+        code.push_str(&format!(
+            "\n    private static void ValidateRequiredSlots(in {table} api)\n    {{\n"
+        ));
+        for (field, _) in *functions {
+            let slot = managed_field(field);
+            code.push_str(&format!(
+                "        if (api.{slot} == null)\n        {{\n            throw new ArgumentException(\"Incomplete {extension} extension: missing {table}.{slot}\", nameof(api));\n        }}\n"
+            ));
+        }
+        code.push_str("    }\n");
+    }
 }
 
 #[test]
