@@ -21,6 +21,7 @@ impl Session {
         Context {
             waypoints: &self.waypoints,
             collisions: self.physics.as_ref().map(Collisions::new),
+            fog_blocks_sight: None,
             now,
         }
     }
@@ -182,9 +183,15 @@ impl Session {
         let me = self.scp049_me(conn, players);
         let targets = self.scp049_targets(conn, players, now);
         let corpses = self.scp049_corpses(world);
+        let fog_blocks_sight =
+            |observer, target| self.searches.fog_blocks_sight(observer, target, world);
+        let context = Context {
+            fog_blocks_sight: Some(&fog_blocks_sight),
+            ..self.scp049_context(now)
+        };
         let result = s.on_command(
             &p,
-            &self.scp049_context(now),
+            &context,
             msg.index,
             &msg.payload,
             &me,

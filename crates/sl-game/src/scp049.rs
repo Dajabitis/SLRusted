@@ -145,6 +145,8 @@ impl<'a> Collisions<'a> {
 pub struct Context<'a> {
     pub waypoints: &'a Waypoints,
     pub collisions: Option<Collisions<'a>>,
+    /// Optional SCP-244 visibility check for Sense, against the active map objects.
+    pub fog_blocks_sight: Option<&'a dyn Fn(Vec3, Vec3) -> bool>,
     pub now: f64,
 }
 
@@ -519,7 +521,10 @@ impl Scp049 {
             p.sense_distance_threshold,
             true,
             vision,
-        ) {
+        ) || ctx
+            .fog_blocks_sight
+            .is_some_and(|fog| fog(me.camera.position, target.camera_position))
+        {
             return Ok(());
         }
         self.sense_target = Some(target.conn);
@@ -970,6 +975,7 @@ mod tests {
         Context {
             waypoints: &W,
             collisions: None,
+            fog_blocks_sight: None,
             now,
         }
     }
@@ -1141,6 +1147,51 @@ mod tests {
         );
         // The cooldown keeps the sense off for 25 s after the loss.
         assert!(cmd(&mut s, &p, p.sense, payload.as_bytes(), 30.0).is_empty());
+    }
+
+    #[test]
+    fn sense_requires_a_clear_camera_to_camera_path_through_scp244_fog() {
+        let p = params();
+        let mut s = Scp049::spawn();
+        let me = me();
+        let targets = [target(5, [0.0, 0.9, 15.0])];
+        let mut payload = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut payload, targets[0].player_id);
+        let fog = |origin, destination| {
+            assert_eq!(origin, me.camera.position);
+            assert_eq!(destination, targets[0].camera_position);
+            true
+        };
+        let blocked = Context {
+            fog_blocks_sight: Some(&fog),
+            ..ctx(1.0)
+        };
+        let mut out = Vec::new();
+        s.on_sense(
+            &p,
+            &blocked,
+            &mut NetworkReader::new(payload.as_bytes()),
+            &me,
+            &targets,
+            &mut out,
+        )
+        .unwrap();
+        assert!(!s.sense_active());
+        assert!(out.is_empty());
+
+        // With identical players and clear geometry, the ability works as soon as the fog clears.
+        s.on_sense(
+            &p,
+            &ctx(2.0),
+            &mut NetworkReader::new(payload.as_bytes()),
+            &me,
+            &targets,
+            &mut out,
+        )
+        .unwrap();
+        assert!(s.sense_active());
+        assert_eq!(s.sense_target, Some(targets[0].conn));
+        assert!(matches!(out.as_slice(), [Action::Rpc { index, .. }] if *index == p.sense));
     }
 
     #[test]
