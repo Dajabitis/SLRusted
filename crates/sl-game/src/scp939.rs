@@ -857,7 +857,6 @@ impl Scp939 {
         me: &Me,
         out: &mut Vec<Action>,
     ) -> bool {
-        let hold = (now - self.cloud_hold_start) as f32;
         let Some(cloud) = &mut self.cloud else {
             return false;
         };
@@ -866,17 +865,20 @@ impl Scp939 {
         }
         // RefreshPosition(owner): the instance rides the owner's camera.
         cloud.position = me.camera.position;
-        // `Network_syncHoldTime = (byte)RoundToInt(NormalizedHoldTime * 255f)`, keyed by the max
-        // hold, not by the raw seconds. It is written every spawning frame, held or not.
-        cloud.hold_time = hold;
-        cloud.hold_byte = if p.cloud_max_hold > 0.0 {
-            ((hold / p.cloud_max_hold).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
-        } else {
-            255
-        };
-        if self.cloud_target && hold < p.cloud_max_hold {
-            return true;
+        if self.cloud_target {
+            // PB1 samples HoldDuration and its normalized byte only while the key is held.
+            cloud.hold_time = (now - self.cloud_hold_start) as f32;
+            cloud.hold_byte = if p.cloud_max_hold > 0.0 {
+                ((cloud.hold_time / p.cloud_max_hold).clamp(0.0, 1.0) * 255.0).round_ties_even()
+                    as u8
+            } else {
+                255
+            };
+            if cloud.hold_time < p.cloud_max_hold {
+                return true;
+            }
         }
+        let hold = cloud.hold_time;
         // `_lastHoldTime < _minHoldTime && !_cloud.Cooldown.IsReady` fails the placement. Holding
         // to the max always places (the server just spent the failed cooldown on the key down).
         if hold < p.cloud_min_hold && !self.cloud_cooldown.is_ready(now) {
@@ -896,7 +898,6 @@ impl Scp939 {
             .unwrap_or(0.0);
         if let Some(cloud) = &mut self.cloud {
             cloud.state = cloud_state::CREATED;
-            cloud.hold_time = hold;
             cloud.duration = duration;
             cloud.range = range;
             cloud.elapsed = 0.0;
@@ -1426,12 +1427,20 @@ mod tests {
             .unwrap();
         assert!(s.cloud_target);
         assert!(s.cloud.is_some());
-        // Hold for 2 s, then release: Scp939AmnesticCloudInstance.ServerUpdateSpawning places
-        // the cloud on the frame it sees the key released (not in the command handler).
+        // Advance the final held frame, then release. Only the next spawning update can place.
+        s.update(&p, &ctx(3.0), &me(), &[], 0.01, &mut Vec::new());
         let mut release = NetworkWriter::new();
         release.write_bool(false);
-        s.on_command(&p, &ctx(3.0), p.cloud, release.as_bytes(), &me(), &[], &[])
-            .unwrap();
+        s.on_command(
+            &p,
+            &ctx(3.001),
+            p.cloud,
+            release.as_bytes(),
+            &me(),
+            &[],
+            &[],
+        )
+        .unwrap();
         assert!(!s.cloud_target);
         assert_eq!(
             s.cloud.as_ref().unwrap().state,
@@ -1442,11 +1451,12 @@ mod tests {
         s.update(&p, &ctx(3.01), &me(), &[], 0.01, &mut out);
         let cloud = s.cloud.as_ref().unwrap();
         assert_eq!(cloud.state, cloud_state::CREATED);
-        assert!((cloud.hold_time - 2.01).abs() < 0.05, "held 2.01 s");
+        assert_eq!(cloud.hold_time, 2.0, "use the last frame still held");
+        assert_eq!(cloud.duration, 40.0, "sample the duration curve at 2 s");
         assert!(cloud.range > 0.0);
-        // The hold byte is normalized by the max hold, as the instance writes it:
-        // RoundToInt(Clamp01(2.01 / 3.2) * 255) = 160.
-        assert_eq!(cloud.hold_byte, 160);
+        // The released update must not overwrite the normalized byte from the held frame:
+        // RoundToInt(Clamp01(2.0 / 3.2) * 255) = 159, not the next frame's 160.
+        assert_eq!(cloud.hold_byte, 159);
         // A player inside gets amnesia.
         let t = target(5, [0.0, 0.9, 1.0]);
         let mut out = Vec::new();
@@ -1487,26 +1497,34 @@ mod tests {
     }
 
     #[test]
-    fn cloud_fails_when_held_too_briefly() {
+    fn cloud_released_below_minimum_still_fails_if_next_frame_passes_the_minimum() {
         let p = params();
         let mut s = Scp939::spawn(0.0);
         let mut hold = NetworkWriter::new();
         hold.write_bool(true);
         s.on_command(&p, &ctx(1.0), p.cloud, hold.as_bytes(), &me(), &[], &[])
             .unwrap();
+        s.update(&p, &ctx(2.125), &me(), &[], 0.01, &mut Vec::new());
+        let held = s.cloud.as_ref().unwrap();
+        assert_eq!(held.hold_time, 1.125);
+        assert!(held.hold_time < p.cloud_min_hold);
+        let held_byte = held.hold_byte;
+
         let mut release = NetworkWriter::new();
         release.write_bool(false);
-        s.on_command(&p, &ctx(1.5), p.cloud, release.as_bytes(), &me(), &[], &[])
+        s.on_command(&p, &ctx(2.15), p.cloud, release.as_bytes(), &me(), &[], &[])
             .unwrap();
         let mut out = Vec::new();
-        s.update(&p, &ctx(1.51), &me(), &[], 0.01, &mut out);
+        s.update(&p, &ctx(2.25), &me(), &[], 0.1, &mut out);
         // `ServerFailPlacement` + `ServerDestroy`: the instance stays networked for
         // `_destroyTime` while the client fades it.
-        assert!(s.cloud.is_some());
-        assert_eq!(s.cloud.as_ref().unwrap().state, cloud_state::DESTROYED);
+        let cloud = s.cloud.as_ref().expect("failed cloud is still fading");
+        assert_eq!(cloud.state, cloud_state::DESTROYED);
+        assert_eq!(cloud.hold_time, 1.125);
+        assert_eq!(cloud.hold_byte, held_byte);
         assert!(!out.contains(&Action::DestroyCloud));
         let mut out = Vec::new();
-        let expiry = 1.51 + f64::from(p.cloud_destroy_time);
+        let expiry = 2.25 + f64::from(p.cloud_destroy_time);
         s.update(&p, &ctx(expiry), &me(), &[], 0.01, &mut out);
         assert!(s.cloud.is_none());
         assert!(out.contains(&Action::DestroyCloud));
