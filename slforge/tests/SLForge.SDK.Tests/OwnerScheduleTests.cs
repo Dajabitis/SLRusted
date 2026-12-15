@@ -77,6 +77,7 @@ internal static unsafe partial class Program
             JoinSchedule(running);
             Check(manual.Delays == 1, "disposing a running repeating action stops the next timer");
         }
+        manual = new ScheduleSteps();
         int owner = System.Environment.CurrentManagedThreadId;
         using (var repeating = new OwnerSchedule(queue, default, log, TimeSpan.FromMilliseconds(100), () =>
         {
