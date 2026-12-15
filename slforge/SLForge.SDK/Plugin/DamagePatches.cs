@@ -10,6 +10,7 @@ public sealed class PluginPatches
 {
     internal PluginPatches() { }
     public DamagePatches Damage { get; } = new();
+    public MedkitActivationHooks Medkit { get; } = new();
 }
 
 /// <summary>Copied post-armor arguments. Only the amount can be staged by a prefix.</summary>

@@ -26,6 +26,7 @@ use sl_plugin_api::{
 };
 
 mod damage_patch;
+mod medkit_activation;
 
 use crate::cost::{self, CostRegistry, CostSnapshot};
 use crate::{MANAGED_ABI_VERSION, Version, managed_loader};
@@ -864,6 +865,9 @@ pub struct Host {
     damage: ManagedFunction<ManagedDamage>,
     set_damage_patches: Option<ManagedFunction<damage_patch::Setter>>,
     invoke_damage_patch: Option<ManagedFunction<damage_patch::Invoke>>,
+    set_medkit_activation: Option<ManagedFunction<medkit_activation::Setter>>,
+    invoke_medkit_activation: Option<ManagedFunction<medkit_activation::Invoke>>,
+    // The same protected phase serves both pure gameplay policy callbacks.
     in_damage_patch: AtomicBool,
     set_game_api: ManagedFunction<ManagedSetGameApi>,
     set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
@@ -1422,6 +1426,18 @@ impl Host {
                 pdcstr!("HostDamagePatchV1"),
             )
             .ok();
+        let set_medkit_activation = loader
+            .get_function_with_unmanaged_callers_only::<medkit_activation::SetterFn>(
+                name,
+                pdcstr!("SetMedkitActivationBridgeV1"),
+            )
+            .ok();
+        let invoke_medkit_activation = loader
+            .get_function_with_unmanaged_callers_only::<medkit_activation::InvokeFn>(
+                name,
+                pdcstr!("HostMedkitActivationV1"),
+            )
+            .ok();
         let set_negotiated_services = loader
             .get_function_with_unmanaged_callers_only::<SetNegotiatedServicesFn>(
                 name,
@@ -1643,6 +1659,8 @@ impl Host {
             damage,
             set_damage_patches,
             invoke_damage_patch,
+            set_medkit_activation,
+            invoke_medkit_activation,
             in_damage_patch: AtomicBool::new(false),
             set_game_api,
             set_player_api,
@@ -3956,6 +3974,7 @@ impl Host {
         }
         clear_interest512();
         damage_patch::detach(self);
+        medkit_activation::detach(self);
         cost::release_sink(self.cost_sink_token);
         self.active.store(false, Ordering::Release);
         *self
@@ -3977,6 +3996,7 @@ impl Host {
             let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
         }
         damage_patch::detach(self);
+        medkit_activation::detach(self);
         cost::release_sink(self.cost_sink_token);
         *self
             .subscription_lifetime
@@ -4369,6 +4389,9 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
     }
     if let Err(error) = damage_patch::attach(host, bus) {
         eprintln!("SLForge: damage patch bridge unavailable: {error}");
+    }
+    if let Err(error) = medkit_activation::attach(host, bus) {
+        eprintln!("SLForge: Medkit activation bridge unavailable: {error}");
     }
     Ok(())
 }

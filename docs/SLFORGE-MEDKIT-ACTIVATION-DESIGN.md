@@ -1,6 +1,6 @@
 # SLForge P0 next gate: suppress stock Medkit effects without cancelling use
 
-**Status: Rust-only targeted tests passed; not integrated or exposed to C#.**
+**Status: Rust targeted tests passed; optional C# bridge implemented, embedded checks pending. Not integrated.**
 
 ## Why this seam
 
@@ -122,3 +122,53 @@ publish assets, or launch SLRusted or SCP:SL.
 - Replayed test driver `custom_items-11b9e40b918838c5.exe` SHA-256
   `AE0306BF60F5492D2C0EA5CB38D6DE507B531A85CCE4164D8C9903C74162322A`. The driver is not an SLRusted release build.
 - No C# bridge, live QA, release build, Clippy, workspace run or embedded Busy test in this gate.
+
+## Optional managed V1 bridge
+
+C# authors may opt in during `OnEnabled` with
+`Patches.Medkit.OnActivation(_ => MedkitDecision.SuppressVanillaPayload)`.
+Use `MedkitDecision.UseVanilla` for activations the plugin does not own.
+Registration outside `OnEnabled` throws, and a host without the bridge reports
+`NotSupportedException` rather than silently registering an inert policy.
+Only one Rust **or** C# policy can own this stock target.
+
+- Optional exports `SetMedkitActivationBridgeV1` and `HostMedkitActivationV1`
+  must both be present. The setter validates schema 1, exact registrar pointer
+  width, a nonzero host token and a single install. The registrar issues
+  monotonic per-host binding tokens and retires only the named generation.
+- The managed callback receives copied values (token, connection, player incarnation,
+  serial, original heal, cleanse flag) and returns only 0 (vanilla) or 1
+  (suppress). Reject stale/wrong-thread/reentered calls, unsupported values and
+  managed exceptions. This uses the existing pure callback phase to bar live
+  game state access; the damage bridge's signature and behavior are unchanged.
+- Retirement clears the managed callback and releases its native lease before
+  `OnDisabled`, including failed activation and reload. Shutdown retires any
+  remaining lease. This proves logical retirement, not physical assembly unload.
+
+### Opt-in embedded check
+
+Keep the normal local Rust inputs from the Rust gate, and provide the installed
+.NET 8 nethost and matching local host/fixture Release DLLs. Rebuild only the host
+and Medkit fixture, never the old Damage test consumer. Use the existing
+`DamagePatchFixture/bin/Release/net8.0/cases/patch-calc` built for `2095fc7b`
+(DLL SHA-256 `CED7BD1D508A079517A813FDD10A0C79CFB6FE381D3AE253E92466DADBC5CE36`).
+
+```powershell
+$env:RestoreSources = (Resolve-Path slforge).Path
+$env:NuGetAudit = 'false'
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+dotnet build slforge/SLForge.InProcess -c Release -m:2
+dotnet build slforge/tests/MedkitActivationFixture -c Release -m:2
+$env:SLFORGE_NETHOST = 'C:\Program Files\dotnet\packs\Microsoft.NETCore.App.Host.win-x64\8.0.25\runtimes\win-x64\native\nethost.dll'
+$env:SLFORGE_INPROCESS_DIR = (Resolve-Path slforge/SLForge.InProcess/bin/Release/net8.0).Path
+$env:SLFORGE_MEDKIT_ACTIVATION_CASES = (Resolve-Path slforge/tests/MedkitActivationFixture/bin/Release/net8.0/cases).Path
+$env:SLFORGE_PRE_MEDKIT_DAMAGE_CASE = (Resolve-Path slforge/tests/DamagePatchFixture/bin/Release/net8.0/cases/patch-calc).Path
+cargo test --locked --offline --jobs 2 -p sl-game --test custom_items medkit_activation::managed_medkit_activation_and_legacy_damage_round_trip -- --ignored --exact --test-threads=1 --nocapture
+```
+
+The opt-in test must produce one actual passing test and the `MEDKIT_CORECLR PASS`
+marker. It uses ordinary stock Medkit input through in-memory Session and verifies
+consumption, one original-serial completion, exact HP changes, managed exception/
+invalid decision fallback, failed-load scope cleanup, conflict between languages,
+unavailable registration, reload/unload and existing old consumer calls. There is
+no network or game/client launch and no caller-controlled address, hook or patch code.

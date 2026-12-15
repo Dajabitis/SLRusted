@@ -630,10 +630,12 @@ sealed unsafe partial class PluginManager : IDisposable
             scope.Registering=true;
             enabledEntered=true;
             plugin.Patches.Damage.Register = patch => RegisterDamagePatch(scope, patch);
+            plugin.Patches.Medkit.Register = policy => RegisterMedkitPolicy(scope, policy);
             try { WithTag(generationTag,plugin.OnEnabled); }
             finally
             {
                 plugin.Patches.Damage.Register = null;
+                plugin.Patches.Medkit.Register = null;
                 scope.Registering = false;
             }
             // Fast path: remember whether the legacy virtuals are overridden so events
@@ -672,6 +674,7 @@ sealed unsafe partial class PluginManager : IDisposable
         {
             NegotiatedService.EndScope(generationTag);
             EndDamagePatchScope(generationTag);
+            EndMedkitActivationScope(generationTag);
             if(plugin is not null)
             {
                 if(damageInterestHandlers.Remove(plugin,out var publishDamage)) plugin.DamageInterestChanged -= publishDamage;
@@ -730,6 +733,7 @@ sealed unsafe partial class PluginManager : IDisposable
         RebuildIds();
         NegotiatedService.EndScope(item.GenerationTag);
         EndDamagePatchScope(item.GenerationTag);
+        EndMedkitActivationScope(item.GenerationTag);
         item.Instance.OwnerWork.Stop();
         item.Instance.CancelLifetime();
         try { WithTag(item.GenerationTag,item.Instance.OnDisabled); }

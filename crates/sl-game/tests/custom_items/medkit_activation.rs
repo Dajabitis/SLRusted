@@ -395,3 +395,136 @@ fn custom_and_other_stock_bypass_and_errors_fall_back_to_one_native_commit() {
     assert_eq!(current.lock().unwrap().len(), 1);
     plugins.shutdown(&mut game(&mut f));
 }
+
+#[test]
+#[ignore = "requires trusted local .NET host, Medkit fixture and exact pre-Medkit Damage fixture"]
+fn managed_medkit_activation_and_legacy_damage_round_trip() {
+    use sl_game::damage::{DamageHandler, Outcome, translation};
+    use slforge_inprocess::production::{self, Host};
+    use std::path::PathBuf;
+
+    assert_eq!(
+        std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap(),
+        std::fs::canonicalize(".").unwrap(),
+        "stale shared-target checkout"
+    );
+    let (mut f, events) = local_fixture().expect("strict local fixtures");
+    let path = |var: &str| PathBuf::from(std::env::var_os(var).expect(var));
+    let dir = path("SLFORGE_INPROCESS_DIR");
+    // SAFETY: this test is explicitly opted in against matching trusted local
+    // assemblies and the installed nethost. No server/listener is started.
+    let host = unsafe {
+        Host::start(
+            &path("SLFORGE_NETHOST"),
+            &dir.join("SLForge.InProcess.dll"),
+            &dir.join("SLForge.InProcess.runtimeconfig.json"),
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    let cases = path("SLFORGE_MEDKIT_ACTIVATION_CASES");
+    let load_case = |id: &str| host.command(1, cases.join(id).to_str().unwrap());
+    // It catches NotSupportedException, not arbitrary failure.
+    load_case("medkit-expects-unavailable").unwrap();
+    host.command(2, "medkit-expects-unavailable").unwrap();
+    production::attach(f.server.plugin_events(), &host).unwrap();
+    assert!(f.server.plugin_events().active_medkit_policy().is_none());
+
+    let count = |op: &str| {
+        host.cost_snapshot()
+            .iter()
+            .filter(|row| row.operation == op)
+            .map(|row| row.calls)
+            .sum::<u64>()
+    };
+    let segment = path("SLFORGE_PRE_MEDKIT_DAMAGE_CASE");
+    // The local runner verifies this unrebuilt assembly before the test.
+    host.command(1, segment.to_str().unwrap()).unwrap();
+    let damaged_before = hp(&f);
+    let (outcome, amount) = f.session.deal_damage(
+        PATIENT,
+        DamageHandler::universal(1., translation::UNKNOWN),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+    );
+    assert_eq!(
+        outcome,
+        Outcome::Damaged {
+            health: 5.,
+            hume_shield: 0.
+        }
+    );
+    assert_eq!(amount, 5.);
+    assert_eq!(hp(&f), damaged_before - 5.);
+    assert_eq!(count("damage_patch"), 3);
+
+    fn stock(f: &mut Fixture, events: &Journal, expect_heal: bool) {
+        prepare(f, 20., events);
+        let serial = give(f, item::MEDKIT);
+        use_one(f, serial, item::MEDKIT, events);
+        assert!(events.lock().unwrap().completed[0].custom.is_none());
+        assert_eq!(hp(f), if expect_heal { 85. } else { 20. });
+        assert_eq!(
+            events.lock().unwrap().heals,
+            if expect_heal { vec![65.] } else { vec![] }
+        );
+    }
+    stock(&mut f, &events, true);
+    assert_eq!(count("medkit_activation"), 0);
+
+    // Registration followed by a failing activation must not strand the lease.
+    assert!(load_case("medkit-failed-load").is_err());
+    assert!(f.server.plugin_events().active_medkit_policy().is_none());
+    load_case("medkit-suppress").unwrap();
+    assert!(load_case("medkit-conflict").is_err());
+    let mut rust_plugins = Plugins::default();
+    assert_eq!(
+        rust_plugins.load(&mut game(&mut f), Second),
+        Err(Error::Conflict)
+    );
+    stock(&mut f, &events, false);
+    stock(&mut f, &events, true);
+    assert_eq!(count("medkit_activation"), 2);
+
+    host.command(3, "medkit-suppress").unwrap();
+    stock(&mut f, &events, false);
+    assert_eq!(count("medkit_activation"), 3);
+    host.command(2, "medkit-suppress").unwrap();
+    assert!(f.server.plugin_events().active_medkit_policy().is_none());
+    stock(&mut f, &events, true);
+    assert_eq!(count("medkit_activation"), 3);
+
+    for (index, id) in ["medkit-invalid", "medkit-throw"].into_iter().enumerate() {
+        load_case(id).unwrap();
+        stock(&mut f, &events, true);
+        host.command(2, id).unwrap();
+        assert_eq!(count("medkit_activation"), 4 + index as u64);
+    }
+
+    // The old plugin is still loaded and its own gameplay patch still executes.
+    let hp_before = hp(&f);
+    let (_, amount) = f.session.deal_damage(
+        PATIENT,
+        DamageHandler::universal(1., translation::UNKNOWN),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+    );
+    assert_eq!(amount, 5.);
+    assert_eq!(hp(&f), hp_before - 5.);
+    assert_eq!(count("damage_patch"), 6);
+    load_case("medkit-suppress").unwrap();
+    host.shutdown().unwrap();
+    assert!(f.server.plugin_events().active_medkit_policy().is_none());
+    assert!(f.server.plugin_events().active_damage_patches().is_none());
+    stock(&mut f, &events, true);
+    println!(
+        "MEDKIT_CORECLR PASS legacy_damage_calls=6 policy_calls=5 unavailable_and_stale_vanilla=1"
+    );
+}
