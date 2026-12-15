@@ -34,6 +34,7 @@ internal static unsafe partial class Program
 
     static int Main()
     {
+        if (System.Environment.GetEnvironmentVariable("SLFORGE_NATIVE_BENCH") == "1") return BenchNative();
         if (System.Environment.GetEnvironmentVariable("SLFORGE_DAMAGE_MATRIX") == "1") return DamageMatrix();
         if (System.Environment.GetEnvironmentVariable("SLFORGE_DX_BENCH") == "1")
         {
@@ -55,6 +56,7 @@ internal static unsafe partial class Program
             Expect<ArgumentException>(() => SlForgeGame.SetApi(default));
             SlForgeGame.SetApi(CreateTable());
             Expect<ArgumentException>(() => SlForgeGame.SetApi(default)); // do not replace good table
+            NativeContractTests();
             LookupAndStats();
             ExtensionTests();
             GameplayTests();

@@ -58,7 +58,9 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int WPrivateDestroy(IntPtr c, PrivateVisualNative id) => 0;
 
-    static void SetWorldTable() => SlForgeGame.SetWorldApi(new WorldApiNative
+    static void SetWorldTable() => SlForgeGame.SetWorldApi(WorldTable());
+
+    static WorldApiNative WorldTable() => new()
     {
         Attachments = &WStubAttachments, DoorLock = &WStubDoorLock, DoorRepair = &WStubDoorRepair,
         DoorAnimation = &WStubDoorAnimation, RoomColor = &WStubRoomColor,
@@ -67,7 +69,8 @@ internal static unsafe partial class Program
         ToyDestroy = &WStubToyDestroy, ToyColor = &WStubToyColor, ToyText = &WStubToyText,
         PrivateSpawn = &WPrivateSpawn, PrivateUpdate = &WPrivateUpdate,
         PrivateDestroy = &WPrivateDestroy,
-    });
+    };
+
     static void PublicWorldTests()
     {
         Check(Server.TryBroadcast("shift", 3) && lastBroadcastText == "shift" && lastBroadcastDuration == 3,

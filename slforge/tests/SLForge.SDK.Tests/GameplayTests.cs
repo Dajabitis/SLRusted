@@ -40,8 +40,10 @@ internal static unsafe partial class Program
         CheckGameplayApi();
     }
 
-    static void SetGameplayTable() =>
-        SlForgeGame.SetGameplayApi(new GameplayApiNative
+    static void SetGameplayTable() => SlForgeGame.SetGameplayApi(GameplayTable());
+
+    static GameplayApiNative GameplayTable() =>
+        new()
         {
             SetRole = &GRole, AddHealth = &GHeal, Kill = &GKill, GiveItem = &GGive,
             SelectItem = &GSelect, RemoveFirstItem = &GRemove, Strip = &GSimple,
@@ -73,7 +75,7 @@ internal static unsafe partial class Program
             CustomEffectUnregisterType = &GEffectUnregisterType, CustomEffectApply = &GEffectApply,
             CustomEffectRemove = &GEffectRemove, CustomEffectInfo = &GEffectInfo,
             CustomEffectSetState = &GEffectState, CustomEffectUpdateParams = &GEffectUpdate, CustomEffectList = &GEffectList,
-        });
+        };
 
     static void CheckGameplayApi()
     {
