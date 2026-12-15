@@ -48,6 +48,12 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_LIGHT_CAPABILITY_ONLY") == "1")
+            {
+                PrivatePointLightCapabilityTests();
+                Console.WriteLine($"PASS: {assertions} private point-light capability assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_OWNER_SCHEDULE_ONLY") == "1")
             {
                 OwnerScheduleTests();
@@ -72,6 +78,7 @@ internal static unsafe partial class Program
             GenerationReuse();
             PluginTests();
             OwnerScheduleTests();
+            PrivatePointLightCapabilityTests();
             SlForgeGame.Reset();
             Check(!SlForgeGame.HasPlayerApiV1, "extension reset");
             Check(!SlForgeGame.HasGameplayApiV1, "gameplay reset");

@@ -29,6 +29,7 @@ struct Harness {
 }
 
 mod cosmetic_fixture;
+mod light_fixture;
 mod marker_fixture;
 mod medical_pulse_fixture;
 mod scene_fixture;

@@ -1,0 +1,8 @@
+{
+  "id": "example.fire-light",
+  "entryAssembly": "FireLightPlugin.dll",
+  "entryType": "SlForge.Examples.FireLight.FireLightPlugin",
+  "apiVersion": 1,
+  "dependencies": [],
+  "sharedAssemblies": []
+}
