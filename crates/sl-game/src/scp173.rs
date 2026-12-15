@@ -330,7 +330,7 @@ impl Scp173 {
     /// subroutine's confirmation (`ServerWriteRpc` payloads, as in `UpdateCooldown`).
     pub fn cooldown_reset_actions(&mut self, p: &Scp173Params, now: f64) -> Vec<Action> {
         self.clear_cooldowns(now);
-        vec![self.breakneck_rpc(p), self.tantrum_rpc(p)]
+        vec![self.breakneck_rpc(p, now), self.tantrum_rpc(p)]
     }
 
     pub fn is_observed(&self) -> bool {
@@ -397,10 +397,20 @@ impl Scp173 {
         }
     }
 
-    fn breakneck_rpc(&self, p: &Scp173Params) -> Action {
+    /// PB1 `Scp173BreakneckSpeedsAbility.ServerWriteRpc`: the active form always
+    /// includes a u16 countdown in milliseconds, zero until the first stare.
+    fn breakneck_rpc(&self, p: &Scp173Params, now: f64) -> Action {
         let mut w = NetworkWriter::new();
-        w.write_bool(self.breakneck_active());
-        if !self.breakneck_active() {
+        let active = self.breakneck_active();
+        w.write_bool(active);
+        if active {
+            let ms = if self.disable_time > 0.0 {
+                (self.disable_time - self.breakneck_elapsed(now)) * 1000.0
+            } else {
+                0.0
+            };
+            w.write_u16(ms.clamp(0.0, u16::MAX as f32).round_ties_even() as u16);
+        } else {
             self.breakneck_cooldown.write(&mut w);
         }
         Action::Rpc {
@@ -581,7 +591,7 @@ impl Scp173 {
             self.breakneck_since = None;
             self.breakneck_cooldown.trigger(RECHARGE_TIME, now);
         }
-        out.push(self.breakneck_rpc(p));
+        out.push(self.breakneck_rpc(p, now));
         // OnToggled: the blink timer's cooldown depends on it.
         out.push(self.blink_rpc(p));
     }
@@ -611,6 +621,8 @@ impl Scp173 {
                 }
             } else if self.is_observed() {
                 self.disable_time = elapsed + STARE_LIMIT;
+                // Arm the countdown once without re-toggling the ability.
+                out.push(self.breakneck_rpc(p, now));
             }
         }
         out
@@ -1197,6 +1209,62 @@ mod tests {
     }
 
     #[test]
+    fn breakneck_broadcasts_one_countdown_from_first_stare() {
+        let p = params();
+        let mut s = Scp173::spawn(0.0);
+        let me = Me {
+            player_id: 1,
+            position: [0.0, 0.0, 10.0],
+            recent: Bounds::point([0.0, 0.0, 10.0]),
+        };
+        let messages = |actions: Vec<Action>| {
+            actions
+                .into_iter()
+                .filter(|a| matches!(a, Action::Rpc { index, .. } if *index == p.breakneck))
+                .collect::<Vec<_>>()
+        };
+        let broadcast = |payload| Action::Rpc {
+            index: p.breakneck,
+            payload,
+            to: Recipients::All,
+        };
+        let toggle = |s: &mut Scp173, now| {
+            messages(
+                s.on_command(&p, &ctx(&W, now), p.breakneck, &[], &me, &[])
+                    .unwrap(),
+            )
+        };
+        let look = |s: &mut Scp173, now, yaw| {
+            messages(s.update(&p, &ctx(&W, now), &me, &[viewer(5, [0.0; 3], yaw)]))
+        };
+
+        // Tantrum on cooldown makes a mid-countdown cooldown reset available.
+        s.on_command(&p, &ctx(&W, 39.0), p.tantrum, &[], &me, &[])
+            .unwrap();
+        assert_eq!(toggle(&mut s, 40.0), [broadcast(vec![1, 0, 0])]);
+        assert!(look(&mut s, 41.0, 180.0).is_empty());
+        assert_eq!(look(&mut s, 42.0, 0.0), [broadcast(vec![1, 0x10, 0x27])]);
+        assert!(look(&mut s, 43.0, 0.0).is_empty());
+        assert!(look(&mut s, 44.0, 180.0).is_empty());
+
+        // Looking away does not pause the deadline. 7812.5 ms rounds to even.
+        assert!(s.breakneck_or_tantrum_on_cooldown(44.1875));
+        assert_eq!(
+            messages(s.cooldown_reset_actions(&p, 44.1875)),
+            [broadcast(vec![1, 0x84, 0x1e])]
+        );
+        assert!(look(&mut s, 51.999, 0.0).is_empty());
+        assert!(s.breakneck_active());
+        let mut off = vec![0];
+        off.extend(92.0f64.to_le_bytes());
+        off.extend(52.0f64.to_le_bytes());
+        assert_eq!(look(&mut s, 52.0, 180.0), [broadcast(off)]);
+        assert!(!s.breakneck_active());
+        assert!(toggle(&mut s, 91.999).is_empty());
+        assert_eq!(toggle(&mut s, 92.0), [broadcast(vec![1, 0, 0])]);
+    }
+
+    #[test]
     fn cooldown_reset_clears_breakneck_and_tantrum() {
         let p = params();
         let mut s = Scp173::spawn(10.0);
@@ -1206,6 +1274,6 @@ mod tests {
         assert!(s.breakneck_cooldown.is_ready(11.0));
         assert!(s.tantrum_cooldown.is_ready(11.0));
         assert!(!s.breakneck_or_tantrum_on_cooldown(11.0));
-        assert_eq!(actions, vec![s.breakneck_rpc(&p), s.tantrum_rpc(&p)]);
+        assert_eq!(actions, vec![s.breakneck_rpc(&p, 11.0), s.tantrum_rpc(&p)]);
     }
 }
