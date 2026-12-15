@@ -3379,12 +3379,15 @@ impl Doors {
                 .airlocks
                 .iter()
                 .enumerate()
+                // PB1 AirlockController.OnDoorAction stops coupling the leaves after
+                // destruction. The intact door still uses the normal interaction below.
                 .find(|(_, airlock)| {
-                    airlock
-                        .doors
-                        .iter()
-                        .flatten()
-                        .any(|k| *k == (net_id, component))
+                    !airlock.disabled
+                        && airlock
+                            .doors
+                            .iter()
+                            .flatten()
+                            .any(|k| *k == (net_id, component))
                 })
                 .map(|(i, airlock)| (i, airlock.doors.clone()))
             {

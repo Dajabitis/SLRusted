@@ -161,11 +161,25 @@ fn interaction_target_state_reads_the_door_for_requester_specific_permissions() 
     assert_eq!(doors.interaction_target_state(&world, &[1, 2, 3]), None);
 }
 
-#[test]
-fn airlock_switches_both_leaf_identities_and_parent_copies() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+struct AirlockFixture {
+    doors: Doors,
+    world: World,
+    server: MirrorServer,
+    parent_id: u32,
+    leaves: [u32; 2],
+}
+
+fn airlock_fixture(timing: Option<(f32, f32)>) -> Option<AirlockFixture> {
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     if !root.join("world/identities.json").exists() {
-        return;
+        assert!(
+            std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
+            "extracted LCZ airlock fixture required"
+        );
+        eprintln!("skipped: missing LCZ airlock fixture");
+        return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let mut templates =
@@ -177,8 +191,10 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
         .iter_mut()
         .find_map(|b| b.airlock.as_mut())
         .unwrap();
-    data.lockdown_duration = Some(1.0);
-    data.lockdown_cooldown = Some(2.0);
+    if let Some((duration, cooldown)) = timing {
+        data.lockdown_duration = Some(duration);
+        data.lockdown_cooldown = Some(cooldown);
+    }
     let parent = &templates.nested[&parent_key];
     let data = parent
         .behaviours
@@ -210,7 +226,29 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
     doors.initialize_airlocks(&mut world, &owners);
     assert_eq!(doors.target_states(&world, leaves[0]), vec![true]);
     assert_eq!(doors.target_states(&world, leaves[1]), vec![false]);
-    doors.update(&mut world, data.lockdown_cooldown.unwrap() + 0.1);
+    Some(AirlockFixture {
+        doors,
+        world,
+        server,
+        parent_id,
+        leaves: leaves.try_into().unwrap(),
+    })
+}
+
+#[test]
+fn airlock_switches_both_leaf_identities_and_parent_copies() {
+    let (duration, cooldown) = (1.0, 2.0);
+    let Some(AirlockFixture {
+        mut doors,
+        mut world,
+        mut server,
+        parent_id,
+        leaves,
+    }) = airlock_fixture(Some((duration, cooldown)))
+    else {
+        return;
+    };
+    doors.update(&mut world, cooldown + 0.1);
     let result = doors.trigger_airlock_lockdown(&mut world, &mut server, parent_id, 0.0);
     assert_eq!(result, Interaction::AirlockAlarm(parent_id));
     assert_eq!(doors.target_states(&world, leaves[0]), vec![false]);
@@ -219,7 +257,7 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
         doors.locks(&world, leaves[0]) & sl_game::doors::lock::SPECIAL_DOOR_FEATURE,
         0
     );
-    doors.update(&mut world, data.lockdown_duration.unwrap() + 0.1);
+    doors.update(&mut world, duration + 0.1);
     assert_eq!(doors.target_states(&world, leaves[0]), vec![false]);
     assert_eq!(doors.target_states(&world, leaves[1]), vec![true]);
     assert_eq!(
@@ -267,6 +305,60 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
     assert_eq!(
         doors.locks(&world, leaves[0]) & sl_game::doors::lock::WARHEAD,
         0
+    );
+}
+
+#[test]
+fn broken_airlock_keeps_the_surviving_leaf_independent() {
+    let Some(AirlockFixture {
+        mut doors,
+        mut world,
+        mut server,
+        parent_id,
+        leaves,
+    }) = airlock_fixture(None)
+    else {
+        return;
+    };
+
+    // PB1 AirlockController.OnDoorAction: destruction disables the controller, not the
+    // surviving leaf. Opening B must not change A's TargetState on either identity.
+    doors.update(&mut world, 2.0);
+    assert_eq!(
+        doors.damage_by_net_id(
+            &mut world,
+            leaves[0],
+            f32::MAX,
+            sl_game::doors::damage_type::SERVER_COMMAND,
+        ),
+        sl_game::doors::DoorDamageResult::Destroyed
+    );
+    let (_, collider, position) = doors
+        .interaction_points(0)
+        .into_iter()
+        .find(|p| p.0 == leaves[1])
+        .unwrap();
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(leaves[1], collider),
+            Interactor {
+                position,
+                alive: true,
+                permissions: 0,
+                bypass: false,
+            },
+            2.0,
+        ),
+        Interaction::Opened(leaves[1])
+    );
+    assert_eq!(doors.target_states(&world, leaves[0]), vec![true]);
+    assert_eq!(doors.target_states(&world, leaves[1]), vec![true]);
+    assert_eq!(doors.target_states(&world, parent_id), vec![true, true]);
+    assert_eq!(
+        doors.trigger_airlock_lockdown(&mut world, &mut server, parent_id, 2.1),
+        Interaction::Ignored
     );
 }
 
