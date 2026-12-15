@@ -431,3 +431,175 @@ fn same_stock_medkit_can_retry_after_pre_start_deny() {
     );
     println!("SLFORGE_MEDKIT_START_ADMISSION=ok");
 }
+
+// Deliberately uses the same real Session and two independently Ready peers as
+// the Rust-only boundary check. The decisions below come from the loaded CLR.
+#[test]
+#[ignore = "run slforge/tests/run-medkit-start-admission.ps1 with the trusted local .NET host and extracted data"]
+fn managed_stock_medkit_admission_retries_same_serial() {
+    use slforge_inprocess::production::{self, Host};
+    use std::path::PathBuf;
+
+    assert_eq!(
+        std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap(),
+        std::fs::canonicalize(".").unwrap(),
+        "stale shared-target checkout"
+    );
+    let source = std::env::var("SLFORGE_MEDKIT_START_SOURCE").expect("exact composed source");
+    assert_eq!(
+        option_env!("SLFORGE_MEDKIT_START_SOURCE"),
+        Some(source.as_str()),
+        "shared-target binary has a different fixture source pin"
+    );
+    let path = |var: &str| PathBuf::from(std::env::var_os(var).expect(var));
+    let host_dir = path("SLFORGE_MEDKIT_START_HOST");
+    let cases = path("SLFORGE_MEDKIT_START_CASES");
+    let trace_root = path("SLFORGE_MEDKIT_START_TRACE");
+    let read = |id: &str| {
+        std::fs::read_to_string(trace_root.join(format!("{id}.txt")))
+            .unwrap_or_else(|e| panic!("missing managed evidence for {id}: {e}"))
+    };
+    let mut f = fixture().expect("required extracted data for managed Medkit start");
+    let trace = watch(&mut f);
+    let life = f.session.plugin_player_incarnation(PATIENT);
+    assert_ne!(life, 0);
+
+    // SAFETY: this opt-in runner builds this checkout's exact matching Host,
+    // SDK, probe and receives only the explicitly selected local nethost.
+    // The test starts an embedded CLR, not a game server or any listener.
+    let host = unsafe {
+        Host::start(
+            &path("SLFORGE_NETHOST"),
+            &host_dir.join("SLForge.InProcess.dll"),
+            &host_dir.join("SLForge.InProcess.runtimeconfig.json"),
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    let load = |id: &str| host.command(1, cases.join(id).to_str().unwrap()).unwrap();
+    let absent = "medkit-start-absent";
+    let rule = "medkit-start-rule";
+    let failing = "medkit-start-throw";
+
+    // Current matched SDK/Host, no native registrar yet: the same unavailable
+    // capability state an old native provider leaves. Not an old-binary test.
+    load(absent);
+    assert_eq!(read(absent).trim(), "not-supported");
+    assert!(
+        f.server
+            .plugin_events()
+            .active_medkit_start_policy()
+            .is_none()
+    );
+    let use_vanilla = |f: &mut Fixture| {
+        prepare(f, &trace, 20.);
+        effect(f, BLEEDING, 51);
+        effect(f, BURNED, 1);
+        let serial = give(f, item::MEDKIT);
+        assert!(
+            allow_and_finish(f, &trace, serial, item::MEDKIT, &[65.])
+                .custom
+                .is_none()
+        );
+        assert_eq!(f.session.health(PATIENT).unwrap().health, 85.);
+        assert_eq!(f.session.effect_intensity_for_test(PATIENT, BURNED), 0);
+        serial
+    };
+    let _ = use_vanilla(&mut f);
+    host.command(2, absent).unwrap();
+
+    production::attach(f.server.plugin_events(), &host).unwrap();
+    load(rule);
+    assert!(
+        f.server
+            .plugin_events()
+            .active_medkit_start_policy()
+            .is_some()
+    );
+
+    prepare(&mut f, &trace, 85.);
+    effect(&mut f, BLEEDING, 51);
+    effect(&mut f, BURNED, 1);
+    let serial = give(&mut f, item::MEDKIT);
+    f.select(PATIENT, serial);
+    let before = f.session.inventory_items(PATIENT);
+    assert!(statuses(&mut f, serial).is_empty());
+    using(&mut f, serial, true);
+    assert!(f.session.inventories().unwrap().allow_holster(serial));
+    assert!(statuses(&mut f, serial).is_empty());
+    assert_eq!(f.session.health(PATIENT).unwrap().health, 85.);
+    advance(&mut f, item::MEDKIT);
+    assert_eq!(f.session.inventory_items(PATIENT), before);
+    assert_eq!(
+        f.session.inventories().unwrap().current(PATIENT),
+        Some((serial, item::MEDKIT))
+    );
+    assert_eq!(f.session.effect_intensity_for_test(PATIENT, BLEEDING), 51);
+    assert_eq!(f.session.effect_intensity_for_test(PATIENT, BURNED), 1);
+    assert!(statuses(&mut f, serial).is_empty());
+    {
+        let j = trace.lock().unwrap();
+        assert!(j.started.is_empty() && j.activated.is_empty() && j.cancelled.is_empty());
+        assert!(j.completed.is_empty() && j.removed.is_empty() && j.healed.is_empty());
+    }
+
+    // Only the copied intensity changes. Reuse the exact serial and life.
+    effect(&mut f, BLEEDING, 50);
+    prepare(&mut f, &trace, 20.);
+    using(&mut f, serial, true);
+    assert!(!f.session.inventories().unwrap().allow_holster(serial));
+    assert_eq!(statuses(&mut f, serial), BOTH_STARTS);
+    using(&mut f, serial, true);
+    assert!(
+        statuses(&mut f, serial).is_empty(),
+        "duplicate native start status"
+    );
+    effect(&mut f, BLEEDING, 0);
+    advance(&mut f, item::MEDKIT);
+    assert!(
+        assert_finished(&f, &trace, serial, item::MEDKIT, &[65.])
+            .custom
+            .is_none()
+    );
+    assert_eq!(f.session.health(PATIENT).unwrap().health, 85.);
+    assert_eq!(f.session.effect_intensity_for_test(PATIENT, BURNED), 0);
+
+    // Unloading retires the policy. A later high-bleed use now behaves natively.
+    host.command(2, rule).unwrap();
+    assert!(
+        f.server
+            .plugin_events()
+            .active_medkit_start_policy()
+            .is_none()
+    );
+    let expected = format!("{PATIENT}:{life}:{serial}:51\n{PATIENT}:{life}:{serial}:50\nclosed");
+    assert_eq!(
+        read(rule).lines().collect::<Vec<_>>(),
+        expected.lines().collect::<Vec<_>>()
+    );
+    let _ = use_vanilla(&mut f);
+
+    load(failing);
+    assert!(
+        f.server
+            .plugin_events()
+            .active_medkit_start_policy()
+            .is_some()
+    );
+    let stock = use_vanilla(&mut f);
+    host.command(2, failing).unwrap();
+    let expected = format!("{PATIENT}:{life}:{stock}:51:throw\nclosed");
+    assert_eq!(
+        read(failing).lines().collect::<Vec<_>>(),
+        expected.lines().collect::<Vec<_>>()
+    );
+    assert!(
+        f.server
+            .plugin_events()
+            .active_medkit_start_policy()
+            .is_none()
+    );
+    host.shutdown().unwrap();
+    println!("SLFORGE_MANAGED_MEDKIT_START=ok source={source}");
+}
