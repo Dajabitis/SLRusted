@@ -5,10 +5,11 @@
 //! destroyed on unload. Graphic rendering on the stock client is NOT proven here;
 //! that is the manual client QA in CLIENT_QA_REQUIRED.md. Needs extracted data.
 
-use std::path::Path;
+mod scp_fixtures;
+
 use std::sync::Arc;
 
-use sl_game::admin_toys::PluginPrimitive;
+use sl_game::admin_toys::{PhysicsColliderEdit as Edit, PluginPrimitive};
 use sl_game::environment::{ZoneBounds, fog_type};
 use sl_game::inventory::{Inventories, ItemData};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -77,7 +78,7 @@ impl Plugin for DemoPlugin {
 
 #[test]
 fn custom_world_demo_map() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let needed = [
         "schema/schema.json",
         "world/identities.json",
@@ -86,12 +87,7 @@ fn custom_world_demo_map() {
         "world/colliders.json",
     ];
     if needed.iter().any(|p| !root.join(p).exists()) {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "required extracted data missing under SLRUSTED_STRICT_FIXTURES=1"
-        );
-        eprintln!("skipped: extracted data missing");
+        scp_fixtures::missing("required extracted custom world data missing");
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
@@ -142,7 +138,7 @@ fn custom_world_demo_map() {
     );
 
     let mut players = Players::new(
-        PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap(),
         "salt".into(),
     );
     players.spawn_host(&mut world, &mut server, 0.0).unwrap();
@@ -299,4 +295,147 @@ fn custom_world_demo_map() {
     }
     assert_eq!(session.physics_collider_count(), colliders_before);
     assert_eq!(session.zone_count(), zones_before);
+
+    // The backend edits physics only, not the replicated object registry.
+    let net_objects = world.objects().count();
+    let before = session.physics().unwrap().dynamic_rebuild_count();
+    let ids = session
+        .apply_physics_batch(
+            (0..3)
+                .map(|i| Edit::Spawn {
+                    placements: box_placement(),
+                    position: [20.0 + i as f32, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: None,
+                })
+                .collect(),
+        )
+        .unwrap();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(
+        session.physics().unwrap().dynamic_rebuild_count(),
+        before + 1
+    );
+    assert_eq!(world.objects().count(), net_objects);
+    session
+        .apply_physics_batch(ids.into_iter().map(Edit::Destroy).collect())
+        .unwrap();
+    assert_eq!(
+        session.physics().unwrap().dynamic_rebuild_count(),
+        before + 2
+    );
+    assert_eq!(session.physics_collider_count(), colliders_before);
+    assert_eq!(world.objects().count(), net_objects);
+
+    // A valid but different player cannot write another player's private visual.
+    server.on_connected(2, now);
+    players
+        .on_add_player(&mut world, &mut server, 2, now)
+        .unwrap()
+        .unwrap();
+    session.on_player_added(2);
+    // SyncVars equality includes both encoded field bytes and dirty bits used on the next send.
+    let replicated = |world: &World| {
+        world
+            .get(private)
+            .unwrap()
+            .components
+            .iter()
+            .map(|component| component.state().sync_vars.clone())
+            .collect::<Vec<_>>()
+    };
+    let original = replicated(&world);
+    let initial = world.get(private).unwrap().position;
+    let moved = primitive([7.0, 2.0, -3.0], [1.0; 3], 2);
+    let owner = {
+        let mut game = Game::new(&mut session, &players, &mut world, &mut server, now);
+        let other = game.player(players.get(2).unwrap().player_id).unwrap();
+        assert_eq!(
+            game.update_private_primitive(private, moved, other),
+            Err(Error::Rejected)
+        );
+        game.player(players.get(1).unwrap().player_id).unwrap()
+    };
+    assert_eq!(world.get(private).unwrap().position, initial);
+    assert_eq!(replicated(&world), original);
+    Game::new(&mut session, &players, &mut world, &mut server, now)
+        .update_private_primitive(private, moved, owner)
+        .unwrap();
+    assert_eq!(world.get(private).unwrap().position, moved.position);
+    assert_ne!(replicated(&world), original);
+
+    // Connection id reuse cannot transfer authority to an old SDK Player or resurrect an id.
+    scp_fixtures::reconnect(
+        &mut session,
+        &mut players,
+        &mut world,
+        &mut server,
+        now + 1.0,
+    );
+    assert!(world.get(private).is_none());
+    let fresh = {
+        let mut game = Game::new(&mut session, &players, &mut world, &mut server, now + 1.0);
+        let live = game.player(players.get(1).unwrap().player_id).unwrap();
+        let fresh = game
+            .spawn_private_primitive(primitive(initial, [1.0; 3], 2), live)
+            .unwrap();
+        assert_ne!(fresh, private);
+        assert_eq!(
+            game.update_private_primitive(fresh, moved, owner),
+            Err(Error::Stale)
+        );
+        assert_eq!(
+            game.update_private_primitive(private, moved, live),
+            Err(Error::Rejected)
+        );
+        fresh
+    };
+    assert_eq!(world.get(fresh).unwrap().position, initial);
+
+    // Session-local numeric ids restart. An old collider handle must never destroy the
+    // freshly created first collider from another Session, even through the raw backend.
+    let mut next = Session::new(
+        SessionConfig::default(),
+        schema,
+        RoleSpawnpoints::new(&roles, &facility, &mut rng),
+        Waypoints::default(),
+        None,
+        20,
+    );
+    let first = Edit::Spawn {
+        placements: box_placement(),
+        position: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: None,
+    };
+    use sl_game::admin_toys::PhysicsBatchError;
+    assert_eq!(
+        next.apply_physics_batch(vec![first.clone()]),
+        Err(PhysicsBatchError::WorldUnavailable)
+    );
+    next.set_physics(
+        PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            Vec::new(),
+        ),
+        &World::new(),
+    );
+    let current = next.apply_physics_batch(vec![first]).unwrap()[0];
+    assert_eq!(current.id(), floor.id());
+    assert_ne!(current, floor);
+    let stamp = next.physics().unwrap().batch_stamp();
+    assert_eq!(
+        next.apply_physics_batch(vec![Edit::Destroy(floor)]),
+        Err(PhysicsBatchError::InactiveHandle)
+    );
+    assert!(!next.destroy_physics_collider(floor));
+    assert_eq!(next.physics().unwrap().batch_stamp(), stamp);
+    assert!(next.has_physics_collider(current));
+    next.apply_physics_batch(vec![Edit::Destroy(current)])
+        .unwrap();
+    assert_eq!(next.physics_collider_count(), 0);
 }

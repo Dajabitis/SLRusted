@@ -546,6 +546,22 @@ impl Dynamics {
         !inst.trigger && self.map_layers & bit != 0
     }
 
+    /// Test the same builder as insert_chamber, without publishing any solver or cache changes.
+    /// The scratch cache shares repeated mesh shapes within the prospective commit.
+    pub(super) fn chamber_preflight<'a>(
+        &'a self,
+        layers: &'a Layers,
+        meshes: &'a [TriangleMesh],
+    ) -> impl FnMut(&crate::Instance) -> bool + 'a {
+        let mut scratch = Shapes::default();
+        move |instance| {
+            !self.needs_map_collider(instance)
+                || scratch
+                    .collider(instance, layers, meshes, false, false)
+                    .is_some()
+        }
+    }
+
     pub(super) fn insert_chamber(
         &mut self,
         body: &Body,
