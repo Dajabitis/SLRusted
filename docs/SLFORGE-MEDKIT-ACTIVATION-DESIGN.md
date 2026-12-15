@@ -1,6 +1,6 @@
 # SLForge P0 next gate: suppress stock Medkit effects without cancelling use
 
-**Status: Rust targeted tests passed; optional C# bridge implemented, embedded checks pending. Not integrated.**
+**Status: Rust and optional C# targeted/embedded tests passed; aggregate integration pending.**
 
 ## Why this seam
 
@@ -186,3 +186,28 @@ retiring the old one:
 ```powershell
 cargo test --locked --offline --jobs 2 -p slforge-inprocess --lib production::medkit_activation::tests::contended_medkit_retirement_cannot_strand_exclusive_policy -- --exact --test-threads=1
 ```
+
+## Optional managed gate result, 2026-12-15
+
+- Exact tested source: `fa96db51c7466618f7f6472cb72ea56a2e933d9f`. Runtime source and
+  the focused fixtures were freshly built from this worktree using the existing Cargo target;
+  the five extracted inputs matched the local unified fixture hashes.
+- Deterministic lifecycle contention: **1/1 passed**, no ignored cases (28 filtered).
+  The test observed actual table contention, extracted the exact reservation and immediately
+  registered a new policy. The managed test separately verified ordinary owner reload/unload.
+- Managed Host and the new managed fixture built in Release locally with zero warnings/errors.
+  The embedded CoreCLR/Session test **1/1 passed**, no ignored cases (19 filtered). It confirmed
+  stock Medkit suppression without cancelling consumption or completion, explicit unavailable
+  registration, failed-enable rollback, exclusivity between languages, stale generation and
+  invalid/throw fallback, plus six calls to the unchanged pre-Medkit Damage plugin. The observed
+  managed Medkit callback count was five, not including the deliberate vanilla-only phases.
+- The prior Rust-only green tests were not repeated. The separate Damage Busy experiment,
+  live client, full workspace integration and physical managed assembly unload were not run.
+
+| Local artifact | SHA-256 |
+| --- | --- |
+| `custom_items-11b9e40b918838c5.exe` | `9123288FFA326ED3F30E91F98A65988296BA88111EEE881F32816F17555DE8CB` |
+| `SLForge.InProcess.dll` | `FFA944E43A6660D01064A0B3F6FCE3A81F10EC1882FDA565F41FDB2F3DDAC4DD` |
+| `SLForge.SDK.dll` | `2B9F69E0D24C31CF57A25A98FE4DC49A4F852EDD7A4C7239350DAE38DB350649` |
+| `MedkitActivationFixture.dll` | `AF80CB9B672B901550FCE8A656E298F6B9D92B96F13B342D41D8387D2D1ED334` |
+| `DamagePatchFixture.dll` | `CED7BD1D508A079517A813FDD10A0C79CFB6FE381D3AE253E92466DADBC5CE36` |
