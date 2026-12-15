@@ -333,6 +333,8 @@ pub struct Gameplay {
     pub disconnect_drop: bool,
     /// `914_mode` (`Scp914Mode` flags); the shipped default is DroppedAndHeld (7).
     pub scp914_mode: u8,
+    /// SCP-953 grapple decision-time offset in seconds; zero is the PB1 default.
+    pub scp953_grapple_extra_decision_time: f32,
 }
 
 impl Default for Gameplay {
@@ -367,6 +369,7 @@ impl Default for Gameplay {
             intercom_max_speech_time: 20.0,
             disconnect_drop: true,
             scp914_mode: 7,
+            scp953_grapple_extra_decision_time: 0.0,
         }
     }
 }
@@ -979,6 +982,9 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if !self.gameplay.scp953_grapple_extra_decision_time.is_finite() {
+            return Err("gameplay.scp953_grapple_extra_decision_time must be finite".into());
+        }
         if !self.warhead.dms_activation_time.is_finite() || self.warhead.dms_activation_time < 0.0 {
             return Err("warhead.dms_activation_time must be finite and nonnegative".into());
         }
@@ -1204,6 +1210,25 @@ mod tests {
                 .restart_required
                 .contains(&"slforge")
         );
+    }
+
+    #[test]
+    fn scp953_grapple_config_is_finite_and_uses_the_gameplay_reload_path() {
+        let default = Config::parse("", "test").unwrap();
+        assert_eq!(default.gameplay.scp953_grapple_extra_decision_time, 0.0);
+        let with_offset = |value| {
+            Config::parse(
+                &format!("[gameplay]\nscp953_grapple_extra_decision_time = {value}"),
+                "test",
+            )
+        };
+        for (value, expected) in [("2.25", 2.25), ("-2.25", -2.25)] {
+            let next = with_offset(value).unwrap();
+            assert_eq!(next.gameplay.scp953_grapple_extra_decision_time, expected);
+            assert!(reload::classify(&default, &next).live.contains(&"gameplay"));
+        }
+        assert!(with_offset("nan").is_err());
+        assert!(with_offset("inf").is_err());
     }
 
     #[test]

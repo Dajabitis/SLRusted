@@ -373,6 +373,8 @@ pub struct SessionConfig {
     pub disconnect_drop: bool,
     /// `914_mode` (`Scp914Mode` flags), applied when the SCP-914 controller registers.
     pub scp914_mode: u8,
+    /// SCP-953 grapple decision-time offset from the owner's gameplay config.
+    pub scp953_grapple_extra_decision_time: f32,
 }
 
 impl SessionConfig {
@@ -415,6 +417,7 @@ impl Default for SessionConfig {
             intercom_max_speech_time: 20.0,
             disconnect_drop: true,
             scp914_mode: 7,
+            scp953_grapple_extra_decision_time: 0.0,
         }
     }
 }
@@ -1410,7 +1413,8 @@ impl Session {
     }
 
     /// Enables SCP-953's abilities.
-    pub fn set_scp953(&mut self, params: crate::scp953::Scp953Params) {
+    pub fn set_scp953(&mut self, mut params: crate::scp953::Scp953Params) {
+        params.grapple_extra_decision_time = self.config.scp953_grapple_extra_decision_time;
         self.scp953_params = Some(params);
         // Valid registry data: SCP-953 may enter the round-start pool. Without
         // this call (missing/broken `disguises.json`) it stays excluded.
@@ -2826,6 +2830,9 @@ impl Session {
         // `Scp914Controller.ConfigMode` is a live ConfigEntry.
         if let Some(instance) = &mut self.scp914 {
             instance.set_mode(config.scp914_mode);
+        }
+        if let Some(params) = &mut self.scp953_params {
+            params.grapple_extra_decision_time = config.scp953_grapple_extra_decision_time;
         }
         self.config = config;
     }

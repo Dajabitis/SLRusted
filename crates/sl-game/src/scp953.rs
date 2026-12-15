@@ -5,8 +5,8 @@
 //! Terminal snapshots use the independent Rapier rig root. Its joint and contact
 //! response is approximate and diverges from native PhysX after spawn.
 //!
-//! `LongerGrappleCommand.ExtraDecisionTime` (an admin toggle) always reads 0 here:
-//! the decision window is the native 6 s (server fallback 6.5 s).
+//! The server owner's gameplay config provides the equivalent of the stock
+//! `LongerGrappleCommand.ExtraDecisionTime` value; the RA command is not exposed.
 
 use std::collections::HashMap;
 
@@ -93,7 +93,7 @@ const ZOMBIE_COOLDOWN: f64 = 1.3;
 /// `Scp953GrappleHandler` constants.
 const GRAPPLE_REGULAR_HIT_DAMAGE: f32 = 60.0;
 const TIME_TO_DECIDE: f32 = 6.0;
-const SERVER_DECIDE_FALLBACK: f64 = 6.5;
+const SERVER_DECIDE_FALLBACK: f32 = 6.5;
 const KILL_ANIMATION_TIME: f32 = 1.5;
 const DISGUISE_ANIMATION_TIME: f32 = 2.0;
 const KILL_MOVEMENT_BOOST_TIME: f64 = 8.0;
@@ -206,6 +206,7 @@ pub struct Identity {
 /// SCP-953's prefab data: subroutine sync indices, settings and the disguise registry.
 #[derive(Clone, Debug)]
 pub struct Scp953Params {
+    pub(crate) grapple_extra_decision_time: f32,
     pub slash: u8,
     pub fox_hunt: u8,
     pub bewitch: u8,
@@ -334,6 +335,7 @@ impl Scp953Params {
             disguise_controller: index(".Scp953DisguiseController")?,
             essence_controller: index(".Scp953EssenceController")?,
             registry: index(".Scp953DisguiseRegistry")?,
+            grapple_extra_decision_time: 0.0,
             disguises,
             reveal_index,
             detection_radius: float(&slash["_detectionRadius"])?,
@@ -519,7 +521,8 @@ pub struct GrappleState {
     pub victim: ConnectionId,
     pub serial: u16,
     pub decision: u8,
-    pub elapsed: f64,
+    /// Accumulated frame deltas use the same precision as PB1's Unity timer.
+    pub elapsed: f32,
     pub apply_delay: f64,
     pub dropped: Vec<u32>,
     pub victim_role: i32,
@@ -1187,7 +1190,7 @@ impl Scp953 {
             let mut w = NetworkWriter::new();
             w.write_u8(grapple_request::HIT_GRAPPLE)
                 .write_u16(next_serial)
-                .write_f32(TIME_TO_DECIDE);
+                .write_f32(TIME_TO_DECIDE + p.grapple_extra_decision_time);
             out.push(self.rpc(p.grapple, w.into_bytes(), Recipients::Only(vec![me.conn])));
             true
         } else {
@@ -1544,10 +1547,11 @@ impl Scp953 {
         }
         // Grapple decision timers.
         if let Some(g) = self.grapple.as_mut() {
-            g.elapsed += dt64;
+            g.elapsed += dt;
         }
         let undecided_timed_out = self.grapple.as_ref().is_some_and(|g| {
-            g.decision == grapple_decision::NOT_DECIDED && g.elapsed >= SERVER_DECIDE_FALLBACK
+            g.decision == grapple_decision::NOT_DECIDED
+                && g.elapsed >= SERVER_DECIDE_FALLBACK + p.grapple_extra_decision_time
         });
         if undecided_timed_out {
             self.server_process_decision(p, grapple_decision::KILL, now, out);
@@ -1941,6 +1945,7 @@ mod tests {
             disguise_controller: 10,
             essence_controller: 9,
             registry: 11,
+            grapple_extra_decision_time: 0.0,
             disguises: vec![
                 disguise("ClassD", 1, 5.0),
                 DisguiseData {
@@ -2130,6 +2135,85 @@ mod tests {
                 ..
             } if *duration == 12.0
         )));
+    }
+
+    #[test]
+    fn grapple_wire_duration_and_owner_timeout_share_the_stock_offset() {
+        let owner = me();
+        let victim = Target953 {
+            conn: 2,
+            player_id: 2,
+            team: 4,
+            fpc: true,
+            alive: true,
+            position: owner.position,
+            yaw: 0.0,
+            radius: 0.36,
+            height: 1.8,
+            hitbox_hit: false,
+            recent: crate::geometry::Bounds::point(owner.position),
+            hexed: true,
+            armed: false,
+        };
+        for (extra, client_duration, deadline) in
+            [(0.0, 6.0, 6.5), (2.25, 8.25, 8.75), (-2.25, 3.75, 4.25)]
+        {
+            let mut p = params();
+            p.grapple_extra_decision_time = extra;
+            let mut s = Scp953::spawn(0.0, p.reveal_index);
+            s.init_unlocks(&p);
+            s.pounce_state = pounce_state::TRIGGERED;
+            let mut out = Vec::new();
+            assert!(s.process_pounce_hit(&p, &ctx(0.0), &owner, &victim, true, 7, &mut out));
+            let (payload, recipients) = out
+                .iter()
+                .find_map(|action| match action {
+                    Action::Rpc { index, payload, to } if *index == p.grapple => {
+                        Some((payload, to))
+                    }
+                    _ => None,
+                })
+                .expect("grapple init must send the decision timer to its owner");
+            assert!(matches!(recipients, Recipients::Only(peers) if peers == &[owner.conn]));
+            let mut reader = NetworkReader::new(payload);
+            assert_eq!(reader.read_u8().unwrap(), grapple_request::HIT_GRAPPLE);
+            assert_eq!(reader.read_u16().unwrap(), 7);
+            assert_eq!(reader.read_f32().unwrap(), client_duration);
+
+            let just_before = deadline - 0.125;
+            out.clear();
+            s.update(
+                &p,
+                &ctx(f64::from(just_before)),
+                &owner,
+                &[],
+                120.0,
+                just_before,
+                &mut out,
+            );
+            assert_eq!(
+                s.grapple.as_ref().unwrap().decision,
+                grapple_decision::NOT_DECIDED
+            );
+            s.update(
+                &p,
+                &ctx(f64::from(deadline)),
+                &owner,
+                &[],
+                120.0,
+                0.125,
+                &mut out,
+            );
+            assert_eq!(s.grapple.as_ref().unwrap().decision, grapple_decision::KILL);
+            assert_eq!(
+                out.iter()
+                    .filter(|action| matches!(action, Action::Rpc { index, payload, .. }
+                        if *index == p.grapple
+                        && payload == &[grapple_request::DECISION_MADE, grapple_decision::KILL]))
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
