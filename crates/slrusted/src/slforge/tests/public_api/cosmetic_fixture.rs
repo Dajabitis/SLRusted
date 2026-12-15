@@ -95,6 +95,15 @@ fn marker(f: &Harness, conn: ConnectionId, lane: i32, except: &[u32], z: f32) ->
     id
 }
 
+fn disconnect(f: &mut Harness, conn: ConnectionId) {
+    let net_id = f.players.get(conn).expect("live in-memory peer").net_id;
+    f.session.on_disconnected(conn, Some(net_id));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, conn, f.now);
+    f.server.on_disconnected(conn);
+    f.runtime.note_player_removed(conn);
+}
+
 fn control_collider(f: &Harness) -> Option<u32> {
     f.session
         .physics()
@@ -140,15 +149,18 @@ fn cosmetic_delivery_round_trip() {
     expect_envelopes(&mut f, &tracked, &[(C, Kind::Spawn, q)]);
 
     queue(&mut f, "cosmetic-probe stale-b");
-    f.session.on_disconnected(B, Some(b1.net_id));
-    f.players
-        .on_disconnected(&mut f.world, &mut f.server, B, f.now);
-    f.server.on_disconnected(B);
-    f.runtime.note_player_removed(B);
+    disconnect(&mut f, B);
     assert!(
         f.world.get(b).is_none(),
         "disconnected peer kept its marker"
     );
+    // The real PlayerIds FIFO reuses its first released ID at a queue length of 16.
+    // B released the first one; age it with 15 short-lived in-memory connections.
+    // Do not drain the queued B1 callback until the replacement really connects.
+    for transient in 4..=18 {
+        f.connect_at(transient);
+        disconnect(&mut f, transient);
+    }
     let b2 = f.connect_at(B);
     assert_eq!(b2.connection_id, b1.connection_id);
     assert_eq!(
