@@ -2,9 +2,12 @@
 //!
 //! This is an in-process API for trusted Rust code. It does not load dynamic libraries,
 //! isolate handlers, provide a stable binary ABI, or claim LabAPI event compatibility.
-//! Callbacks run synchronously in registration order and a panic propagates to the caller.
+//! Event callbacks run synchronously and a panic propagates to the caller.
+//! The separate damage_patch target orders typed stages and isolates unwinding callbacks.
 
 #![forbid(unsafe_code)]
+
+pub mod damage_patch;
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -65,6 +68,7 @@ struct Subscription {
 /// Type-directed event subscriptions. Removing a token preserves the order of the others.
 #[derive(Default)]
 pub struct EventBus {
+    damage_patches: Option<std::sync::Arc<damage_patch::DamagePatches>>,
     handlers: HashMap<TypeId, Vec<Subscription>>,
 }
 

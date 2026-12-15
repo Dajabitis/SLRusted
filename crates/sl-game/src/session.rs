@@ -111,7 +111,7 @@ const NTF_ANIMATOR: &str = "PlayerRoles.FirstPersonControl.Spawnpoints.SpawnSequ
 use crate::announcements::Part;
 use crate::damage::{
     Attacker, DamageHandler, DeadPlayer, Health, Hitbox, Kind, Outcome, Ragdolls, Victim,
-    apply_damage, cassie_death, translation, write_hitmarker,
+    apply_damage_scoped, cassie_death, translation, write_hitmarker,
 };
 use crate::doors::{Doors, lock};
 use crate::effects::{Effect as Status, Effects};
@@ -9776,7 +9776,22 @@ impl Session {
                 return (Outcome::Nothing, 0.0);
             }
         }
-        let outcome = apply_damage(&mut handler, &mut stats, &info, self.config.ff_multiplier());
+        let outcome = apply_damage_scoped(
+            &mut handler,
+            &mut stats,
+            &info,
+            self.config.ff_multiplier(),
+            // The death-save previews use the original scale. Keep V1 out of
+            // both effects rather than speculatively invoking a plugin twice.
+            server.plugin_events().active_damage_patches().filter(|_| {
+                !self
+                    .effects
+                    .active(victim, Status::AntiScp207, self.simulation_now)
+                    && !self
+                        .effects
+                        .active(victim, Status::Prismatic, self.simulation_now)
+            }),
+        );
         let previous_shield = self
             .health
             .get(&victim)

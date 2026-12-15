@@ -498,6 +498,20 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetDamagePatchBridgeV1(uint schema, nuint bytes, IntPtr callback, nuint context)
+    {
+        try { return manager?.SetDamagePatchBridge(schema, bytes, callback, context) ?? 1; }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostDamagePatchV1(ulong token, float amount, float multiplier, float current, float* output)
+    {
+        try { return manager?.InvokeDamagePatch(token, amount, multiplier, current, output) ?? -1; }
+        catch (Exception) { return -2; } // do not let an author exception cross the ABI
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int SetNegotiatedServiceDispatchV1(uint version, nuint size, IntPtr callback, IntPtr context)
     {
         if (manager is null || version != 1 || size != (nuint)IntPtr.Size ||

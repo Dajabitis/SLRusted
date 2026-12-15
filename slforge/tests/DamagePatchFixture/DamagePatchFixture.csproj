@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
+    <PatchCase Include="patch-calc;patch-conflict;patch-cost-0;patch-cost-1;patch-cost-10;patch-cost-100" />
+  </ItemGroup>
+  <Target Name="PreparePatchCases" AfterTargets="Build">
+    <MakeDir Directories="$(TargetDir)cases/%(PatchCase.Identity)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(TargetDir)cases/%(PatchCase.Identity)" />
+    <WriteLinesToFile File="$(TargetDir)cases/%(PatchCase.Identity)/plugin.json" Overwrite="true"
+      Lines='{ "id":"%(PatchCase.Identity)", "entryAssembly":"$(TargetFileName)", "entryType":"PatchFixture", "apiVersion":1 }' />
+  </Target>
+</Project>
