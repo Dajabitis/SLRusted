@@ -322,6 +322,11 @@ impl Session {
                 .as_ref()
                 .map_or(Vec::new(), |i| i.items(conn)),
             scp_targets: self.scp_1853_targets(conn),
+            target_finder_targets: if scp {
+                self.target_finder_target_count()
+            } else {
+                0
+            },
             vigor_normalized: self.scp106.get(&conn).map(|s| s.vigor),
             resettable_cooldown_active: if role_id == role::SCP_173 {
                 self.scp173
@@ -569,8 +574,7 @@ impl Session {
                 self.spawn_flying_corpse(conn, players, world, server, now, rng);
             }
             TargetFinder => {
-                let targets = self.target_count();
-                if targets == 0 || targets > 5 {
+                if !target_finder_allowed(self.target_finder_target_count()) {
                     return None;
                 }
                 for &other in &self.order {
@@ -660,21 +664,13 @@ impl Session {
         Some(())
     }
 
-    fn target_count(&self) -> i32 {
-        let mut targets = 0;
-        for &conn in &self.order {
-            let Some(role) = self.roles.get(&conn) else {
-                continue;
-            };
-            let team = self.team_of(conn);
-            if role.is_alive()
-                && team != crate::roles::team::SCPS as i32
-                && team != crate::roles::team::DEAD as i32
-            {
-                targets += 1;
-            }
-        }
-        targets
+    /// `TargetFinder.CanBeGranted` reads the round census (non-SCP factions) plus ExtraTargets.
+    fn target_finder_target_count(&self) -> i32 {
+        self.summary.as_ref().map_or(0, |summary| {
+            self.round_class_list()
+                .targets()
+                .saturating_add(summary.end.extra_targets())
+        })
     }
 
     fn scp_1853_targets(&self, _conn: ConnectionId) -> i32 {
@@ -1285,10 +1281,15 @@ struct GiftGateContext<'a> {
     health: Option<crate::damage::Health>,
     items: Vec<(u16, i32)>,
     scp_targets: i32,
+    target_finder_targets: i32,
     /// SCP-106's normalized vigor (`VigorStat.NormalizedValue`), when SCP-106.
     vigor_normalized: Option<f32>,
     /// `AbilityCooldownReset.CanBeGranted`: a resettable ability cooldown is running.
     resettable_cooldown_active: bool,
+}
+
+fn target_finder_allowed(targets: i32) -> bool {
+    (1..=5).contains(&targets)
 }
 
 /// The per-gift `CanBeGranted` checks the server can answer (the others fall back to "yes"
@@ -1360,7 +1361,7 @@ fn gift_allowed(gift: &crate::scp2536::GiftDef, ctx: &GiftGateContext<'_>) -> bo
             SpecialGift::ZombieInABox => ctx.role == role::SCP_049,
             SpecialGift::BuddyInABox => false,
             SpecialGift::FlyingCorpse => ctx.role == role::SCP_3114,
-            SpecialGift::TargetFinder => ctx.scp_targets > 0 && ctx.scp_targets <= 5,
+            SpecialGift::TargetFinder => target_finder_allowed(ctx.target_finder_targets),
             SpecialGift::AbilityCooldownReset => ctx.resettable_cooldown_active,
             SpecialGift::Scp1576 => !ctx.gifts.scp1576_granted,
             SpecialGift::Naughty => false,
@@ -1486,10 +1487,146 @@ mod tests {
             health: None,
             items: Vec::new(),
             scp_targets: 0,
+            target_finder_targets: 0,
             vigor_normalized: vigor,
             resettable_cooldown_active: resettable,
         };
         gift_allowed(&gift(special), &ctx)
+    }
+
+    #[test]
+    fn target_finder_gift_counts_round_summary_targets_and_extras() {
+        use crate::player::{PlayerConfig, PlayerFactory};
+        use crate::session::SessionConfig;
+        use crate::spawnpoints::RoleSpawnpoints;
+        use crate::waypoints::Waypoints;
+        use rand::SeedableRng;
+        use std::{path::PathBuf, sync::Arc};
+
+        let root = std::env::var_os("SLRUSTED_TEST_DATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let [schema, identities, roles] = [
+            "schema/schema.json",
+            "world/identities.json",
+            "world/roles.json",
+        ]
+        .map(|path| root.join(path));
+        if [&schema, &identities, &roles]
+            .iter()
+            .any(|path| !path.exists())
+        {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing TargetFinder fixture under {}",
+                root.display()
+            );
+            return;
+        }
+        let schema = Arc::new(sl_proto::Schema::load(&schema).unwrap());
+        let templates = Templates::load(&schema, &identities).unwrap();
+        let roles = serde_json::from_slice::<Vec<crate::spawnpoints::HumanRoleData>>(
+            &std::fs::read(roles).unwrap(),
+        )
+        .unwrap();
+        let tree = templates
+            .prefabs
+            .values()
+            .find(|template| template.behaviour_index(scp2536::CONTROLLER).is_some())
+            .expect("extracted SCP-2536 Tree prefab");
+        let summary = templates
+            .scene
+            .iter()
+            .find(|template| {
+                template
+                    .behaviour_index(crate::round_end::COMPONENT)
+                    .is_some()
+            })
+            .expect("extracted RoundSummary scene identity");
+        let active_holiday = seasonal::holiday::CHRISTMAS;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(2536);
+        let mut session = Session::new(
+            SessionConfig {
+                active_holiday,
+                ..SessionConfig::default()
+            },
+            schema.clone(),
+            RoleSpawnpoints::new(&roles, &sl_mapgen::Facility::default(), &mut rng),
+            Waypoints::default(),
+            None,
+            20,
+        );
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        let mut players = Players::new(
+            PlayerFactory::new(schema, &templates, PlayerConfig::default(), active_holiday)
+                .unwrap(),
+            "target-finder".into(),
+        );
+        players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+        let summary_id = world.spawn(&mut server, crate::objects::instantiate(summary), None, 0.0);
+        session.set_round_summary(summary_id, summary.clone(), 0.0);
+        session
+            .spawn_tree(tree, &mut world, &mut server, 0.0)
+            .unwrap();
+        let distance = ((session.seasonal_objects.tree_min_distance_sqr
+            + session.seasonal_objects.tree_max_distance_sqr)
+            / 2.0)
+            .sqrt();
+        session.seasonal_objects.tree_spots.push(scp2536::TreeSpot {
+            position: [distance, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            room: 0,
+        });
+        // Begin from a live round with two targets, two SCPs and a spectator.
+        session.started_at = Some(0.0);
+        for (conn, role) in [
+            (1, role::CLASS_D),
+            (2, role::SCIENTIST),
+            (3, role::SPECTATOR),
+            (4, role::SCP_173),
+            (5, role::SCP_173),
+        ] {
+            server.on_connected(conn, 0.0);
+            players
+                .on_add_player(&mut world, &mut server, conn, 0.0)
+                .unwrap()
+                .unwrap();
+            session.on_player_added(conn);
+            session.set_role(conn, role, &players, &mut world, &mut server, 0.0, &mut rng);
+            assert_eq!(session.role(conn).unwrap().role, role);
+            if conn != 3 {
+                assert!(session.teleport(conn, [0.0; 3], &mut server, 0.0));
+            }
+        }
+
+        session.update_tree(&players, &mut world, &mut server, scp2536::INITIAL_DELAY);
+        let tree = session.seasonal_objects.tree.as_ref().unwrap();
+        let scp2536::Phase::Appearing(open_at, _) = tree.phase else {
+            panic!("tree did not find one of the living human targets");
+        };
+        session.update_tree(&players, &mut world, &mut server, open_at);
+        let tree = session.seasonal_objects.tree.as_ref().unwrap();
+        assert!(!tree.hidden && tree.box_states().iter().filter(|&&open| open).count() >= 2);
+        session.simulation_now = open_at;
+
+        assert!(session.set_extra_round_targets(4, &mut world));
+        let out_of_range = session
+            .interact_tree(4, 0, &players, &mut world, &mut server, open_at)
+            .expect("the SCP opened the gift with six round targets");
+        assert!(!out_of_range.ends_with("gift: TargetFinder"));
+        assert_eq!(session.effect_intensity(1, "AnomalousTarget"), 0);
+
+        assert!(session.set_extra_round_targets(3, &mut world));
+        let eligible = session
+            .interact_tree(5, 1, &players, &mut world, &mut server, open_at)
+            .expect("a second SCP opened a gift with five round targets");
+        assert!(eligible.ends_with("gift: TargetFinder"), "{eligible}");
+        assert_eq!(session.effect_intensity(1, "AnomalousTarget"), 1);
+        assert_eq!(session.effect_intensity(2, "AnomalousTarget"), 1);
+        assert_eq!(session.effect_intensity(3, "AnomalousTarget"), 0);
+        assert_eq!(session.effect_intensity(5, "AnomalousTarget"), 0);
     }
 
     #[test]

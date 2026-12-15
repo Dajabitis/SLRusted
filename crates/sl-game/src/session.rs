@@ -6256,14 +6256,18 @@ impl Session {
         }
     }
 
-    fn sync_round_target_count(&self, world: &mut World) {
-        let Some(summary) = &self.summary else {
-            return;
-        };
+    fn round_class_list(&self) -> ClassList {
         let mut class_list = ClassList::default();
         for (&conn, state) in &self.roles {
             class_list.add(state.role, self.team_of(conn) as u8);
         }
+        class_list
+    }
+
+    fn sync_round_target_count(&self, world: &mut World) {
+        let Some(summary) = &self.summary else {
+            return;
+        };
         if let Some(object) = world.get_mut(summary.net_id) {
             let _ = set_sync_var(
                 &self.schema,
@@ -6271,7 +6275,7 @@ impl Session {
                 object,
                 round_end::COMPONENT,
                 "_targetCount",
-                json!(class_list.targets()),
+                json!(self.round_class_list().targets()),
             );
         }
     }
