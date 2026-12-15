@@ -527,6 +527,20 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetMedkitStartBridgeV1(uint schema, nuint bytes, IntPtr callback, nuint context)
+    {
+        try { return manager?.SetMedkitStartBridge(schema, bytes, callback, context) ?? 1; }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostMedkitStartV1(ulong token, int connection, ulong incarnation, uint serial, int bleeding)
+    {
+        try { return manager?.InvokeMedkitStart(token, connection, incarnation, serial, bleeding) ?? -1; }
+        catch (Exception) { return -2; } // Do not let a policy exception cross the ABI.
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int SetNegotiatedServiceDispatchV1(uint version, nuint size, IntPtr callback, IntPtr context)
     {
         if (manager is null || version != 1 || size != (nuint)IntPtr.Size ||

@@ -3,7 +3,7 @@ namespace SLForge.SDK.Plugin;
 /// <summary>One delay followed by one owner-queue entry. No extra event or game clock.</summary>
 internal sealed class OwnerSchedule : IDisposable
 {
-    readonly CancellationTokenSource cancellation = new();
+    readonly CancellationTokenSource cancellation;
     readonly CancellationTokenRegistration generation;
     readonly object gate = new();
     bool stopping;
@@ -14,6 +14,8 @@ internal sealed class OwnerSchedule : IDisposable
     internal OwnerSchedule(OwnerQueue queue, CancellationToken lifetime, PluginLogger log,
         TimeSpan delay, Action action, bool repeat, Func<TimeSpan, CancellationToken, Task>? wait = null)
     {
+        if (MedkitStartPolicyPhase.IsActive) throw MedkitStartPolicyPhase.OwnerWorkRejected();
+        cancellation = new();
         var token = cancellation.Token;
         generation = lifetime.UnsafeRegister(static value => ((OwnerSchedule)value!).Dispose(), this);
         Completion = Run(queue, log, delay, action, repeat, wait ?? Task.Delay, token);

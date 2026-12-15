@@ -15,6 +15,7 @@ internal sealed class OwnerQueue
     internal void Post(Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
+        if (MedkitStartPolicyPhase.IsActive) throw MedkitStartPolicyPhase.OwnerWorkRejected();
         lock (gate)
         {
             if (stopped) throw new InvalidOperationException("SLForge owner queue stopped");
@@ -26,6 +27,7 @@ internal sealed class OwnerQueue
     internal Task Enqueue(Action action,CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(action);
+        if (MedkitStartPolicyPhase.IsActive) return Task.FromException(MedkitStartPolicyPhase.OwnerWorkRejected());
         if(cancellation.IsCancellationRequested) return Task.FromCanceled(cancellation);
         var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock(gate)

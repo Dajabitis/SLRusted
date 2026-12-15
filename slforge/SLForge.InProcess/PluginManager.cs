@@ -633,11 +633,13 @@ sealed unsafe partial class PluginManager : IDisposable
             enabledEntered=true;
             plugin.Patches.Damage.Register = patch => RegisterDamagePatch(scope, patch);
             plugin.Patches.Medkit.Register = policy => RegisterMedkitPolicy(scope, policy);
+            plugin.Patches.Medkit.RegisterStartAdmission = policy => RegisterMedkitStartAdmission(scope, policy);
             try { WithTag(generationTag,plugin.OnEnabled); }
             finally
             {
                 plugin.Patches.Damage.Register = null;
                 plugin.Patches.Medkit.Register = null;
+                plugin.Patches.Medkit.RegisterStartAdmission = null;
                 scope.Registering = false;
             }
             // Fast path: remember whether the legacy virtuals are overridden so events
@@ -676,6 +678,7 @@ sealed unsafe partial class PluginManager : IDisposable
         {
             EndDamagePatchScope(generationTag);
             EndMedkitActivationScope(generationTag);
+            EndMedkitStartAdmissionScope(generationTag);
             PluginObjectTracker.EndPointLightScope(generationTag);
             WithTag(generationTag, () => SceneObject.Retire(generationTag));
             NegotiatedService.EndScope(generationTag);
@@ -737,6 +740,7 @@ sealed unsafe partial class PluginManager : IDisposable
         RebuildIds();
         EndDamagePatchScope(item.GenerationTag);
         EndMedkitActivationScope(item.GenerationTag);
+        EndMedkitStartAdmissionScope(item.GenerationTag);
         PluginObjectTracker.EndPointLightScope(item.GenerationTag);
         WithTag(item.GenerationTag, () => SceneObject.Retire(item.GenerationTag));
         NegotiatedService.EndScope(item.GenerationTag);

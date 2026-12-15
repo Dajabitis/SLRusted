@@ -37,7 +37,15 @@ type Decide = dyn Fn(MedkitStartAdmission) -> Result<MedkitStartDecision, Medkit
 
 struct Binding {
     lease: Weak<()>,
-    decide: Box<Decide>,
+    decide: Arc<Decide>,
+}
+
+struct Evaluation<'a>(&'a AtomicBool);
+
+impl Drop for Evaluation<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// One exclusive policy on this EventBus, owned by a live plugin generation.
@@ -45,15 +53,27 @@ pub struct MedkitStartPolicy {
     owner: ThreadId,
     binding: Mutex<Option<Binding>>,
     active: AtomicBool,
+    evaluating: AtomicBool,
 }
 
 impl EventBus {
     pub fn medkit_start_policy(&mut self) -> &MedkitStartPolicy {
+        self.shared_medkit_start_policy()
+    }
+
+    /// The optional managed host must not keep an EventBus alive after detach.
+    #[doc(hidden)]
+    pub fn medkit_start_policy_for_host(&mut self) -> Weak<MedkitStartPolicy> {
+        Arc::downgrade(self.shared_medkit_start_policy())
+    }
+
+    fn shared_medkit_start_policy(&mut self) -> &Arc<MedkitStartPolicy> {
         self.medkit_start_policy.get_or_insert_with(|| {
-            Box::new(MedkitStartPolicy {
+            Arc::new(MedkitStartPolicy {
                 owner: thread::current().id(),
                 binding: Mutex::new(None),
                 active: AtomicBool::new(false),
+                evaluating: AtomicBool::new(false),
             })
         })
     }
@@ -83,6 +103,9 @@ impl MedkitStartPolicy {
         if schema != SCHEMA {
             return Err(Error::InvalidSchema);
         }
+        if self.evaluating.load(Ordering::Acquire) {
+            return Err(Error::Busy);
+        }
         let Some(_live) = lease.upgrade() else {
             return Err(Error::Stale);
         };
@@ -95,7 +118,7 @@ impl MedkitStartPolicy {
         }
         let stale = slot.replace(Binding {
             lease,
-            decide: Box::new(decide),
+            decide: Arc::new(decide),
         });
         self.active.store(true, Ordering::Release);
         drop(slot);
@@ -107,6 +130,9 @@ impl MedkitStartPolicy {
         use MedkitStartPolicyError as Error;
         if self.owner != thread::current().id() {
             return Err(Error::WrongThread);
+        }
+        if self.evaluating.load(Ordering::Acquire) {
+            return Err(Error::Busy);
         }
         let mut slot = self.binding.try_lock().map_err(|_| Error::Busy)?;
         if slot
@@ -130,6 +156,7 @@ impl MedkitStartPolicy {
             || request.connection_id < 0
             || request.player_incarnation == 0
             || request.serial == 0
+            || self.evaluating.load(Ordering::Acquire)
         {
             return UseVanilla;
         }
@@ -139,17 +166,28 @@ impl MedkitStartPolicy {
         let Some(row) = slot.as_ref() else {
             return UseVanilla;
         };
-        let Some(_live) = row.lease.upgrade() else {
+        let Some(live) = row.lease.upgrade() else {
             let stale = slot.take();
             self.active.store(false, Ordering::Release);
             drop(slot);
             drop(stale);
             return UseVanilla;
         };
-        catch_unwind(AssertUnwindSafe(|| (row.decide)(request)))
+        let decide = Arc::clone(&row.decide);
+        self.evaluating.store(true, Ordering::Release);
+        let _evaluation = Evaluation(&self.evaluating);
+        drop(slot);
+        // Keep only this decision and lease while foreign code runs. Owner
+        // affinity plus the evaluation flag decline reentry without a lock.
+        let result = catch_unwind(AssertUnwindSafe(|| decide(request)))
             .ok()
             .and_then(Result::ok)
-            .unwrap_or(UseVanilla)
+            .unwrap_or(UseVanilla);
+        if Arc::strong_count(&live) > 1 {
+            result
+        } else {
+            UseVanilla
+        }
     }
 }
 
@@ -159,6 +197,63 @@ mod tests {
     use MedkitStartDecision::{DenyStart, UseVanilla};
     use MedkitStartPolicyError as Error;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn start_decision_releases_lock_and_declines_reentry() {
+        let request = MedkitStartAdmission {
+            connection_id: 1,
+            player_incarnation: 101,
+            serial: 201,
+            bleeding_intensity: 51,
+        };
+        let mut bus = EventBus::default();
+        let host_handle = bus.medkit_start_policy_for_host();
+        let registry = host_handle.upgrade().unwrap();
+        let lease = Arc::new(());
+        let weak = Arc::downgrade(&lease);
+        let decision_lease = weak.clone();
+        let fail = Arc::new(AtomicBool::new(false));
+        let decision_fail = fail.clone();
+        registry
+            .register(SCHEMA, weak, move |request| {
+                let registry = host_handle.upgrade().unwrap();
+                let lease = decision_lease.upgrade().unwrap();
+                assert!(registry.binding.try_lock().is_ok());
+                assert_eq!(registry.evaluate(request), UseVanilla);
+                assert_eq!(registry.retire(&lease), Err(Error::Busy));
+                assert_eq!(
+                    registry.register(SCHEMA, Arc::downgrade(&lease), |_| Ok(UseVanilla)),
+                    Err(Error::Busy)
+                );
+                assert!(
+                    !decision_fail.load(Ordering::Acquire),
+                    "fixture admission unwind"
+                );
+                Ok(DenyStart)
+            })
+            .unwrap();
+        assert_eq!(registry.evaluate(request), DenyStart);
+        fail.store(true, Ordering::Release);
+        assert_eq!(registry.evaluate(request), UseVanilla);
+        fail.store(false, Ordering::Release);
+        assert_eq!(registry.evaluate(request), DenyStart);
+        assert_eq!(registry.retire(&lease), Ok(true));
+        assert!(bus.active_medkit_start_policy().is_none());
+
+        // Losing the authoritative owner while a copied decision still
+        // holds a temporary lease must not publish that decision.
+        let owner = Arc::new(Mutex::new(Some(Arc::new(()))));
+        let weak = Arc::downgrade(owner.lock().unwrap().as_ref().unwrap());
+        registry
+            .register(SCHEMA, weak, move |_| {
+                let _retired = owner.lock().unwrap().take();
+                Ok(DenyStart)
+            })
+            .unwrap();
+        assert_eq!(registry.evaluate(request), UseVanilla);
+        assert_eq!(registry.evaluate(request), UseVanilla);
+        assert!(bus.active_medkit_start_policy().is_none());
+    }
 
     #[test]
     fn stock_medkit_start_uses_one_exact_lease_and_falls_back_to_native() {

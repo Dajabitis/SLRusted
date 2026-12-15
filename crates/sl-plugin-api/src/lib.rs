@@ -72,7 +72,7 @@ struct Subscription {
 pub struct EventBus {
     damage_patches: Option<std::sync::Arc<damage_patch::DamagePatches>>,
     medkit_policy: Option<std::sync::Arc<medkit_activation::MedkitPolicy>>,
-    medkit_start_policy: Option<Box<medkit_start_admission::MedkitStartPolicy>>,
+    medkit_start_policy: Option<std::sync::Arc<medkit_start_admission::MedkitStartPolicy>>,
     handlers: HashMap<TypeId, Vec<Subscription>>,
 }
 

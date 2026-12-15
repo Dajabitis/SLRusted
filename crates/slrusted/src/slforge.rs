@@ -1092,7 +1092,7 @@ unsafe extern "C" fn service_call(
         if ctx
             .host
             .as_ref()
-            .map(|host| host.check().is_err())
+            .map(|host| !host.service_dispatch_allowed())
             .unwrap_or(true)
         {
             return 2;
@@ -1233,7 +1233,11 @@ unsafe extern "C" fn negotiated_service(
         let Ok(mut ctx) = context.try_borrow_mut() else {
             return 2;
         };
-        if !ctx.host.as_ref().is_some_and(|host| host.check().is_ok()) {
+        if !ctx
+            .host
+            .as_ref()
+            .is_some_and(|host| host.service_dispatch_allowed())
+        {
             return 2;
         }
         let Some(input) = input_bytes(input_ptr, input_len) else {
@@ -1322,7 +1326,7 @@ unsafe extern "C" fn service_drain(
         if ctx
             .host
             .as_ref()
-            .map(|host| host.check().is_err())
+            .map(|host| !host.service_dispatch_allowed())
             .unwrap_or(true)
         {
             return 2;

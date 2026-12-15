@@ -27,6 +27,7 @@ use sl_plugin_api::{
 
 mod damage_patch;
 mod medkit_activation;
+mod medkit_start_admission;
 mod player_view;
 mod private_point_light;
 pub use player_view::{PlayerViewApiV1, PlayerViewPositionV1};
@@ -877,8 +878,10 @@ pub struct Host {
     invoke_damage_patch: Option<ManagedFunction<damage_patch::Invoke>>,
     set_medkit_activation: Option<ManagedFunction<medkit_activation::Setter>>,
     invoke_medkit_activation: Option<ManagedFunction<medkit_activation::Invoke>>,
-    // The same protected phase serves both pure gameplay policy callbacks.
+    medkit_start_bridge: Option<medkit_start_admission::Exports>,
+    // All scalar gameplay policy callbacks use the protected live-game phase.
     in_damage_patch: AtomicBool,
+    in_medkit_start: AtomicBool,
     set_game_api: ManagedFunction<ManagedSetGameApi>,
     set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
     set_gameplay_api: Option<ManagedFunction<ManagedSetGameplayApi>>,
@@ -1462,6 +1465,21 @@ impl Host {
                 pdcstr!("HostMedkitActivationV1"),
             )
             .ok();
+        let medkit_start_setter = loader
+            .get_function_with_unmanaged_callers_only::<medkit_start_admission::SetterFn>(
+                name,
+                pdcstr!("SetMedkitStartBridgeV1"),
+            )
+            .ok();
+        let medkit_start_invoke = loader
+            .get_function_with_unmanaged_callers_only::<medkit_start_admission::InvokeFn>(
+                name,
+                pdcstr!("HostMedkitStartV1"),
+            )
+            .ok();
+        let medkit_start_bridge = medkit_start_setter
+            .zip(medkit_start_invoke)
+            .map(|(setter, invoke)| medkit_start_admission::Exports { setter, invoke });
         let set_negotiated_services = loader
             .get_function_with_unmanaged_callers_only::<SetNegotiatedServicesFn>(
                 name,
@@ -1685,7 +1703,9 @@ impl Host {
             invoke_damage_patch,
             set_medkit_activation,
             invoke_medkit_activation,
+            medkit_start_bridge,
             in_damage_patch: AtomicBool::new(false),
+            in_medkit_start: AtomicBool::new(false),
             set_game_api,
             set_player_api,
             pending_work,
@@ -3839,6 +3859,12 @@ impl Host {
             && self.depth.load(Ordering::Acquire) == 1
     }
 
+    /// Service dispatch uses the existing owner/active check. A managed stock
+    /// Medkit admission is also read-only with respect to native services.
+    pub fn service_dispatch_allowed(&self) -> bool {
+        self.check().is_ok() && !self.in_medkit_start.load(Ordering::Acquire)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn call_managed_service(
         &self,
@@ -4027,6 +4053,9 @@ impl Host {
         // be retired while a failed stop may still dispatch callbacks that measure costs.
         let status = unsafe { (self.stop)() };
         if status != 0 {
+            // StopHost can clear its static manager before Dispose throws.
+            // Retire this optional target without depending on a second stop.
+            medkit_start_admission::detach(self);
             return Err(format!("managed shutdown failed: {status}"));
         }
         if let Some(setter) = &self.set_cost_sink {
@@ -4037,6 +4066,7 @@ impl Host {
         clear_interest512();
         damage_patch::detach(self);
         medkit_activation::detach(self);
+        medkit_start_admission::detach(self);
         cost::release_sink(self.cost_sink_token);
         self.active.store(false, Ordering::Release);
         *self
@@ -4059,6 +4089,7 @@ impl Host {
         }
         damage_patch::detach(self);
         medkit_activation::detach(self);
+        medkit_start_admission::detach(self);
         cost::release_sink(self.cost_sink_token);
         *self
             .subscription_lifetime
@@ -4454,6 +4485,9 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
     }
     if let Err(error) = medkit_activation::attach(host, bus) {
         eprintln!("SLForge: Medkit activation bridge unavailable: {error}");
+    }
+    if let Err(error) = medkit_start_admission::attach(host, bus) {
+        eprintln!("SLForge: Medkit start admission bridge unavailable: {error}");
     }
     Ok(())
 }

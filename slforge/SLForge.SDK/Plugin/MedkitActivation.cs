@@ -13,7 +13,7 @@ public enum MedkitDecision
 }
 
 /// <summary>One opt-in generation-scoped policy for ordinary Medkits.</summary>
-public sealed class MedkitActivationHooks
+public sealed partial class MedkitActivationHooks
 {
     public const string Target = "Medicine.MedkitActivation";
     public const uint Schema = 1;

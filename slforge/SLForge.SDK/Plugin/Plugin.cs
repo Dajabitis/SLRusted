@@ -624,6 +624,7 @@ public abstract partial class Plugin
     protected Task RunOnServerAsync(Func<Task> work, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(work);
+        if (MedkitStartPolicyPhase.IsActive) return Task.FromException(MedkitStartPolicyPhase.OwnerWorkRejected());
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Unload cancels the returned task even if the work itself never finishes.
         var lifetimeRegistration = LifetimeToken.Register(() => completion.TrySetCanceled(LifetimeToken));
