@@ -1,9 +1,10 @@
 //! Central Server listing IO. The owner thread alone applies the returned effects.
 
 use std::{
-    io::Read,
+    fs,
+    io::{self, Read, Write},
     net::IpAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     time::Instant,
 };
@@ -255,10 +256,47 @@ fn read_passcode(path: &Path) -> Option<String> {
     (value.len() as u64 <= TOKEN_FILE_LIMIT).then(|| value.trim().to_owned())
 }
 
-fn cache_passcode(path: &Path, passcode: &str) -> std::io::Result<()> {
-    let temporary: PathBuf = path.with_extension("tmp");
-    std::fs::write(&temporary, passcode)?;
-    std::fs::rename(temporary, path)
+fn cache_passcode(path: &Path, passcode: &str) -> io::Result<()> {
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "verification cache has no file name",
+        )
+    })?;
+    // The configured directory and its ancestors are a trust boundary. Resolve it
+    // once to keep both paths in the same directory without changing directory ACLs.
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?;
+    let destination = directory.join(name);
+    let temporary = directory.join(format!(
+        ".slrusted-verify-{:032x}.tmp",
+        rand::random::<u128>()
+    ));
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Set the mode before writing any credential bytes. Windows uses the
+        // directory's inherited ACL, which must be configured by the operator.
+        options.mode(0o600);
+    }
+
+    let mut file = options.open(&temporary)?;
+    let written = file
+        .write_all(passcode.as_bytes())
+        .and_then(|()| file.sync_all());
+    // Close the handle before replacement or cleanup, including on Windows.
+    drop(file);
+    let saved = written.and_then(|()| fs::rename(&temporary, destination));
+    if saved.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    saved
 }
 
 #[cfg(test)]
@@ -266,10 +304,53 @@ mod tests {
     use std::{
         io::{Read, Write},
         net::{IpAddr, Ipv4Addr, TcpListener},
+        path::PathBuf,
         time::Duration,
     };
 
     use super::*;
+
+    fn passcode_fixture_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slrusted-passcode-fixture-{:032x}",
+            rand::random::<u128>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn passcode_cache_replaces_complete_file_with_private_mode() {
+        let dir = passcode_fixture_dir();
+        let path = dir.join("verkey.txt");
+        cache_passcode(&path, "first fixture value").unwrap();
+        assert_eq!(read_passcode(&path).as_deref(), Some("first fixture value"));
+        cache_passcode(&path, "second fixture").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second fixture");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        }
+
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn passcode_cache_keeps_destination_and_cleans_failed_replace() {
+        let dir = passcode_fixture_dir();
+        let path = dir.join("verkey.txt");
+        // A deployment mistake can leave a directory at the destination.
+        fs::create_dir(&path).unwrap();
+        assert!(cache_passcode(&path, "unused fixture value").is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
 
     fn test_config(app_folder: PathBuf, online: bool, listing: bool) -> sl_config::Config {
         let mut config = sl_config::Config::default();
