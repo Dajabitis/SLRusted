@@ -1338,16 +1338,16 @@ impl Effects {
         &mut self,
         conn: ConnectionId,
         item: i32,
-        now: f64,
+        simulation_now: f64,
         players: &Players,
         world: &mut World,
     ) {
-        // `Hexed.OnHeal` (ICustomHealableEffect): adrenaline does not clear the
-        // effect, it multiplies the remaining time by 0.5.
+        // `Hexed.OnHeal` (ICustomHealableEffect): adrenaline halves the effect's
+        // remaining TimeLeft, which advances with scaled Time.deltaTime.
         if item == item::ADRENALINE
             && let Some(expires_at) = self.expires.get_mut(&(conn, Effect::Hexed))
         {
-            *expires_at = now + (*expires_at - now).max(0.0) * 0.5;
+            *expires_at = simulation_now + (*expires_at - simulation_now).max(0.0) * 0.5;
         }
         // `Bleeding.IsHealable`: SCP-500 resets the damage per tick but does not disable the
         // effect (it returns false), the medkit heals it away.

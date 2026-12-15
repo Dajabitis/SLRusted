@@ -5159,7 +5159,8 @@ impl Session {
                     let suppress_payload = item == item::MEDKIT
                         && self.suppress_medkit_payload(c, s, server.plugin_events());
                     if !suppress_payload {
-                        self.effects.use_medicine(c, item, now, players, world);
+                        self.effects
+                            .use_medicine(c, item, simulation_now, players, world);
                     }
                     if Self::cola_effect(item).is_some() {
                         self.activate_cola(c, item, players, world);

@@ -156,6 +156,10 @@ impl Setup {
     }
 
     fn start_use(&mut self, item_type: i32) -> u16 {
+        self.start_use_with_simulation(item_type, self.now)
+    }
+
+    fn start_use_with_simulation(&mut self, item_type: i32, simulation_now: f64) -> u16 {
         let serial = {
             let inv = self.session.inventories_mut().unwrap();
             let serial = inv
@@ -175,10 +179,13 @@ impl Setup {
         };
         let mut payload = vec![0];
         payload.extend_from_slice(&serial.to_le_bytes());
-        assert!(
-            self.session
-                .on_usable(1, &payload, &mut self.server, self.now)
-        );
+        assert!(self.session.on_usable_with_simulation(
+            1,
+            &payload,
+            &mut self.server,
+            self.now,
+            simulation_now,
+        ));
         serial
     }
 
@@ -368,6 +375,45 @@ fn anti_cola_and_metal_use_stock_medicine_timers() {
     }
     assert!(!s.session.inventories().unwrap().has_item(1, item::SCP500));
     assert_eq!(s.session.effect_intensity(1, "Metal"), 1);
+}
+
+#[test]
+fn adrenaline_halves_hexed_on_the_simulation_clock() {
+    let Some(mut s) = setup() else {
+        return;
+    };
+    assert!(
+        s.session
+            .enable_effect(1, "Hexed", 10.0, &s.players, &mut s.world)
+    );
+    assert_eq!(s.session.effect_intensity(1, "Hexed"), 1);
+
+    // Prior idle mode left a wall/level-time offset, but both clocks now run at 1x.
+    let sim_start = s.now;
+    s.now += 10.0;
+    s.start_use_with_simulation(item::ADRENALINE, sim_start);
+    let advance = |s: &mut Setup, elapsed, dt| {
+        s.session.update_with_simulation(
+            &s.players,
+            &mut s.world,
+            &mut s.server,
+            &[(1, "unit".into())],
+            s.now + elapsed,
+            sim_start + elapsed,
+            dt,
+        );
+    };
+    advance(&mut s, 0.8, 0.8);
+    assert_eq!(s.session.effect_intensity(1, "Invigorated"), 0);
+    advance(&mut s, 1.0, 0.2);
+    assert_eq!(s.session.effect_intensity(1, "Invigorated"), 1);
+    assert_eq!(s.session.effect_intensity(1, "Hexed"), 1);
+
+    // Activation was at +1s, with 9s left: expiry is +1s + (9s / 2).
+    advance(&mut s, 5.49, 4.49);
+    assert_eq!(s.session.effect_intensity(1, "Hexed"), 1);
+    advance(&mut s, 5.51, 0.02);
+    assert_eq!(s.session.effect_intensity(1, "Hexed"), 0);
 }
 
 fn hit(s: &mut Setup, damage: f32, translation_id: u8) -> bool {
