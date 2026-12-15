@@ -4,7 +4,7 @@
 //! then messages, each prefixed with its var-uint length. A message is a `u16` id
 //! ([`crate::message_id`]) followed by its payload.
 
-use crate::buffer::{NetworkReader, NetworkWriter, ReadError};
+use crate::buffer::{NetworkReader, NetworkWriter, ReadError, ReadResult};
 
 /// `Batcher.TimestampSize`.
 pub const TIMESTAMP_SIZE: usize = 8;
@@ -80,10 +80,36 @@ pub fn unbatch(batch: &[u8]) -> Result<(f64, Vec<&[u8]>), ReadError> {
     let timestamp = r.read_f64()?;
     let mut messages = Vec::new();
     while r.remaining() > 0 {
-        let len = r.read_var_u64()? as usize;
-        messages.push(r.read_bytes(len)?);
+        messages.push(read_frame(&mut r)?);
     }
     Ok((timestamp, messages))
+}
+
+fn read_frame<'a>(reader: &mut NetworkReader<'a>) -> ReadResult<&'a [u8]> {
+    let len = usize::try_from(reader.read_var_u64()?)
+        .map_err(|_| ReadError::InvalidData("frame length does not fit usize"))?;
+    reader.read_bytes(len)
+}
+
+/// Validates the complete framing of an inbound batch before exposing any of its frames.
+///
+/// Both passes borrow the same immutable bytes; the iterator retains only a cursor and an
+/// exact count, not a frame table. Every frame consumes at least a length prefix and a u16
+/// message id. Work is bounded by the bytes admitted by transport, without a new count cutoff.
+pub fn validated_frames(
+    batch: &[u8],
+) -> ReadResult<(f64, impl ExactSizeIterator<Item = ReadResult<&[u8]>> + '_)> {
+    let mut reader = NetworkReader::new(batch);
+    let timestamp = reader.read_f64()?;
+    let mut scan = reader.clone();
+    let mut count = 0usize;
+    while scan.remaining() != 0 {
+        if read_frame(&mut scan)?.len() < std::mem::size_of::<u16>() {
+            return Err(ReadError::InvalidData("frame is missing a message id"));
+        }
+        count += 1;
+    }
+    Ok((timestamp, (0..count).map(move |_| read_frame(&mut reader))))
 }
 
 /// `NetworkMessages.Pack`: id, then the payload.
@@ -118,6 +144,39 @@ mod tests {
             expected.write_var_u64(len as u64).write_bytes(&message);
         }
         assert_eq!(batcher.take_batch().unwrap(), expected.into_bytes());
+    }
+
+    #[test]
+    fn validated_frames_borrow_the_exact_capacity_in_wire_order() {
+        use crate::messages::Message;
+
+        let mut batcher = Batcher::new(1024);
+        let packed =
+            [Message::Ready, Message::TimeSnapshot, Message::AddPlayer].map(|m| m.encode());
+        let timestamp = 1.25_f64;
+        for message in &packed {
+            batcher.add_message(message, timestamp);
+        }
+        let batch = batcher.take_batch().unwrap();
+        assert!(batcher.take_batch().is_none());
+
+        // These ordinary messages consist of a short length prefix and the id.
+        let min_frame_size = 1 + std::mem::size_of::<u16>();
+        let (actual_timestamp, mut frames) = validated_frames(&batch).unwrap();
+        assert_eq!(actual_timestamp.to_bits(), timestamp.to_bits());
+        assert_eq!(
+            frames.len(),
+            (batch.len() - TIMESTAMP_SIZE) / min_frame_size
+        );
+        assert_eq!(frames.len(), packed.len());
+        for (i, message) in packed.iter().enumerate() {
+            let frame = frames.next().unwrap().unwrap();
+            assert_eq!(frame, message.as_slice());
+            let start = TIMESTAMP_SIZE + i * min_frame_size + 1;
+            assert!(std::ptr::eq(frame, &batch[start..start + message.len()]));
+            assert_eq!(frames.len(), packed.len() - i - 1);
+        }
+        assert!(frames.next().is_none());
     }
 
     #[test]

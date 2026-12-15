@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use litenet::DeliveryMethod;
-use mirror_proto::{Batcher, Message, NetworkWriter, RemoteCall, unbatch, unpack};
+use mirror_proto::batch::validated_frames;
+use mirror_proto::{Batcher, Message, NetworkWriter, RemoteCall, unpack};
 use sl_metrics::Metrics;
 use sl_plugin_api::{Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus};
 
@@ -529,7 +530,7 @@ impl MirrorServer {
         if !self.connections.contains_key(&conn) {
             return;
         }
-        let Ok((timestamp, messages)) = unbatch(data) else {
+        let Ok((timestamp, frames)) = validated_frames(data) else {
             if let Some(m) = &self.metrics {
                 m.malformed_disconnects.inc();
             }
@@ -538,10 +539,10 @@ impl MirrorServer {
         };
         if let Some(m) = &self.metrics {
             m.batches_in.inc();
-            m.messages_in.add(messages.len() as u64);
+            m.messages_in.add(frames.len() as u64);
         }
-        for message in messages {
-            if message.len() < 2 || !self.dispatch(conn, message, timestamp, now) {
+        for frame in frames {
+            if !frame.is_ok_and(|message| self.dispatch(conn, message, timestamp, now)) {
                 if let Some(m) = &self.metrics {
                     m.malformed_disconnects.inc();
                 }
@@ -877,6 +878,30 @@ mod tests {
     fn mirror_server_remains_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<MirrorServer>();
+    }
+
+    #[test]
+    fn validated_frames_dispatch_normal_mirror_events_in_order() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        server.on_connected(1, 0.0);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Connected(1)));
+
+        let mut batcher = Batcher::new(1024);
+        let timestamp = 0.5_f64;
+        for message in [Message::Ready, Message::TimeSnapshot, Message::AddPlayer] {
+            batcher.add_message(&message.encode(), timestamp);
+        }
+        server.on_data(1, &batcher.take_batch().unwrap(), 1.0);
+
+        assert_eq!(
+            server.remote_timestamp(1).map(f64::to_bits),
+            Some(timestamp.to_bits())
+        );
+        assert!(server.is_ready(1));
+        assert_eq!(server.poll_event(), Some(ServerEvent::Ready(1)));
+        assert_eq!(server.poll_event(), Some(ServerEvent::AddPlayer(1)));
+        assert_eq!(server.poll_event(), None);
+        assert_eq!(server.poll_disconnect(), None);
     }
 
     #[test]
