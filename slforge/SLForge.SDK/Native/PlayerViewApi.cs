@@ -47,7 +47,7 @@ public static unsafe partial class SlForgeGame
         if (!HasPlayerViewApiV1) return false;
         Ensure();
         PlayerViewPositionNative value = default;
-        if (!Accepted(playerViewApi.EffectivePosition(Api.Ctx, player, &value))) return false;
+        if (!GameInterop.Accepted(playerViewApi.EffectivePosition(Api.Ctx, player, &value))) return false;
         position = new Vector3(value.X, value.Y, value.Z);
         return true;
     }
