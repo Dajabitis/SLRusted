@@ -6,6 +6,7 @@ use crate::packet::{
     CHANNELED_HEADER_SIZE, DeliveryMethod, MAX_SEQUENCE, Packet, Property, WINDOW_SIZE, read_u16,
     relative_sequence, write_u16,
 };
+use crate::reorder::{ReceiveReorder, ReorderCredit};
 
 /// What a channel hands back to its peer.
 pub(crate) struct ChannelIo<'a> {
@@ -79,9 +80,14 @@ impl Channel {
     }
 
     /// `ProcessPacket`. Returns whether the channel now has something to send.
-    pub fn process_packet(&mut self, packet: Packet, io: &mut ChannelIo) -> bool {
+    pub fn process_packet(
+        &mut self,
+        packet: Packet,
+        io: &mut ChannelIo,
+        reorder: &mut ReorderCredit<'_>,
+    ) -> bool {
         match self {
-            Channel::Reliable(c) => c.process_packet(packet, io),
+            Channel::Reliable(c) => c.process_packet(packet, io, reorder),
             Channel::Sequenced(c) => c.process_packet(packet, io),
         }
     }
@@ -115,13 +121,12 @@ impl PendingPacket {
 
 pub(crate) struct ReliableChannel {
     id: u8,
-    ordered: bool,
     delivery: DeliveryMethod,
     outgoing: VecDeque<Packet>,
     bytes: usize,
     outgoing_acks: Packet,
     pending: Vec<PendingPacket>,
-    received_packets: Vec<Option<Packet>>,
+    received_packets: Option<ReceiveReorder<Packet>>,
     early_received: Vec<bool>,
     local_sequence: i32,
     remote_sequence: i32,
@@ -139,7 +144,6 @@ impl ReliableChannel {
         outgoing_acks.set_channel_id(id);
         Self {
             id,
-            ordered,
             delivery: if ordered {
                 DeliveryMethod::ReliableOrdered
             } else {
@@ -157,7 +161,7 @@ impl ReliableChannel {
                 };
                 WINDOW_SIZE
             ],
-            received_packets: vec![None; WINDOW_SIZE],
+            received_packets: ordered.then(ReceiveReorder::new),
             early_received: vec![false; WINDOW_SIZE],
             local_sequence: 0,
             remote_sequence: 0,
@@ -285,7 +289,42 @@ impl ReliableChannel {
         }
     }
 
-    fn process_packet(&mut self, packet: Packet, io: &mut ChannelIo) -> bool {
+    fn record_received_ack(&mut self, seq: i32, relative: i32) {
+        if relative >= WINDOW_SIZE as i32 {
+            let new_start =
+                (self.remote_window_start + relative - WINDOW_SIZE as i32 + 1) % MAX_SEQUENCE;
+            self.outgoing_acks.set_sequence(new_start as u16);
+            while self.remote_window_start != new_start {
+                let idx = self.remote_window_start as usize % WINDOW_SIZE;
+                self.outgoing_acks.0[4 + idx / 8] &= !(1u8 << (idx % 8));
+                self.remote_window_start = (self.remote_window_start + 1) % MAX_SEQUENCE;
+            }
+        }
+        self.must_send_acks = true;
+        let idx = seq as usize % WINDOW_SIZE;
+        self.outgoing_acks.0[4 + idx / 8] |= 1 << (idx % 8);
+    }
+
+    fn acknowledge_if_retained(
+        &mut self,
+        seq: i32,
+        relative: i32,
+        retain: impl FnOnce(&mut ReceiveReorder<Packet>) -> bool,
+    ) -> bool {
+        if !self.received_packets.as_mut().is_some_and(retain) {
+            // Do not advance the ACK window when no storage was committed.
+            return false;
+        }
+        self.record_received_ack(seq, relative);
+        true
+    }
+
+    fn process_packet(
+        &mut self,
+        packet: Packet,
+        io: &mut ChannelIo,
+        reorder: &mut ReorderCredit<'_>,
+    ) -> bool {
         if packet.property() == Some(Property::Ack) {
             self.process_ack(&packet);
             return false;
@@ -301,29 +340,32 @@ impl ReliableChannel {
         {
             return false;
         }
-        if relative >= WINDOW_SIZE as i32 {
-            let new_start =
-                (self.remote_window_start + relative - WINDOW_SIZE as i32 + 1) % MAX_SEQUENCE;
-            self.outgoing_acks.set_sequence(new_start as u16);
-            while self.remote_window_start != new_start {
-                let idx = self.remote_window_start as usize % WINDOW_SIZE;
-                self.outgoing_acks.0[4 + idx / 8] &= !(1u8 << (idx % 8));
-                self.remote_window_start = (self.remote_window_start + 1) % MAX_SEQUENCE;
-            }
-        }
-        self.must_send_acks = true;
         let idx = seq as usize % WINDOW_SIZE;
-        if self.outgoing_acks.0[4 + idx / 8] & (1 << (idx % 8)) != 0 {
-            return true; // duplicate: only the ack needs sending
+        // A window advance clears the reused bit for the new sequence. Until
+        // then an already-recorded packet only needs its acknowledgement again.
+        if relative < WINDOW_SIZE as i32
+            && self.outgoing_acks.0[4 + idx / 8] & (1 << (idx % 8)) != 0
+        {
+            self.must_send_acks = true;
+            return true;
         }
-        self.outgoing_acks.0[4 + idx / 8] |= 1 << (idx % 8);
+        if seq != self.remote_sequence && self.received_packets.is_some() {
+            let bytes = packet.0.capacity();
+            return self.acknowledge_if_retained(seq, relative, |window| {
+                window.store(seq, packet, bytes, reorder)
+            });
+        }
 
+        // The next expected packet does not require a reorder slot or credit.
+        self.record_received_ack(seq, relative);
         if seq == self.remote_sequence {
             self.process_incoming(packet, io);
             self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
-            if self.ordered {
-                while let Some(p) =
-                    self.received_packets[self.remote_sequence as usize % WINDOW_SIZE].take()
+            if self.received_packets.is_some() {
+                while let Some(p) = self
+                    .received_packets
+                    .as_mut()
+                    .and_then(|window| window.take_ready(self.remote_sequence, reorder))
                 {
                     self.process_incoming(p, io);
                     self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
@@ -336,13 +378,30 @@ impl ReliableChannel {
             }
             return true;
         }
-        if self.ordered {
-            self.received_packets[idx] = Some(packet);
-        } else {
-            self.early_received[idx] = true;
-            self.process_incoming(packet, io);
-        }
+        self.early_received[idx] = true;
+        self.process_incoming(packet, io);
         true
+    }
+}
+
+#[cfg(test)]
+mod receive_reorder_ack_tests {
+    use super::*;
+
+    #[test]
+    fn receive_reorder_credit_withheld_leaves_ack_state_unchanged() {
+        let mut channel = ReliableChannel::new(true, 2);
+        let before = channel.outgoing_acks.clone();
+        let cursor = (channel.remote_sequence, channel.remote_window_start);
+        // Model a storage refusal for ordinary pending work using the exact
+        // pre-ACK handoff. No input datagram or wire bytes are provided.
+        assert!(!channel.acknowledge_if_retained(1, 1, |_| false));
+        assert_eq!(channel.outgoing_acks, before);
+        assert_eq!(
+            (channel.remote_sequence, channel.remote_window_start),
+            cursor
+        );
+        assert!(!channel.must_send_acks);
     }
 }
 

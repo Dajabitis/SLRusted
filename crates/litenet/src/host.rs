@@ -13,6 +13,7 @@ use crate::packet::{
     MAX_PACKET_SIZE, MTU, PROTOCOL_ID, Packet, Property, read_i32, read_i64, read_u16,
     relative_sequence, verify, write_i32, write_i64, write_u16,
 };
+use crate::reorder::{ReorderBudget, ReorderUsage};
 
 /// `LiteNetLib.DisconnectReason`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +297,7 @@ struct Peer {
     fragment_id: u16,
     fragments: HashMap<u16, IncomingFragments>,
     reassembly_charge: ReassemblyCharge,
+    reorder_usage: ReorderUsage,
     was_connected: bool,
 }
 
@@ -337,6 +339,7 @@ impl Peer {
             fragment_id: 0,
             fragments: HashMap::new(),
             reassembly_charge: ReassemblyCharge::default(),
+            reorder_usage: ReorderUsage::default(),
             was_connected: false,
         }
     }
@@ -460,6 +463,7 @@ pub struct Host {
     transmit_bytes: usize,
     reliable_bytes: usize,
     reassembly_budget: ReassemblyBudget,
+    reorder_budget: ReorderBudget,
     reliable_discarded_bytes: u64,
     effective_acks: u64,
     reliable_retransmits: u64,
@@ -470,6 +474,7 @@ pub struct Host {
 impl Host {
     pub fn new(config: Config) -> Self {
         let reassembly_budget = ReassemblyBudget::for_config(&config);
+        let reorder_budget = ReorderBudget::for_ordered_channels(config.channels);
         let start = Instant::now();
         Self {
             config,
@@ -485,6 +490,7 @@ impl Host {
             transmit_bytes: 0,
             reliable_bytes: 0,
             reassembly_budget,
+            reorder_budget,
             reliable_discarded_bytes: 0,
             effective_acks: 0,
             reliable_retransmits: 0,
@@ -632,6 +638,7 @@ impl Host {
     fn remove_peer(&mut self, id: PeerId) {
         if let Some(mut peer) = self.peers.get_mut(id as usize).and_then(Option::take) {
             peer.clear_received_groups(&mut self.reassembly_budget);
+            self.reorder_budget.release_peer(&mut peer.reorder_usage);
             self.reliable_discarded_bytes = self
                 .reliable_discarded_bytes
                 .saturating_add(peer.reliable_bytes() as u64);
@@ -899,6 +906,7 @@ impl Host {
         self.reliable_bytes -= peer.reliable_bytes();
         peer.channels.iter_mut().for_each(|channel| *channel = None);
         peer.channel_active.fill(false);
+        self.reorder_budget.release_peer(&mut peer.reorder_usage);
         peer.clear_received_groups(&mut self.reassembly_budget);
         if force {
             peer.state = ConnectionState::Disconnected;
@@ -1209,7 +1217,13 @@ impl Host {
                         received: &mut received,
                         retransmits: &mut 0,
                     };
-                    peer.channel(idx).process_packet(packet, &mut io)
+                    let accepting = peer.state == ConnectionState::Connected;
+                    let mut reorder = self
+                        .reorder_budget
+                        .for_peer(&mut peer.reorder_usage, accepting);
+                    peer.channels[usize::from(idx)]
+                        .get_or_insert_with(|| Channel::new(idx))
+                        .process_packet(packet, &mut io, &mut reorder)
                 };
                 let released = before - peer.reliable_bytes();
                 self.reliable_bytes -= released;

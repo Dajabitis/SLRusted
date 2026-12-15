@@ -8,6 +8,7 @@ mod channel;
 pub mod data;
 pub mod host;
 pub mod packet;
+mod reorder;
 pub mod udp;
 
 pub use data::{DataReader, DataWriter, Malformed};
