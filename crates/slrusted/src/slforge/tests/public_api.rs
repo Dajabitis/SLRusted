@@ -28,6 +28,7 @@ struct Harness {
     now: f64,
 }
 
+mod cosmetic_fixture;
 mod scene_fixture;
 
 impl Harness {
@@ -43,6 +44,10 @@ impl Harness {
     }
 
     fn with_map() -> (Self, u32) {
+        Self::with_map_options(false)
+    }
+
+    fn with_map_options(toys: bool) -> (Self, u32) {
         let data = std::env::var_os("SLRUSTED_TEST_DATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
@@ -87,6 +92,21 @@ impl Harness {
         );
         session.set_rooms(sl_game::zones::Rooms::new(&facility));
         session.set_inventories(Inventories::new(items));
+        if toys {
+            let (loaded, missing) = session.set_admin_toy_templates(&templates, Some(0));
+            assert!(loaded > 0, "required toy templates missing: {missing:?}");
+            session.set_physics(
+                sl_physics::PhysicsWorld::new(
+                    sl_physics::Layers {
+                        names: vec!["Default".to_owned()],
+                        collision_matrix: vec![1],
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                &world,
+            );
+        }
         session.add_pickup_template(
             item::MEDKIT,
             templates.prefabs[&medkit_asset].clone(),
@@ -244,27 +264,31 @@ impl Harness {
     }
 
     fn connect(&mut self) -> sl_plugin_api::PlayerJoined {
-        self.server.on_connected(PLAYER, self.now);
+        self.connect_at(PLAYER)
+    }
+
+    fn connect_at(&mut self, conn: ConnectionId) -> sl_plugin_api::PlayerJoined {
+        self.server.on_connected(conn, self.now);
         let handle = self
             .players
-            .on_add_player(&mut self.world, &mut self.server, PLAYER, self.now)
+            .on_add_player(&mut self.world, &mut self.server, conn, self.now)
             .unwrap()
             .expect("new player");
-        self.session.on_player_added(PLAYER);
-        self.runtime.note_player_added(PLAYER);
+        self.session.on_player_added(conn);
+        self.runtime.note_player_added(conn);
         // Same order as the server's offline AddPlayer path.
         let _ = self.session.on_ready_client(
-            PLAYER,
+            conn,
             &self.players,
             &mut self.world,
             &mut self.server,
             self.now,
         );
         sl_plugin_api::PlayerJoined {
-            connection_id: PLAYER,
+            connection_id: conn,
             net_id: handle.net_id,
             player_id: handle.player_id,
-            player_incarnation: self.session.plugin_player_incarnation(PLAYER),
+            player_incarnation: self.session.plugin_player_incarnation(conn),
         }
     }
 

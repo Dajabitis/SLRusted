@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Nethost,
-    [Parameter(Mandatory = $true)][string]$Data
+    [Parameter(Mandatory = $true)][string]$Data,
+    [switch]$CosmeticProbe
 )
 # Isolated embedded Session, not a server. No sockets or real client.
 $ErrorActionPreference = 'Stop'
@@ -33,7 +34,15 @@ try {
         if ($LASTEXITCODE) { throw "Build failed for $project" }
     }
     $env:SLFORGE_GAMEPLAY_HOST = (Resolve-Path 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll').Path
-    $entries = [ordered]@{'scene-probe'='SceneProbe'; 'scene-observer'='SceneObserver'}
+    if ($CosmeticProbe) {
+        $entries = [ordered]@{'cosmetic-probe'='CosmeticProbe'; 'cosmetic-control'='CosmeticControl'}
+        $test = 'slforge::tests::public_api::cosmetic_fixture::cosmetic_delivery_round_trip'
+        $proof = '^SLFORGE_COSMETIC_OWNER_ENVELOPES=1$'
+    } else {
+        $entries = [ordered]@{'scene-probe'='SceneProbe'; 'scene-observer'='SceneObserver'}
+        $test = 'slforge::tests::public_api::scene_fixture::scene_owner_round_trip'
+        $proof = '^SLFORGE_SCENE_REAL_OWNER_VERIFIED=1$'
+    }
     foreach ($id in $entries.Keys) {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"
         New-Item -ItemType Directory -Path $plugin | Out-Null
@@ -42,10 +51,10 @@ try {
         [IO.File]::WriteAllText((Join-Path $plugin 'plugin.json'), $manifest)
     }
     Write-Output "Managed fixture: $env:SLFORGE_PUBLIC_API_FIXTURE"
-    $output = cargo test --offline --locked --jobs 2 -p slrusted --bin slrusted -- --ignored --exact slforge::tests::public_api::scene_fixture::scene_owner_round_trip --test-threads 1 --nocapture
+    $output = cargo test --offline --locked --jobs 2 -p slrusted --bin slrusted -- --ignored --exact $test --test-threads 1 --nocapture
     $code = $LASTEXITCODE
     $output | Write-Output
-    if ($code -or !($output -match '^SLFORGE_SCENE_REAL_OWNER_VERIFIED=1$')) {
+    if ($code -or !($output -match $proof) -or !($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
         throw 'Real lifecycle checks failed or the exact test did not run'
     }
 } finally {
