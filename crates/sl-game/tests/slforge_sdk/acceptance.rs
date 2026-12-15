@@ -9,7 +9,6 @@ use sl_game::admin::{self, Ctx, HandlerKind, Handlers, Requests, Sender, ServerI
 use sl_game::auth::{AuthSettings, Authentication};
 use sl_game::doors::Doors;
 use sl_game::slforge_sdk::*;
-use std::path::Path;
 
 impl Fixture {
     fn game(&mut self) -> Game<'_> {
@@ -72,6 +71,11 @@ impl Fixture {
     }
 
     fn banner(&mut self, targeted: bool, text: &str) {
+        let hits = self.banner_hits(targeted, text);
+        assert_eq!(hits, if targeted { [1, 0] } else { [1, 1] }, "{text}");
+    }
+
+    fn banner_hits(&mut self, targeted: bool, text: &str) -> [usize; 2] {
         let signature = if targeted {
             "System.Void Broadcast::TargetAddElement(Mirror.NetworkConnection,System.String,System.UInt16,Broadcast/BroadcastFlags)"
         } else {
@@ -95,11 +99,11 @@ impl Fixture {
                 }
             }
         }
-        assert_eq!(hits, if targeted { [1, 0] } else { [1, 1] }, "{text}");
+        hits
     }
 
     fn test_world(&mut self, plugins: &mut Plugins) {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/identities.json");
+        let path = super::fixture_data_root().join("world/identities.json");
         let templates = sl_proto::Templates::load(&self.schema, &path).unwrap();
         let door = templates
             .nested
@@ -168,6 +172,66 @@ fn spectator_join_gets_a_welcome_without_an_inventory_mutation() {
     f.banner(true, "Welcome!");
     assert_eq!(f.medkits(), before);
     plugins.shutdown(&mut f.game());
+}
+
+#[test]
+fn sender_command_is_private_and_never_retargets_a_new_life_or_plugin() {
+    let Some(mut f) = fixture() else { return };
+    let mut plugins = Plugins::default();
+    let run = |f: &mut Fixture| f.command(Sender::Player(1), "rp-status");
+    assert_eq!(run(&mut f), "Unknown command!");
+    assert!(!plugins.has_pending());
+    plugins.load(&mut f.game(), AdminCommands).unwrap();
+    assert_eq!(
+        f.command(Sender::Console, "rp-status"),
+        "Status not queued."
+    );
+    assert_eq!(
+        f.command(Sender::Player(1), "rp-status 2"),
+        "Usage: rp-status"
+    );
+    assert!(!plugins.has_pending());
+    assert_eq!(run(&mut f), "Status queued.");
+    assert_eq!(f.banner_hits(true, "On duty."), [0, 0], "no eager reply");
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    f.banner(true, "On duty.");
+
+    assert_eq!(run(&mut f), "Status queued.");
+    let before = f.session.plugin_player_incarnation(1);
+    f.set_scientist(1);
+    assert_ne!(before, f.session.plugin_player_incarnation(1));
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    assert_eq!(f.banner_hits(true, "On duty."), [0, 0], "new life");
+
+    assert_eq!(run(&mut f), "Status queued.");
+    let old = f.session.plugin_player_incarnation(1);
+    let net = f.players.get(1).unwrap().net_id;
+    f.session.on_disconnected(1, Some(net));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 1, f.now);
+    f.server.on_disconnected(1);
+    f.server.on_connected(1, f.now);
+    f.server.set_ready(1);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 1, f.now)
+        .unwrap();
+    f.session.on_player_added(1);
+    f.set_scientist(1);
+    assert_ne!(old, f.session.plugin_player_incarnation(1));
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    assert_eq!(f.banner_hits(true, "On duty."), [0, 0], "reused slot");
+
+    assert_eq!(run(&mut f), "Status queued.");
+    plugins.unload::<AdminCommands>(&mut f.game()).unwrap();
+    plugins.load(&mut f.game(), AdminCommands).unwrap();
+    assert_eq!(plugins.drain(&mut f.game()), Ok(0));
+    assert_eq!(f.banner_hits(true, "On duty."), [0, 0], "retired plugin");
+    assert_eq!(run(&mut f), "Status queued.");
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    f.banner(true, "On duty.");
+    plugins.shutdown(&mut f.game());
+    assert_eq!(run(&mut f), "Unknown command!");
+    assert!(!plugins.has_pending());
 }
 
 #[test]

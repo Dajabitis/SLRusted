@@ -121,8 +121,38 @@ internal static unsafe partial class Program
         SlForgeGame.Reset();
     }
 
+    sealed class SenderProbe : Plugin
+    {
+        public override void OnEnabled() { }
+        public override void OnDisabled() { }
+        public bool Queue(PluginCommandContext command, Action<Player> action,
+            CancellationToken cancellation = default) => TryPostForSender(command, action, cancellation);
+    }
+
     static void PublicPlayerTests(Player player)
     {
+        var sender = new SenderProbe();
+        PluginCommandContext As(CommandSenderKind kind, ulong life = 7, int? conn = ConnectionId) =>
+            new("rp-status", [], kind, conn, life);
+        var client = As(CommandSenderKind.ClientConsole);
+        int deliveries = 0;
+        void Sent(Player result) { Check(result == player, "same live player"); deliveries++; }
+        Check(!sender.Queue(As(CommandSenderKind.Query), Sent)
+            && !sender.Queue(As(CommandSenderKind.ServerConsole), Sent)
+            && !sender.Queue(As(CommandSenderKind.RemoteAdmin, 0), Sent)
+            && !sender.Queue(As(CommandSenderKind.RemoteAdmin, conn: null), Sent)
+            && !sender.Queue(client, Sent, new CancellationToken(true))
+            && !sender.OwnerWork.HasPending, "refuse missing/non-player/cancelled senders before queueing");
+        Check(sender.Queue(As(CommandSenderKind.RemoteAdmin, 6), Sent)
+            && sender.OwnerWork.DrainOne(out var staleError) && staleError == null && deliveries == 0,
+            "stale sender not rebound");
+        Check(sender.Queue(client, Sent) && deliveries == 0
+            && sender.OwnerWork.DrainOne(out var senderError) && senderError == null && deliveries == 1,
+            "client-console sender in owner drain only");
+        Check(sender.Queue(client, Sent), "queued before retirement");
+        sender.OwnerWork.Stop();
+        Check(!sender.Queue(client, Sent) && !sender.OwnerWork.DrainOne() && deliveries == 1,
+            "stopped plugin drops and refuses sender work");
         Check(Player.Get(PlayerId) == player && Player.Get(PlayerId.ToString()) == player
             && Player.List.Contains(player), "public numeric RA lookup");
         Check(!Player.TryGet(" ", out _) && Player.Find((string?)null) is null && Player.Find(-100) is null,

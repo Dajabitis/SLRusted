@@ -105,8 +105,14 @@ struct Fixture {
     now: f64,
 }
 
+fn fixture_data_root() -> std::path::PathBuf {
+    std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+}
+
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = fixture_data_root();
     let names = [
         "schema/schema.json",
         "world/identities.json",

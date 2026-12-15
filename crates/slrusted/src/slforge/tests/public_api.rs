@@ -281,6 +281,10 @@ impl Harness {
 
         // A late join on the same connection gets a fresh incarnation. An
         // old event still waiting for the safe phase must not target it.
+        assert_eq!(
+            self.command(Sender::Player(PLAYER), "rp-status"),
+            "Status queued."
+        );
         self.session.on_disconnected(PLAYER, Some(lobby.net_id));
         self.players
             .on_disconnected(&mut self.world, &mut self.server, PLAYER, self.now);
@@ -296,6 +300,10 @@ impl Harness {
         self.drain();
         assert_eq!(medkits(&self.session), before + 1);
         self.assert_banner(true, "Welcome!");
+        assert!(
+            !self.root.join("data/admin-commands/status.txt").exists(),
+            "old sender callback reached replacement connection"
+        );
         self.session.set_role(
             PLAYER,
             role::SCIENTIST,
@@ -355,6 +363,50 @@ impl Harness {
     }
 
     fn commands(&mut self) {
+        let status = "admin-commands/status.txt";
+        let sent = self.root.join("data").join(status);
+        assert_eq!(
+            self.command(Sender::Console, "rp-status"),
+            "Status not queued."
+        );
+        assert_eq!(
+            self.command(Sender::Player(PLAYER), "rp-status 2"),
+            "Usage: rp-status"
+        );
+        self.drain();
+        assert!(!sent.exists());
+        assert_eq!(
+            self.command(Sender::Player(PLAYER), "rp-status"),
+            "Status queued."
+        );
+        assert!(
+            !sent.exists(),
+            "sender mutated state during command dispatch"
+        );
+        self.drain();
+        self.assert_banner(true, "On duty.");
+        assert_eq!(self.read(status).lines().collect::<Vec<_>>(), ["sent"]);
+        assert_eq!(
+            self.command(Sender::Player(PLAYER), "rp-status"),
+            "Status queued."
+        );
+        self.host("slforge reload admin-commands");
+        self.drain();
+        assert_eq!(
+            self.read(status).lines().collect::<Vec<_>>(),
+            ["sent"],
+            "retired generation callback executed"
+        );
+        assert_eq!(
+            self.command(Sender::Player(PLAYER), "rp-status"),
+            "Status queued."
+        );
+        self.drain();
+        self.assert_banner(true, "On duty.");
+        assert_eq!(
+            self.read(status).lines().collect::<Vec<_>>(),
+            ["sent", "sent"]
+        );
         let receipt = self.root.join("data/admin-commands/notice.txt");
         let denied = self.command(Sender::Player(PLAYER), "rp-msg forbidden");
         assert!(denied.contains("do not have permission"), "{denied}");
@@ -373,6 +425,10 @@ impl Harness {
         assert_eq!(self.read("admin-commands/notice.txt").trim(), "Public API");
         self.assert_banner(false, "Public API");
         self.host("slforge unload admin-commands");
+        assert_eq!(
+            self.command(Sender::Player(PLAYER), "rp-status"),
+            "Unknown command!"
+        );
         assert_eq!(
             self.command(Sender::Console, "rp-msg Public API"),
             "Unknown command!"
