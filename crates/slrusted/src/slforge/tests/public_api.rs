@@ -29,6 +29,7 @@ struct Harness {
 }
 
 mod cosmetic_fixture;
+mod marker_fixture;
 mod scene_fixture;
 
 impl Harness {
