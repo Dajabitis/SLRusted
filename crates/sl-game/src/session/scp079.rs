@@ -168,7 +168,7 @@ impl Session {
         self.set_tesla_079_camera(conn, self.scp079_cameras.position_of(default));
         // The initial state goes to everyone (the role sync itself carries no payload).
         if let Some(s) = self.scp079.get(&conn) {
-            for a in s.initial_rpcs(&p) {
+            for a in s.initial_rpcs(&p, now) {
                 self.run_scp079_action(conn, a, players, world, server, now);
             }
         }
@@ -219,7 +219,7 @@ impl Session {
             let Some(s) = self.scp079.get(&owner) else {
                 continue;
             };
-            for a in s.initial_rpcs(&p) {
+            for a in s.initial_rpcs(&p, now) {
                 if let Action::Rpc { index, payload, .. } = a {
                     self.send_scp079_rpc(
                         owner,

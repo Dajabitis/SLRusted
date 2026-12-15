@@ -953,7 +953,7 @@ impl Scp079 {
     }
 
     /// The RPCs a newly ready client needs (`OnPlayerAdded` of the subroutines).
-    pub fn initial_rpcs(&self, p: &Params) -> Vec<Action> {
+    pub fn initial_rpcs(&self, p: &Params, now: f64) -> Vec<Action> {
         let mut out = Vec::new();
         let mut w = NetworkWriter::new();
         w.write_u8(switch_state::NONE)
@@ -988,7 +988,7 @@ impl Scp079 {
             payload: w.into_bytes(),
             to: Recipients::All,
         });
-        out.push(self.blackout_room_rpc(p, None));
+        out.push(self.blackout_room_rpc(p, None, now));
         let mut w = NetworkWriter::new();
         w.write_u8(self.zone_blackout_sync as u8);
         self.zone_blackout_cooldown.write(&mut w);
@@ -1076,7 +1076,7 @@ impl Scp079 {
         }
     }
 
-    fn blackout_room_rpc(&self, p: &Params, successful: Option<u32>) -> Action {
+    fn blackout_room_rpc(&self, p: &Params, successful: Option<u32>, now: f64) -> Action {
         let mut w = NetworkWriter::new();
         match successful {
             Some(controller) => w.write_u32(controller).write_u8(0),
@@ -1085,7 +1085,7 @@ impl Scp079 {
         let mut entries: Vec<(u32, f64)> = self
             .blackout_cooldowns
             .iter()
-            .map(|(&id, &t)| (id, t))
+            .filter_map(|(&id, &deadline)| (deadline >= now).then_some((id, deadline)))
             .collect();
         entries.sort_unstable_by_key(|(id, _)| *id);
         w.write_u8(entries.len() as u8);
@@ -1617,19 +1617,22 @@ impl Scp079 {
             p.blackout_cost
         };
         let capacity = p.blackout_capacity(self.tier);
-        let on_cooldown = self
-            .blackout_cooldowns
-            .values()
-            .filter(|&&t| t >= now)
-            .count() as i32;
+        // PB1 RoomsOnCooldown removes strictly past deadlines but still counts equality.
+        self.blackout_cooldowns
+            .retain(|_, deadline| *deadline >= now);
+        let on_cooldown = self.blackout_cooldowns.len() as i32;
         let ready = controller.is_some_and(|(id, lights_on)| {
             lights_on
-                && self.blackout_cooldowns.get(&id).is_none_or(|&t| t < now)
+                // The selected room separately checks RemainingCooldown > 0.
+                && self
+                    .blackout_cooldowns
+                    .get(&id)
+                    .is_none_or(|&deadline| (deadline - now) as f32 <= 0.0)
                 && on_cooldown < capacity
                 && self.aux_floored() >= cost
         }) && !self.lost(now);
         if !ready {
-            return vec![self.blackout_room_rpc(p, None)];
+            return vec![self.blackout_room_rpc(p, None, now)];
         }
         let (id, _) = controller.expect("ready implies a controller");
         self.set_aux(p, self.aux - cost as f32);
@@ -1639,7 +1642,7 @@ impl Scp079 {
             Action::BlackoutRoom {
                 seconds: p.blackout_duration,
             },
-            self.blackout_room_rpc(p, Some(id)),
+            self.blackout_room_rpc(p, Some(id), now),
         ]
     }
 
@@ -2250,6 +2253,52 @@ mod tests {
     }
 
     #[test]
+    fn room_blackout_at_expiry_still_counts_towards_tier_capacity() {
+        let p = params();
+        let mut s = Scp079::spawn(&p, 1);
+        s.tier = 2;
+        s.set_aux(&p, s.max_aux(&p));
+        let cast = |s: &mut Scp079, room, now| {
+            s.cmd_blackout_room(&p, Some((room, true)), zone::LIGHT_CONTAINMENT, now)
+                .iter()
+                .any(|a| matches!(a, Action::BlackoutRoom { .. }))
+        };
+        assert!(cast(&mut s, 11, 1.0));
+        assert!(cast(&mut s, 12, 10.0));
+        let deadline = 10.0 + f64::from(p.blackout_cooldown);
+
+        // A newly ready observer still receives the equality entry, but not the older one.
+        let mut pruned = s.clone();
+        pruned.blackout_cooldowns.remove(&11);
+        assert_eq!(
+            s.initial_rpcs(&p, deadline),
+            pruned.initial_rpcs(&p, deadline)
+        );
+        let mut empty = pruned.clone();
+        empty.blackout_cooldowns.clear();
+        assert_ne!(
+            s.initial_rpcs(&p, deadline),
+            empty.initial_rpcs(&p, deadline)
+        );
+
+        // Exactly at the selected room's deadline, it can only restart with spare capacity.
+        let mut full = s.clone();
+        full.tier = 1;
+        let old_aux = full.aux();
+        assert!(!cast(&mut full, 12, deadline));
+        assert_eq!(full.aux(), old_aux);
+        assert_eq!(full.blackout_cooldowns.get(&12), Some(&deadline));
+        assert!(cast(&mut full, 12, deadline + 0.125));
+
+        assert!(!cast(&mut s, 12, deadline - 0.125));
+        assert!(cast(&mut s, 12, deadline));
+        assert_eq!(
+            s.blackout_cooldowns,
+            HashMap::from([(12, deadline + f64::from(p.blackout_cooldown))])
+        );
+    }
+
+    #[test]
     fn lost_signal_keeps_aux_at_zero_until_recovery() {
         let p = params();
         let mut s = Scp079::spawn(&p, 1);
@@ -2760,7 +2809,7 @@ mod tests {
     fn initial_rpcs_carry_the_camera_and_zero_aux() {
         let p = params();
         let s = Scp079::spawn(&p, 42);
-        let rpcs = s.initial_rpcs(&p);
+        let rpcs = s.initial_rpcs(&p, 0.0);
         let camera = rpcs
             .iter()
             .find_map(|a| match a {
