@@ -391,7 +391,8 @@ impl Generators {
             collider::SWITCH => {
                 if g.flags & ACTIVATING == 0 {
                     g.flags |= ACTIVATING;
-                    g.activation_started = Some(now + g.lever_delay as f64);
+                    // GeneratorBase.Activating starts the stopwatch at interaction time.
+                    g.activation_started = Some(now);
                     g.activator = Some((conn, actor));
                 } else {
                     g.flags &= !ACTIVATING;
@@ -491,21 +492,15 @@ impl Generators {
                     g.activation_started = None;
                     events.push(Activated { net_id, actor });
                 } else if !was_full {
-                    let active_dt = if let Some(scaled_dt) = simulation_dt {
-                        let wall_dt = (now - previous_update).max(0.0);
-                        if wall_dt == 0.0 {
-                            0.0
-                        } else {
-                            let active_wall_dt = (now
-                                - previous_update.max(g.activation_started.unwrap_or(now)))
-                            .clamp(0.0, wall_dt);
-                            scaled_dt * (active_wall_dt / wall_dt) as f32
-                        }
-                    } else {
-                        g.activation_started.map_or(dt, |start| {
-                            (now - previous_update.max(start)).max(0.0) as f32
-                        })
-                    };
+                    // GeneratorBase.ServerUpdate samples ActivationReady first, then
+                    // applies the whole Unity frame's Time.deltaTime. Only the helper
+                    // without an explicit simulation step estimates time from wall time.
+                    let active_dt = simulation_dt.unwrap_or_else(|| {
+                        let ready_at = g
+                            .activation_started
+                            .map_or(now, |start| start + g.lever_delay as f64);
+                        (now - previous_update.max(ready_at)).max(0.0) as f32
+                    });
                     g.progress = (g.progress + active_dt).min(g.total_activation);
                 }
             } else if !was_full && g.progress > 0.0 {
@@ -648,15 +643,15 @@ mod tests {
         generators.entries.insert(7, activating);
         let mut world = World::default();
         generators.update_with_simulation(&mut world, 1.0, 0.01);
-        assert!((generators.entries[&7].progress - 0.005).abs() < f32::EPSILON);
+        assert!((generators.entries[&7].progress - 0.01).abs() < f32::EPSILON);
 
         generators.entries.insert(7, generator(0, 50.0));
         generators.update_with_simulation(&mut world, 2.0, 0.01);
         assert!((generators.entries[&7].progress - 49.99).abs() < 1e-4);
     }
 
-    /// An idle generator may skip the activation/retraction math, but it must still advance its
-    /// wall-clock timestamp: the next activation scales `simulation_dt` by that interval.
+    /// An idle generator skips activation/retraction math while keeping its wall-clock
+    /// timestamp current for callers that derive their frame duration from wall time.
     #[test]
     fn idle_generator_keeps_its_timestamp_before_reactivation() {
         let (mut world, id) = world_generator(0, 100);
@@ -741,6 +736,51 @@ mod tests {
         );
         assert_eq!(second, Interaction::Changed(7));
         assert!(!generators.is_activating(7));
+    }
+
+    #[test]
+    fn generator_switch_uses_one_lever_delay_and_first_ready_frame_delta() {
+        let (mut world, id) = world_generator(OPEN, 100);
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut generators = Generators::default();
+        let mut g = generator(OPEN, 0.0);
+        g.lever_delay = 0.5;
+        g.colliders = vec![Collider {
+            id: collider::SWITCH,
+            point: [0.0; 3],
+        }];
+        generators.entries.insert(id, g);
+        assert_eq!(
+            generators.interact(
+                id,
+                collider::SWITCH,
+                Interactor {
+                    position: [0.0; 3],
+                    alive: true,
+                    permissions: 0,
+                    bypass: false,
+                },
+                false,
+                1,
+                HubFootprint::new("p", 1),
+                1.0,
+                &mut world,
+                &mut server,
+            ),
+            Interaction::Changed(id)
+        );
+
+        generators.update_with_simulation(&mut world, 1.49, 0.125);
+        generators.update_with_simulation(&mut world, 1.5, 0.125);
+        assert_eq!(generators.entries[&id].progress, 0.0);
+
+        generators.update_with_simulation(&mut world, 1.51, 0.125);
+        let g = &generators.entries[&id];
+        assert_eq!(g.progress, 0.125, "one delay, then a full scaled frame");
+        assert_eq!(g.sync_time, 100, "publish pre-frame progress");
+
+        generators.update_with_simulation(&mut world, 1.52, 0.125);
+        assert_eq!(generators.entries[&id].sync_time, 99);
     }
 
     /// A completed activation yields exactly one Activated carrying the recorded activator
