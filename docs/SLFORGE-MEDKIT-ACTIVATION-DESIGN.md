@@ -144,6 +144,12 @@ Only one Rust **or** C# policy can own this stock target.
 - Retirement clears the managed callback and releases its native lease before
   `OnDisabled`, including failed activation and reload. Shutdown retires any
   remaining lease. This proves logical retirement, not physical assembly unload.
+- Retire extracts its exact lease even when the lifecycle table is temporarily
+  occupied. No gameplay callback or policy registry operation borrows that table.
+  An unsuccessful initial bind removes only its own reservation. If the policy lock
+  cannot retire immediately, the extracted lease is still invalidated by drop.
+  A poisoned lifecycle table refuses new registrations; existing leases can still
+  be extracted for cleanup, with a diagnostic.
 
 ### Opt-in embedded check
 
@@ -172,3 +178,11 @@ consumption, one original-serial completion, exact HP changes, managed exception
 invalid decision fallback, failed-load scope cleanup, conflict between languages,
 unavailable registration, reload/unload and existing old consumer calls. There is
 no network or game/client launch and no caller-controlled address, hook or patch code.
+
+The separate native lifecycle unit test forces table contention via a rendezvous
+(not sleeps), checks rollback identity, and installs a new exclusive policy after
+retiring the old one:
+
+```powershell
+cargo test --locked --offline --jobs 2 -p slforge-inprocess --lib production::medkit_activation::tests::contended_medkit_retirement_cannot_strand_exclusive_policy -- --exact --test-threads=1
+```
