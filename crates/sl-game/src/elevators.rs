@@ -1219,7 +1219,7 @@ mod chamber_motion_tests {
         };
         use rand::rngs::mock::StepRng;
         use sl_net::{ConnectionId, ServerConfig, world::NetObject};
-        use sl_proto::BehaviourTemplate;
+        use sl_proto::templates::BehaviourTemplate;
 
         fn join(server: &mut MirrorServer, world: &mut World, conn: ConnectionId, now: f64) {
             server.on_connected(conn, now);
