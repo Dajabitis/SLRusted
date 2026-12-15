@@ -481,6 +481,7 @@ fn managed_stock_medkit_admission_retries_same_serial() {
     let absent = "medkit-start-absent";
     let rule = "medkit-start-rule";
     let failing = "medkit-start-throw";
+    let control = "medkit-start-owner-control";
 
     // Current matched SDK/Host, no native registrar yet: the same unavailable
     // capability state an old native provider leaves. Not an old-binary test.
@@ -512,6 +513,10 @@ fn managed_stock_medkit_admission_retries_same_serial() {
     production::attach(f.server.plugin_events(), &host).unwrap();
     load(rule);
     assert!(
+        !host.has_pending_work(),
+        "fixture has unrelated pending work"
+    );
+    assert!(
         f.server
             .plugin_events()
             .active_medkit_start_policy()
@@ -526,6 +531,10 @@ fn managed_stock_medkit_admission_retries_same_serial() {
     let before = f.session.inventory_items(PATIENT);
     assert!(statuses(&mut f, serial).is_empty());
     using(&mut f, serial, true);
+    assert!(
+        !host.has_pending_work(),
+        "denied admission queued owner work"
+    );
     assert!(f.session.inventories().unwrap().allow_holster(serial));
     assert!(statuses(&mut f, serial).is_empty());
     assert_eq!(f.session.health(PATIENT).unwrap().health, 85.);
@@ -548,6 +557,10 @@ fn managed_stock_medkit_admission_retries_same_serial() {
     effect(&mut f, BLEEDING, 50);
     prepare(&mut f, &trace, 20.);
     using(&mut f, serial, true);
+    assert!(
+        !host.has_pending_work(),
+        "allowed admission queued owner work"
+    );
     assert!(!f.session.inventories().unwrap().allow_holster(serial));
     assert_eq!(statuses(&mut f, serial), BOTH_STARTS);
     using(&mut f, serial, true);
@@ -573,7 +586,9 @@ fn managed_stock_medkit_admission_retries_same_serial() {
             .active_medkit_start_policy()
             .is_none()
     );
-    let expected = format!("{PATIENT}:{life}:{serial}:51\n{PATIENT}:{life}:{serial}:50\nclosed");
+    let expected = format!(
+        "{PATIENT}:{life}:{serial}:51:owner-blocked\n{PATIENT}:{life}:{serial}:50:owner-blocked\nclosed"
+    );
     assert_eq!(
         read(rule).lines().collect::<Vec<_>>(),
         expected.lines().collect::<Vec<_>>()
@@ -587,9 +602,14 @@ fn managed_stock_medkit_admission_retries_same_serial() {
             .active_medkit_start_policy()
             .is_some()
     );
+    assert!(!host.has_pending_work());
     let stock = use_vanilla(&mut f);
+    assert!(
+        !host.has_pending_work(),
+        "throwing admission queued owner work"
+    );
     host.command(2, failing).unwrap();
-    let expected = format!("{PATIENT}:{life}:{stock}:51:throw\nclosed");
+    let expected = format!("{PATIENT}:{life}:{stock}:51:owner-blocked:throw\nclosed");
     assert_eq!(
         read(failing).lines().collect::<Vec<_>>(),
         expected.lines().collect::<Vec<_>>()
@@ -600,6 +620,24 @@ fn managed_stock_medkit_admission_retries_same_serial() {
             .active_medkit_start_policy()
             .is_none()
     );
+    // A real normal post after the throwing callback: the guard no longer
+    // applies, and the same host's pending probe can actually see work.
+    load(control);
+    assert!(host.has_pending_work(), "normal owner post was not queued");
+    assert!(!trace_root.join(format!("{control}.txt")).exists());
+    for _ in 0..32 {
+        if !host.has_pending_work() {
+            break;
+        }
+        host.command(6, control).unwrap();
+    }
+    assert_eq!(read(control).trim(), "outside-admission-ran");
+    assert!(
+        !host.has_pending_work(),
+        "ordinary control work did not drain"
+    );
+    host.command(2, control).unwrap();
+
     host.shutdown().unwrap();
     println!("SLFORGE_MANAGED_MEDKIT_START=ok source={source}");
 }

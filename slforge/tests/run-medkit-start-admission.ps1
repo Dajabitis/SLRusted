@@ -80,7 +80,7 @@ try {
     } finally { Pop-Location }
     $env:SLFORGE_MEDKIT_START_HOST = (Resolve-Path (Join-Path $managed 'bin/SLForge.InProcess/release')).Path
     $probe = Join-Path $managed 'bin/MedkitStartAdmissionFixture/release/MedkitStartAdmissionFixture.dll'
-    foreach ($id in 'medkit-start-absent','medkit-start-rule','medkit-start-throw') {
+    foreach ($id in 'medkit-start-absent','medkit-start-rule','medkit-start-throw','medkit-start-owner-control') {
         $plugin = Join-Path $env:SLFORGE_MEDKIT_START_CASES $id
         New-Item -ItemType Directory -Path $plugin | Out-Null
         Copy-Item -LiteralPath $probe -Destination $plugin
