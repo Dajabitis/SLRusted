@@ -43,3 +43,32 @@ that a refill happens only once. It also covers an untracked ordinary
 item, a custom Medkit appearance, reassignment to a new life, and a
 queued completion retired by unload. It needs no game client, socket,
 stock server process, or external restore.
+
+## Verified fixture receipt
+
+- Source: `a05706d239506f13a273086f209ca8b64b0eb49b`. Subsequent changes to
+  this section do not change executable source.
+- One actual test passed: `csharp_medkit_refill_reissues_one_stock_serial`
+  (0 failed, 0 ignored, 66 filtered; `SLFORGE_MEDKIT_REFILL=ok`, 1.17 s).
+- Native abort kept A and its allowance; completion removed A once and
+  granted one different selected B. Replayed A did not grant again.
+  B completed normally without C. HP moved from 20 to 85 exactly once on
+  each completed use. The untracked, custom-appearance, retired life and
+  unloaded generation cases granted nothing.
+- Windows, with .NET 8.0.25 nethost: both net8.0 Release builds succeeded
+  with no warnings or errors using local-only restore. Cargo freshly compiled the game,
+  managed host bridge, modules and test binary from the dedicated checkout.
+  The original five input JSON files were read in place; their SHA-256
+  values matched the corresponding Unified files. No live server, client,
+  socket, external restore, previous pulse test or full-suite rerun.
+- Fixture staging was
+  `D:\SLRusted-build-cache\target\medkit-refill-fixture\fc222ab6-2b25-4cf4-80a7-6e1dd284de8f`.
+  Captured terminal output: `refill-gate-output.txt` in that directory,
+  SHA-256 `288C4C5D0BBA518A63DC3772665734CCA3DF95900093236173BCD680E21D268E`.
+
+| Artifact | SHA-256 at validation |
+| --- | --- |
+| `MedkitRefillPlugin.dll` | `560C8DCBCB9C6332F8554B387668FE61B9DF9AABC6F70A12DFEC1A5940145C5D` |
+| `SLForge.InProcess.dll` | `23ADF38B5D49DE3FC7A55E790FF86ADE938073C6EDB62A046ED9E54213C7DED7` |
+| `SLForge.SDK.dll` | `C9579902709DAA2C58C9E24DD7A2CE092077C04E6B3A4D9901F0ACB1DD225A0D` |
+| `slrusted-813b90db4eeaca50.exe` (shared-target Debug test binary, not a Release build) | `9E42FC10C4FD8413D730A6A825BF1FB416181C88FADF5AEA86A3A32F6E7F0B5C` |
