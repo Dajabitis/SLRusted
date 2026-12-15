@@ -7,10 +7,13 @@ fn scene_owner_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, original) = Harness::with_map();
     {
-        let mut ctx = f.runtime.service_ctx.as_ref().unwrap().borrow_mut();
-        ctx.app
-            .register_module(&slforge_modules::scene::SceneModule)
-            .unwrap();
+        let ctx = f.runtime.service_ctx.as_ref().unwrap().borrow();
+        assert!(
+            ctx.app.contracts().iter().any(|contract| {
+                contract.service_id == "slforge.scene.lifecycle" && contract.version == 1
+            }),
+            "SceneModule is not linked in production Hybrid"
+        );
     }
     f.drain();
     let log = |f: &Harness| f.read("scene-probe/scene.log");

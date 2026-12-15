@@ -103,7 +103,7 @@ The binding check uses the real Rust exporter. Set
 `SLFORGE_WRITE_SCENE_BINDINGS=1` for regeneration only, then unset and verify.
 Run `slforge/tests/run-scene.ps1 -Nethost <nethost.dll> -Data <fixture-root>`
 for an embedded CoreCLR round trip. It runs only the exact ignored fixture and
-requires its explicit success marker. The isolated fixture registers the
-provider in its test GameApp before owner drain; remove that test-only
-registration when validating a host that already links it. This is not a
-server launch, a client test, or a production registration claim.
+requires its explicit success marker. The fixture checks that the actual
+production Hybrid startup linked the scene provider in its own GameApp;
+it does not register a second provider for the test. This is not a full
+server launch or a client test.

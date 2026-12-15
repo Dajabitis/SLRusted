@@ -1400,7 +1400,12 @@ impl Runtime {
         scopes: Vec<ManagedScope>,
         server: &mut MirrorServer,
     ) -> Option<Self> {
-        Self::start_with_modules(settings, scopes, server, &[&slforge_modules::CounterModule])
+        Self::start_with_modules(
+            settings,
+            scopes,
+            server,
+            &[&slforge_modules::CounterModule, &slforge_modules::scene::SceneModule],
+        )
     }
 
     fn start_with_modules(
