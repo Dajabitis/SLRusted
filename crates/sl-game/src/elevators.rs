@@ -1010,6 +1010,13 @@ impl Elevators {
                 _ => {}
             }
             c.door_progress = c.inner_door_progress((now - c.started) as f32);
+            // Mirror's SpawnMessage uses the current root transform of an existing
+            // chamber. Keep that snapshot current; clients already animate from
+            // the destination SyncVar, so this is not a continuous transform update.
+            if let Some(object) = world.get_mut(c.net_id) {
+                object.position = c.position;
+                object.rotation = c.rotation;
+            }
             // RelativeBounds of the chamber for its waypoint.
             waypoints.set_movable(
                 c.waypoint,
@@ -1200,6 +1207,157 @@ mod chamber_motion_tests {
             pre_infinity: 2,
             post_infinity: 2,
         }
+    }
+
+    #[test]
+    fn elevator_spawn_replays_the_current_chamber_pose_to_a_fresh_ready_player() {
+        use mirror_proto::{
+            Message,
+            component::{ComponentState, SyncVars},
+            messages::Spawn,
+            unbatch,
+        };
+        use rand::rngs::mock::StepRng;
+        use sl_net::{ConnectionId, ServerConfig, world::NetObject};
+        use sl_proto::BehaviourTemplate;
+
+        fn join(server: &mut MirrorServer, world: &mut World, conn: ConnectionId, now: f64) {
+            server.on_connected(conn, now);
+            world
+                .add_player(server, conn, NetObject::new(0, 100, vec![]), now)
+                .unwrap();
+        }
+
+        fn chamber_spawns(
+            server: &mut MirrorServer,
+            chamber_id: u32,
+            now: f64,
+        ) -> Vec<(ConnectionId, Spawn)> {
+            server.flush(now);
+            let mut spawns = Vec::new();
+            while let Some(transmit) = server.poll_transmit() {
+                for frame in unbatch(&transmit.data).unwrap().1 {
+                    if let Some(Message::Spawn(spawn)) = Message::decode(frame).unwrap()
+                        && spawn.net_id == chamber_id
+                    {
+                        spawns.push((transmit.conn, spawn));
+                    }
+                }
+            }
+            spawns
+        }
+
+        let mut world = World::new();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let schema = std::sync::Arc::new(Schema {
+            game_version: None,
+            messages: Vec::new(),
+            behaviours: Vec::new(),
+            writers: [(
+                "byte".into(),
+                "Mirror.NetworkWriterExtensions::WriteByte".into(),
+            )]
+            .into(),
+            generated_writers: Default::default(),
+            status_effects: Default::default(),
+            central_master_key_pem: None,
+            enums: Vec::new(),
+        });
+        let mut doors = Doors::new(schema.clone());
+        let mut waypoints = Waypoints::default();
+        let script = "Interactables.Interobjects.DiagonalCargoElevatorChamber";
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 7,
+            server_only: false,
+            object: "test chamber".into(),
+            local_scale: [1.0; 3],
+            local_position: [5.0, -20.0, 5.0],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![BehaviourTemplate {
+                script: script.into(),
+                path: "test chamber".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![3], vec![vec![0]; 3]), 0),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: ["AssignedGroup", "_syncDestinationLevel", "_waypointId"]
+                    .map(|name| (name.into(), "byte".into()))
+                    .to_vec(),
+                effects: Vec::new(),
+                settings: Default::default(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+
+        // NetworkServer.Spawn comes before the chamber first applies its floor pose.
+        let mut data = chamber_data();
+        data.asset_id = template.asset_id;
+        data.chamber_kind = script.into();
+        let mut elevators = Elevators::new(ElevatorData {
+            default: data,
+            custom: Vec::new(),
+        });
+        let floor_rotation = [0.0, 1.0, 0.0, 0.0];
+        let first = floor_door(20.0, floor_rotation, [1.0; 3]);
+        let second = floor_door(60.0, floor_rotation, [1.0; 3]);
+        let group = group::GATE_A01;
+        elevators.doors.insert(group, vec![first, second]);
+
+        join(&mut server, &mut world, 1, 0.0);
+        let templates = Templates {
+            prefabs: [(template.asset_id, template.clone())].into(),
+            ..Default::default()
+        };
+        assert!(
+            elevators
+                .spawn_chambers(
+                    &schema,
+                    &templates,
+                    &mut world,
+                    &mut server,
+                    &mut StepRng::new(0, 0),
+                    0.1,
+                )
+                .is_empty()
+        );
+        let id = elevators.chambers[0].net_id;
+        let initial = chamber_spawns(&mut server, id, 0.1);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].0, 1);
+        assert_eq!(initial[0].1.position, template.local_position);
+        assert_eq!(initial[0].1.rotation, template.local_rotation);
+
+        elevators.update(&mut world, &mut doors, &mut waypoints, 1.0);
+        assert!(chamber_spawns(&mut server, id, 1.0).is_empty());
+        join(&mut server, &mut world, 2, 1.1);
+        let settled = chamber_spawns(&mut server, id, 1.1);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].0, 2);
+        assert_eq!(settled[0].1.position, [0.0, 20.0, 0.0]);
+        assert_eq!(settled[0].1.rotation, floor_rotation);
+
+        elevators.set_destination(&schema, &mut world, group, 1, false);
+        for now in [10.0, 11.0, 12.0, 13.0] {
+            elevators.update(&mut world, &mut doors, &mut waypoints, now);
+        }
+        // One second into the configured four-second departure shaft, at a
+        // quarter of the fixture's straight [8, 8, 0] offset. No old peer is
+        // respawned to get this update.
+        assert_eq!(elevators.chambers[0].sequence, Sequence::MovingAway);
+        assert!(chamber_spawns(&mut server, id, 13.0).is_empty());
+        join(&mut server, &mut world, 3, 13.1);
+        let moving = chamber_spawns(&mut server, id, 13.1);
+        assert_eq!(moving.len(), 1);
+        assert_eq!(moving[0].0, 3);
+        assert_eq!(moving[0].1.position, [2.0, 22.0, 0.0]);
+        assert_eq!(moving[0].1.rotation, floor_rotation);
     }
 
     #[test]
