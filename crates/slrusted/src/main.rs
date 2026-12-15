@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use litenet::Config as TransportConfig;
 use mirror_proto::{function_hash, message_id, pack};
 use rand::Rng;
 use sl_admin::{AdminData, AdminPaths};
@@ -2480,7 +2479,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         max_connections: config.network.slots as usize,
         ..Default::default()
     };
-    let mut driver = NetDriver::bind(bind, TransportConfig::default(), server_config)?;
+    #[cfg(not(feature = "network-thread-experiment"))]
+    let mut driver = NetDriver::bind_game_owner(bind, server_config)?;
+    #[cfg(feature = "network-thread-experiment")]
+    let mut driver = NetDriver::bind(bind, litenet::Config::default(), server_config)?;
     let mut slforge = match sl_config::slforge::Installation::prepare(
         &config.admin.app_folder,
         config.network.port,
@@ -3293,7 +3295,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         let phase_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_events = sl_profiling::begin(sl_profiling::scopes::EVENTS);
-        while let Some(event) = driver.mirror.poll_event() {
+        loop {
+            #[cfg(not(feature = "network-thread-experiment"))]
+            let owner_event = driver.poll_owner_event();
+            #[cfg(feature = "network-thread-experiment")]
+            let owner_event = driver.mirror.poll_owner_event();
+            let Some(owner_event) = owner_event else {
+                break;
+            };
+            let (event, _receive_credit) = owner_event.into_parts();
             if restart_at.is_some()
                 && !matches!(
                     event,

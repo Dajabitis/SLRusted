@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::host::{Config, Event, Host};
+use crate::owner_ingress::OrderedOwnerIngress;
 use crate::packet::MAX_PACKET_SIZE;
 
 /// `NetConstants.SocketBufferSize`. Small default UDP buffers (notably on Windows) drop bursts,
@@ -114,20 +115,40 @@ pub struct UdpHost<I = UdpSocket> {
 
 impl UdpHost {
     pub fn bind(addr: SocketAddr, config: Config) -> io::Result<Self> {
+        Self::bind_host(addr, Host::new(config))
+    }
+
+    /// Bind a fresh host whose owner must drain the credited receive/close port.
+    /// This is fixed before the socket can receive; there is no live mode switch.
+    #[doc(hidden)]
+    pub fn bind_owner(
+        addr: SocketAddr,
+        config: Config,
+        ingress: OrderedOwnerIngress,
+    ) -> io::Result<Self> {
+        Self::bind_host(addr, Host::with_owner_ingress(config, ingress))
+    }
+
+    fn bind_host(addr: SocketAddr, host: Host) -> io::Result<Self> {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
         socket.set_recv_buffer_size(SOCKET_BUFFER_SIZE)?;
         socket.set_send_buffer_size(SOCKET_BUFFER_SIZE)?;
         socket.set_nonblocking(true)?;
         socket.bind(&addr.into())?;
         let socket: UdpSocket = socket.into();
-        Ok(Self::with_io(socket, config))
+        Ok(Self::with_host(socket, host))
     }
 }
 
 impl<I: DatagramIo> UdpHost<I> {
+    #[cfg(test)]
     fn with_io(socket: I, config: Config) -> Self {
+        Self::with_host(socket, Host::new(config))
+    }
+
+    fn with_host(socket: I, host: Host) -> Self {
         Self {
-            host: Host::new(config),
+            host,
             socket,
             buffer: vec![0u8; MAX_PACKET_SIZE * 2],
             stats: ReceivePollStats::default(),
@@ -185,6 +206,8 @@ impl<I: DatagramIo> UdpHost<I> {
             }
         }
         self.record_receive(started);
+        // Keep the same Host receive/timer policy for the entire poll. In the
+        // unopened owner relay the book is serviced here before sending any ACK.
         self.host.update(Instant::now());
         self.stats.updates += 1;
         self.flush()
@@ -233,6 +256,11 @@ impl<I: DatagramIo> UdpHost<I> {
         Ok(None)
     }
 }
+
+#[cfg(feature = "scoped-driver-witness")]
+#[doc(hidden)]
+#[path = "scoped_driver_witness.rs"]
+pub mod scoped_driver_witness;
 
 #[cfg(test)]
 mod tests {

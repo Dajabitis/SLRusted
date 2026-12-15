@@ -91,6 +91,14 @@ fn read_frame<'a>(reader: &mut NetworkReader<'a>) -> ReadResult<&'a [u8]> {
     reader.read_bytes(len)
 }
 
+fn read_valid_frame<'a>(reader: &mut NetworkReader<'a>) -> ReadResult<&'a [u8]> {
+    let frame = read_frame(reader)?;
+    if frame.len() < std::mem::size_of::<u16>() {
+        return Err(ReadError::InvalidData("frame is missing a message id"));
+    }
+    Ok(frame)
+}
+
 /// Validates the complete framing of an inbound batch before exposing any of its frames.
 ///
 /// Both passes borrow the same immutable bytes; the iterator retains only a cursor and an
@@ -104,14 +112,133 @@ pub fn validated_frames(
     let mut scan = reader.clone();
     let mut count = 0usize;
     while scan.remaining() != 0 {
-        if read_frame(&mut scan)?.len() < std::mem::size_of::<u16>() {
-            return Err(ReadError::InvalidData("frame is missing a message id"));
-        }
+        read_valid_frame(&mut scan)?;
         count += 1;
     }
     Ok((timestamp, (0..count).map(move |_| read_frame(&mut reader))))
 }
 
+/// An immutable, owned version of the inbound batch walk. Validation and replay each advance
+/// by one frame, so carrying work across owner turns never requires a borrowed iterator or
+/// a separately allocated frame table. No frame is exposed before complete framing validation.
+pub struct OwnedBatchCursor {
+    data: Vec<u8>,
+    window: std::ops::Range<usize>,
+    phase: CursorPhase,
+    timestamp: f64,
+    count: usize,
+}
+
+#[derive(Clone, Copy)]
+enum CursorPhase {
+    Header,
+    Check(usize),
+    Replay(usize),
+    Done,
+}
+
+#[derive(Debug)]
+pub enum BatchStep<'a> {
+    Checking,
+    Validated { timestamp: f64, count: usize },
+    Frame { timestamp: f64, data: &'a [u8] },
+    Malformed(ReadError),
+    Finished,
+}
+
+impl OwnedBatchCursor {
+    /// Takes the existing allocation; caller keeps its ingress credit until finished.
+    pub fn new(data: Box<[u8]>) -> Self {
+        Self::from_owned(data.into_vec())
+    }
+
+    /// Keeps preallocated capacity without exposing an unused tail as framing bytes.
+    pub fn from_owned(data: Vec<u8>) -> Self {
+        let window = 0..data.len();
+        Self {
+            data,
+            window,
+            phase: CursorPhase::Header,
+            timestamp: 0.0,
+            count: 0,
+        }
+    }
+
+    /// Replay a child batch in the same owned compound storage.
+    pub fn reset_window(&mut self, window: std::ops::Range<usize>) -> bool {
+        if window.start > window.end || window.end > self.data.len() {
+            return false;
+        }
+        self.window = window;
+        self.phase = CursorPhase::Header;
+        self.timestamp = 0.0;
+        self.count = 0;
+        true
+    }
+
+    pub fn storage(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn is_finished(&self) -> bool {
+        match self.phase {
+            CursorPhase::Done => true,
+            CursorPhase::Replay(at) => at == self.window.len(),
+            CursorPhase::Header | CursorPhase::Check(_) => false,
+        }
+    }
+
+    pub fn step(&mut self) -> BatchStep<'_> {
+        let data = &self.data[self.window.clone()];
+        let (offset, checking) = match self.phase {
+            CursorPhase::Header => match NetworkReader::new(data).read_f64() {
+                Ok(timestamp) => {
+                    self.timestamp = timestamp;
+                    self.phase = CursorPhase::Check(TIMESTAMP_SIZE);
+                    return BatchStep::Checking;
+                }
+                Err(error) => {
+                    self.phase = CursorPhase::Done;
+                    return BatchStep::Malformed(error);
+                }
+            },
+            CursorPhase::Check(offset) if offset == data.len() => {
+                self.phase = CursorPhase::Replay(TIMESTAMP_SIZE);
+                return BatchStep::Validated {
+                    timestamp: self.timestamp,
+                    count: self.count,
+                };
+            }
+            CursorPhase::Replay(offset) if offset == data.len() => {
+                self.phase = CursorPhase::Done;
+                return BatchStep::Finished;
+            }
+            CursorPhase::Check(offset) => (offset, true),
+            CursorPhase::Replay(offset) => (offset, false),
+            CursorPhase::Done => return BatchStep::Finished,
+        };
+        let mut reader = NetworkReader::new(&data[offset..]);
+        let frame = match read_valid_frame(&mut reader) {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.phase = CursorPhase::Done;
+                return BatchStep::Malformed(error);
+            }
+        };
+        let next = data.len() - reader.remaining();
+        if checking {
+            self.count += 1;
+            self.phase = CursorPhase::Check(next);
+            BatchStep::Checking
+        } else {
+            self.phase = CursorPhase::Replay(next);
+            BatchStep::Frame {
+                timestamp: self.timestamp,
+                data: frame,
+            }
+        }
+    }
+}
 /// `NetworkMessages.Pack`: id, then the payload.
 pub fn pack(id: u16, payload: &[u8]) -> Vec<u8> {
     let mut w = NetworkWriter::new();

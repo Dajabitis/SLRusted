@@ -7,11 +7,21 @@
 mod channel;
 pub mod data;
 pub mod host;
+mod owner_ingress;
 pub mod packet;
 mod reorder;
 pub mod udp;
 
+pub use channel::{OrderedHeadResult, ReliableChannel};
 pub use data::{DataReader, DataWriter, Malformed};
-pub use host::{Config, ConnectionState, DisconnectReason, Event, Host, Limits, PeerId, SendError};
+pub use host::{
+    Config, ConnectionState, DisconnectReason, Event, Host, Limits, PeerId, SendError,
+    StampedTransportEvent,
+};
+pub use owner_ingress::{
+    CompleteOwnerFragments, CompletionLease, OrderedFragmentPart, OrderedOwnerIngress,
+    OwnerBatchLayout, OwnerFragmentGroup, OwnerIngressLimits, OwnerRetirePermit, ReadyOwnerBatch,
+    ReceiveGeneration, ResidentLease,
+};
 pub use packet::DeliveryMethod;
 pub use udp::{DatagramIo, ReceivePollStats, UdpHost};

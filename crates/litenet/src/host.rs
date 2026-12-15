@@ -7,7 +7,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sl_metrics::Metrics;
 
-use crate::channel::{Channel, ChannelIo, Received};
+use crate::channel::{Channel, ChannelIo, OrderedHeadResult, Received, ReliableChannel};
+use crate::owner_ingress::{
+    OrderedFragmentPart, OrderedOwnerIngress, OwnerFragmentLimits, ReceiveGeneration,
+};
 use crate::packet::{
     CHANNELED_HEADER_SIZE, DeliveryMethod, FRAGMENT_HEADER_SIZE, MAX_CONNECTION_NUMBER,
     MAX_PACKET_SIZE, MTU, PROTOCOL_ID, Packet, Property, read_i32, read_i64, read_u16,
@@ -62,6 +65,35 @@ pub enum Event {
     },
 }
 
+/// Captures transport identity when the event is emitted, not when a later
+/// consumer happens to pop its recyclable raw peer slot. Requests have not
+/// acquired a transport generation yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StampedTransportEvent {
+    event: Event,
+    generation: Option<ReceiveGeneration>,
+}
+
+impl StampedTransportEvent {
+    fn request(event: Event) -> Self {
+        Self {
+            event,
+            generation: None,
+        }
+    }
+
+    fn peer(event: Event, generation: ReceiveGeneration) -> Self {
+        Self {
+            event,
+            generation: Some(generation),
+        }
+    }
+
+    pub fn into_parts(self) -> (Event, Option<ReceiveGeneration>) {
+        (self.event, self.generation)
+    }
+}
+
 /// `NetManager` settings. Defaults are the ones SCP:SL sets on its transport.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -87,6 +119,22 @@ impl Default for Config {
             max_connect_attempts: 22,
             max_fragments: u16::MAX,
             limits: Limits::default(),
+        }
+    }
+}
+
+impl Config {
+    /// Fixed receive book for the gameplay driver, independent of live slot reloads.
+    /// Use the old host reorder slot ceiling for *all* queued ordinary units and
+    /// the host reassembly ceiling for their combined byte charges. Eight legacy
+    /// group credits cover both copies and descriptors of a maximum owner group.
+    #[doc(hidden)]
+    pub fn owner_ingress_limits(&self) -> crate::OwnerIngressLimits {
+        crate::OwnerIngressLimits {
+            generations: usize::from(u16::MAX),
+            ordinary_units: ReorderBudget::for_ordered_channels(self.channels).host_slots(),
+            ordinary_bytes: ReassemblyBudget::for_config(self).per_host.bytes,
+            progress_bytes: MTU,
         }
     }
 }
@@ -265,8 +313,17 @@ struct GracefulClose {
     last_notice: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerReceiveMode {
+    Unassigned,
+    Legacy,
+    Owner,
+}
+
 struct Peer {
     id: PeerId,
+    receive_ordinal: u64,
+    receive_mode: PeerReceiveMode,
     addr: SocketAddr,
     state: ConnectionState,
     connect_time: i64,
@@ -309,6 +366,8 @@ impl Peer {
         ping_packet.set_sequence(1);
         Self {
             id,
+            receive_ordinal: 0,
+            receive_mode: PeerReceiveMode::Unassigned,
             addr,
             state,
             connect_time: 0,
@@ -342,6 +401,10 @@ impl Peer {
             reorder_usage: ReorderUsage::default(),
             was_connected: false,
         }
+    }
+
+    fn generation(&self) -> ReceiveGeneration {
+        ReceiveGeneration::new(self.id, self.receive_ordinal)
     }
 
     fn take_received_group(
@@ -444,9 +507,16 @@ impl Peer {
     }
 }
 
+/// A fresh owner-driven UDP host may install this private decoded receive book.
+struct OwnerWirePreview {
+    // While moved into a host operation, an absent book must never mean legacy.
+    ingress: Option<OrderedOwnerIngress>,
+}
+
 /// A LiteNetLib host (server and/or client), sans IO.
 pub struct Host {
     config: Config,
+    owner_wire_preview: Option<OwnerWirePreview>,
     start: Instant,
     /// Monotonic owner time for local close grace and retries, not peer activity.
     close_clock: Instant,
@@ -455,6 +525,7 @@ pub struct Host {
     by_addr: HashMap<SocketAddr, PeerId>,
     free_ids: VecDeque<PeerId>,
     next_id: PeerId,
+    next_receive_ordinal: u64,
     /// Pending connection requests (`_requestsDict`): addr -> (time, number, remote id, arrival).
     requests: HashMap<SocketAddr, (i64, u8, i32, Instant)>,
     transmit: VecDeque<(SocketAddr, Vec<u8>)>,
@@ -467,17 +538,28 @@ pub struct Host {
     reliable_discarded_bytes: u64,
     effective_acks: u64,
     reliable_retransmits: u64,
-    events: VecDeque<Event>,
+    events: VecDeque<StampedTransportEvent>,
     metrics: Option<std::sync::Arc<Metrics>>,
 }
 
 impl Host {
     pub fn new(config: Config) -> Self {
+        Self::new_inner(config, None)
+    }
+
+    pub(super) fn with_owner_ingress(config: Config, ingress: OrderedOwnerIngress) -> Self {
+        Self::new_inner(config, Some(ingress))
+    }
+
+    fn new_inner(config: Config, ingress: Option<OrderedOwnerIngress>) -> Self {
         let reassembly_budget = ReassemblyBudget::for_config(&config);
         let reorder_budget = ReorderBudget::for_ordered_channels(config.channels);
         let start = Instant::now();
         Self {
             config,
+            owner_wire_preview: ingress.map(|ingress| OwnerWirePreview {
+                ingress: Some(ingress),
+            }),
             start,
             close_clock: start,
             last_update: None,
@@ -485,6 +567,7 @@ impl Host {
             by_addr: HashMap::new(),
             free_ids: VecDeque::new(),
             next_id: 0,
+            next_receive_ordinal: 0,
             requests: HashMap::new(),
             transmit: VecDeque::new(),
             transmit_bytes: 0,
@@ -590,6 +673,12 @@ impl Host {
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
+        self.poll_stamped_event().map(|stamped| stamped.event)
+    }
+
+    /// The same queue and order as `poll_event`, with the emission-time
+    /// generation still attached. Popping a record consumes it exactly once.
+    pub fn poll_stamped_event(&mut self) -> Option<StampedTransportEvent> {
         self.events.pop_front()
     }
 
@@ -626,7 +715,12 @@ impl Host {
         })
     }
 
-    fn add_peer(&mut self, peer: Peer) {
+    fn add_peer(&mut self, mut peer: Peer) {
+        self.next_receive_ordinal = self
+            .next_receive_ordinal
+            .checked_add(1)
+            .expect("receive generation space exhausted");
+        peer.receive_ordinal = self.next_receive_ordinal;
         let id = peer.id as usize;
         if self.peers.len() <= id {
             self.peers.resize_with(id + 1, || None);
@@ -648,6 +742,296 @@ impl Host {
             }
             self.free_ids.push_back(id);
         }
+    }
+
+    /// The stable identity must be captured before the recyclable transport id is reused.
+    pub fn receive_generation(&self, peer: PeerId) -> Option<ReceiveGeneration> {
+        let peer = self.peer_ref(peer)?;
+        (peer.state == ConnectionState::Connected).then(|| peer.generation())
+    }
+
+    /// No caller can change a host's receive mode through this observer.
+    pub fn has_scoped_owner_book(&self) -> bool {
+        self.owner_wire_preview.is_some()
+    }
+
+    /// Borrow only the already installed transport book. Hosts made by the
+    /// normal constructor have no book; this never selects a receive mode.
+    pub fn scoped_owner_book_mut(&mut self) -> Option<&mut OrderedOwnerIngress> {
+        self.owner_wire_preview.as_mut()?.ingress.as_mut()
+    }
+
+    /// Bind only an emission-stamped generation that is still the live slot.
+    /// The same book prevents opening a raw slot while its old owner is draining.
+    pub fn open_current_owner_generation(&mut self, key: ReceiveGeneration) -> bool {
+        if self.receive_generation(key.peer()) != Some(key) {
+            return false;
+        }
+        self.scoped_owner_book_mut()
+            .is_some_and(|ingress| ingress.open_current_transport(key))
+    }
+
+    /// Typed transport-side port for a verified plain channel-0 ordered body. Not called by
+    /// the default UDP driver: other reliable forms must share the same ownership first.
+    pub fn stage_owner_ordered_head(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        if body.len() > MTU - CHANNELED_HEADER_SIZE {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        self.with_owner_ordered(key, body, |channel, body| {
+            channel.stage_owner_ordered_head(key, sequence, body, ingress)
+        })
+    }
+
+    /// A verified channel-0 ReliableMerged body. This port is off default; the
+    /// Channel checks the whole compound before any owning ACK.
+    pub fn stage_owner_ordered_merged(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        if body.len() > MTU - CHANNELED_HEADER_SIZE {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        self.with_owner_ordered(key, body, |channel, body| {
+            channel.stage_owner_ordered_merged(key, sequence, body, ingress)
+        })
+    }
+
+    /// Verified unfragmented ReliableUnordered plain or ReliableMerged data from the
+    /// given transport channel; the default Mirror mapping uses channel 4.
+    /// The raw port must still route fragmented input separately.
+    pub fn stage_owner_reliable_unordered(
+        &mut self,
+        key: ReceiveGeneration,
+        channel: u8,
+        sequence: u16,
+        body: Box<[u8]>,
+        merged: bool,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        let Some(id) = channel
+            .checked_mul(4)
+            .and_then(|index| index.checked_add(DeliveryMethod::ReliableUnordered as u8))
+        else {
+            return OrderedHeadResult::OutsideSlice(body);
+        };
+        if body.len() > MTU - CHANNELED_HEADER_SIZE {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        self.with_owner_channel(key, id, body, |channel, body| {
+            let Channel::Reliable(channel) = channel else {
+                unreachable!("reliable-unordered slot");
+            };
+            channel.stage_owner_unordered(key, sequence, body, merged, ingress)
+        })
+    }
+
+    /// Independently fragmented ReliableUnordered on a configured channel. Its
+    /// first retained part may be any valid index. This port is off by default.
+    pub fn stage_owner_reliable_unordered_fragment(
+        &mut self,
+        key: ReceiveGeneration,
+        channel: u8,
+        sequence: u16,
+        part: OrderedFragmentPart,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        let Some(id) = channel
+            .checked_mul(4)
+            .and_then(|index| index.checked_add(DeliveryMethod::ReliableUnordered as u8))
+        else {
+            return OrderedHeadResult::OutsideSlice(body);
+        };
+        let Some(limits) = self.owner_fragment_limits(part, body.len(), Instant::now()) else {
+            return OrderedHeadResult::OutsideSlice(body);
+        };
+        self.stage_owner_fragment_for_channel(key, id, sequence, (part, limits), body, ingress)
+    }
+
+    /// Verified, unfragmented ReliableSequenced on the supplied transport channel.
+    /// The normal Mirror mapping uses channel 3. No default driver selects this port.
+    pub fn stage_owner_reliable_sequenced(
+        &mut self,
+        key: ReceiveGeneration,
+        channel: u8,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        let Some(id) = channel
+            .checked_mul(4)
+            .and_then(|index| index.checked_add(DeliveryMethod::ReliableSequenced as u8))
+        else {
+            return OrderedHeadResult::OutsideSlice(body);
+        };
+        if body.len() > MTU - CHANNELED_HEADER_SIZE {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        self.with_owner_channel(key, id, body, |channel, body| {
+            let Channel::Sequenced(channel) = channel else {
+                unreachable!("reliable-sequenced slot");
+            };
+            channel.stage_owner_latest(key, sequence, body, ingress)
+        })
+    }
+
+    /// A verified channel-0 fragment at the same ordered frontier. This off-default
+    /// port handles only one contiguous group; it never accepts a held or merged input.
+    pub fn stage_owner_ordered_fragment(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        part: OrderedFragmentPart,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        self.stage_owner_ordered_fragment_at(key, sequence, part, body, ingress, Instant::now())
+    }
+
+    pub fn stage_owner_ordered_fragment_at(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        part: OrderedFragmentPart,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+        observed: Instant,
+    ) -> OrderedHeadResult {
+        let Some(limits) = self.owner_fragment_limits(part, body.len(), observed) else {
+            return OrderedHeadResult::OutsideSlice(body);
+        };
+        self.stage_owner_fragment_for_channel(
+            key,
+            DeliveryMethod::ReliableOrdered as u8,
+            sequence,
+            (part, limits),
+            body,
+            ingress,
+        )
+    }
+
+    fn stage_owner_fragment_for_channel(
+        &mut self,
+        key: ReceiveGeneration,
+        id: u8,
+        sequence: u16,
+        fragment: (OrderedFragmentPart, OwnerFragmentLimits),
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        let (part, limits) = fragment;
+        let result = self.with_owner_channel(key, id, body, |channel, body| match channel {
+            Channel::Reliable(channel) if id % 4 == DeliveryMethod::ReliableOrdered as u8 => {
+                channel.stage_owner_fragment_part(key, sequence, part, body, limits, ingress)
+            }
+            Channel::Reliable(channel) if id % 4 == DeliveryMethod::ReliableUnordered as u8 => {
+                channel.stage_owner_unordered_fragment(key, sequence, part, body, limits, ingress)
+            }
+            _ => OrderedHeadResult::OutsideSlice(body),
+        });
+        if result == OrderedHeadResult::Accepted {
+            ingress.publish_owner_frontier(key);
+        }
+        result
+    }
+
+    fn owner_fragment_limits(
+        &mut self,
+        part: OrderedFragmentPart,
+        length: usize,
+        observed: Instant,
+    ) -> Option<OwnerFragmentLimits> {
+        let part_bytes = MTU - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE;
+        if part.total > self.config.max_fragments || length > part_bytes {
+            return None;
+        }
+        Some(OwnerFragmentLimits {
+            part_bytes,
+            message_bytes: self.config.limits.max_reassembled_size,
+            // Same per-peer group-count ceiling as the legacy reassembler, including
+            // any completed receipts still parked in this generation's frontier.
+            groups_per_generation: 32 * usize::from(self.config.channels) * 2,
+            timeout: Duration::from_millis(self.config.limits.fragment_timeout_ms.into()),
+            observed: self.advance_close_clock(observed),
+        })
+    }
+
+    /// Called when transport timeout or disconnect has actually made the captured
+    /// generation terminal. Releasing only its incomplete assembly is safe then;
+    /// already-complete owner data still has to drain and close in order.
+    pub fn finish_owner_transport(
+        &self,
+        key: ReceiveGeneration,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> bool {
+        if self.peer_ref(key.peer()).is_some_and(|peer| {
+            peer.generation() == key
+                && matches!(
+                    peer.state,
+                    ConnectionState::Connected | ConnectionState::Outgoing
+                )
+        }) {
+            return false;
+        }
+        ingress.transport_terminal(key)
+    }
+
+    fn with_owner_ordered(
+        &mut self,
+        key: ReceiveGeneration,
+        body: Box<[u8]>,
+        stage: impl FnOnce(&mut ReliableChannel, Box<[u8]>) -> OrderedHeadResult,
+    ) -> OrderedHeadResult {
+        self.with_owner_channel(
+            key,
+            DeliveryMethod::ReliableOrdered as u8,
+            body,
+            |channel, body| {
+                let Channel::Reliable(channel) = channel else {
+                    unreachable!("channel-0 ordered slot");
+                };
+                stage(channel, body)
+            },
+        )
+    }
+
+    fn with_owner_channel(
+        &mut self,
+        key: ReceiveGeneration,
+        id: u8,
+        body: Box<[u8]>,
+        stage: impl FnOnce(&mut Channel, Box<[u8]>) -> OrderedHeadResult,
+    ) -> OrderedHeadResult {
+        if self.receive_generation(key.peer()) != Some(key) {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        let peer = self.peers[key.peer() as usize].as_mut().unwrap();
+        let idx = usize::from(id);
+        if idx >= peer.channels.len()
+            || !peer.fragments.is_empty()
+            || peer.receive_mode == PeerReceiveMode::Legacy
+        {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        let channel = peer.channels[idx].get_or_insert_with(|| Channel::new(id));
+        let result = stage(channel, body);
+        if matches!(
+            result,
+            OrderedHeadResult::Accepted | OrderedHeadResult::Duplicate
+        ) {
+            peer.receive_mode = PeerReceiveMode::Owner;
+            peer.channel_active[idx] = true;
+        }
+        result
     }
 
     /// Starts connecting to `addr` with `data` as the connection request payload.
@@ -705,7 +1089,13 @@ impl Host {
         self.queue_transmit(addr, accept.0.clone());
         peer.connect_accept = Some(accept);
         self.add_peer(peer);
-        self.events.push_back(Event::Connected { peer: id, addr });
+        let generation = self
+            .receive_generation(id)
+            .expect("new accepted transport peer");
+        self.events.push_back(StampedTransportEvent::peer(
+            Event::Connected { peer: id, addr },
+            generation,
+        ));
         Some(id)
     }
 
@@ -736,6 +1126,20 @@ impl Host {
         peer.connection_number = number;
         self.add_peer(peer);
         self.shutdown(id, data, false, Instant::now());
+    }
+
+    /// Queue data only to the still-live transport generation chosen by the owner.
+    pub fn send_generation(
+        &mut self,
+        generation: ReceiveGeneration,
+        channel: u8,
+        delivery: DeliveryMethod,
+        data: &[u8],
+    ) -> Result<(), SendError> {
+        if self.receive_generation(generation.peer()) != Some(generation) {
+            return Err(SendError::NotConnected);
+        }
+        self.send(generation.peer(), channel, delivery, data)
     }
 
     /// Queues `data` to a connected peer.
@@ -847,6 +1251,16 @@ impl Host {
         Ok(())
     }
 
+    /// Close only the live transport generation addressed by the owner, never
+    /// whatever connection now happens to use its old raw peer slot.
+    pub fn disconnect_generation(&mut self, generation: ReceiveGeneration, data: &[u8]) -> bool {
+        if self.receive_generation(generation.peer()) != Some(generation) {
+            return false;
+        }
+        self.disconnect(generation.peer(), data);
+        true
+    }
+
     /// Gracefully disconnects a peer (`DisconnectPeer`), sending `data` with the Disconnect.
     pub fn disconnect(&mut self, peer: PeerId, data: &[u8]) {
         self.disconnect_peer(
@@ -878,14 +1292,18 @@ impl Host {
         event_data: Vec<u8>,
         observed: Instant,
     ) {
+        let generation = self.peer_ref(id).map(Peer::generation);
         if !self.shutdown(id, data, force, observed) {
             return;
         }
-        self.events.push_back(Event::Disconnected {
-            peer: id,
-            reason,
-            data: event_data,
-        });
+        self.events.push_back(StampedTransportEvent::peer(
+            Event::Disconnected {
+                peer: id,
+                reason,
+                data: event_data,
+            },
+            generation.expect("successful shutdown belongs to an allocated peer"),
+        ));
     }
 
     /// `LiteNetPeer.Shutdown`; returns false when the peer was already shut down.
@@ -1042,7 +1460,11 @@ impl Host {
                 peer.state = ConnectionState::Connected;
                 peer.was_connected = true;
                 let addr = peer.addr;
-                self.events.push_back(Event::Connected { peer: id, addr });
+                let generation = peer.generation();
+                self.events.push_back(StampedTransportEvent::peer(
+                    Event::Connected { peer: id, addr },
+                    generation,
+                ));
             }
             _ => match peer_id {
                 Some(id) => self.process_packet(id, packet, now),
@@ -1118,11 +1540,114 @@ impl Host {
             return;
         }
         self.requests.insert(from, (time, number, remote_id, now));
-        self.events.push_back(Event::ConnectionRequest {
-            addr: from,
-            data: payload,
-            request_id: (time, number, remote_id),
-        });
+        self.events
+            .push_back(StampedTransportEvent::request(Event::ConnectionRequest {
+                addr: from,
+                data: payload,
+                request_id: (time, number, remote_id),
+            }));
+    }
+
+    fn with_wire_owner(&mut self, f: impl FnOnce(&mut Self, &mut OrderedOwnerIngress)) {
+        let Some(mut ingress) = self
+            .owner_wire_preview
+            .as_mut()
+            .and_then(|preview| preview.ingress.take())
+        else {
+            return;
+        };
+        f(self, &mut ingress);
+        self.owner_wire_preview.as_mut().unwrap().ingress = Some(ingress);
+    }
+
+    /// All owner-mode application data reaches this verified branch, including each
+    /// child of the existing transport Merged walk. No refusal calls the legacy path.
+    fn relay_owner_data(
+        &mut self,
+        key: ReceiveGeneration,
+        packet: &Packet,
+        observed: Instant,
+        ingress: &mut OrderedOwnerIngress,
+    ) {
+        if !ingress.admits_generation(key) || packet.len() > MTU {
+            return;
+        }
+        let property = packet.property().expect("verified data property");
+        if property == Property::Unreliable {
+            if !packet.is_fragmented() {
+                let body = Box::from(&packet.0[property.header_size()..]);
+                // The rejected body was never owned by the queue and has no ACK.
+                let _ = ingress.stage_lossy_head(key, body);
+            }
+            return;
+        }
+
+        let id = packet.channel_id();
+        let channel = id / 4;
+        if channel >= self.config.channels {
+            return;
+        }
+        let delivery = DeliveryMethod::from_byte(id % 4).expect("configured channel class");
+        let sequence = packet.sequence();
+        let merged = property == Property::ReliableMerged;
+        let fragmented = packet.is_fragmented();
+        if (merged && fragmented)
+            || ((merged || fragmented)
+                && !matches!(
+                    delivery,
+                    DeliveryMethod::ReliableOrdered | DeliveryMethod::ReliableUnordered
+                ))
+        {
+            return; // never hand an unsupported lane to a legacy ACK path
+        }
+
+        if fragmented {
+            let payload = &packet.0[CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE..];
+            let part = fragment_fields(packet);
+            let Some(limits) = self.owner_fragment_limits(part, payload.len(), observed) else {
+                return;
+            };
+            let _ = self.stage_owner_fragment_for_channel(
+                key,
+                id,
+                sequence,
+                (part, limits),
+                Box::from(payload),
+                ingress,
+            );
+            return;
+        }
+
+        // On refusal, only this transient view/copy is released. For reliable
+        // delivery the sender retains responsibility because no new ACK was recorded.
+        let body = Box::from(&packet.0[CHANNELED_HEADER_SIZE..]);
+        let _ = match delivery {
+            DeliveryMethod::ReliableOrdered => {
+                self.with_owner_channel(key, id, body, |channel, body| {
+                    let Channel::Reliable(channel) = channel else {
+                        unreachable!("reliable-ordered slot");
+                    };
+                    if merged {
+                        channel.stage_owner_ordered_merged(key, sequence, body, ingress)
+                    } else {
+                        channel.stage_owner_ordered_head(key, sequence, body, ingress)
+                    }
+                })
+            }
+            DeliveryMethod::ReliableUnordered => {
+                self.stage_owner_reliable_unordered(key, channel, sequence, body, merged, ingress)
+            }
+            DeliveryMethod::ReliableSequenced => {
+                self.stage_owner_reliable_sequenced(key, channel, sequence, body, ingress)
+            }
+            DeliveryMethod::Sequenced => self.with_owner_channel(key, id, body, |channel, body| {
+                let Channel::Sequenced(channel) = channel else {
+                    unreachable!("sequenced slot");
+                };
+                channel.stage_owner_lossy_latest(key, sequence, body, ingress)
+            }),
+            DeliveryMethod::Unreliable => unreachable!("unchanneled data is handled above"),
+        };
     }
 
     fn process_packet(&mut self, id: PeerId, packet: Packet, now: Instant) {
@@ -1147,7 +1672,34 @@ impl Host {
         if packet.connection_number() != peer.connection_number {
             return;
         }
+        if matches!(
+            property,
+            Property::Channeled | Property::ReliableMerged | Property::Unreliable
+        ) {
+            if self.owner_wire_preview.is_some() {
+                if peer.state != ConnectionState::Connected
+                    || peer.receive_mode == PeerReceiveMode::Legacy
+                {
+                    return;
+                }
+                // Capture identity from the already-verified, live transport slot,
+                // never by resolving a queued raw PeerId later.
+                let key = peer.generation();
+                peer.receive_mode = PeerReceiveMode::Owner;
+                peer.time_since_last_packet = 0.0;
+                self.with_wire_owner(|host, ingress| {
+                    host.relay_owner_data(key, &packet, now, ingress);
+                });
+                return; // includes zero credit, unsupported class and unavailable owner book
+            }
+            if peer.receive_mode == PeerReceiveMode::Owner {
+                // A typed owner generation cannot fall back to legacy data processing.
+                return;
+            }
+            peer.receive_mode = PeerReceiveMode::Legacy;
+        }
         peer.time_since_last_packet = 0.0;
+        let generation = peer.generation();
         match property {
             Property::Merged => {
                 let mut at = 1;
@@ -1244,12 +1796,17 @@ impl Host {
                 }
                 for r in received {
                     match r {
-                        Received::Direct(p, method) => self.events.push_back(Event::Receive {
-                            peer: id,
-                            channel: p.channel_id() / 4,
-                            delivery: method,
-                            data: p.0[CHANNELED_HEADER_SIZE..].to_vec(),
-                        }),
+                        Received::Direct(p, method) => {
+                            self.events.push_back(StampedTransportEvent::peer(
+                                Event::Receive {
+                                    peer: id,
+                                    channel: p.channel_id() / 4,
+                                    delivery: method,
+                                    data: p.0[CHANNELED_HEADER_SIZE..].to_vec(),
+                                },
+                                generation,
+                            ))
+                        }
                         Received::Reliable(p, method) => {
                             let peer = self.peers[id as usize].as_mut().unwrap();
                             let mut dropped = 0;
@@ -1268,12 +1825,15 @@ impl Host {
                             }
                             match delivered {
                                 Ok(Some((channel, data))) => {
-                                    self.events.push_back(Event::Receive {
-                                        peer: id,
-                                        channel,
-                                        delivery: method,
-                                        data,
-                                    })
+                                    self.events.push_back(StampedTransportEvent::peer(
+                                        Event::Receive {
+                                            peer: id,
+                                            channel,
+                                            delivery: method,
+                                            data,
+                                        },
+                                        generation,
+                                    ))
                                 }
                                 Ok(None) => {}
                                 Err(ReassemblyOverflow) => {
@@ -1288,12 +1848,15 @@ impl Host {
                     self.queue_transmit(to, data);
                 }
             }
-            Property::Unreliable => self.events.push_back(Event::Receive {
-                peer: id,
-                channel: 0,
-                delivery: DeliveryMethod::Unreliable,
-                data: packet.0[1..].to_vec(),
-            }),
+            Property::Unreliable => self.events.push_back(StampedTransportEvent::peer(
+                Event::Receive {
+                    peer: id,
+                    channel: 0,
+                    delivery: DeliveryMethod::Unreliable,
+                    data: packet.0[1..].to_vec(),
+                },
+                generation,
+            )),
             Property::MtuCheck => {
                 // MTU discovery is off on both sides in SCP:SL; answer checks anyway, like LiteNetLib.
                 let size = packet.len();
@@ -1311,8 +1874,80 @@ impl Host {
         }
     }
 
+    /// The existing fragment age budget, applied without silently discarding ACKed
+    /// parts on a live connection. Invoke at the owner transport tick before ACK/flush.
+    pub fn expire_owner_fragment_receives(
+        &mut self,
+        observed: Instant,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> u64 {
+        let now = self.advance_close_clock(observed);
+        let timeout = Duration::from_millis(self.config.limits.fragment_timeout_ms.into());
+        let mut expired = 0;
+        let mut previous = None;
+        while let Some(key) = ingress.expired_incomplete_fragment(now, timeout, previous) {
+            previous = Some(key);
+            let live = self.receive_generation(key.peer()) == Some(key);
+            if live {
+                // Existing explicit Disconnect packet, retry grace and Disconnected
+                // owner event. Shutdown clears this generation's old ACK channel.
+                self.disconnect_peer_at(
+                    key.peer(),
+                    DisconnectReason::Timeout,
+                    false,
+                    &[],
+                    Vec::new(),
+                    now,
+                );
+            }
+            if !self.finish_owner_transport(key, ingress) {
+                // Never loop or release anything if the terminal authority was denied.
+                break;
+            }
+            expired += u64::from(live);
+        }
+        if expired > 0
+            && let Some(metrics) = &self.metrics
+        {
+            metrics.fragment_timeouts.add(expired);
+        }
+        expired
+    }
+
+    /// Tick the earlier typed port. A host with the private decoded relay owns
+    /// its book and advances it through `update` instead of accepting another book.
+    pub fn update_with_owner_ingress(&mut self, now: Instant, ingress: &mut OrderedOwnerIngress) {
+        if self.owner_wire_preview.is_none() {
+            self.update_owner_transport(now, ingress);
+        }
+    }
+
+    fn update_owner_transport(&mut self, now: Instant, ingress: &mut OrderedOwnerIngress) {
+        let now = self.advance_close_clock(now);
+        self.expire_owner_fragment_receives(now, ingress);
+        self.update_transport(now);
+        let mut previous = None;
+        while let Some(key) = ingress.next_unsealed_generation(previous) {
+            previous = Some(key);
+            // Normal idle timeout and real transport close use the same owner seal.
+            // Live generations are untouched by finish_owner_transport.
+            self.finish_owner_transport(key, ingress);
+        }
+        // Resume old complete FIFO heads even when no further input arrives.
+        // This only fills an available seat per generation, not a second backlog.
+        ingress.publish_pending_heads();
+    }
+
     /// Advances timers: pings, resends, timeouts, connection attempts. Call every few ms.
     pub fn update(&mut self, now: Instant) {
+        if self.owner_wire_preview.is_some() {
+            self.with_wire_owner(|host, ingress| host.update_owner_transport(now, ingress));
+            return;
+        }
+        self.update_transport(now);
+    }
+
+    fn update_transport(&mut self, now: Instant) {
         let close_now = self.advance_close_clock(now);
         let close_grace = Duration::from_millis(self.config.disconnect_timeout_ms.into());
         let elapsed = match self.last_update.replace(now) {
@@ -1516,13 +2151,15 @@ fn add_reliable_packet(
     if peer.state != ConnectionState::Connected {
         return Ok(None);
     }
-    let total = packet.fragments_total();
+    let OrderedFragmentPart {
+        group: fragment_id,
+        index: part,
+        total,
+    } = fragment_fields(&packet);
     if total > config.max_fragments {
         *dropped += 1;
         return Ok(None);
     }
-    let fragment_id = packet.fragment_id();
-    let part = packet.fragment_part();
     let channel_id = packet.channel_id();
     let current = peer.fragments.get(&fragment_id);
     if let Some(entry) = current {
@@ -1589,6 +2226,14 @@ fn add_reliable_packet(
         data.extend_from_slice(&p.0[CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE..]);
     }
     Ok(Some((channel_id / 4, data)))
+}
+
+fn fragment_fields(packet: &Packet) -> OrderedFragmentPart {
+    OrderedFragmentPart {
+        group: packet.fragment_id(),
+        index: packet.fragment_part(),
+        total: packet.fragments_total(),
+    }
 }
 
 /// `SocketAddress` bytes as .NET serializes an endpoint (16 bytes for IPv4, 28 for IPv6):
@@ -2112,3 +2757,696 @@ mod reliable_admission_tests {
         assert_eq!(host.reliable_bytes(), 0);
     }
 }
+
+#[cfg(test)]
+mod owner_ordered_front_tests {
+    use super::*;
+    use crate::OwnerIngressLimits;
+
+    #[test]
+    fn owner_ordered_front_host_keeps_old_generation_ownership_after_slot_reuse() {
+        let config = Config::default();
+        let mut ingress = OrderedOwnerIngress::new(OwnerIngressLimits {
+            generations: 1,
+            ordinary_units: 1,
+            ordinary_bytes: 12,
+            progress_bytes: 64,
+        });
+        let addr = "127.0.0.1:19021".parse().unwrap();
+        let mut host = Host::new(config.clone());
+        let slot = host.next_peer_id();
+        host.add_peer(Peer::new(
+            slot,
+            addr,
+            ConnectionState::Connected,
+            config.channels,
+        ));
+        let old = host.receive_generation(slot).unwrap();
+        assert!(ingress.open(old));
+        assert_eq!(
+            host.stage_owner_ordered_head(
+                old,
+                0,
+                Box::from(&b"ordinary payload"[..]),
+                &mut ingress
+            ),
+            OrderedHeadResult::Accepted
+        );
+        let outstanding = ingress.take_ready().unwrap();
+        assert_eq!(outstanding.generation(), old);
+
+        assert!(ingress.begin_close(old));
+        host.remove_peer(slot);
+        let slot2 = host.next_peer_id();
+        assert_eq!(slot2, slot);
+        host.add_peer(Peer::new(
+            slot2,
+            addr,
+            ConnectionState::Connected,
+            config.channels,
+        ));
+        let new_key = host.receive_generation(slot2).unwrap();
+        assert_ne!(new_key, old);
+        assert!(!ingress.open(new_key));
+        let typed_body = Box::<[u8]>::from(&b"ordinary payload"[..]);
+        assert_eq!(
+            host.stage_owner_ordered_head(old, 1, typed_body.clone(), &mut ingress),
+            OrderedHeadResult::OutsideSlice(typed_body)
+        );
+        assert!(!ingress.finish_close(old));
+        let (bytes, _layout, lease) = outstanding.into_parts();
+        assert_eq!(bytes.as_slice(), b"ordinary payload");
+        drop(bytes);
+        drop(lease);
+        assert!(ingress.finish_close(old));
+        assert!(ingress.open(new_key));
+        assert_eq!(
+            host.stage_owner_ordered_head(
+                new_key,
+                0,
+                Box::from(&b"normal new work"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        println!("ORDERED_OWNER_CREDIT_GENERATION_VERIFIED");
+    }
+
+    #[test]
+    fn owner_fragment_frontier_host_commits_continuation_before_ack_and_drains_old_generation() {
+        let config = Config::default();
+        // One prefunded ordinary group; a separate progress head and owner callback
+        // can still occupy the same generation.
+        let mut ingress = OrderedOwnerIngress::new(OwnerIngressLimits {
+            generations: 1,
+            ordinary_units: 1,
+            ordinary_bytes: 4096,
+            progress_bytes: 64,
+        });
+        let addr = "127.0.0.1:19023".parse().unwrap();
+        let mut host = Host::new(config.clone());
+        let slot = host.next_peer_id();
+        host.add_peer(Peer::new(
+            slot,
+            addr,
+            ConnectionState::Connected,
+            config.channels,
+        ));
+        let old = host.receive_generation(slot).unwrap();
+        assert!(ingress.open(old));
+
+        let waiting = ingress.quote_ordinary(old, 1).unwrap();
+        assert_eq!(
+            host.stage_owner_ordered_head(old, 0, Box::from(&b"prior head"[..]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        let first = OrderedFragmentPart {
+            group: 10,
+            index: 0,
+            total: 2,
+        };
+        let second = OrderedFragmentPart { index: 1, ..first };
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                old, 1, first, Box::from(&b"map "[..]), &mut ingress,
+            ),
+            OrderedHeadResult::Deferred(Box::from(&b"map "[..]))
+        );
+        drop(waiting);
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                old, 1, first, Box::from(&b"map "[..]), &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                old, 1, first, Box::from(&b"map "[..]), &mut ingress,
+            ),
+            OrderedHeadResult::Duplicate
+        );
+        assert_eq!(
+            host.stage_owner_ordered_head(old, 0, Box::from(&b"prior head"[..]), &mut ingress),
+            OrderedHeadResult::Duplicate
+        );
+        assert_eq!(
+            host.stage_owner_ordered_head(old, 2, Box::from(&b"later head"[..]), &mut ingress),
+            OrderedHeadResult::Deferred(Box::from(&b"later head"[..]))
+        );
+        // Same next sequence still available: refusal above did not record it.
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                old,
+                2,
+                second,
+                Box::from(&b"room"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_ordered_head(old, 3, Box::from(&b"later head"[..]), &mut ingress),
+            OrderedHeadResult::Deferred(Box::from(&b"later head"[..]))
+        );
+        assert!(!ingress.publish_completed_owner_fragment(old));
+
+        assert!(ingress.begin_close(old));
+        host.remove_peer(slot);
+        let replacement = host.next_peer_id();
+        assert_eq!(replacement, slot);
+        host.add_peer(Peer::new(
+            replacement,
+            addr,
+            ConnectionState::Connected,
+            config.channels,
+        ));
+        let new_key = host.receive_generation(replacement).unwrap();
+        assert_ne!(new_key, old);
+        assert!(!ingress.open(new_key));
+
+        let preceding = ingress.take_ready().unwrap();
+        assert_eq!(preceding.generation(), old);
+        let (bytes, _layout, prior_credit) = preceding.into_parts();
+        assert_eq!(bytes.as_slice(), b"prior head");
+        drop(bytes);
+        assert!(!ingress.publish_completed_owner_fragment(old));
+        drop(prior_credit);
+        assert!(ingress.publish_completed_owner_fragment(old));
+        assert!(!ingress.publish_completed_owner_fragment(old)); // only once
+        let completed = ingress.take_ready().unwrap();
+        assert_eq!(completed.generation(), old);
+        let (bytes, _layout, group_credit) = completed.into_parts();
+        assert_eq!(bytes.as_slice(), b"map room");
+        assert!(!ingress.close_ready(old));
+        drop(bytes);
+        drop(group_credit);
+        assert!(ingress.close_ready(old));
+        assert!(ingress.finish_close(old));
+        assert!(ingress.open(new_key));
+        assert!(ingress.take_ready().is_none());
+        println!("OWNER_FRAGMENT_HOST_FRONTIER_VERIFIED");
+    }
+
+    #[test]
+    fn owner_fragment_frontier_terminal_partial_frees_credit_and_other_peer_completes() {
+        let config = Config::default();
+        let extent = 2 * (MTU - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE);
+        let full = 2 * extent + 2 * std::mem::size_of::<Option<Box<[u8]>>>();
+        let mut ingress = OrderedOwnerIngress::new(OwnerIngressLimits {
+            generations: 2,
+            ordinary_units: 1,
+            ordinary_bytes: full,
+            progress_bytes: 64,
+        });
+        let mut host = Host::new(config.clone());
+        let a = host.next_peer_id();
+        let b = host.next_peer_id();
+        host.add_peer(Peer::new(
+            a,
+            "127.0.0.1:19024".parse().unwrap(),
+            ConnectionState::Connected,
+            config.channels,
+        ));
+        host.add_peer(Peer::new(
+            b,
+            "127.0.0.1:19025".parse().unwrap(),
+            ConnectionState::Connected,
+            config.channels,
+        ));
+        let first_peer = host.receive_generation(a).unwrap();
+        let second_peer = host.receive_generation(b).unwrap();
+        assert!(ingress.open(first_peer));
+        assert!(ingress.open(second_peer));
+        let first = OrderedFragmentPart {
+            group: 12,
+            index: 0,
+            total: 2,
+        };
+        let second = OrderedFragmentPart { index: 1, ..first };
+
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                first_peer,
+                0,
+                first,
+                Box::from(&b"partial "[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (full, 1));
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                first_peer,
+                0,
+                first,
+                Box::from(&b"partial "[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Duplicate
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (full, 1));
+        assert!(!host.finish_owner_transport(first_peer, &mut ingress));
+        assert!(ingress.quote_ordinary(second_peer, 1).is_none());
+        assert_eq!(
+            host.stage_owner_ordered_head(
+                second_peer,
+                0,
+                Box::from(&b"other peer progresses"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+
+        let now = Instant::now();
+        host.disconnect_peer_at(a, DisconnectReason::Timeout, true, &[], Vec::new(), now);
+        assert!(matches!(host.poll_event(), Some(Event::Disconnected {
+            peer, reason: DisconnectReason::Timeout, ..
+        }) if peer == a));
+        assert!(host.finish_owner_transport(first_peer, &mut ingress));
+        assert_eq!(ingress.ordinary_occupancy(), (0, 0));
+        assert!(host.finish_owner_transport(first_peer, &mut ingress));
+        assert_eq!(ingress.ordinary_occupancy(), (0, 0));
+        assert!(ingress.close_ready(first_peer));
+        assert!(ingress.finish_close(first_peer));
+
+        let prior = ingress.take_ready().unwrap();
+        assert_eq!(prior.generation(), second_peer);
+        let (prior_bytes, _layout, prior_credit) = prior.into_parts();
+        assert_eq!(prior_bytes.as_slice(), b"other peer progresses");
+        drop(prior_bytes);
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                second_peer,
+                1,
+                first,
+                Box::from(&b"normal "[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (full, 1));
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                second_peer,
+                2,
+                second,
+                Box::from(&b"completion"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (full, 1));
+        assert!(!ingress.publish_completed_owner_fragment(second_peer));
+        host.disconnect_peer_at(
+            b,
+            DisconnectReason::DisconnectPeerCalled,
+            true,
+            &[],
+            Vec::new(),
+            now,
+        );
+        assert!(host.finish_owner_transport(second_peer, &mut ingress));
+        assert_eq!(ingress.ordinary_occupancy(), (full, 1));
+        assert!(!ingress.close_ready(second_peer));
+        drop(prior_credit);
+        assert!(ingress.publish_completed_owner_fragment(second_peer));
+        assert_eq!(ingress.ordinary_occupancy(), (full, 1));
+        let ready = ingress.take_ready().unwrap();
+        let (bytes, _layout, credit) = ready.into_parts();
+        assert_eq!(bytes.as_slice(), b"normal completion");
+        assert!(!ingress.close_ready(second_peer));
+        drop(bytes);
+        drop(credit);
+        assert_eq!(ingress.ordinary_occupancy(), (0, 0));
+        assert!(ingress.close_ready(second_peer));
+        assert!(ingress.finish_close(second_peer));
+        println!("OWNER_FRAGMENT_TERMINAL_AND_FULL_BUDGET_VERIFIED");
+    }
+
+    #[test]
+    fn owner_held_frontier_known_successor_reuses_lease_after_fragment_at_full_budget() {
+        let config = Config::default();
+        let extent = 2 * (MTU - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE);
+        let bytes = 2 * extent + 2 * std::mem::size_of::<Option<Box<[u8]>>>();
+        let mut ingress = OrderedOwnerIngress::with_fragment_successor(
+            OwnerIngressLimits {
+                generations: 1,
+                ordinary_units: 1,
+                ordinary_bytes: bytes,
+                progress_bytes: 64,
+            },
+            64,
+        )
+        .unwrap();
+        let addr = "127.0.0.1:19026".parse().unwrap();
+        let mut host = Host::new(config.clone());
+        let slot = host.next_peer_id();
+        host.add_peer(Peer::new(
+            slot,
+            addr,
+            ConnectionState::Connected,
+            config.channels,
+        ));
+        let key = host.receive_generation(slot).unwrap();
+        assert!(ingress.open(key));
+
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 0, Box::from(&b"previous"[..]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        let first = OrderedFragmentPart {
+            group: 15,
+            index: 0,
+            total: 2,
+        };
+        let last = OrderedFragmentPart { index: 1, ..first };
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                key,
+                1,
+                first,
+                Box::from(&b"assembly "[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (bytes, 1));
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 3, Box::from(&b"successor"[..]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 3, Box::from(&b"successor"[..]), &mut ingress),
+            OrderedHeadResult::Duplicate
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (bytes, 1));
+        assert!(!ingress.publish_owner_frontier(key));
+
+        // The missing predecessor already owns its whole continuation and completion space.
+        assert_eq!(
+            host.stage_owner_ordered_fragment(
+                key,
+                2,
+                last,
+                Box::from(&b"complete"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (bytes, 1));
+        let (previous, _layout, previous_guard) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(previous.as_slice(), b"previous");
+        assert!(!ingress.publish_owner_frontier(key));
+        drop(previous);
+        drop(previous_guard);
+        assert!(ingress.publish_owner_frontier(key));
+        let (fragment, _layout, fragment_guard) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(fragment.as_slice(), b"assembly complete");
+        assert!(!ingress.publish_owner_frontier(key));
+        drop(fragment);
+        drop(fragment_guard);
+        assert_eq!(ingress.ordinary_occupancy(), (0, 0));
+
+        assert!(ingress.publish_owner_frontier(key));
+        let (successor, _layout, successor_guard) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(successor.as_slice(), b"successor");
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 4, Box::from(&b"after"[..]), &mut ingress),
+            OrderedHeadResult::Deferred(Box::from(&b"after"[..]))
+        );
+        drop(successor);
+        drop(successor_guard);
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 4, Box::from(&b"after"[..]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        let (after, _layout, after_guard) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(after.as_slice(), b"after");
+        drop(after);
+        drop(after_guard);
+        assert!(!ingress.publish_owner_frontier(key));
+        println!("OWNER_HELD_FRAGMENT_FRONTIER_VERIFIED");
+    }
+
+    #[test]
+    fn owner_reliable_sequenced_refusal_keeps_last_owned_ack_and_ready_prefix() {
+        let config = Config::default();
+        let mut ingress = OrderedOwnerIngress::new(OwnerIngressLimits {
+            generations: 1,
+            ordinary_units: 1,
+            ordinary_bytes: 64,
+            progress_bytes: 64,
+        });
+        let mut host = Host::new(config.clone());
+        let index = host.next_peer_id();
+        host.add_peer(Peer::new(
+            index,
+            "127.0.0.1:19027".parse().unwrap(),
+            ConnectionState::Connected,
+            config.channels,
+        ));
+        let key = host.receive_generation(index).unwrap();
+        assert!(ingress.open(key));
+        let mirror_channel = 3;
+        let slot = usize::from(mirror_channel * 4 + DeliveryMethod::ReliableSequenced as u8);
+        let ack = |host: &Host| {
+            let Some(Channel::Sequenced(channel)) =
+                host.peer_ref(index).unwrap().channels[slot].as_ref()
+            else {
+                panic!("expected the real reliable-sequenced channel slot");
+            };
+            channel.owner_ack_state()
+        };
+
+        assert_eq!(
+            host.stage_owner_ordered_head(key, 0, Box::from(&b"ordered first"[..]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_reliable_sequenced(
+                key,
+                mirror_channel,
+                1,
+                Box::from(&b"first update"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Deferred(Box::from(&b"first update"[..]))
+        );
+        assert_eq!(ack(&host), (0, false));
+        let (ordered, _layout, prior) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(ordered.as_slice(), b"ordered first");
+        drop(ordered);
+        drop(prior);
+
+        assert_eq!(
+            host.stage_owner_reliable_sequenced(
+                key,
+                mirror_channel,
+                1,
+                Box::from(&b"first update"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(ack(&host), (1, true));
+        let (first, _layout, callback) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(first.as_slice(), b"first update");
+        assert_eq!(
+            host.stage_owner_reliable_sequenced(
+                key,
+                mirror_channel,
+                2,
+                Box::from(&b"middle update"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Deferred(Box::from(&b"middle update"[..]))
+        );
+        assert_eq!(ack(&host), (1, true));
+        assert_eq!(
+            host.stage_owner_reliable_sequenced(
+                key,
+                mirror_channel,
+                1,
+                Box::from(&b"first update"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Duplicate
+        );
+        assert_eq!(ack(&host), (1, true));
+        assert!(ingress.take_ready().is_none());
+        drop(first);
+        drop(callback);
+
+        // The sender can naturally supersede an unaccepted update with a newer one.
+        // That must not imply that the refused seq=2 was ever accepted or replaced.
+        assert_eq!(
+            host.stage_owner_reliable_sequenced(
+                key,
+                mirror_channel,
+                3,
+                Box::from(&b"latest update"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_reliable_sequenced(
+                key,
+                mirror_channel,
+                2,
+                Box::from(&b"middle update"[..]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Duplicate
+        );
+        assert_eq!(ack(&host), (3, true));
+        let (latest, _layout, callback) = ingress.take_ready().unwrap().into_parts();
+        assert_eq!(latest.as_slice(), b"latest update");
+        drop(latest);
+        drop(callback);
+        assert!(ingress.take_ready().is_none());
+        println!("OWNER_RELIABLE_SEQUENCED_ACK_AND_PREFIX_VERIFIED");
+    }
+
+    #[test]
+    fn owner_live_fragment_timeout_expires_only_incomplete_generation_after_original_deadline() {
+        let mut config = Config::default();
+        config.limits.fragment_timeout_ms = 20;
+        let extent = 2 * (MTU - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE);
+        let full = 2 * extent + 2 * std::mem::size_of::<Option<Box<[u8]>>>();
+        let mut ingress = OrderedOwnerIngress::with_fragment_successor(
+            OwnerIngressLimits {
+                generations: 2,
+                ordinary_units: 2,
+                ordinary_bytes: 2 * full,
+                progress_bytes: 64,
+            },
+            64,
+        )
+        .unwrap();
+        let mut host = Host::new(config.clone());
+        let pending = host.next_peer_id();
+        let completed = host.next_peer_id();
+        for (id, addr) in [(pending, "127.0.0.1:19028"), (completed, "127.0.0.1:19029")] {
+            host.add_peer(Peer::new(
+                id,
+                addr.parse().unwrap(),
+                ConnectionState::Connected,
+                config.channels,
+            ));
+        }
+        let a = host.receive_generation(pending).unwrap();
+        let b = host.receive_generation(completed).unwrap();
+        assert!(ingress.open(a));
+        assert!(ingress.open(b));
+        let start = Instant::now();
+        let before = start + Duration::from_millis(19);
+        let deadline = start + Duration::from_millis(20);
+        let first = OrderedFragmentPart {
+            group: 17,
+            index: 0,
+            total: 2,
+        };
+        let last = OrderedFragmentPart { index: 1, ..first };
+
+        assert_eq!(
+            host.stage_owner_ordered_head(a, 0, Box::from(&b"old prefix"[..]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_ordered_fragment_at(
+                a,
+                1,
+                first,
+                Box::from(&b"incomplete "[..]),
+                &mut ingress,
+                start,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_ordered_head(a, 3, Box::from(&b"held suffix"[..]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_ordered_fragment_at(
+                b,
+                0,
+                first,
+                Box::from(&b"complete "[..]),
+                &mut ingress,
+                start,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            host.stage_owner_ordered_fragment_at(
+                b,
+                1,
+                last,
+                Box::from(&b"other peer"[..]),
+                &mut ingress,
+                start,
+            ),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(ingress.ordinary_occupancy(), (2 * full, 2));
+
+        assert_eq!(
+            host.stage_owner_ordered_fragment_at(
+                a,
+                1,
+                first,
+                Box::from(&b"incomplete "[..]),
+                &mut ingress,
+                before,
+            ),
+            OrderedHeadResult::Duplicate
+        );
+        assert_eq!(host.expire_owner_fragment_receives(before, &mut ingress), 0);
+        assert_eq!(host.receive_generation(pending), Some(a));
+        assert_eq!(
+            host.expire_owner_fragment_receives(deadline, &mut ingress),
+            1
+        );
+        assert_eq!(
+            host.peer_state(pending),
+            Some(ConnectionState::ShutdownRequested)
+        );
+        assert!(matches!(host.poll_event(), Some(Event::Disconnected {
+            peer, reason: DisconnectReason::Timeout, ..
+        }) if peer == pending));
+        assert_eq!(ingress.ordinary_occupancy(), (full, 1));
+        assert_eq!(host.receive_generation(completed), Some(b));
+        assert_eq!(
+            host.expire_owner_fragment_receives(deadline + Duration::from_millis(20), &mut ingress),
+            0
+        );
+        assert!(host.poll_event().is_none());
+
+        let old = ingress.take_ready().unwrap();
+        assert_eq!(old.generation(), a);
+        let (body, _layout, old_guard) = old.into_parts();
+        assert_eq!(body.as_slice(), b"old prefix");
+        assert!(!ingress.close_ready(a));
+        drop(body);
+        drop(old_guard);
+        assert!(ingress.close_ready(a)); // the order-blocked suffix is gone
+        assert!(ingress.finish_close(a));
+
+        let other = ingress.take_ready().unwrap();
+        assert_eq!(other.generation(), b);
+        let (body, _layout, guard) = other.into_parts();
+        assert_eq!(body.as_slice(), b"complete other peer");
+        drop(body);
+        drop(guard);
+        assert_eq!(ingress.ordinary_occupancy(), (0, 0));
+        assert!(ingress.take_ready().is_none());
+        println!("OWNER_LIVE_FRAGMENT_TIMEOUT_TERMINAL_VERIFIED");
+    }
+}
+
+#[cfg(test)]
+#[path = "scoped_wire_gate.rs"]
+mod scoped_wire_gate;

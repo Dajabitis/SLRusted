@@ -5,9 +5,13 @@
 //! and [`MirrorServer::poll_transmit`]. Times are `NetworkTime.localTime`: seconds since start.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::{Arc, Weak};
 
-use litenet::DeliveryMethod;
-use mirror_proto::batch::validated_frames;
+use litenet::{
+    CompletionLease, DeliveryMethod, OrderedOwnerIngress, OwnerBatchLayout, OwnerRetirePermit,
+    ReadyOwnerBatch, ReceiveGeneration, ResidentLease, packet::reliable_merged_child,
+};
+use mirror_proto::batch::{BatchStep, OwnedBatchCursor, validated_frames};
 use mirror_proto::{Batcher, Message, NetworkWriter, RemoteCall, unpack};
 use sl_metrics::Metrics;
 use sl_plugin_api::{Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus};
@@ -141,6 +145,178 @@ pub enum ServerEvent {
     Disconnected(ConnectionId),
 }
 
+/// Event and optional receipt held across the real owner callback. Do not return the
+/// receipt on pop; the callback can still hold and use the decoded payload.
+pub struct OwnerServerEvent {
+    event: ServerEvent,
+    receive: Option<OwnerDispatchLease>,
+}
+
+impl OwnerServerEvent {
+    pub fn into_parts(self) -> (ServerEvent, Option<OwnerDispatchLease>) {
+        (self.event, self.receive)
+    }
+
+    fn legacy(event: ServerEvent) -> Self {
+        Self {
+            event,
+            receive: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for OwnerServerEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OwnerServerEvent")
+            .field("has_receipt", &self.receive.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+enum OwnerDispatchScope {
+    Data {
+        _resident: Arc<ResidentLease>,
+        _completion: CompletionLease,
+    },
+    Disconnect {
+        _callback: Arc<()>,
+    },
+}
+
+#[must_use]
+pub struct OwnerDispatchLease {
+    _scope: OwnerDispatchScope,
+}
+
+/// Witness kept by the scoped driver while the old owner callback owns its
+/// receipt. Popping the event is not retirement authority.
+#[must_use]
+pub struct OwnerCloseBarrier {
+    callback: Weak<()>,
+    permit: OwnerRetirePermit,
+}
+
+impl OwnerCloseBarrier {
+    pub fn try_retire(self, ingress: &mut OrderedOwnerIngress) -> Result<(), Self> {
+        if self.callback.upgrade().is_some() || !ingress.finish_terminal_close(&self.permit) {
+            return Err(self);
+        }
+        Ok(())
+    }
+}
+
+#[must_use]
+pub struct ReadyOwnerCursor {
+    conn: ConnectionId,
+    generation: ReceiveGeneration,
+    observed_at: f64,
+    frames: OwnedBatchCursor,
+    next_compound_child: Option<usize>,
+    resident: Arc<ResidentLease>,
+}
+
+#[must_use]
+pub enum OwnerReceiveStep {
+    /// An owner event or a receipt for another delivery still occupies this turn.
+    Parked(ReadyOwnerCursor),
+    /// Cursor progressed without exhausting the batch.
+    Pending(ReadyOwnerCursor),
+    Finished,
+}
+
+/// Round-robin the available ordered heads. The transport grants at most one resident
+/// head per generation, so rotation between these cursors is rotation between peers.
+#[derive(Default)]
+pub struct OwnerReceiveSchedule {
+    ready: VecDeque<ReadyOwnerCursor>,
+}
+
+impl OwnerReceiveSchedule {
+    /// Send the exact Host receipt into the existing Mirror cursor once.
+    /// A busy or stale connection gets its original ready body and lease back.
+    pub fn enqueue_ready(
+        &mut self,
+        mirror: &MirrorServer,
+        conn: ConnectionId,
+        batch: ReadyOwnerBatch,
+        observed_at: f64,
+    ) -> Result<(), ReadyOwnerBatch> {
+        if self
+            .ready
+            .iter()
+            .any(|work| work.generation == batch.generation())
+        {
+            return Err(batch);
+        }
+        let cursor = mirror.begin_owner_receive(conn, batch, observed_at)?;
+        self.ready.push_back(cursor);
+        Ok(())
+    }
+
+    /// Move available Host heads into the scoped Mirror schedule using the already
+    /// mapped emission generation. Waiting for one binding cannot block other peers.
+    pub fn relay_ready(
+        &mut self,
+        mirror: &MirrorServer,
+        ingress: &mut OrderedOwnerIngress,
+        observed_at: f64,
+        limit: usize,
+        mut connection: impl FnMut(ReceiveGeneration) -> Option<ConnectionId>,
+    ) -> usize {
+        let mut accepted = 0;
+        for _ in 0..ingress.ready_count().min(limit) {
+            let Some(batch) = ingress.take_ready() else {
+                break;
+            };
+            let retained = match connection(batch.generation()) {
+                Some(conn) => self.enqueue_ready(mirror, conn, batch, observed_at),
+                None => Err(batch),
+            };
+            match retained {
+                Ok(()) => accepted += 1,
+                Err(batch) => assert!(
+                    ingress.return_ready(batch).is_ok(),
+                    "a parked head returns to the original book"
+                ),
+            }
+        }
+        accepted
+    }
+
+    pub fn enqueue(&mut self, cursor: ReadyOwnerCursor) -> Result<(), ReadyOwnerCursor> {
+        if self
+            .ready
+            .iter()
+            .any(|work| work.generation == cursor.generation)
+        {
+            return Err(cursor);
+        }
+        self.ready.push_back(cursor);
+        Ok(())
+    }
+
+    /// The caller sets the owner tick's step budget and consumes any emitted owner event
+    /// before the next dispatch. Parked work stays owned; another generation can proceed.
+    pub fn step(&mut self, mirror: &mut MirrorServer) -> bool {
+        if mirror.credited_event.is_some() || !mirror.events.is_empty() {
+            return false;
+        }
+        for _ in 0..self.ready.len() {
+            let cursor = self.ready.pop_front().unwrap();
+            match mirror.step_owner_receive(cursor) {
+                OwnerReceiveStep::Parked(cursor) => self.ready.push_back(cursor),
+                OwnerReceiveStep::Pending(cursor) => {
+                    self.ready.push_back(cursor);
+                    return true;
+                }
+                OwnerReceiveStep::Finished => return true,
+            }
+        }
+        false
+    }
+}
+
 /// An outgoing batch for the transport.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transmit {
@@ -220,6 +396,8 @@ impl ConnectionEmit<'_> {
 struct Connection {
     ready: bool,
     closing: bool,
+    receive_generation: Option<ReceiveGeneration>,
+    transport_close_pending: bool,
     /// Batchers in creation order (`Dictionary` enumeration order).
     batchers: Vec<(u8, Batcher)>,
     last_message_time: f64,
@@ -242,6 +420,7 @@ pub struct MirrorServer {
     registered: HashSet<u16>,
     last_send_time: f64,
     events: VecDeque<ServerEvent>,
+    credited_event: Option<OwnerServerEvent>,
     transmits: VecDeque<Transmit>,
     disconnects: VecDeque<(ConnectionId, Option<Vec<u8>>)>,
     metrics: Option<std::sync::Arc<Metrics>>,
@@ -277,6 +456,7 @@ impl MirrorServer {
             registered: HashSet::new(),
             last_send_time: 0.0,
             events: VecDeque::new(),
+            credited_event: None,
             transmits: VecDeque::new(),
             disconnects: VecDeque::new(),
             metrics: None,
@@ -373,9 +553,20 @@ impl MirrorServer {
     }
 
     pub fn poll_event(&mut self) -> Option<ServerEvent> {
-        let event = self.events.pop_front()?;
+        // Legacy readers cannot consume a credited event without its callback guard.
+        if self.credited_event.is_some() {
+            return None;
+        }
+        self.poll_owner_event().map(|event| event.event)
+    }
+
+    pub fn poll_owner_event(&mut self) -> Option<OwnerServerEvent> {
+        let event = match self.credited_event.take() {
+            Some(event) => event,
+            None => OwnerServerEvent::legacy(self.events.pop_front()?),
+        };
         if !matches!(
-            event,
+            event.event,
             ServerEvent::Connected(_) | ServerEvent::Disconnected(_)
         ) && let Some(metrics) = &self.metrics
         {
@@ -418,24 +609,46 @@ impl MirrorServer {
 
     /// `OnTransportConnected` + `OnServerAuthenticated` (SCP:SL has no Mirror authenticator).
     pub fn on_connected(&mut self, conn: ConnectionId, now: f64) {
+        self.connect_with_generation(conn, None, now);
+    }
+
+    /// Begin a positively stamped scoped connection with its receive policy
+    /// already bound when the Mirror Connected callback is staged.
+    pub fn on_stamped_owner_connected(
+        &mut self,
+        conn: ConnectionId,
+        generation: ReceiveGeneration,
+        now: f64,
+    ) -> bool {
+        self.connect_with_generation(conn, Some(generation), now)
+    }
+
+    fn connect_with_generation(
+        &mut self,
+        conn: ConnectionId,
+        receive_generation: Option<ReceiveGeneration>,
+        now: f64,
+    ) -> bool {
         if conn == 0
             || self.connections.contains_key(&conn)
             || self.connections.len() >= self.config.max_connections
         {
             self.disconnects.push_back((conn, None));
-            return;
+            return false;
         }
         let mut opening = ConnectionOpening::new(conn);
         self.plugin_events.dispatch(&mut opening);
         if opening.is_cancelled() {
             self.disconnects.push_back((conn, None));
-            return;
+            return false;
         }
         self.connections.insert(
             conn,
             Connection {
                 ready: false,
                 closing: false,
+                receive_generation,
+                transport_close_pending: false,
                 batchers: Vec::new(),
                 last_message_time: now,
                 last_ping_time: 0.0,
@@ -457,6 +670,7 @@ impl MirrorServer {
         if !self.scene_loading {
             self.send_scene(conn, now);
         }
+        true
     }
 
     fn send_scene(&mut self, conn: ConnectionId, now: f64) {
@@ -490,13 +704,110 @@ impl MirrorServer {
 
     /// `OnTransportDisconnected`.
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
+        if let Some(state) = self.connections.get_mut(&conn)
+            && state.receive_generation.is_some()
+        {
+            // Keep the old owner mapping until admitted data and its callbacks drain.
+            state.transport_close_pending = true;
+            return;
+        }
+        self.finish_disconnected(conn);
+    }
+
+    /// Record an emission-stamped transport close on its matching old owner connection.
+    /// A recycled raw slot or an event for a different bound generation has no effect.
+    pub fn note_stamped_owner_close(
+        &mut self,
+        conn: ConnectionId,
+        generation: ReceiveGeneration,
+    ) -> bool {
+        let Some(state) = self.connections.get_mut(&conn) else {
+            return false;
+        };
+        if state.receive_generation != Some(generation) {
+            return false;
+        }
+        state.transport_close_pending = true;
+        true
+    }
+
+    fn can_stage_owner_close(&self, conn: ConnectionId, generation: ReceiveGeneration) -> bool {
+        self.credited_event.is_none()
+            && self.events.is_empty()
+            && self.connections.get(&conn).is_some_and(|state| {
+                state.transport_close_pending && state.receive_generation == Some(generation)
+            })
+    }
+
+    /// Earlier typed port. Its own caller controls the final drain; the
+    /// emission-stamped path must use the explicit callback barrier below.
+    pub fn finish_owner_disconnect(
+        &mut self,
+        conn: ConnectionId,
+        generation: ReceiveGeneration,
+        ingress: &OrderedOwnerIngress,
+    ) -> bool {
+        if !self.can_stage_owner_close(conn, generation) || !ingress.close_ready(generation) {
+            return false;
+        }
+        self.finish_disconnected(conn);
+        true
+    }
+
+    /// Stage the old terminal event only when its exact book has drained.
+    /// The caller keeps the returned barrier until the game callback drops its
+    /// receipt; only then can it retire the generation and open a replacement.
+    pub fn finish_stamped_owner_disconnect(
+        &mut self,
+        conn: ConnectionId,
+        generation: ReceiveGeneration,
+        ingress: &OrderedOwnerIngress,
+    ) -> Option<OwnerCloseBarrier> {
+        if !self.can_stage_owner_close(conn, generation) {
+            return None;
+        }
+        let permit = ingress.terminal_retire_permit(generation)?;
+        let callback = Arc::new(());
+        let witness = OwnerCloseBarrier {
+            callback: Arc::downgrade(&callback),
+            permit,
+        };
+        self.finish_disconnected_with_receipt(
+            conn,
+            Some(OwnerDispatchLease {
+                _scope: OwnerDispatchScope::Disconnect {
+                    _callback: callback,
+                },
+            }),
+        );
+        Some(witness)
+    }
+
+    fn finish_disconnected(&mut self, conn: ConnectionId) {
+        self.finish_disconnected_with_receipt(conn, None);
+    }
+
+    fn finish_disconnected_with_receipt(
+        &mut self,
+        conn: ConnectionId,
+        receive: Option<OwnerDispatchLease>,
+    ) {
         if self.connections.remove(&conn).is_some() {
             if let Some(metrics) = &self.metrics {
                 metrics
                     .active_connections
                     .set(self.connections.len() as u64);
             }
-            self.events.push_back(ServerEvent::Disconnected(conn));
+            let event = ServerEvent::Disconnected(conn);
+            if let Some(receive) = receive {
+                debug_assert!(self.credited_event.is_none() && self.events.is_empty());
+                self.credited_event = Some(OwnerServerEvent {
+                    event,
+                    receive: Some(receive),
+                });
+            } else {
+                self.events.push_back(event);
+            }
             self.plugin_events.dispatch(&mut ConnectionClosed {
                 connection_id: conn,
             });
@@ -524,17 +835,160 @@ impl MirrorServer {
         }
     }
 
+    /// Bind the owner-visible connection to the captured transport generation. The normal
+    /// driver does not activate this port. Never recover the generation from a recycled id.
+    pub fn bind_owner_receive(
+        &mut self,
+        conn: ConnectionId,
+        generation: ReceiveGeneration,
+    ) -> bool {
+        let Some(state) = self.connections.get_mut(&conn) else {
+            return false;
+        };
+        if state.closing || state.receive_generation.is_some() {
+            return false;
+        }
+        state.receive_generation = Some(generation);
+        true
+    }
+
+    /// Take one already-accepted batch into an immutable cursor without another resident
+    /// admission. A missing/stale binding hands ownership back, not an accepted-data drop.
+    pub fn begin_owner_receive(
+        &self,
+        conn: ConnectionId,
+        batch: ReadyOwnerBatch,
+        observed_at: f64,
+    ) -> Result<ReadyOwnerCursor, ReadyOwnerBatch> {
+        let generation = batch.generation();
+        if self
+            .connections
+            .get(&conn)
+            .and_then(|state| state.receive_generation)
+            != Some(generation)
+        {
+            return Err(batch);
+        }
+        let first_window = match batch.layout() {
+            OwnerBatchLayout::Plain => None,
+            OwnerBatchLayout::ReliableMerged { first_end } => {
+                if first_end <= 2 || first_end > batch.byte_len() {
+                    return Err(batch);
+                }
+                Some(2..first_end)
+            }
+        };
+        let (bytes, _layout, lease) = batch.into_parts();
+        let mut frames = OwnedBatchCursor::from_owned(bytes);
+        let next_compound_child = first_window.map(|window| {
+            let end = window.end;
+            assert!(frames.reset_window(window));
+            end
+        });
+        Ok(ReadyOwnerCursor {
+            conn,
+            generation,
+            observed_at,
+            frames,
+            next_compound_child,
+            resident: Arc::new(lease),
+        })
+    }
+
+    /// Advance one bounded framing/owner action. No second decoded owner event can be
+    /// staged while completion space is in use, even after the first event is popped.
+    pub fn step_owner_receive(&mut self, mut cursor: ReadyOwnerCursor) -> OwnerReceiveStep {
+        if self.credited_event.is_some()
+            || !self.events.is_empty()
+            || self
+                .connections
+                .get(&cursor.conn)
+                .and_then(|state| state.receive_generation)
+                != Some(cursor.generation)
+        {
+            return OwnerReceiveStep::Parked(cursor);
+        }
+        let Some(completion) = cursor.resident.try_completion() else {
+            return OwnerReceiveStep::Parked(cursor);
+        };
+        let abort_child = match cursor.frames.step() {
+            BatchStep::Checking => false,
+            BatchStep::Validated { count, .. } => {
+                if let Some(metrics) = &self.metrics {
+                    metrics.batches_in.inc();
+                    metrics.messages_in.add(count as u64);
+                }
+                false
+            }
+            BatchStep::Frame { timestamp, data } => {
+                let receive = OwnerDispatchLease {
+                    _scope: OwnerDispatchScope::Data {
+                        _resident: Arc::clone(&cursor.resident),
+                        _completion: completion,
+                    },
+                };
+                if !self.dispatch(
+                    cursor.conn,
+                    data,
+                    timestamp,
+                    cursor.observed_at,
+                    Some(receive),
+                ) {
+                    self.bad_batch(cursor.conn);
+                    true
+                } else {
+                    false
+                }
+            }
+            BatchStep::Malformed(_) => {
+                self.bad_batch(cursor.conn);
+                true
+            }
+            BatchStep::Finished => true,
+        };
+        if !abort_child && !cursor.frames.is_finished() {
+            return OwnerReceiveStep::Pending(cursor);
+        }
+        // Legacy ReliableMerged presents each child as a separate on_data batch.
+        // Reset framing/timestamp, retaining the same owner receipt across the children.
+        let Some(at) = cursor.next_compound_child else {
+            return OwnerReceiveStep::Finished;
+        };
+        if at == cursor.frames.storage().len() {
+            return OwnerReceiveStep::Finished;
+        }
+        let Some(window) = reliable_merged_child(cursor.frames.storage(), at) else {
+            // Fully validated before ACK; retain ownership if the invariant ever breaks.
+            return OwnerReceiveStep::Parked(cursor);
+        };
+        let end = window.end;
+        if !cursor.frames.reset_window(window) {
+            return OwnerReceiveStep::Parked(cursor);
+        }
+        cursor.next_compound_child = Some(end);
+        OwnerReceiveStep::Pending(cursor)
+    }
+
+    fn bad_batch(&mut self, conn: ConnectionId) {
+        if let Some(metrics) = &self.metrics {
+            metrics.malformed_disconnects.inc();
+        }
+        self.disconnect(conn);
+    }
+
     /// `OnTransportData`: unbatches and dispatches; a malformed batch or an unknown message
     /// disconnects the client, like Mirror.
     pub fn on_data(&mut self, conn: ConnectionId, data: &[u8], now: f64) {
-        if !self.connections.contains_key(&conn) {
+        if !self
+            .connections
+            .get(&conn)
+            .is_some_and(|state| state.receive_generation.is_none())
+        {
+            // A bound owner connection never consumes an uncredited transport event.
             return;
         }
         let Ok((timestamp, frames)) = validated_frames(data) else {
-            if let Some(m) = &self.metrics {
-                m.malformed_disconnects.inc();
-            }
-            self.disconnect(conn);
+            self.bad_batch(conn);
             return;
         };
         if let Some(m) = &self.metrics {
@@ -542,11 +996,8 @@ impl MirrorServer {
             m.messages_in.add(frames.len() as u64);
         }
         for frame in frames {
-            if !frame.is_ok_and(|message| self.dispatch(conn, message, timestamp, now)) {
-                if let Some(m) = &self.metrics {
-                    m.malformed_disconnects.inc();
-                }
-                self.disconnect(conn);
+            if !frame.is_ok_and(|message| self.dispatch(conn, message, timestamp, now, None)) {
+                self.bad_batch(conn);
                 return;
             }
         }
@@ -577,7 +1028,14 @@ impl MirrorServer {
         }
     }
 
-    fn dispatch(&mut self, conn: ConnectionId, message: &[u8], timestamp: f64, now: f64) -> bool {
+    fn dispatch(
+        &mut self,
+        conn: ConnectionId,
+        message: &[u8],
+        timestamp: f64,
+        now: f64,
+        receive: Option<OwnerDispatchLease>,
+    ) -> bool {
         {
             let Some(c) = self.connections.get_mut(&conn) else {
                 return false;
@@ -653,7 +1111,12 @@ impl MirrorServer {
             Err(_) => return false,
         };
         c.last_message_time = now;
-        self.events.push_back(event);
+        if receive.is_some() {
+            debug_assert!(self.credited_event.is_none() && self.events.is_empty());
+            self.credited_event = Some(OwnerServerEvent { event, receive });
+        } else {
+            self.events.push_back(event);
+        }
         true
     }
 
@@ -1238,3 +1701,260 @@ mod tests {
         assert_eq!(run(false), run(true));
     }
 }
+
+#[cfg(test)]
+mod owner_ordered_front_tests {
+    use super::*;
+    use litenet::{OrderedHeadResult, OwnerIngressLimits, ReliableChannel};
+
+    fn book() -> OrderedOwnerIngress {
+        OrderedOwnerIngress::new(OwnerIngressLimits {
+            generations: 2,
+            ordinary_units: 1,
+            ordinary_bytes: 12,
+            progress_bytes: 64,
+        })
+    }
+
+    fn batch(timestamp: f64, messages: &[Message]) -> Box<[u8]> {
+        let mut batcher = Batcher::new(64);
+        for message in messages {
+            batcher.add_message(&message.encode(), timestamp);
+        }
+        let bytes = batcher.take_batch().unwrap().into_boxed_slice();
+        assert!(batcher.take_batch().is_none());
+        bytes
+    }
+
+    fn ready_cursor(
+        server: &MirrorServer,
+        ingress: &mut OrderedOwnerIngress,
+        conn: ConnectionId,
+    ) -> ReadyOwnerCursor {
+        match server.begin_owner_receive(conn, ingress.take_ready().unwrap(), 10.0) {
+            Ok(cursor) => cursor,
+            Err(_still_owned) => panic!("fixture's connection must bind its actual generation"),
+        }
+    }
+
+    fn deliver_single(server: &mut MirrorServer, mut cursor: ReadyOwnerCursor) {
+        for _ in 0..8 {
+            match server.step_owner_receive(cursor) {
+                OwnerReceiveStep::Pending(next) => cursor = next,
+                OwnerReceiveStep::Finished => return,
+                OwnerReceiveStep::Parked(_still_owned) => panic!("fixture owner not drained"),
+            }
+        }
+        panic!("one ordinary frame must finish in the bounded fixture");
+    }
+
+    fn owned_event(server: &mut MirrorServer, expected: ServerEvent) -> Option<OwnerDispatchLease> {
+        let (event, guard) = server.poll_owner_event().unwrap().into_parts();
+        assert_eq!(event, expected);
+        guard
+    }
+
+    fn deferred(result: OrderedHeadResult) -> Box<[u8]> {
+        match result {
+            OrderedHeadResult::Deferred(bytes) => bytes,
+            other => panic!("expected normal pre-acceptance deferral, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn owner_ordered_front_keeps_credit_through_actual_mirror_owner_dispatch() {
+        let mut ingress = book();
+        let key = ReceiveGeneration::new(3, 1);
+        assert!(ingress.open(key));
+        let ordinary = ingress.quote_ordinary(key, 12).unwrap();
+        assert!(ingress.quote_ordinary(key, 1).is_none());
+        let mut channel = ReliableChannel::owner_ordered_front();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        server.on_connected(42, 0.0);
+        assert!(server.bind_owner_receive(42, key));
+
+        let first = batch(1.0, &[Message::Ready]);
+        assert_eq!(
+            channel.stage_owner_ordered_head(key, 0, first, &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        let second = batch(2.0, &[Message::AddPlayer]);
+        let second = deferred(channel.stage_owner_ordered_head(key, 1, second, &mut ingress));
+        let first = ready_cursor(&server, &mut ingress, 42);
+        let first = match server.step_owner_receive(first) {
+            OwnerReceiveStep::Parked(work) => work,
+            _ => panic!("Connected precedes admitted data"),
+        };
+        assert!(owned_event(&mut server, ServerEvent::Connected(42)).is_none());
+        deliver_single(&mut server, first);
+        assert!(server.is_ready(42));
+        assert_eq!(server.remote_timestamp(42), Some(1.0));
+
+        assert!(server.poll_event().is_none()); // naked callers must not strip the receipt
+        let actual_callback_guard =
+            owned_event(&mut server, ServerEvent::Ready(42)).expect("credited owner event");
+        // The entire raw cursor already finished. Popping its ServerEvent still cannot
+        // admit seq=1 until the real owner-side guard is dropped.
+        let second = deferred(channel.stage_owner_ordered_head(key, 1, second, &mut ingress));
+        drop(actual_callback_guard);
+        assert_eq!(
+            channel.stage_owner_ordered_head(key, 1, second, &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+        assert_eq!(
+            channel.stage_owner_ordered_head(
+                key,
+                1,
+                batch(2.0, &[Message::AddPlayer]),
+                &mut ingress,
+            ),
+            OrderedHeadResult::Duplicate
+        );
+        drop(ordinary);
+
+        assert!(ingress.begin_close(key));
+        server.on_disconnected(42);
+        let replacement = ReceiveGeneration::new(3, 2);
+        assert!(!ingress.open(replacement));
+        assert!(!server.finish_owner_disconnect(42, key, &ingress));
+        let second = ready_cursor(&server, &mut ingress, 42);
+        deliver_single(&mut server, second);
+        let guard = owned_event(&mut server, ServerEvent::AddPlayer(42)).unwrap();
+        assert!(!server.finish_owner_disconnect(42, key, &ingress));
+        drop(guard);
+        assert!(server.finish_owner_disconnect(42, key, &ingress));
+        assert!(!ingress.open(replacement)); // after, not before, old owner Disconnected
+        assert!(owned_event(&mut server, ServerEvent::Disconnected(42)).is_none());
+        assert!(ingress.finish_close(key));
+        assert!(ingress.open(replacement));
+        assert!(ingress.take_ready().is_none());
+        assert!(server.poll_owner_event().is_none());
+        println!("ORDERED_OWNER_CREDIT_CALLBACK_VERIFIED");
+    }
+
+    #[test]
+    fn owner_ordered_front_rotates_actual_mirror_cursors_without_overtaking() {
+        let mut ingress = book();
+        let a = ReceiveGeneration::new(3, 1);
+        let b = ReceiveGeneration::new(4, 2);
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut scheduled = OwnerReceiveSchedule::default();
+        for (key, conn) in [(a, 11), (b, 12)] {
+            assert!(ingress.open(key));
+            server.on_connected(conn, 0.0);
+            assert!(server.bind_owner_receive(conn, key));
+            assert!(owned_event(&mut server, ServerEvent::Connected(conn)).is_none());
+            let mut channel = ReliableChannel::owner_ordered_front();
+            assert_eq!(
+                channel.stage_owner_ordered_head(
+                    key,
+                    0,
+                    batch(1.0, &[Message::Ready, Message::AddPlayer]),
+                    &mut ingress,
+                ),
+                OrderedHeadResult::Accepted
+            );
+            assert!(
+                scheduled
+                    .enqueue(ready_cursor(&server, &mut ingress, conn))
+                    .is_ok()
+            );
+        }
+        let mut actual = Vec::new();
+        for _ in 0..32 {
+            if !scheduled.step(&mut server) {
+                break;
+            }
+            if let Some(event) = server.poll_owner_event() {
+                let (event, _guard) = event.into_parts();
+                assert!(_guard.is_some());
+                actual.push(event);
+            }
+        }
+        assert_eq!(
+            actual,
+            [
+                ServerEvent::Ready(11),
+                ServerEvent::Ready(12),
+                ServerEvent::AddPlayer(11),
+                ServerEvent::AddPlayer(12),
+            ]
+        );
+        assert!(!scheduled.step(&mut server));
+        println!("ORDERED_OWNER_CREDIT_FAIR_VERIFIED");
+    }
+
+    #[test]
+    fn owner_fragment_completion_waits_for_prior_callback_and_drains_with_old_credit() {
+        let message_cap = 24;
+        let resident = 2 * message_cap + 2 * std::mem::size_of::<Option<Box<[u8]>>>();
+        let mut ingress = OrderedOwnerIngress::new(OwnerIngressLimits {
+            generations: 1,
+            ordinary_units: 1,
+            ordinary_bytes: resident,
+            progress_bytes: 64,
+        });
+        let key = ReceiveGeneration::new(7, 1);
+        assert!(ingress.open(key));
+        let mut group = ingress
+            .reserve_fragment_group(key, 2, 16, message_cap)
+            .unwrap();
+        assert!(ingress.quote_ordinary(key, 1).is_none());
+        let mut channel = ReliableChannel::owner_ordered_front();
+        assert_eq!(
+            channel.stage_owner_ordered_head(key, 0, batch(1.0, &[Message::Ready]), &mut ingress),
+            OrderedHeadResult::Accepted
+        );
+
+        let payload = batch(2.0, &[Message::AddPlayer]);
+        let (first, second) = payload.split_at(4);
+        group.store_part(0, Box::from(first)).unwrap();
+        group.store_part(1, Box::from(second)).unwrap();
+        let complete = match group.finish() {
+            Ok(complete) => complete,
+            Err(_held) => panic!("two ordinary parts are complete"),
+        };
+        let complete = match ingress.publish_fragment_head(complete) {
+            Err(still_owned) => still_owned,
+            Ok(()) => panic!("cannot overtake the previous ready head"),
+        };
+
+        let mut server = MirrorServer::new(ServerConfig::default());
+        server.on_connected(31, 0.0);
+        assert!(server.bind_owner_receive(31, key));
+        assert!(owned_event(&mut server, ServerEvent::Connected(31)).is_none());
+        let ready = ready_cursor(&server, &mut ingress, 31);
+        deliver_single(&mut server, ready);
+        let previous_callback = owned_event(&mut server, ServerEvent::Ready(31)).unwrap();
+        let complete = match ingress.publish_fragment_head(complete) {
+            Err(still_owned) => still_owned,
+            Ok(()) => panic!("popping does not release the older callback's head seat"),
+        };
+        drop(previous_callback);
+        assert!(ingress.publish_fragment_head(complete).is_ok());
+        // Publishing the already-held fragment unit does not admit a second head.
+        assert!(matches!(
+            channel.stage_owner_ordered_head(key, 1, batch(3.0, &[Message::Ready]), &mut ingress),
+            OrderedHeadResult::Deferred(_)
+        ));
+
+        assert!(ingress.begin_close(key));
+        server.on_disconnected(31);
+        let complete = ready_cursor(&server, &mut ingress, 31);
+        deliver_single(&mut server, complete);
+        let owner = owned_event(&mut server, ServerEvent::AddPlayer(31)).unwrap();
+        assert_eq!(server.remote_timestamp(31), Some(2.0));
+        assert!(!ingress.close_ready(key));
+        assert!(!server.finish_owner_disconnect(31, key, &ingress));
+        drop(owner);
+        assert!(server.finish_owner_disconnect(31, key, &ingress));
+        assert!(owned_event(&mut server, ServerEvent::Disconnected(31)).is_none());
+        assert!(ingress.finish_close(key));
+        assert!(!ingress.finish_close(key));
+        println!("OWNER_FRAGMENT_ORDERED_CALLBACK_VERIFIED");
+    }
+}
+
+#[cfg(test)]
+#[path = "scoped_mirror_gate.rs"]
+mod scoped_mirror_gate;

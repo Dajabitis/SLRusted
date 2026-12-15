@@ -53,6 +53,10 @@ impl ReorderBudget {
         }
     }
 
+    pub(crate) fn host_slots(&self) -> usize {
+        self.per_host.slots
+    }
+
     pub(crate) fn for_peer<'a>(
         &'a mut self,
         peer: &'a mut ReorderUsage,
@@ -112,6 +116,10 @@ impl<T> ReceiveReorder<T> {
         Self {
             slots: (0..WINDOW_SIZE).map(|_| None).collect(),
         }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.slots.iter().all(Option::is_none)
     }
 
     pub(crate) fn store(

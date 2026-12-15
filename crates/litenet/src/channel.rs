@@ -2,9 +2,13 @@
 
 use std::collections::VecDeque;
 
+use crate::owner_ingress::{
+    OrderedFragmentPart, OrderedOwnerIngress, OwnerBatchLayout, OwnerFragmentLimits,
+    OwnerStageRefusal, ReceiveGeneration,
+};
 use crate::packet::{
-    CHANNELED_HEADER_SIZE, DeliveryMethod, MAX_SEQUENCE, Packet, Property, WINDOW_SIZE, read_u16,
-    relative_sequence, write_u16,
+    CHANNELED_HEADER_SIZE, DeliveryMethod, MAX_SEQUENCE, Packet, Property, WINDOW_SIZE,
+    relative_sequence, reliable_merged_child, write_u16,
 };
 use crate::reorder::{ReceiveReorder, ReorderCredit};
 
@@ -119,8 +123,37 @@ impl PendingPacket {
     }
 }
 
-pub(crate) struct ReliableChannel {
+/// Result of a credited transport input. A deferred or
+/// out-of-scope input has not been acknowledged and is returned intact.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OrderedHeadResult {
+    Accepted,
+    Duplicate,
+    Deferred(Box<[u8]>),
+    OutsideSlice(Box<[u8]>),
+}
+
+enum ReceivePosition {
+    Outside,
+    Recorded,
+    Fresh(i32),
+}
+
+enum OwnerOrderedUnit {
+    Complete(OwnerBatchLayout),
+    Fragment(OrderedFragmentPart, OwnerFragmentLimits),
+}
+
+#[derive(Clone, Copy)]
+enum ReceiveMode {
+    Unassigned,
+    Legacy,
+    Owner(ReceiveGeneration),
+}
+
+pub struct ReliableChannel {
     id: u8,
+    receive_mode: ReceiveMode,
     delivery: DeliveryMethod,
     outgoing: VecDeque<Packet>,
     bytes: usize,
@@ -144,6 +177,7 @@ impl ReliableChannel {
         outgoing_acks.set_channel_id(id);
         Self {
             id,
+            receive_mode: ReceiveMode::Unassigned,
             delivery: if ordered {
                 DeliveryMethod::ReliableOrdered
             } else {
@@ -169,6 +203,271 @@ impl ReliableChannel {
             remote_window_start: 0,
             must_send_acks: false,
         }
+    }
+
+    /// Construct the same channel-0 reliable-ordered state used by the Host channel slot.
+    pub fn owner_ordered_front() -> Self {
+        Self::new(true, DeliveryMethod::ReliableOrdered as u8)
+    }
+
+    fn receive_position(&self, seq: i32) -> ReceivePosition {
+        if seq >= MAX_SEQUENCE {
+            return ReceivePosition::Outside;
+        }
+        let relative = relative_sequence(seq, self.remote_window_start);
+        if relative_sequence(seq, self.remote_sequence) > WINDOW_SIZE as i32
+            || relative < 0
+            || relative >= WINDOW_SIZE as i32 * 2
+        {
+            return ReceivePosition::Outside;
+        }
+        let idx = seq as usize % WINDOW_SIZE;
+        // A window advance clears the reused bit. An already-owned position only needs
+        // another ACK and does not create another owner receipt.
+        if relative < WINDOW_SIZE as i32
+            && self.outgoing_acks.0[4 + idx / 8] & (1 << (idx % 8)) != 0
+        {
+            return ReceivePosition::Recorded;
+        }
+        ReceivePosition::Fresh(relative)
+    }
+
+    /// The caller selected a complete unfragmented ordered payload on this channel.
+    /// A future position is eligible only behind a known funded prefix.
+    pub fn stage_owner_ordered_head(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        self.commit_owner_ordered_input(
+            key,
+            sequence,
+            body,
+            ingress,
+            OwnerOrderedUnit::Complete(OwnerBatchLayout::Plain),
+        )
+    }
+
+    /// One verified unfragmented unordered receipt, possibly an intact ReliableMerged.
+    /// A fresh position can publish out of sequence, as in the legacy unordered channel,
+    /// but its body and old-generation lease must be retained before we record its ACK.
+    pub(crate) fn stage_owner_unordered(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        merged: bool,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        let layout = if merged {
+            let Some(layout) = OwnerBatchLayout::validated_reliable_merged(&body) else {
+                return OrderedHeadResult::OutsideSlice(body);
+            };
+            layout
+        } else {
+            OwnerBatchLayout::Plain
+        };
+        self.commit_owner_unordered_input(key, sequence, body, ingress, |ingress, body| {
+            ingress
+                .stage_independent_head(key, body, layout)
+                .map_err(OwnerStageRefusal::Deferred)
+        })
+    }
+
+    /// Seed or complete a prefunded group on this verified wire channel. The
+    /// unordered receive frontier never imposes a part-index delivery order.
+    pub(crate) fn stage_owner_unordered_fragment(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        part: OrderedFragmentPart,
+        body: Box<[u8]>,
+        limits: OwnerFragmentLimits,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        let id = self.id;
+        self.commit_owner_unordered_input(key, sequence, body, ingress, |ingress, body| {
+            ingress
+                .stage_fragment_part(key, id, (part, limits), body, 0)
+                .map(|_| ())
+        })
+    }
+
+    fn commit_owner_unordered_input(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+        retain: impl FnOnce(&mut OrderedOwnerIngress, Box<[u8]>) -> Result<(), OwnerStageRefusal>,
+    ) -> OrderedHeadResult {
+        if self.delivery != DeliveryMethod::ReliableUnordered {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        match self.receive_mode {
+            ReceiveMode::Legacy => return OrderedHeadResult::OutsideSlice(body),
+            ReceiveMode::Owner(bound) if bound != key => {
+                return OrderedHeadResult::OutsideSlice(body);
+            }
+            _ => {}
+        }
+        let seq = i32::from(sequence);
+        let relative = match self.receive_position(seq) {
+            ReceivePosition::Outside => return OrderedHeadResult::OutsideSlice(body),
+            ReceivePosition::Recorded => {
+                self.must_send_acks = true;
+                return OrderedHeadResult::Duplicate;
+            }
+            ReceivePosition::Fresh(relative) => relative,
+        };
+        match retain(ingress, body) {
+            Ok(()) => {}
+            Err(OwnerStageRefusal::Deferred(body)) => return OrderedHeadResult::Deferred(body),
+            Err(OwnerStageRefusal::OutsideSlice(body)) => {
+                return OrderedHeadResult::OutsideSlice(body);
+            }
+        }
+        self.receive_mode = ReceiveMode::Owner(key);
+        self.record_received_ack(seq, relative);
+        self.note_unordered_received(seq);
+        OrderedHeadResult::Accepted
+    }
+
+    /// A value is recorded here only after it has been accepted. The unordered receive
+    /// frontier is used for the ACK window; it is not an application delivery gate.
+    fn note_unordered_received(&mut self, seq: i32) {
+        debug_assert!(self.received_packets.is_none());
+        if seq != self.remote_sequence {
+            self.early_received[seq as usize % WINDOW_SIZE] = true;
+            return;
+        }
+        self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
+        while self.early_received[self.remote_sequence as usize % WINDOW_SIZE] {
+            self.early_received[self.remote_sequence as usize % WINDOW_SIZE] = false;
+            self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
+        }
+    }
+
+    /// One intact, fully framed ReliableMerged body, charged and committed as one
+    /// receipt even when held as the known successor of a funded fragment group.
+    pub(crate) fn stage_owner_ordered_merged(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        let Some(layout) = OwnerBatchLayout::validated_reliable_merged(&body) else {
+            return OrderedHeadResult::OutsideSlice(body);
+        };
+        self.commit_owner_ordered_input(
+            key,
+            sequence,
+            body,
+            ingress,
+            OwnerOrderedUnit::Complete(layout),
+        )
+    }
+
+    pub(crate) fn stage_owner_fragment_part(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        part: OrderedFragmentPart,
+        body: Box<[u8]>,
+        limits: OwnerFragmentLimits,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        self.commit_owner_ordered_input(
+            key,
+            sequence,
+            body,
+            ingress,
+            OwnerOrderedUnit::Fragment(part, limits),
+        )
+    }
+
+    fn commit_owner_ordered_input(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+        unit: OwnerOrderedUnit,
+    ) -> OrderedHeadResult {
+        if self.delivery != DeliveryMethod::ReliableOrdered {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        match self.receive_mode {
+            ReceiveMode::Legacy => return OrderedHeadResult::OutsideSlice(body),
+            ReceiveMode::Owner(bound) if bound != key => {
+                return OrderedHeadResult::OutsideSlice(body);
+            }
+            _ => {}
+        }
+        let seq = i32::from(sequence);
+        let relative = match self.receive_position(seq) {
+            ReceivePosition::Outside => return OrderedHeadResult::OutsideSlice(body),
+            ReceivePosition::Recorded => {
+                self.must_send_acks = true;
+                return OrderedHeadResult::Duplicate;
+            }
+            ReceivePosition::Fresh(relative) => relative,
+        };
+        if !self
+            .received_packets
+            .as_ref()
+            .is_some_and(ReceiveReorder::is_empty)
+        {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        let ahead = relative_sequence(seq, self.remote_sequence);
+        if ahead < 0 {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        if ahead >= WINDOW_SIZE as i32 {
+            // The ordinary sender stops short of this distance while its head
+            // is pending. Never slide a credited ACK window past an unresolved head.
+            return OrderedHeadResult::Deferred(body);
+        }
+        let retained = match unit {
+            OwnerOrderedUnit::Complete(layout) if ahead == 0 => ingress
+                .stage_contiguous_ordered(key, (self.id, sequence), body, layout)
+                .map(|()| 1)
+                .map_err(OwnerStageRefusal::Deferred),
+            OwnerOrderedUnit::Complete(layout) => ingress
+                .hold_funded_successor(
+                    key,
+                    self.id,
+                    (self.remote_sequence as u16, sequence),
+                    body,
+                    layout,
+                )
+                .map(|()| 0),
+            OwnerOrderedUnit::Fragment(part, limits) => {
+                ingress.stage_fragment_part(key, self.id, (part, limits), body, ahead as u16)
+            }
+        };
+        let advance = match retained {
+            Ok(advance) => i32::from(advance),
+            Err(OwnerStageRefusal::Deferred(body)) => return OrderedHeadResult::Deferred(body),
+            Err(OwnerStageRefusal::OutsideSlice(body)) => {
+                return OrderedHeadResult::OutsideSlice(body);
+            }
+        };
+        // No position is ACKed until its complete body or priced fragment part is owned.
+        self.receive_mode = ReceiveMode::Owner(key);
+        self.record_received_ack(seq, relative);
+        if advance > 0 {
+            self.remote_sequence = (self.remote_sequence + advance) % MAX_SEQUENCE;
+            while ingress.mark_successor_at_front(key, self.id, self.remote_sequence as u16) {
+                // Already ACKed on retention: transfer into ready FIFO, don't charge again.
+                self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
+            }
+        }
+        OrderedHeadResult::Accepted
     }
 
     /// `GetNextOutgoingPacket`: packs as many small queued packets as fit into a ReliableMerged.
@@ -274,17 +573,16 @@ impl ReliableChannel {
             io.received.push(Received::Reliable(packet, self.delivery));
             return;
         }
-        let mut at = CHANNELED_HEADER_SIZE;
-        while at + 2 <= packet.len() {
-            let size = read_u16(&packet.0, at) as usize;
-            at += 2;
-            if size == 0 || at + size > packet.len() {
-                break;
-            }
-            let mut inner = Packet::new(Property::Channeled, size);
+        let Some(body) = packet.0.get(CHANNELED_HEADER_SIZE..) else {
+            return;
+        };
+        let mut at = 0;
+        while let Some(range) = reliable_merged_child(body, at) {
+            at = range.end;
+            let bytes = &body[range];
+            let mut inner = Packet::new(Property::Channeled, bytes.len());
             inner.set_channel_id(packet.channel_id());
-            inner.0[CHANNELED_HEADER_SIZE..].copy_from_slice(&packet.0[at..at + size]);
-            at += size;
+            inner.0[CHANNELED_HEADER_SIZE..].copy_from_slice(bytes);
             io.received.push(Received::Reliable(inner, self.delivery));
         }
     }
@@ -329,26 +627,19 @@ impl ReliableChannel {
             self.process_ack(&packet);
             return false;
         }
-        let seq = packet.sequence() as i32;
-        if seq >= MAX_SEQUENCE {
-            return false;
+        if matches!(self.receive_mode, ReceiveMode::Owner(_)) {
+            return false; // no legacy ingress around an enabled ownership contract
         }
-        let relative = relative_sequence(seq, self.remote_window_start);
-        if relative_sequence(seq, self.remote_sequence) > WINDOW_SIZE as i32
-            || relative < 0
-            || relative >= WINDOW_SIZE as i32 * 2
-        {
-            return false;
-        }
-        let idx = seq as usize % WINDOW_SIZE;
-        // A window advance clears the reused bit for the new sequence. Until
-        // then an already-recorded packet only needs its acknowledgement again.
-        if relative < WINDOW_SIZE as i32
-            && self.outgoing_acks.0[4 + idx / 8] & (1 << (idx % 8)) != 0
-        {
-            self.must_send_acks = true;
-            return true;
-        }
+        self.receive_mode = ReceiveMode::Legacy;
+        let seq = i32::from(packet.sequence());
+        let relative = match self.receive_position(seq) {
+            ReceivePosition::Outside => return false,
+            ReceivePosition::Recorded => {
+                self.must_send_acks = true;
+                return true;
+            }
+            ReceivePosition::Fresh(relative) => relative,
+        };
         if seq != self.remote_sequence && self.received_packets.is_some() {
             let bytes = packet.0.capacity();
             return self.acknowledge_if_retained(seq, relative, |window| {
@@ -356,30 +647,30 @@ impl ReliableChannel {
             });
         }
 
-        // The next expected packet does not require a reorder slot or credit.
         self.record_received_ack(seq, relative);
-        if seq == self.remote_sequence {
+        if self.received_packets.is_none() {
+            let at_front = seq == self.remote_sequence;
+            if !at_front {
+                self.note_unordered_received(seq);
+            }
             self.process_incoming(packet, io);
-            self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
-            if self.received_packets.is_some() {
-                while let Some(p) = self
-                    .received_packets
-                    .as_mut()
-                    .and_then(|window| window.take_ready(self.remote_sequence, reorder))
-                {
-                    self.process_incoming(p, io);
-                    self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
-                }
-            } else {
-                while self.early_received[self.remote_sequence as usize % WINDOW_SIZE] {
-                    self.early_received[self.remote_sequence as usize % WINDOW_SIZE] = false;
-                    self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
-                }
+            if at_front {
+                self.note_unordered_received(seq);
             }
             return true;
         }
-        self.early_received[idx] = true;
+
+        // Out-of-order input on an ordered channel was handled by the reorder window.
         self.process_incoming(packet, io);
+        self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
+        while let Some(p) = self
+            .received_packets
+            .as_mut()
+            .and_then(|window| window.take_ready(self.remote_sequence, reorder))
+        {
+            self.process_incoming(p, io);
+            self.remote_sequence = (self.remote_sequence + 1) % MAX_SEQUENCE;
+        }
         true
     }
 }
@@ -407,6 +698,7 @@ mod receive_reorder_ack_tests {
 
 pub(crate) struct SequencedChannel {
     id: u8,
+    receive_mode: ReceiveMode,
     reliable: bool,
     bytes: usize,
     outgoing: VecDeque<Packet>,
@@ -427,6 +719,7 @@ impl SequencedChannel {
         });
         Self {
             id,
+            receive_mode: ReceiveMode::Unassigned,
             reliable,
             bytes: 0,
             outgoing: VecDeque::new(),
@@ -477,6 +770,83 @@ impl SequencedChannel {
         self.last_packet.is_some()
     }
 
+    fn receives_newer(&self, sequence: u16) -> bool {
+        let seq = i32::from(sequence);
+        seq < MAX_SEQUENCE && relative_sequence(seq, i32::from(self.remote_sequence)) > 0
+    }
+
+    /// Typed, off-default reliable-sequenced input. Retain the new body and its generation
+    /// lease before acknowledging it. A previously accepted body is never evicted by pressure.
+    pub(crate) fn stage_owner_latest(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        if !self.reliable || i32::from(sequence) >= MAX_SEQUENCE {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        match self.receive_mode {
+            ReceiveMode::Legacy => return OrderedHeadResult::OutsideSlice(body),
+            ReceiveMode::Owner(bound) if bound != key => {
+                return OrderedHeadResult::OutsideSlice(body);
+            }
+            _ => {}
+        }
+        if !self.receives_newer(sequence) {
+            // The wire ACK is the most recently accepted sequence, not the input's number.
+            self.receive_mode = ReceiveMode::Owner(key);
+            self.must_send_ack = true;
+            return OrderedHeadResult::Duplicate;
+        }
+        if let Err(body) = ingress.stage_independent_head(key, body, OwnerBatchLayout::Plain) {
+            // The existing pending ACK, if any, still refers to remote_sequence.
+            return OrderedHeadResult::Deferred(body);
+        }
+        self.receive_mode = ReceiveMode::Owner(key);
+        self.remote_sequence = sequence;
+        self.must_send_ack = true;
+        OrderedHeadResult::Accepted
+    }
+
+    /// Ordinary Sequenced observes newest first, but never acknowledges or owns
+    /// a body when the owner FIFO has no spare lossy admission. The caller may
+    /// discard that unadmitted body. Advancing newest-seen also suppresses stale
+    /// data that arrives after the refused update.
+    pub(crate) fn stage_owner_lossy_latest(
+        &mut self,
+        key: ReceiveGeneration,
+        sequence: u16,
+        body: Box<[u8]>,
+        ingress: &mut OrderedOwnerIngress,
+    ) -> OrderedHeadResult {
+        if self.reliable || i32::from(sequence) >= MAX_SEQUENCE {
+            return OrderedHeadResult::OutsideSlice(body);
+        }
+        match self.receive_mode {
+            ReceiveMode::Legacy => return OrderedHeadResult::OutsideSlice(body),
+            ReceiveMode::Owner(bound) if bound != key => {
+                return OrderedHeadResult::OutsideSlice(body);
+            }
+            _ => {}
+        }
+        self.receive_mode = ReceiveMode::Owner(key);
+        if !self.receives_newer(sequence) {
+            return OrderedHeadResult::Duplicate;
+        }
+        self.remote_sequence = sequence;
+        match ingress.stage_lossy_head(key, body) {
+            Ok(()) => OrderedHeadResult::Accepted,
+            Err(body) => OrderedHeadResult::Deferred(body),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owner_ack_state(&self) -> (u16, bool) {
+        (self.remote_sequence, self.must_send_ack)
+    }
+
     fn process_packet(&mut self, packet: Packet, io: &mut ChannelIo) -> bool {
         if packet.is_fragmented() {
             return false;
@@ -493,8 +863,11 @@ impl SequencedChannel {
             }
             return false;
         }
-        let relative = relative_sequence(packet.sequence() as i32, self.remote_sequence as i32);
-        if (packet.sequence() as i32) < MAX_SEQUENCE && relative > 0 {
+        if matches!(self.receive_mode, ReceiveMode::Owner(_)) {
+            return false;
+        }
+        self.receive_mode = ReceiveMode::Legacy;
+        if self.receives_newer(packet.sequence()) {
             self.remote_sequence = packet.sequence();
             let method = if self.reliable {
                 DeliveryMethod::ReliableSequenced

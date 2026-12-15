@@ -111,6 +111,16 @@ impl DeliveryMethod {
     }
 }
 
+/// One existing ReliableMerged child span, relative to the compound body.
+/// The legacy walk may stop after a valid prefix; the credited route verifies
+/// the whole compound before recording its ACK.
+pub fn reliable_merged_child(body: &[u8], at: usize) -> Option<std::ops::Range<usize>> {
+    let start = at.checked_add(2)?;
+    let size = usize::from(u16::from_le_bytes(body.get(at..start)?.try_into().ok()?));
+    let end = start.checked_add(size)?;
+    (size != 0 && end <= body.len()).then_some(start..end)
+}
+
 /// A packet: the raw datagram bytes, header included.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packet(pub Vec<u8>);

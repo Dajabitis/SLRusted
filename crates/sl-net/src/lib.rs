@@ -10,3 +10,6 @@ pub use server::{ConnectionId, MirrorServer, ServerConfig, ServerEvent, Transmit
 pub mod thread_transport;
 
 pub mod thread_snapshot;
+
+#[cfg(test)]
+mod receive_handoff;
