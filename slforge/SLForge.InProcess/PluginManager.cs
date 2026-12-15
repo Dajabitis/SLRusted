@@ -618,6 +618,7 @@ sealed unsafe class PluginManager : IDisposable
             scope=new Context(this,manifest.Id,plugin);
             scope.GenerationTag=generationTag;
             plugin.Attach(scope);
+            SceneObject.BindPlugin(generationTag, plugin.Events);
             Action publishDamage = () => PublishDamageInterest(plugin);
             damageInterestHandlers[plugin] = publishDamage;
             plugin.DamageInterestChanged += publishDamage;
@@ -664,6 +665,7 @@ sealed unsafe class PluginManager : IDisposable
         }
         catch
         {
+            WithTag(generationTag, () => SceneObject.Retire(generationTag));
             NegotiatedService.EndScope(generationTag);
             if(plugin is not null)
             {
@@ -721,6 +723,7 @@ sealed unsafe class PluginManager : IDisposable
         if(!plugins.Remove(id,out var item)) throw new KeyNotFoundException("Plugin is not loaded");
         if(damageInterestHandlers.Remove(item.Instance,out var publishDamage)) item.Instance.DamageInterestChanged -= publishDamage;
         RebuildIds();
+        WithTag(item.GenerationTag, () => SceneObject.Retire(item.GenerationTag));
         NegotiatedService.EndScope(item.GenerationTag);
         item.Instance.OwnerWork.Stop();
         item.Instance.CancelLifetime();

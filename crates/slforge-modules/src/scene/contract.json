@@ -1,0 +1,284 @@
+{
+  "serviceId": "slforge.scene.lifecycle",
+  "version": 1,
+  "namespace": "SLForge.SDK.World.SceneWire",
+  "className": "SceneCommands",
+  "dtos": [
+    {
+      "name": "ScenePose",
+      "fields": [
+        {
+          "name": "x",
+          "csType": "float"
+        },
+        {
+          "name": "y",
+          "csType": "float"
+        },
+        {
+          "name": "z",
+          "csType": "float"
+        },
+        {
+          "name": "qx",
+          "csType": "float"
+        },
+        {
+          "name": "qy",
+          "csType": "float"
+        },
+        {
+          "name": "qz",
+          "csType": "float"
+        },
+        {
+          "name": "qw",
+          "csType": "float"
+        },
+        {
+          "name": "sx",
+          "csType": "float"
+        },
+        {
+          "name": "sy",
+          "csType": "float"
+        },
+        {
+          "name": "sz",
+          "csType": "float"
+        }
+      ]
+    },
+    {
+      "name": "SceneView",
+      "fields": [
+        {
+          "name": "name",
+          "csType": "string"
+        },
+        {
+          "name": "parent",
+          "csType": "long"
+        },
+        {
+          "name": "activeSelf",
+          "csType": "bool"
+        },
+        {
+          "name": "active",
+          "csType": "bool"
+        },
+        {
+          "name": "local",
+          "csType": "ScenePose"
+        },
+        {
+          "name": "world",
+          "csType": "ScenePose"
+        }
+      ]
+    },
+    {
+      "name": "SceneSignal",
+      "fields": [
+        {
+          "name": "id",
+          "csType": "long"
+        },
+        {
+          "name": "phase",
+          "csType": "ScenePhase"
+        }
+      ]
+    }
+  ],
+  "enums": [
+    {
+      "name": "ScenePhase",
+      "values": [
+        {
+          "name": "Awake",
+          "value": 0
+        },
+        {
+          "name": "Enable",
+          "value": 1
+        },
+        {
+          "name": "Update",
+          "value": 2
+        },
+        {
+          "name": "Disable",
+          "value": 3
+        },
+        {
+          "name": "Destroy",
+          "value": 4
+        }
+      ]
+    }
+  ],
+  "events": [],
+  "methods": [
+    {
+      "name": "create",
+      "csName": "Create",
+      "parameters": [
+        {
+          "name": "name",
+          "csType": "string"
+        }
+      ],
+      "result": "long"
+    },
+    {
+      "name": "view",
+      "csName": "View",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        }
+      ],
+      "result": "SceneView"
+    },
+    {
+      "name": "children",
+      "csName": "Children",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        }
+      ],
+      "result": "IReadOnlyList<long>"
+    },
+    {
+      "name": "pose",
+      "csName": "Pose",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        },
+        {
+          "name": "local",
+          "csType": "bool"
+        },
+        {
+          "name": "value",
+          "csType": "ScenePose"
+        }
+      ],
+      "result": "bool"
+    },
+    {
+      "name": "reparent",
+      "csName": "Reparent",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        },
+        {
+          "name": "parent",
+          "csType": "long"
+        },
+        {
+          "name": "preserve",
+          "csType": "bool"
+        }
+      ],
+      "result": "IReadOnlyList<SceneSignal>"
+    },
+    {
+      "name": "active",
+      "csName": "Active",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        },
+        {
+          "name": "value",
+          "csType": "bool"
+        }
+      ],
+      "result": "IReadOnlyList<SceneSignal>"
+    },
+    {
+      "name": "attach",
+      "csName": "Attach",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        },
+        {
+          "name": "updates",
+          "csType": "bool"
+        }
+      ],
+      "result": "IReadOnlyList<SceneSignal>"
+    },
+    {
+      "name": "enable",
+      "csName": "Enable",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        },
+        {
+          "name": "value",
+          "csType": "bool"
+        }
+      ],
+      "result": "IReadOnlyList<SceneSignal>"
+    },
+    {
+      "name": "remove",
+      "csName": "Remove",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        }
+      ],
+      "result": "IReadOnlyList<SceneSignal>"
+    },
+    {
+      "name": "destroy",
+      "csName": "Destroy",
+      "parameters": [
+        {
+          "name": "id",
+          "csType": "long"
+        }
+      ],
+      "result": "IReadOnlyList<SceneSignal>"
+    },
+    {
+      "name": "retire",
+      "csName": "Retire",
+      "parameters": [],
+      "result": "IReadOnlyList<SceneSignal>"
+    },
+    {
+      "name": "advance",
+      "csName": "Advance",
+      "parameters": [
+        {
+          "name": "delta",
+          "csType": "float"
+        },
+        {
+          "name": "budget",
+          "csType": "int"
+        }
+      ],
+      "result": "IReadOnlyList<SceneSignal>"
+    }
+  ]
+}
