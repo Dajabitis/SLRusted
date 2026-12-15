@@ -152,7 +152,7 @@ pub enum ConnectionState {
 /// `ResendFixedDelay` / `ResendRttMultiplier`.
 const RESEND_FIXED_DELAY: f32 = 25.0;
 const RESEND_RTT_MULTIPLIER: f32 = 2.1;
-const SHUTDOWN_RESEND_MS: f32 = 300.0;
+const SHUTDOWN_RESEND: Duration = Duration::from_millis(300);
 /// Ticks of `DateTime` at the Unix epoch.
 const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 
@@ -259,6 +259,11 @@ struct IncomingFragments {
     started: Instant,
 }
 
+struct GracefulClose {
+    started: Instant,
+    last_notice: Instant,
+}
+
 struct Peer {
     id: PeerId,
     addr: SocketAddr,
@@ -284,7 +289,7 @@ struct Peer {
     time_since_last_packet: f32,
     connect_timer: f32,
     connect_attempts: u32,
-    shutdown_timer: f32,
+    graceful_close: Option<GracefulClose>,
     connect_request: Option<Packet>,
     connect_accept: Option<Packet>,
     shutdown_packet: Option<Packet>,
@@ -325,7 +330,7 @@ impl Peer {
             time_since_last_packet: 0.0,
             connect_timer: 0.0,
             connect_attempts: 0,
-            shutdown_timer: 0.0,
+            graceful_close: None,
             connect_request: None,
             connect_accept: None,
             shutdown_packet: None,
@@ -372,6 +377,12 @@ impl Peer {
             false
         });
         expired
+    }
+
+    fn acknowledge_shutdown(&mut self) {
+        if self.state == ConnectionState::ShutdownRequested {
+            self.state = ConnectionState::Disconnected;
+        }
     }
 
     fn reliable_bytes(&self) -> usize {
@@ -434,6 +445,8 @@ impl Peer {
 pub struct Host {
     config: Config,
     start: Instant,
+    /// Monotonic owner time for local close grace and retries, not peer activity.
+    close_clock: Instant,
     last_update: Option<Instant>,
     peers: Vec<Option<Peer>>,
     by_addr: HashMap<SocketAddr, PeerId>,
@@ -457,9 +470,11 @@ pub struct Host {
 impl Host {
     pub fn new(config: Config) -> Self {
         let reassembly_budget = ReassemblyBudget::for_config(&config);
+        let start = Instant::now();
         Self {
             config,
-            start: Instant::now(),
+            start,
+            close_clock: start,
             last_update: None,
             peers: Vec::new(),
             by_addr: HashMap::new(),
@@ -589,6 +604,11 @@ impl Host {
         self.peers.get(peer as usize).and_then(Option::as_ref)
     }
 
+    fn advance_close_clock(&mut self, observed: Instant) -> Instant {
+        self.close_clock = self.close_clock.max(observed);
+        self.close_clock
+    }
+
     fn ticks(&self, now: Instant) -> i64 {
         (now.saturating_duration_since(self.start).as_nanos() / 100) as i64
     }
@@ -708,7 +728,7 @@ impl Host {
         peer.connect_time = time;
         peer.connection_number = number;
         self.add_peer(peer);
-        self.shutdown(id, data, false);
+        self.shutdown(id, data, false, Instant::now());
     }
 
     /// Queues `data` to a connected peer.
@@ -839,7 +859,19 @@ impl Host {
         data: &[u8],
         event_data: Vec<u8>,
     ) {
-        if !self.shutdown(id, data, force) {
+        self.disconnect_peer_at(id, reason, force, data, event_data, Instant::now());
+    }
+
+    fn disconnect_peer_at(
+        &mut self,
+        id: PeerId,
+        reason: DisconnectReason,
+        force: bool,
+        data: &[u8],
+        event_data: Vec<u8>,
+        observed: Instant,
+    ) {
+        if !self.shutdown(id, data, force, observed) {
             return;
         }
         self.events.push_back(Event::Disconnected {
@@ -850,7 +882,8 @@ impl Host {
     }
 
     /// `LiteNetPeer.Shutdown`; returns false when the peer was already shut down.
-    fn shutdown(&mut self, id: PeerId, data: &[u8], force: bool) -> bool {
+    fn shutdown(&mut self, id: PeerId, data: &[u8], force: bool, observed: Instant) -> bool {
+        let close_now = self.advance_close_clock(observed);
         let Some(peer) = self.peers.get_mut(id as usize).and_then(Option::as_mut) else {
             return false;
         };
@@ -879,22 +912,27 @@ impl Host {
             p.0[9..].copy_from_slice(data);
         }
         peer.state = ConnectionState::ShutdownRequested;
+        peer.graceful_close = Some(GracefulClose {
+            started: close_now,
+            last_notice: close_now,
+        });
         let addr = peer.addr;
         peer.shutdown_packet = Some(p.clone());
         self.queue_transmit(addr, p.0);
         true
     }
 
-    fn close_on_reassembly_overflow(&mut self, id: PeerId) {
+    fn close_on_reassembly_overflow(&mut self, id: PeerId, now: Instant) {
         // This is the same terminal reliable-overflow path as outbound admission.
         // Frames may already have reached the channel's ACK window; clear that
         // channel before the send tick instead of silently continuing the stream.
-        self.disconnect_peer(
+        self.disconnect_peer_at(
             id,
             DisconnectReason::ReliableQueueOverflow,
             false,
             &[],
             Vec::new(),
+            now,
         );
     }
 
@@ -1095,9 +1133,7 @@ impl Host {
         }
         let property = packet.property().expect("verified");
         if property == Property::ShutdownOk {
-            if peer.state == ConnectionState::ShutdownRequested {
-                peer.state = ConnectionState::Disconnected;
-            }
+            peer.acknowledge_shutdown();
             return;
         }
         if packet.connection_number() != peer.connection_number {
@@ -1227,7 +1263,7 @@ impl Host {
                                 }
                                 Ok(None) => {}
                                 Err(ReassemblyOverflow) => {
-                                    self.close_on_reassembly_overflow(id);
+                                    self.close_on_reassembly_overflow(id, now);
                                     return;
                                 }
                             }
@@ -1263,6 +1299,8 @@ impl Host {
 
     /// Advances timers: pings, resends, timeouts, connection attempts. Call every few ms.
     pub fn update(&mut self, now: Instant) {
+        let close_now = self.advance_close_clock(now);
+        let close_grace = Duration::from_millis(self.config.disconnect_timeout_ms.into());
         let elapsed = match self.last_update.replace(now) {
             Some(last) => now.saturating_duration_since(last).as_secs_f32() * 1000.0,
             None => 0.0,
@@ -1311,6 +1349,21 @@ impl Host {
         };
         for slot in peers.iter_mut() {
             let Some(peer) = slot.as_mut() else { continue };
+            if let Some(close) = &mut peer.graceful_close {
+                // Keep the address/slot through the grace even after the acknowledgement.
+                // Neither receive activity nor another close request can extend it.
+                if close_now.saturating_duration_since(close.started) >= close_grace {
+                    remove.push(peer.id);
+                } else if peer.state == ConnectionState::ShutdownRequested
+                    && close_now.saturating_duration_since(close.last_notice) >= SHUTDOWN_RESEND
+                {
+                    close.last_notice = close_now;
+                    if let Some(packet) = &peer.shutdown_packet {
+                        queue(peer.addr, packet.0.clone());
+                    }
+                }
+                continue;
+            }
             if peer.state == ConnectionState::Disconnected && peer.time_since_last_packet > timeout
             {
                 remove.push(peer.id);
@@ -1323,21 +1376,6 @@ impl Host {
                         force_disconnect.push((peer.id, DisconnectReason::Timeout));
                         continue;
                     }
-                }
-                ConnectionState::ShutdownRequested => {
-                    if peer.time_since_last_packet > timeout {
-                        peer.state = ConnectionState::Disconnected;
-                    } else {
-                        peer.shutdown_timer += delta;
-                        if peer.shutdown_timer >= SHUTDOWN_RESEND_MS {
-                            peer.shutdown_timer = 0.0;
-                            if let Some(p) = &peer.shutdown_packet {
-                                let (addr, data) = (peer.addr, p.0.clone());
-                                queue(addr, data);
-                            }
-                        }
-                    }
-                    continue;
                 }
                 ConnectionState::Outgoing => {
                     peer.connect_timer += delta;
@@ -1353,7 +1391,7 @@ impl Host {
                     }
                     continue;
                 }
-                ConnectionState::Disconnected => continue,
+                ConnectionState::Disconnected | ConnectionState::ShutdownRequested => continue,
             }
             // Connected: ping, channels, unreliable queue.
             peer.ping_send_timer += delta;
@@ -1805,7 +1843,7 @@ mod reassembly_accounting_tests {
         assert!(host.peer_ref(0).unwrap().fragments.is_empty());
         assert_eq!(host.reassembly_budget.used, charge(96, 1));
 
-        host.close_on_reassembly_overflow(1);
+        host.close_on_reassembly_overflow(1, started + Duration::from_millis(10));
         assert!(matches!(
             host.poll_event(),
             Some(Event::Disconnected {
@@ -1817,13 +1855,118 @@ mod reassembly_accounting_tests {
         assert_eq!(host.peer_state(1), Some(ConnectionState::ShutdownRequested));
         assert!(host.peer_ref(1).unwrap().fragments.is_empty());
         assert_eq!(host.reassembly_budget.used, ReassemblyCharge::default());
-        host.close_on_reassembly_overflow(1);
+        host.close_on_reassembly_overflow(1, started + Duration::from_millis(10));
         assert!(host.poll_event().is_none());
         host.remove_peer(1);
 
         assert!(admit(&mut host, 0, 2, charge(80, 1), fresh));
         host.remove_peer(0); // Removal without an earlier close also frees its charge.
         assert_eq!(host.reassembly_budget.used, ReassemblyCharge::default());
+    }
+}
+
+#[cfg(test)]
+mod graceful_close_clock_tests {
+    use super::*;
+
+    const GRACE_MS: u32 = 700;
+    const ADDR: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(
+        std::net::Ipv4Addr::LOCALHOST,
+        7000,
+    ));
+
+    fn fixture() -> (Host, Instant) {
+        let config = Config {
+            disconnect_timeout_ms: GRACE_MS,
+            ..Config::default()
+        };
+        let mut host = Host::new(config);
+        host.add_peer(Peer::new(
+            0,
+            ADDR,
+            ConnectionState::Connected,
+            host.config.channels,
+        ));
+        let started = host.start;
+        close(&mut host, started);
+        assert_eq!(host.transmit_queue().0, 1);
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::Disconnected {
+                peer: 0,
+                reason: DisconnectReason::DisconnectPeerCalled,
+                ..
+            })
+        ));
+        (host, started)
+    }
+
+    fn close(host: &mut Host, observed: Instant) {
+        host.disconnect_peer_at(
+            0,
+            DisconnectReason::DisconnectPeerCalled,
+            false,
+            &[],
+            Vec::new(),
+            observed,
+        );
+    }
+
+    #[test]
+    fn graceful_close_clock_never_extends_and_retires_once_at_deadline() {
+        let (mut host, started) = fixture();
+        host.update(started + SHUTDOWN_RESEND);
+        assert_eq!(host.transmit_queue().0, 2);
+        host.update(started + Duration::from_millis(100)); // out-of-order local sample
+        assert_eq!(host.close_clock, started + SHUTDOWN_RESEND);
+        assert_eq!(host.transmit_queue().0, 2);
+
+        host.peers[0].as_mut().unwrap().time_since_last_packet = 0.0;
+        close(&mut host, started + Duration::from_millis(400));
+        assert_eq!(
+            host.peer_ref(0)
+                .unwrap()
+                .graceful_close
+                .as_ref()
+                .unwrap()
+                .started,
+            started
+        );
+        assert!(host.poll_event().is_none());
+
+        host.update(started + Duration::from_millis(u64::from(GRACE_MS - 1)));
+        assert_eq!(host.peer_state(0), Some(ConnectionState::ShutdownRequested));
+        assert_eq!(host.by_addr.get(&ADDR), Some(&0));
+        let notices = host.transmit_queue().0;
+        host.update(started + Duration::from_millis(u64::from(GRACE_MS)));
+        assert_eq!(host.peer_state(0), None);
+        assert!(!host.by_addr.contains_key(&ADDR));
+        assert_eq!(host.transmit_queue().0, notices);
+
+        host.update(started + Duration::from_secs(2));
+        assert!(host.free_ids.iter().copied().eq([0]));
+        assert!(host.poll_event().is_none());
+    }
+
+    #[test]
+    fn graceful_close_clock_acknowledgement_stops_resends_without_recycling_early() {
+        let (mut host, started) = fixture();
+        host.update(started + Duration::from_millis(100));
+        // Exercise the state transition shared with ShutdownOk, without constructing
+        // a transport packet or sending/receiving anything.
+        host.peers[0].as_mut().unwrap().acknowledge_shutdown();
+        host.update(started + Duration::from_millis(400));
+        assert_eq!(host.peer_state(0), Some(ConnectionState::Disconnected));
+        assert_eq!(host.by_addr.get(&ADDR), Some(&0));
+        assert_eq!(host.transmit_queue().0, 1);
+        assert!(host.free_ids.is_empty());
+        assert!(host.poll_event().is_none());
+
+        host.update(started + Duration::from_millis(u64::from(GRACE_MS)));
+        assert_eq!(host.peer_state(0), None);
+        assert!(!host.by_addr.contains_key(&ADDR));
+        assert!(host.free_ids.iter().copied().eq([0]));
+        assert!(host.poll_event().is_none());
     }
 }
 
