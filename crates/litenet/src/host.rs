@@ -163,11 +163,97 @@ fn utc_ticks() -> i64 {
     UNIX_EPOCH_TICKS + (since.as_nanos() / 100) as i64
 }
 
+// An admission credit, not an exact allocator measurement. Account for the retained
+// datagram plus a fixed amount per stored part, and cap the number of parts separately.
+const REASSEMBLY_PART_OVERHEAD_CREDIT: usize = 64;
+const REASSEMBLY_PEER_GROUP_CREDITS: usize = 2;
+const REASSEMBLY_HOST_GROUP_CREDITS: usize = 8;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct ReassemblyCharge {
+    bytes: usize,
+    parts: usize,
+}
+
+impl ReassemblyCharge {
+    fn checked_sum(self, other: Self) -> Option<Self> {
+        Some(Self {
+            bytes: self.bytes.checked_add(other.bytes)?,
+            parts: self.parts.checked_add(other.parts)?,
+        })
+    }
+
+    fn within(self, limit: Self) -> bool {
+        self.bytes <= limit.bytes && self.parts <= limit.parts
+    }
+
+    fn scaled(self, n: usize) -> Self {
+        Self {
+            bytes: self.bytes.saturating_mul(n),
+            parts: self.parts.saturating_mul(n),
+        }
+    }
+
+    fn release(&mut self, amount: Self) {
+        self.bytes -= amount.bytes;
+        self.parts -= amount.parts;
+    }
+}
+
+struct ReassemblyBudget {
+    used: ReassemblyCharge,
+    per_peer: ReassemblyCharge,
+    per_host: ReassemblyCharge,
+}
+
+impl ReassemblyBudget {
+    fn for_config(config: &Config) -> Self {
+        let parts = usize::from(config.max_fragments);
+        let overhead =
+            CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE + REASSEMBLY_PART_OVERHEAD_CREDIT;
+        let group = ReassemblyCharge {
+            bytes: config
+                .limits
+                .max_reassembled_size
+                .saturating_add(parts.saturating_mul(overhead)),
+            parts,
+        };
+        Self {
+            used: ReassemblyCharge::default(),
+            per_peer: group.scaled(REASSEMBLY_PEER_GROUP_CREDITS),
+            per_host: group.scaled(REASSEMBLY_HOST_GROUP_CREDITS),
+        }
+    }
+
+    fn reserve(&mut self, peer: &mut ReassemblyCharge, amount: ReassemblyCharge) -> bool {
+        let Some(next_peer) = peer
+            .checked_sum(amount)
+            .filter(|sum| sum.within(self.per_peer))
+        else {
+            return false;
+        };
+        let Some(next_host) = self
+            .used
+            .checked_sum(amount)
+            .filter(|sum| sum.within(self.per_host))
+        else {
+            return false;
+        };
+        *peer = next_peer;
+        self.used = next_host;
+        true
+    }
+}
+
+#[derive(Debug)]
+struct ReassemblyOverflow;
+
 struct IncomingFragments {
     /// Allocate storage only for fragments actually received, in part order.
     parts: BTreeMap<u16, Packet>,
     total: u16,
     total_size: usize,
+    charge: ReassemblyCharge,
     channel_id: u8,
     /// When the first part arrived, for the assembly timeout.
     started: Instant,
@@ -204,6 +290,7 @@ struct Peer {
     shutdown_packet: Option<Packet>,
     fragment_id: u16,
     fragments: HashMap<u16, IncomingFragments>,
+    reassembly_charge: ReassemblyCharge,
     was_connected: bool,
 }
 
@@ -244,8 +331,47 @@ impl Peer {
             shutdown_packet: None,
             fragment_id: 0,
             fragments: HashMap::new(),
+            reassembly_charge: ReassemblyCharge::default(),
             was_connected: false,
         }
+    }
+
+    fn take_received_group(
+        &mut self,
+        budget: &mut ReassemblyBudget,
+        id: u16,
+    ) -> Option<IncomingFragments> {
+        let group = self.fragments.remove(&id)?;
+        self.reassembly_charge.release(group.charge);
+        budget.used.release(group.charge);
+        Some(group)
+    }
+
+    fn clear_received_groups(&mut self, budget: &mut ReassemblyBudget) {
+        self.fragments = HashMap::new();
+        budget
+            .used
+            .release(std::mem::take(&mut self.reassembly_charge));
+    }
+
+    fn expire_received_groups(
+        &mut self,
+        budget: &mut ReassemblyBudget,
+        now: Instant,
+        timeout: Duration,
+    ) -> u64 {
+        let retained = &mut self.reassembly_charge;
+        let mut expired = 0;
+        self.fragments.retain(|_, group| {
+            if now.saturating_duration_since(group.started) < timeout {
+                return true;
+            }
+            retained.release(group.charge);
+            budget.used.release(group.charge);
+            expired += 1;
+            false
+        });
+        expired
     }
 
     fn reliable_bytes(&self) -> usize {
@@ -320,6 +446,7 @@ pub struct Host {
     /// O(1) to check (the queue can hold tens of thousands of datagrams).
     transmit_bytes: usize,
     reliable_bytes: usize,
+    reassembly_budget: ReassemblyBudget,
     reliable_discarded_bytes: u64,
     effective_acks: u64,
     reliable_retransmits: u64,
@@ -329,6 +456,7 @@ pub struct Host {
 
 impl Host {
     pub fn new(config: Config) -> Self {
+        let reassembly_budget = ReassemblyBudget::for_config(&config);
         Self {
             config,
             start: Instant::now(),
@@ -341,6 +469,7 @@ impl Host {
             transmit: VecDeque::new(),
             transmit_bytes: 0,
             reliable_bytes: 0,
+            reassembly_budget,
             reliable_discarded_bytes: 0,
             effective_acks: 0,
             reliable_retransmits: 0,
@@ -481,7 +610,8 @@ impl Host {
     }
 
     fn remove_peer(&mut self, id: PeerId) {
-        if let Some(peer) = self.peers.get_mut(id as usize).and_then(Option::take) {
+        if let Some(mut peer) = self.peers.get_mut(id as usize).and_then(Option::take) {
+            peer.clear_received_groups(&mut self.reassembly_budget);
             self.reliable_discarded_bytes = self
                 .reliable_discarded_bytes
                 .saturating_add(peer.reliable_bytes() as u64);
@@ -736,6 +866,7 @@ impl Host {
         self.reliable_bytes -= peer.reliable_bytes();
         peer.channels.iter_mut().for_each(|channel| *channel = None);
         peer.channel_active.fill(false);
+        peer.clear_received_groups(&mut self.reassembly_budget);
         if force {
             peer.state = ConnectionState::Disconnected;
             return true;
@@ -752,6 +883,19 @@ impl Host {
         peer.shutdown_packet = Some(p.clone());
         self.queue_transmit(addr, p.0);
         true
+    }
+
+    fn close_on_reassembly_overflow(&mut self, id: PeerId) {
+        // This is the same terminal reliable-overflow path as outbound admission.
+        // Frames may already have reached the channel's ACK window; clear that
+        // channel before the send tick instead of silently continuing the stream.
+        self.disconnect_peer(
+            id,
+            DisconnectReason::ReliableQueueOverflow,
+            false,
+            &[],
+            Vec::new(),
+        );
     }
 
     /// Handles one received datagram.
@@ -940,7 +1084,6 @@ impl Host {
         let _span = sl_profiling::begin(sl_profiling::scopes::PACKET_PARSE);
         let ticks = self.ticks(now);
         let channels = self.config.channels;
-        let max_fragments = self.config.max_fragments;
         let Some(peer) = self.peers[id as usize].as_mut() else {
             return;
         };
@@ -1063,9 +1206,8 @@ impl Host {
                             let delivered = add_reliable_packet(
                                 peer,
                                 p,
-                                channels,
-                                max_fragments,
-                                &self.config.limits,
+                                &self.config,
+                                &mut self.reassembly_budget,
                                 now,
                                 &mut dropped,
                             );
@@ -1074,13 +1216,20 @@ impl Host {
                             {
                                 m.fragments_dropped.add(dropped);
                             }
-                            if let Some((channel, data)) = delivered {
-                                self.events.push_back(Event::Receive {
-                                    peer: id,
-                                    channel,
-                                    delivery: method,
-                                    data,
-                                });
+                            match delivered {
+                                Ok(Some((channel, data))) => {
+                                    self.events.push_back(Event::Receive {
+                                        peer: id,
+                                        channel,
+                                        delivery: method,
+                                        data,
+                                    })
+                                }
+                                Ok(None) => {}
+                                Err(ReassemblyOverflow) => {
+                                    self.close_on_reassembly_overflow(id);
+                                    return;
+                                }
                             }
                         }
                     }
@@ -1128,10 +1277,8 @@ impl Host {
         let mut expired_fragments = 0u64;
         for slot in self.peers.iter_mut() {
             let Some(peer) = slot.as_mut() else { continue };
-            let before = peer.fragments.len();
-            peer.fragments
-                .retain(|_, f| now.saturating_duration_since(f.started) < fragment_timeout);
-            expired_fragments += (before - peer.fragments.len()) as u64;
+            expired_fragments +=
+                peer.expire_received_groups(&mut self.reassembly_budget, now, fragment_timeout);
         }
         if expired_fragments > 0
             && let Some(m) = &self.metrics
@@ -1297,72 +1444,99 @@ pub enum SendError {
     ReliableQueueFull,
 }
 
-/// `AddReliablePacket`: delivers whole packets, reassembles fragments. Returns the delivered
-/// message, or `None` when the packet was dropped (invalid, over a limit, or still incomplete).
+/// `AddReliablePacket`: delivers whole packets or reassembles fragments. The original
+/// per-group drops return `Ok(None)`; a failed aggregate reservation is terminal.
 /// `dropped` counts fragments refused by a resource limit (for metrics).
 fn add_reliable_packet(
     peer: &mut Peer,
     packet: Packet,
-    channels: u8,
-    max_fragments: u16,
-    limits: &Limits,
+    config: &Config,
+    budget: &mut ReassemblyBudget,
     now: Instant,
     dropped: &mut u64,
-) -> Option<(u8, Vec<u8>)> {
+) -> Result<Option<(u8, Vec<u8>)>, ReassemblyOverflow> {
     if !packet.is_fragmented() {
-        return Some((
+        return Ok(Some((
             packet.channel_id() / 4,
             packet.0[CHANNELED_HEADER_SIZE..].to_vec(),
-        ));
+        )));
+    }
+    if peer.state != ConnectionState::Connected {
+        return Ok(None);
     }
     let total = packet.fragments_total();
-    if total > max_fragments {
+    if total > config.max_fragments {
         *dropped += 1;
-        return None;
+        return Ok(None);
     }
     let fragment_id = packet.fragment_id();
     let part = packet.fragment_part();
     let channel_id = packet.channel_id();
-    if !peer.fragments.contains_key(&fragment_id) {
+    let current = peer.fragments.get(&fragment_id);
+    if let Some(entry) = current {
+        if part >= entry.total || entry.parts.contains_key(&part) || channel_id != entry.channel_id
+        {
+            return Ok(None);
+        }
+    } else {
         if total == 0 || part >= total {
-            return None;
+            return Ok(None);
         }
-        if peer.fragments.len() >= 32 * channels as usize * 2 {
+        if peer.fragments.len() >= 32 * usize::from(config.channels) * 2 {
             *dropped += 1;
-            return None;
+            return Ok(None);
         }
-        peer.fragments.insert(
-            fragment_id,
-            IncomingFragments {
-                parts: BTreeMap::new(),
-                total,
-                total_size: 0,
-                channel_id,
-                started: now,
-            },
-        );
-    }
-    let entry = peer.fragments.get_mut(&fragment_id)?;
-    if part >= entry.total || entry.parts.contains_key(&part) || channel_id != entry.channel_id {
-        return None;
     }
     let part_size = packet.len() - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE;
-    if entry.total_size + part_size > limits.max_reassembled_size {
-        peer.fragments.remove(&fragment_id);
+    let Some(next_size) = current
+        .map_or(0, |entry| entry.total_size)
+        .checked_add(part_size)
+        .filter(|&size| size <= config.limits.max_reassembled_size)
+    else {
+        drop(peer.take_received_group(budget, fragment_id));
         *dropped += 1;
-        return None;
+        return Ok(None);
+    };
+    let charge = ReassemblyCharge {
+        bytes: packet.len().saturating_add(REASSEMBLY_PART_OVERHEAD_CREDIT),
+        parts: 1,
+    };
+    let Some(next_charge) = current
+        .map_or_else(ReassemblyCharge::default, |entry| entry.charge)
+        .checked_sum(charge)
+    else {
+        *dropped += 1;
+        return Err(ReassemblyOverflow);
+    };
+    if !budget.reserve(&mut peer.reassembly_charge, charge) {
+        *dropped += 1;
+        return Err(ReassemblyOverflow);
     }
-    entry.total_size += part_size;
+    let entry = peer
+        .fragments
+        .entry(fragment_id)
+        .or_insert_with(|| IncomingFragments {
+            parts: BTreeMap::new(),
+            total,
+            total_size: 0,
+            charge: ReassemblyCharge::default(),
+            channel_id,
+            started: now,
+        });
+    entry.total_size = next_size;
+    entry.charge = next_charge;
     entry.parts.insert(part, packet);
     if entry.parts.len() != usize::from(entry.total) {
-        return None;
+        return Ok(None);
     }
-    let entry = peer.fragments.remove(&fragment_id)?;
+    let Some(entry) = peer.take_received_group(budget, fragment_id) else {
+        return Ok(None);
+    };
     let mut data = Vec::with_capacity(entry.total_size);
     for p in entry.parts.into_values() {
         data.extend_from_slice(&p.0[CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE..]);
     }
-    Some((channel_id / 4, data))
+    Ok(Some((channel_id / 4, data)))
 }
 
 /// `SocketAddress` bytes as .NET serializes an endpoint (16 bytes for IPv4, 28 for IPv6):
@@ -1437,21 +1611,30 @@ mod fragment_tests {
         )
     }
 
+    fn config() -> Config {
+        Config {
+            channels: 1,
+            ..Config::default()
+        }
+    }
+
     #[test]
     fn first_fragment_does_not_allocate_every_declared_slot() {
         let mut peer = peer();
+        let config = config();
+        let mut budget = ReassemblyBudget::for_config(&config);
         let mut dropped = 0;
         let packet = fragment(1, 0, u16::MAX, b"x");
         assert!(
             add_reliable_packet(
                 &mut peer,
                 packet,
-                1,
-                u16::MAX,
-                &Limits::default(),
+                &config,
+                &mut budget,
                 Instant::now(),
                 &mut dropped
             )
+            .unwrap()
             .is_none()
         );
         assert_eq!(
@@ -1465,18 +1648,20 @@ mod fragment_tests {
     #[test]
     fn fragments_reassemble_in_order_and_ignore_duplicates() {
         let mut peer = peer();
+        let config = config();
+        let mut budget = ReassemblyBudget::for_config(&config);
         let mut dropped = 0;
         let now = Instant::now();
         let mut add = |part: u16, payload: &[u8]| {
             add_reliable_packet(
                 &mut peer,
                 fragment(1, part, 3, payload),
-                1,
-                u16::MAX,
-                &Limits::default(),
+                &config,
+                &mut budget,
                 now,
                 &mut dropped,
             )
+            .unwrap()
         };
         assert!(add(2, b"c").is_none());
         assert!(add(2, b"duplicate").is_none());
@@ -1489,23 +1674,156 @@ mod fragment_tests {
     #[test]
     fn invalid_first_fragment_does_not_retain_an_assembly() {
         let mut peer = peer();
+        let config = config();
+        let mut budget = ReassemblyBudget::for_config(&config);
         let mut dropped = 0;
         let now = Instant::now();
         for packet in [fragment(1, 0, 0, b"x"), fragment(2, 2, 2, b"x")] {
             assert!(
-                add_reliable_packet(
-                    &mut peer,
-                    packet,
-                    1,
-                    u16::MAX,
-                    &Limits::default(),
-                    now,
-                    &mut dropped
-                )
-                .is_none()
+                add_reliable_packet(&mut peer, packet, &config, &mut budget, now, &mut dropped)
+                    .unwrap()
+                    .is_none()
             );
         }
         assert!(peer.fragments.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod reassembly_accounting_tests {
+    use super::*;
+
+    fn charge(bytes: usize, parts: usize) -> ReassemblyCharge {
+        ReassemblyCharge { bytes, parts }
+    }
+
+    fn fixture() -> Host {
+        let mut host = Host::new(Config {
+            limits: Limits {
+                fragment_timeout_ms: 10,
+                ..Limits::default()
+            },
+            ..Config::default()
+        });
+        let config = host.config();
+        let full = charge(
+            config.limits.max_reassembled_size
+                + usize::from(config.max_fragments)
+                    * (CHANNELED_HEADER_SIZE
+                        + FRAGMENT_HEADER_SIZE
+                        + REASSEMBLY_PART_OVERHEAD_CREDIT),
+            usize::from(config.max_fragments),
+        );
+        assert!(full.within(host.reassembly_budget.per_peer));
+        assert!(full.within(host.reassembly_budget.per_host));
+        host.reassembly_budget.per_peer = charge(640, 4);
+        host.reassembly_budget.per_host = charge(1_000, 6);
+        for id in 0..2 {
+            host.add_peer(Peer::new(
+                id,
+                SocketAddr::from(([127, 0, 0, 1], 7000 + id as u16)),
+                ConnectionState::Connected,
+                host.config.channels,
+            ));
+        }
+        host
+    }
+
+    // Model an ordinary reservation without creating packets. The budget and
+    // terminal cleanup are the same ones the receive path uses.
+    fn admit(
+        host: &mut Host,
+        peer: usize,
+        id: u16,
+        held: ReassemblyCharge,
+        started: Instant,
+    ) -> bool {
+        let peer = host.peers[peer].as_mut().unwrap();
+        assert!(!peer.fragments.contains_key(&id));
+        if !host
+            .reassembly_budget
+            .reserve(&mut peer.reassembly_charge, held)
+        {
+            return false;
+        }
+        peer.fragments.insert(
+            id,
+            IncomingFragments {
+                parts: BTreeMap::new(),
+                total: 3,
+                total_size: 0,
+                charge: held,
+                channel_id: 0,
+                started,
+            },
+        );
+        true
+    }
+
+    #[test]
+    fn receive_reassembly_budget_bounds_bytes_and_parts_and_releases_completion() {
+        let mut host = fixture();
+        let now = Instant::now();
+        assert!(admit(&mut host, 0, 1, charge(400, 2), now));
+        assert!(admit(&mut host, 0, 2, charge(240, 1), now));
+        assert!(!admit(&mut host, 0, 3, charge(80, 1), now)); // peer bytes
+        assert!(admit(&mut host, 1, 1, charge(360, 2), now));
+        assert!(!admit(&mut host, 1, 2, charge(80, 1), now)); // host bytes
+        assert_eq!(host.reassembly_budget.used, charge(1_000, 5));
+
+        let peer = host.peers[0].as_mut().unwrap();
+        assert_eq!(
+            peer.take_received_group(&mut host.reassembly_budget, 1)
+                .unwrap()
+                .charge,
+            charge(400, 2)
+        );
+        assert!(
+            peer.take_received_group(&mut host.reassembly_budget, 1)
+                .is_none()
+        );
+        assert_eq!(peer.reassembly_charge, charge(240, 1));
+        assert_eq!(host.reassembly_budget.used, charge(600, 3));
+
+        assert!(admit(&mut host, 1, 2, charge(160, 2), now));
+        assert!(!admit(&mut host, 1, 3, charge(80, 1), now)); // peer parts
+        assert!(!admit(&mut host, 0, 3, charge(160, 2), now)); // host parts
+        assert_eq!(host.reassembly_budget.used, charge(760, 5));
+        assert_eq!(host.peer_ref(0).unwrap().fragments.len(), 1);
+        assert_eq!(host.peer_ref(1).unwrap().fragments.len(), 2);
+    }
+
+    #[test]
+    fn receive_reassembly_budget_releases_on_expiry_and_terminal_close_once() {
+        let mut host = fixture();
+        let started = Instant::now();
+        let fresh = started + Duration::from_millis(5);
+        assert!(admit(&mut host, 0, 1, charge(80, 1), started));
+        assert!(admit(&mut host, 1, 1, charge(96, 1), fresh));
+        host.update(started + Duration::from_millis(10)); // Existing expiry policy.
+        assert_eq!(host.peer_state(0), Some(ConnectionState::Connected));
+        assert!(host.peer_ref(0).unwrap().fragments.is_empty());
+        assert_eq!(host.reassembly_budget.used, charge(96, 1));
+
+        host.close_on_reassembly_overflow(1);
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::Disconnected {
+                peer: 1,
+                reason: DisconnectReason::ReliableQueueOverflow,
+                ..
+            })
+        ));
+        assert_eq!(host.peer_state(1), Some(ConnectionState::ShutdownRequested));
+        assert!(host.peer_ref(1).unwrap().fragments.is_empty());
+        assert_eq!(host.reassembly_budget.used, ReassemblyCharge::default());
+        host.close_on_reassembly_overflow(1);
+        assert!(host.poll_event().is_none());
+        host.remove_peer(1);
+
+        assert!(admit(&mut host, 0, 2, charge(80, 1), fresh));
+        host.remove_peer(0); // Removal without an earlier close also frees its charge.
+        assert_eq!(host.reassembly_budget.used, ReassemblyCharge::default());
     }
 }
 
