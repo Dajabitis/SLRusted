@@ -97,7 +97,7 @@ impl ClassList {
         .count()
     }
 
-    fn winner(&self, escaped_class_ds: i32, escaped_scientists: i32) -> Option<Winner> {
+    fn winner(&self) -> Option<Winner> {
         let foundation = self.foundation + self.scientists > 0;
         let chaos = self.chaos + self.class_ds > 0;
         let anomalies = self.scps + self.zombies > 0;
@@ -106,10 +106,9 @@ impl ClassList {
             return None;
         }
         Some(match (foundation, chaos, anomalies, flamingos) {
-            (true, _, _, _) if escaped_scientists >= escaped_class_ds => Winner::FacilityForces,
-            (_, true, _, _) if escaped_class_ds >= escaped_scientists => Winner::ChaosInsurgency,
-            (_, _, true, _) if escaped_class_ds > self.scps => Winner::ChaosInsurgency,
-            (_, _, true, _) if self.scps > escaped_scientists => Winner::Anomalies,
+            (true, _, _, _) => Winner::FacilityForces,
+            (_, true, _, _) => Winner::ChaosInsurgency,
+            (_, _, true, _) => Winner::Anomalies,
             (_, _, _, true) => Winner::Flamingos,
             _ => Winner::Draw,
         })
@@ -273,7 +272,7 @@ impl RoundEnd {
             }
             Winner::Draw
         } else {
-            finish.winner(self.escaped_class_ds, self.escaped_scientists)?
+            finish.winner()?
         };
         let summary = Summary {
             start: self.starting,
@@ -328,22 +327,62 @@ mod tests {
     use mirror_proto::NetworkReader;
 
     #[test]
-    fn surviving_factions_and_escapes_choose_the_winner() {
-        let mut finish = ClassList::default();
-        assert_eq!(finish.winner(0, 0), Some(Winner::Draw));
-        finish.add(role::CLASS_D, team::CLASS_D);
-        assert_eq!(finish.winner(0, 1), Some(Winner::Draw));
-        assert_eq!(finish.winner(1, 1), Some(Winner::ChaosInsurgency));
-        finish.add(role::FACILITY_GUARD, team::FOUNDATION_FORCES);
-        assert_eq!(finish.winner(0, 0), None);
-        let scps = ClassList {
-            scps: 1,
-            zombies: 2,
-            ..ClassList::default()
-        };
-        assert_eq!(scps.winner(0, 0), Some(Winner::Anomalies));
-        assert_eq!(scps.winner(2, 0), Some(Winner::ChaosInsurgency));
-        assert_eq!(scps.winner(1, 1), Some(Winner::Draw));
+    fn sole_surviving_faction_wins_independently_of_escapes() {
+        let cases = [
+            (ClassList::default(), Some(Winner::Draw)),
+            (
+                ClassList {
+                    class_ds: 1,
+                    ..ClassList::default()
+                },
+                Some(Winner::ChaosInsurgency),
+            ),
+            (
+                ClassList {
+                    scientists: 1,
+                    ..ClassList::default()
+                },
+                Some(Winner::FacilityForces),
+            ),
+            (
+                ClassList {
+                    zombies: 2,
+                    ..ClassList::default()
+                },
+                Some(Winner::Anomalies),
+            ),
+            (
+                ClassList {
+                    flamingos: 1,
+                    ..ClassList::default()
+                },
+                Some(Winner::Flamingos),
+            ),
+            (
+                ClassList {
+                    foundation: 1,
+                    class_ds: 1,
+                    ..ClassList::default()
+                },
+                None,
+            ),
+        ];
+        for (finish, expected) in cases {
+            for (escaped_class_ds, escaped_scientists) in [(0, 0), (12, 0), (0, 12)] {
+                let mut end = RoundEnd::new(0.0);
+                end.escaped_class_ds = escaped_class_ds;
+                end.escaped_scientists = escaped_scientists;
+                assert_eq!(end.try_finish(finish, 0.0, 10, 15.0), expected);
+                if let Some(expected) = expected {
+                    let Some(Action::Show(summary)) = end.advance(16.5) else {
+                        panic!("missing completed round summary");
+                    };
+                    assert_eq!(summary.winner, expected);
+                    assert_eq!(summary.escaped_class_ds, escaped_class_ds);
+                    assert_eq!(summary.escaped_scientists, escaped_scientists);
+                }
+            }
+        }
     }
 
     #[test]
