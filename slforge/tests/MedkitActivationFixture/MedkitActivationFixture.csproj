@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
+    <MedkitCase Include="medkit-suppress;medkit-expects-unavailable;medkit-conflict;medkit-failed-load;medkit-invalid;medkit-throw" />
+  </ItemGroup>
+  <Target Name="PrepareMedkitCases" AfterTargets="Build">
+    <MakeDir Directories="$(TargetDir)cases/%(MedkitCase.Identity)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(TargetDir)cases/%(MedkitCase.Identity)" />
+    <WriteLinesToFile File="$(TargetDir)cases/%(MedkitCase.Identity)/plugin.json" Overwrite="true"
+      Lines='{ "id":"%(MedkitCase.Identity)", "entryAssembly":"$(TargetFileName)", "entryType":"MedkitActivationFixture", "apiVersion":1 }' />
+  </Target>
+</Project>

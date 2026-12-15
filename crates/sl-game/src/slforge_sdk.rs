@@ -30,6 +30,7 @@ use crate::session::Session;
 pub use sl_plugin_api::damage_patch::{
     DamageArguments, DamagePatch, DamagePatchError, DamagePrefix,
 };
+pub use sl_plugin_api::medkit_activation::{MedkitActivation, MedkitDecision, MedkitPolicyError};
 
 pub type Result<T = ()> = std::result::Result<T, Error>;
 
@@ -1274,6 +1275,9 @@ struct Scope {
 
 impl Scope {
     fn retire(self, game: &mut Game<'_>, owner: &str) {
+        if let Some(policy) = game.server.plugin_events().active_medkit_policy() {
+            let _ = policy.retire(&self.lease);
+        }
         if let Some(patches) = game.server.plugin_events().active_damage_patches() {
             let _ = patches.retire(&self.lease);
         }
@@ -1481,6 +1485,30 @@ pub struct Registration<'a> {
 }
 
 impl Registration<'_> {
+    /// Register one generation-scoped decision for a stock Medkit's activation.
+    /// The decision can suppress its vanilla payload but cannot cancel the use.
+    pub fn medkit_activation(
+        &mut self,
+        decide: impl Fn(MedkitActivation) -> std::result::Result<MedkitDecision, MedkitPolicyError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result {
+        self.bus
+            .medkit_policy()
+            .register(
+                raw::medkit_activation::SCHEMA,
+                Arc::downgrade(&self.scope.lease),
+                decide,
+            )
+            .map_err(|error| match error {
+                MedkitPolicyError::InvalidSchema => Error::Invalid,
+                MedkitPolicyError::Conflict => Error::Conflict,
+                MedkitPolicyError::Stale => Error::Stale,
+                _ => Error::Unavailable,
+            })
+    }
+
     /// Register a globally named, generation-scoped hook for Combat.StandardDamageScale.
     pub fn patch_damage(&mut self, id: &str, order: i32, patch: DamagePatch) -> Result {
         self.bus

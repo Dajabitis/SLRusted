@@ -4969,6 +4969,38 @@ impl Session {
         }
     }
 
+    /// Only the standard Medkit payload is optional. The use state machine
+    /// has already accepted this activation, which still completes normally.
+    fn suppress_medkit_payload(
+        &self,
+        conn: ConnectionId,
+        serial: u16,
+        bus: &sl_plugin_api::EventBus,
+    ) -> bool {
+        use sl_plugin_api::medkit_activation::{MedkitActivation, MedkitDecision};
+        let Some(policy) = bus.active_medkit_policy() else {
+            return false;
+        };
+        let Some(inv) = &self.inventories else {
+            return false;
+        };
+        if inv.current(conn) != Some((serial, item::MEDKIT))
+            || inv.custom_items.type_id_of(serial).is_some()
+        {
+            return false;
+        }
+        let Some(config) = self.medicines.configs.get(&item::MEDKIT) else {
+            return false;
+        };
+        policy.evaluate(MedkitActivation {
+            connection_id: conn,
+            player_incarnation: self.plugin_player_incarnation(conn),
+            serial,
+            vanilla_instant_heal: config.instant_heal,
+            vanilla_cleanses: true,
+        }) == MedkitDecision::SuppressVanillaPayload
+    }
+
     fn update_medicines(
         &mut self,
         players: &Players,
@@ -5016,7 +5048,11 @@ impl Session {
                     if let Some(inv) = &mut self.inventories {
                         inv.use_lock(s, Some(true));
                     }
-                    self.effects.use_medicine(c, item, now, players, world);
+                    let suppress_payload = item == item::MEDKIT
+                        && self.suppress_medkit_payload(c, s, server.plugin_events());
+                    if !suppress_payload {
+                        self.effects.use_medicine(c, item, now, players, world);
+                    }
                     if Self::cola_effect(item).is_some() {
                         self.activate_cola(c, item, players, world);
                     } else if item == crate::inventory::item::ADRENALINE {
@@ -5055,7 +5091,7 @@ impl Session {
                         h.ahp.add(ahp);
                         self.send_health(c, players, server, now);
                     }
-                    (instant > 0.0).then_some((c, instant))
+                    (!suppress_payload && instant > 0.0).then_some((c, instant))
                 }
                 Event::Heal(c, hp) => Some((c, hp)),
                 Event::Consume(c, s) => {

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod damage_patch;
+pub mod medkit_activation;
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -69,6 +70,7 @@ struct Subscription {
 #[derive(Default)]
 pub struct EventBus {
     damage_patches: Option<std::sync::Arc<damage_patch::DamagePatches>>,
+    medkit_policy: Option<std::sync::Arc<medkit_activation::MedkitPolicy>>,
     handlers: HashMap<TypeId, Vec<Subscription>>,
 }
 
