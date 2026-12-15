@@ -98,7 +98,12 @@ fn scene_owner_round_trip() {
         f.server.plugin_events().active_damage_patches().is_none(),
         "the retired scene generation left a live damage patch"
     );
-    observer_is_live(&mut f);
+    // RoundRestarted invalidates all scene epochs, not the unrelated plugin itself.
+    assert_eq!(f.read("scene-observer/observer.log"), "enabled\n");
+    assert_eq!(
+        f.command(Sender::Console, "scene-observer-after-restart"),
+        "Observer created a fresh scene."
+    );
     f.runtime.shutdown();
     assert!(f.runtime.shutdown);
     println!("SLFORGE_SCENE_REAL_OWNER_VERIFIED=1");

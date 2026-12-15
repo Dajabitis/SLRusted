@@ -192,6 +192,18 @@ public sealed class SceneObserver : Plugin
             retained.Name == "Independent consumer" && retained.Transform.Position == Vector3.One
                 ? "Observer scene intact."
                 : "Observer scene changed.");
+        Commands.Register("scene-observer-after-restart", context =>
+        {
+            try { return $"Unexpected old position: {retained.Transform.Position}"; }
+            catch (ServiceCallException error) when (error.Code == "stale_epoch") { }
+
+            var fresh = SceneObject.Create("Independent consumer after restart");
+            var position = new Vector3(2, 3, 4);
+            fresh.Transform.Position = position;
+            return fresh.Transform.Position == position
+                ? "Observer created a fresh scene."
+                : "Observer's fresh scene changed.";
+        });
         Directory.CreateDirectory(DataDirectory!);
         File.AppendAllText(Path.Combine(DataDirectory!, "observer.log"), "enabled\n");
     }
