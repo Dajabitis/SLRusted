@@ -48,6 +48,12 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_ROOM_KNOWN_ZONE_ONLY") == "1")
+            {
+                RoomKnownZoneTests();
+                Console.WriteLine($"PASS: {assertions} room known-zone assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_AUDIO_LOG_PLAYBACK_ONLY") == "1")
             {
                 AudioLogPlaybackTests();
@@ -90,6 +96,7 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} SCP-914 outcome assertions");
                 return 0;
             }
+            RoomKnownZoneTests();
             Scp049EventTests();
             FirearmAdsEventTests();
             Scp914OutcomeEventTests();

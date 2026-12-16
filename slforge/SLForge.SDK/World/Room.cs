@@ -2,10 +2,44 @@ using System.Numerics;
 
 namespace SLForge.SDK.World;
 
+/// <summary>The recognized PB1 facility zone identifiers.</summary>
+public enum FacilityZone
+{
+    None = 0,
+    LightContainment = 1,
+    HeavyContainment = 2,
+    Entrance = 3,
+    Surface = 4,
+    Other = 5,
+}
+
 /// <summary>Captured room observation. Room and zone IDs are the raw 15.0 schema identifiers.</summary>
 public readonly record struct RoomSnapshot(ulong WorldId, uint Index, int RoomNameId, int ZoneId,
     Vector3 Position, bool HasLight)
 {
+    /// <summary>
+    /// The recognized zone of this captured observation, or null for an absent
+    /// snapshot or an unknown identifier. None (0) is a valid observed zone.
+    /// This does not check whether the room still exists.
+    /// </summary>
+    public FacilityZone? KnownZone
+    {
+        get
+        {
+            if (WorldId == 0) return null;
+            return ZoneId switch
+            {
+                (int)FacilityZone.None => FacilityZone.None,
+                (int)FacilityZone.LightContainment => FacilityZone.LightContainment,
+                (int)FacilityZone.HeavyContainment => FacilityZone.HeavyContainment,
+                (int)FacilityZone.Entrance => FacilityZone.Entrance,
+                (int)FacilityZone.Surface => FacilityZone.Surface,
+                (int)FacilityZone.Other => FacilityZone.Other,
+                _ => null,
+            };
+        }
+    }
+
     internal static RoomSnapshot From(RoomStateNative raw) => new(raw.WorldId, raw.Index, raw.Name, raw.Zone,
         new(raw.PositionX, raw.PositionY, raw.PositionZ), raw.HasLight != 0);
 }
@@ -24,6 +58,8 @@ public readonly struct Room : IEquatable<Room>
     public uint Index => snapshot.Index;
     public int RoomNameId => snapshot.RoomNameId;
     public int ZoneId => snapshot.ZoneId;
+    /// <summary>The recognized zone of the captured snapshot, not a live query.</summary>
+    public FacilityZone? KnownZone => snapshot.KnownZone;
     public Vector3 Position => snapshot.Position;
     public bool HasLight => snapshot.HasLight;
     public bool IsAssigned => WorldId != 0;
