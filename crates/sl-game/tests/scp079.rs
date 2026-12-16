@@ -4,6 +4,7 @@
 //! overcharge, and late join / role change / disconnect clean up. Needs the extracted data
 //! (skipped otherwise).
 
+mod scp_fixtures;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use sl_game::players::Players;
 use sl_game::roles::role;
 use sl_game::scp079::{self, Cameras, Params};
 use sl_game::session::{Session, SessionConfig};
+use sl_game::slforge_sdk::{Error, Game};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
 use sl_game::waypoints::Waypoints;
@@ -49,7 +51,7 @@ struct Fixture {
 }
 
 fn fixture(seed: i32) -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let paths = [
         "schema/schema.json",
         "world/identities.json",
@@ -60,7 +62,7 @@ fn fixture(seed: i32) -> Option<Fixture> {
     ]
     .map(|p| root.join(p));
     if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+        scp_fixtures::missing("extracted SCP-079 data missing");
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -71,14 +73,12 @@ fn fixture(seed: i32) -> Option<Fixture> {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[4]).unwrap()).unwrap();
     let Some(params) = Params::from_roles(&roles) else {
-        eprintln!("skipped: roles.json predates the SCP-079 subroutines (re-run extract.py roles)");
+        scp_fixtures::missing("roles.json predates the SCP-079 subroutines");
         return None;
     };
     let cameras = Cameras::build(&mapgen, &facility);
     if cameras.cameras().is_empty() {
-        eprintln!(
-            "skipped: mapgen.json predates the camera extraction (re-run extract.py colliders)"
-        );
+        scp_fixtures::missing("mapgen.json predates the camera extraction");
         return None;
     }
 
@@ -263,6 +263,16 @@ fn fixture(seed: i32) -> Option<Fixture> {
 }
 
 impl Fixture {
+    fn sdk_game(&mut self, now: f64) -> Game<'_> {
+        Game::new(
+            &mut self.session,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+        )
+    }
+
     /// One frame: the map update, the gameplay update with the doors, the door-op flush.
     fn step(&mut self, now: f64) {
         self.session
@@ -398,6 +408,54 @@ impl Fixture {
             .unwrap()
             .rooms
     }
+}
+
+#[test]
+fn public_sdk_reads_regenerating_scp079_aux_and_rejects_an_old_life() {
+    let mut f = fixture(12345).expect("required PB1 SCP-079 fixtures");
+    f.set_role(1, role::SCP_079, 1.0);
+    f.set_role(2, role::CLASS_D, 1.0);
+    let [scp_id, human_id] = [1, 2].map(|conn| f.players.get(conn).unwrap().player_id);
+    let [scp, human] = {
+        let game = f.sdk_game(1.0);
+        [scp_id, human_id].map(|id| game.player(id).unwrap())
+    };
+    let snapshot = |f: &mut Fixture, now| scp.scp079_aux_power(&f.sdk_game(now)).unwrap();
+    let spawned = snapshot(&mut f, 1.0);
+    assert_eq!(spawned.current, 0.0);
+    assert_eq!(spawned.capacity, f.params.aux_max[0]);
+    assert!(spawned.capacity > 0.0);
+    assert_eq!(
+        human.scp079_aux_power(&f.sdk_game(1.0)),
+        Err(Error::Unavailable)
+    );
+
+    // The real update regenerates aux without an ability or camera command.
+    f.step(1.25);
+    let charged = snapshot(&mut f, 1.25);
+    assert!(charged.current > 0.0 && charged.current < charged.capacity);
+    assert_eq!(charged.capacity, spawned.capacity);
+    assert_eq!(spawned.current, 0.0, "earlier snapshot was not mutated");
+    assert_eq!(Some(charged.current), f.session.scp079_aux(1));
+
+    f.set_role(1, role::CLASS_D, 1.5);
+    {
+        let game = f.sdk_game(1.5);
+        assert_eq!(scp.scp079_aux_power(&game), Err(Error::Stale));
+        assert_eq!(
+            game.player(scp_id).unwrap().scp079_aux_power(&game),
+            Err(Error::Unavailable)
+        );
+    }
+    f.set_role(1, role::SCP_079, 2.0);
+    let game = f.sdk_game(2.0);
+    assert_eq!(scp.scp079_aux_power(&game), Err(Error::Stale));
+    let current = game
+        .player(scp_id)
+        .unwrap()
+        .scp079_aux_power(&game)
+        .unwrap();
+    assert_eq!(current, spawned);
 }
 
 /// A single-door lock must not spread to the other doors of the camera's room

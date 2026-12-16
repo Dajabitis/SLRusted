@@ -74,21 +74,28 @@ A stale second call must not publish the first call's output.
 
 ## Rust SCP ability reads
 
-In a Rust owner callback, `player.scp096_state(game)` returns a copy of the
-current SCP-096 rage and ability phases. For example, a cosmetic effect can run
-only during `Scp096RagePhase::Enraged`, or distinguish
-`Scp096AbilityPhase::Charging` from idle without interpreting a network byte.
-Keep the copy only as an observation; query again for current state. Resolve
-the player again after a role change. A stale life returns `Error::Stale`;
-a current non-SCP-096 role or absent runtime returns `Error::Unavailable`.
+Rust owner callbacks can use three copied observations from the live Session:
 
-This read does not modify abilities or expose targets, positions, door
-references, or visibility information. It adds no event, C# binding, or ABI22
-slot. Remaining Rust gaps include SCP-096 duration/cooldown reads and action
-or transition hooks, SCP-049 sense/call timing, SCP-079 auxiliary-power state,
-SCP-106 vigor and SCP-173 Breakneck/Tantrum timing. Check each mechanism's
-clock and ownership before exposing it; do not treat game internal fields as
-a stable public contract.
+- `player.scp079_aux_power(game)` returns current auxiliary power and the
+  capacity for the current tier, in game power units before rounding. A plugin
+  can warn about a low charge without reading the camera or issuing commands.
+- `player.scp096_state(game)` returns rage and ability phases. A cosmetic
+  effect can distinguish `Scp096RagePhase::Enraged` or
+  `Scp096AbilityPhase::Charging` from other phases without decoding network bytes.
+- `player.scp106_vigor(game)` returns normalized vigor and seconds left on the
+  submerge cooldown using the sinkhole's server clock. A zero cooldown does
+  not imply a vigor ability can start: its other game rules still apply.
+
+Query again for current state and resolve the player again after a role change.
+A stale life returns `Error::Stale`; a current player in another role or an
+absent runtime returns `Error::Unavailable`. These reads modify nothing and
+do not reveal targets, positions, door or camera references, or visibility
+information. They add no events, C# bindings, or ABI22 slots.
+
+Remaining Rust gaps include SCP-049 sense/call timing, SCP-096 duration/cooldown
+reads, SCP-173 Breakneck/Tantrum timing, and deliberately scoped action or
+transition hooks. Establish each mechanism's clock and ownership before exposing
+it; do not treat internal fields as a stable public contract.
 
 ## Verification
 

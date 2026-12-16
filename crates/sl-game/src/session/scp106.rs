@@ -27,6 +27,19 @@ struct ObserverInfo {
 }
 
 impl Session {
+    /// Read only the live role's vigor and the remaining sinkhole cooldown.
+    pub(crate) fn scp106_vigor(&self, conn: ConnectionId, now: f64) -> Option<(f32, f64)> {
+        let role = self.roles.get(&conn)?;
+        if role.role != crate::roles::role::SCP_106 || !role.is_alive() {
+            return None;
+        }
+        let state = self.scp106.get(&conn)?;
+        Some((
+            state.vigor,
+            (state.submerge_cooldown.next_use - now).max(0.0),
+        ))
+    }
+
     /// `Scp106StalkVisibilityController.RefreshDamageDictionary` for every
     /// stalking SCP-106, run before position distribution (vanilla refreshes on
     /// position update, ahead of the distributor's LateUpdate).

@@ -14,6 +14,7 @@ use sl_game::players::Players;
 use sl_game::roles::role;
 use sl_game::scp106::Scp106Params;
 use sl_game::session::{Session, SessionConfig};
+use sl_game::slforge_sdk::{Error, Game};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::stats::STAT_MESSAGE;
 use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
@@ -78,6 +79,10 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
+    fixture_with_config(SessionConfig::default())
+}
+
+fn fixture_with_config(config: SessionConfig) -> Option<Fixture> {
     let root = scp_fixtures::root();
     let paths = [
         root.join("schema/schema.json"),
@@ -121,14 +126,7 @@ fn fixture() -> Option<Fixture> {
         PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
     let mut players = Players::new(factory, "salt".into());
     players.spawn_host(&mut world, &mut server, 0.0).unwrap();
-    let mut session = Session::new(
-        SessionConfig::default(),
-        schema,
-        spawnpoints,
-        waypoints,
-        None,
-        20,
-    );
+    let mut session = Session::new(config, schema, spawnpoints, waypoints, None, 20);
     session.set_scp106(params.clone());
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
     session.set_rooms(sl_game::zones::Rooms::new(&facility));
@@ -177,6 +175,16 @@ fn fixture() -> Option<Fixture> {
 }
 
 impl Fixture {
+    fn sdk_game(&mut self, now: f64) -> Game<'_> {
+        Game::new(
+            &mut self.session,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+        )
+    }
+
     fn command(&mut self, conn: ConnectionId, index: u8, payload: &[u8], now: f64) {
         let msg = SubroutineMessage {
             index,
@@ -591,6 +599,81 @@ fn start_stalk(f: &mut Fixture) -> f64 {
         "stalking blocks general interactions"
     );
     now
+}
+
+#[test]
+fn public_sdk_reads_live_scp106_vigor_and_submerge_cooldown() {
+    // Keep the lobby from beginning a separate round while tracking one life.
+    let mut f = fixture_with_config(SessionConfig {
+        lobby_waiting_time: 120,
+        ..SessionConfig::default()
+    })
+    .expect("required PB1 SCP-106 fixtures");
+    let [scp_id, human_id] = [1, 2].map(|conn| f.players.get(conn).unwrap().player_id);
+    let [scp, human] = {
+        let game = f.sdk_game(0.5);
+        [scp_id, human_id].map(|id| game.player(id).unwrap())
+    };
+    let snapshot = |f: &mut Fixture, now| scp.scp106_vigor(&f.sdk_game(now)).unwrap();
+    let fresh = snapshot(&mut f, 0.5);
+    assert_eq!(fresh.fraction, 0.0);
+    assert_eq!(
+        human.scp106_vigor(&f.sdk_game(0.5)),
+        Err(Error::Unavailable)
+    );
+
+    // Walk to build vigor and enter Stalk through the usual role ability.
+    let mut now = start_stalk(&mut f) + 0.1;
+    let charged = snapshot(&mut f, now);
+    assert!((0.35..=1.0).contains(&charged.fraction));
+    assert_eq!(charged.submerge_cooldown_seconds, 0.0);
+
+    // Stay still until ordinary drain ends Stalk and the sinkhole automatically
+    // starts to emerge. No state was set directly by the test.
+    let (emerged, cooldown) = (0..300)
+        .find_map(|_| {
+            now += 0.1;
+            f.update(now);
+            let state = snapshot(&mut f, now);
+            (state.submerge_cooldown_seconds > 0.0).then_some((now, state))
+        })
+        .expect("depleted vigor should start emergence and its cooldown");
+    assert_eq!(cooldown.fraction, 0.0);
+    assert!((cooldown.submerge_cooldown_seconds - 5.0).abs() < 1e-6);
+    assert_eq!(fresh.fraction, 0.0, "earlier snapshot was not mutated");
+    // Freeze the separate simulation clock. The sinkhole and its SDK snapshot
+    // both use the same server time rather than time since level load.
+    f.session.update_with_simulation(
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        &f.ready,
+        emerged + 2.0,
+        emerged,
+        0.0,
+    );
+    assert!((snapshot(&mut f, emerged + 2.0).submerge_cooldown_seconds - 3.0).abs() < 1e-6);
+    f.update(emerged + 5.0);
+    assert_eq!(
+        snapshot(&mut f, emerged + 5.0).submerge_cooldown_seconds,
+        0.0
+    );
+
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        emerged + 5.1,
+        &mut f.rng,
+    );
+    let game = f.sdk_game(emerged + 5.1);
+    assert_eq!(scp.scp106_vigor(&game), Err(Error::Stale));
+    assert_eq!(
+        game.player(scp_id).unwrap().scp106_vigor(&game),
+        Err(Error::Unavailable)
+    );
 }
 
 #[test]

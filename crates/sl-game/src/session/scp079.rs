@@ -40,6 +40,20 @@ impl Session {
         self.scp079.get(&conn).map(|s| s.aux())
     }
 
+    /// Read only the active role's auxiliary resource and tier capacity.
+    pub(crate) fn scp079_aux_power(&self, conn: ConnectionId) -> Option<(f32, f32)> {
+        let role_state = self.roles.get(&conn)?;
+        if role_state.role != role::SCP_079 || !role_state.is_alive() {
+            return None;
+        }
+        let state = self.scp079.get(&conn)?;
+        let params = self.scp079_params.as_ref()?;
+        if params.aux_max.is_empty() {
+            return None;
+        }
+        Some((state.aux(), state.max_aux(params)))
+    }
+
     /// The zone of a camera's room.
     pub fn room_zone_of_camera(&self, camera: u16) -> i32 {
         self.scp079_camera_room(camera)
