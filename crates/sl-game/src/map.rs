@@ -25,6 +25,8 @@ pub struct MapObject {
     /// World position, for logs and comparisons (the spawn message carries the local one).
     pub world_position: [f32; 3],
     pub world_rotation: [f32; 4],
+    /// Accumulated scale, including for identities that stay under a scaled parent.
+    pub world_scale: [f32; 3],
     /// Room prefab and path, or connector prefab.
     pub source: String,
     /// The prefab instance the object belongs to: a room (its index in `Facility::rooms`) or a
@@ -96,6 +98,7 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
                 object,
                 world_position: identity.position,
                 world_rotation: identity.rotation,
+                world_scale: identity.scale,
                 source: format!("{}/{}", room.prefab, identity.path),
                 instance: room_index,
                 path: identity.path.clone(),
@@ -119,6 +122,7 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
             object,
             world_position: connector.position,
             world_rotation: connector.rotation,
+            world_scale: template.local_scale,
             source: connector.prefab.clone(),
             instance: facility.rooms.len() + connector_index,
             path: template.object.clone(),

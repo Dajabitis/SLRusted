@@ -521,7 +521,7 @@ impl Elevators {
         }
     }
 
-    /// Registers the elevator doors of a spawned map object.
+    /// Registers an unparented elevator door; its object scale is its world scale.
     pub fn add_door(
         &mut self,
         net_id: u32,
@@ -529,11 +529,27 @@ impl Elevators {
         position: Vec3,
         rotation: [f32; 4],
     ) {
+        self.add_door_with_world_scale(net_id, template, position, rotation, template.local_scale);
+    }
+
+    /// Registers a map elevator door using its accumulated world scale.
+    pub fn add_door_with_world_scale(
+        &mut self,
+        net_id: u32,
+        template: &ObjectTemplate,
+        position: Vec3,
+        rotation: [f32; 4],
+        world_scale: Vec3,
+    ) {
         for b in &template.behaviours {
             let Some(e) = &b.elevator else {
                 continue;
             };
-            let at = |local: [f32; 3]| add(position, rotate(rotation, local));
+            // ElevatorDoor.TargetPosition/TopPosition/BottomPosition use TransformPoint.
+            let at = |local: Vec3| {
+                let scaled = std::array::from_fn(|axis| local[axis] * world_scale[axis]);
+                add(position, rotate(rotation, scaled))
+            };
             let door = FloorDoor {
                 net_id,
                 target: at(e.target_position),
@@ -1385,6 +1401,103 @@ mod chamber_motion_tests {
             );
             assert_eq!(pose(true, 1.0), (end.target, end.rotation));
         }
+    }
+
+    #[test]
+    fn pb1_parent_scaled_elevator_stops_use_world_scale_without_resizing_the_identity() {
+        use sl_mapgen::{Facility, SpawnedIdentity, SpawnedRoom};
+        use sl_proto::templates::{BehaviourTemplate, ElevatorDoorData};
+
+        let group = group::SZ_MINIWAVE_SPAWN_01;
+        let position = [10.0, 20.0, 30.0];
+        let rotation = [0.0, 1.0, 0.0, 0.0];
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 1,
+            server_only: false,
+            object: "Bottom Floor".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![BehaviourTemplate {
+                script: "Interactables.Interobjects.ElevatorDoor".into(),
+                path: "Bottom Floor".into(),
+                enabled: true,
+                state: Default::default(),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: Vec::new(),
+                effects: Vec::new(),
+                settings: Default::default(),
+                door: None,
+                blast: None,
+                elevator: Some(ElevatorDoorData {
+                    group,
+                    target_position: [1.0, 2.0, -3.0],
+                    top_position: [1.0, 6.0, -3.0],
+                    bottom_position: [1.0, -2.0, -3.0],
+                }),
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+        let facility = Facility {
+            rooms: vec![SpawnedRoom {
+                room: "test".into(),
+                prefab: "test".into(),
+                name: 0,
+                shape: 0,
+                zone: 0,
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                world_bounds: None,
+                cullable: false,
+                not_aligned_with_grid: false,
+                additional_preculling_points: Vec::new(),
+                duplicate_id: 0,
+                coords: None,
+                identities: vec![SpawnedIdentity {
+                    asset_id: template.asset_id,
+                    path: "test/CargoElevator/Bottom Floor".into(),
+                    source_key: Some("fixture-floor".into()),
+                    object: template.object.clone(),
+                    position,
+                    rotation,
+                    scale: [2.0, 3.0, 4.0],
+                    active_self: true,
+                    active: true,
+                    extracted: false,
+                }],
+            }],
+            ..Default::default()
+        };
+        let templates = Templates {
+            nested_by_source: [("fixture-floor".into(), template)].into(),
+            ..Default::default()
+        };
+        let (map, missing) = crate::map::map_objects(&facility, &templates);
+        assert!(missing.is_empty());
+        assert_eq!(map.len(), 1);
+        let source = &map[0];
+        assert_eq!(
+            source.object.scale, [1.0; 3],
+            "spawn still uses local scale"
+        );
+        let mut elevators = Elevators::default();
+        elevators.add_door_with_world_scale(
+            7,
+            &source.template,
+            source.world_position,
+            source.world_rotation,
+            source.world_scale,
+        );
+        let door = &elevators.doors[&group][0];
+        assert_eq!(door.target, [8.0, 26.0, 42.0]);
+        assert_eq!(door.top, [8.0, 38.0, 42.0]);
+        assert_eq!(door.bottom, [8.0, 14.0, 42.0]);
+        assert_eq!(door.local_scale, [1.0; 3], "bounds still use local scale");
     }
 
     #[test]

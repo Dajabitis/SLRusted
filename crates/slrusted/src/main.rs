@@ -1763,7 +1763,13 @@ fn build_round(
             doors.set_room_name(net_id, name);
         }
         doors.set_object_path(net_id, o.path.clone());
-        elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
+        elevators.add_door_with_world_scale(
+            net_id,
+            &o.template,
+            o.world_position,
+            o.world_rotation,
+            o.world_scale,
+        );
         if [
             sl_game::warhead::INTERNAL_PANEL,
             sl_game::warhead::ACTIVATION_PANEL,
