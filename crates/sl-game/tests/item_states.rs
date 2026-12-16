@@ -228,7 +228,7 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
 }
 
 #[test]
-fn pb1_map_radio_starts_off_and_stays_off_when_collected() {
+fn pb1_map_radio_preserves_state_and_disables_dropped_pickup_at_zero_battery() {
     use sl_game::{
         inventory::item,
         pickups::SEARCH_REQUEST,
@@ -246,8 +246,10 @@ fn pb1_map_radio_starts_off_and_stays_off_when_collected() {
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates =
         sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
-    let data = ItemData::parse(&std::fs::read_to_string(root.join("world/items.json")).unwrap())
-        .expect("required PB1 item data");
+    let mut data =
+        ItemData::parse(&std::fs::read_to_string(root.join("world/items.json")).unwrap())
+            .expect("required PB1 item data");
+    data.radio_idle_costs[1] = 6000.0; // One second to deplete a dropped radio in this test.
     let template = &templates.prefabs[&248_357_067]; // PB1 RadioPickup asset.
     let mut rng = rand::thread_rng();
     let mut session = Session::new(
@@ -361,5 +363,80 @@ fn pb1_map_radio_starts_off_and_stays_off_when_collected() {
     assert_eq!(
         (granted.enabled, granted.range, granted.percent()),
         (true, 1, 100)
+    );
+
+    let mut drop = NetworkWriter::new();
+    drop.write_u16(serial).write_bool(false);
+    assert!(session.on_drop(1, drop.as_bytes(), &players, &mut world, &mut server, 61.0));
+    let dropped = session
+        .pickup_views(&world)
+        .into_iter()
+        .find(|pickup| pickup.serial == serial)
+        .expect("dropped radio must be a live world pickup")
+        .net_id;
+    let enabled = component.sync_var_index("SavedEnabled").unwrap();
+    let mut enabled_spawn = NetworkWriter::new();
+    world.get(dropped).unwrap().components[i].on_serialize(&mut enabled_spawn, true);
+
+    session.update(&players, &mut world, &mut server, &[], 61.5);
+    assert_eq!(
+        session
+            .inventories()
+            .unwrap()
+            .radio_state(serial)
+            .unwrap()
+            .percent(),
+        50
+    );
+    assert_eq!(
+        world.get(dropped).unwrap().components[i]
+            .state()
+            .sync_vars
+            .get(enabled),
+        [1]
+    );
+
+    world.get_mut(dropped).unwrap().components[i]
+        .state_mut()
+        .sync_vars
+        .set_dirty_bits(0);
+    session.update(&players, &mut world, &mut server, &[], 62.0);
+    let vars = &world.get(dropped).unwrap().components[i].state().sync_vars;
+    assert_eq!(vars.get(enabled), [0]);
+    assert_ne!(vars.dirty_bits() & (1_u64 << enabled), 0);
+    let mut depleted_spawn = NetworkWriter::new();
+    world.get(dropped).unwrap().components[i].on_serialize(&mut depleted_spawn, true);
+    assert_eq!(enabled_spawn.len(), depleted_spawn.len());
+    let changes: Vec<_> = enabled_spawn
+        .as_bytes()
+        .iter()
+        .zip(depleted_spawn.as_bytes())
+        .filter_map(|(&on, &off)| (on != off).then_some((on, off)))
+        .collect();
+    assert_eq!(
+        changes,
+        [(1, 0)],
+        "initial observer state differs only by SavedEnabled"
+    );
+
+    world.get_mut(dropped).unwrap().components[i]
+        .state_mut()
+        .sync_vars
+        .set_dirty_bits(0);
+    session.update(&players, &mut world, &mut server, &[], 62.1);
+    let vars = &world.get(dropped).unwrap().components[i].state().sync_vars;
+    assert_eq!(vars.get(enabled), [0]);
+    assert_eq!(
+        vars.dirty_bits(),
+        0,
+        "zero battery must not reissue the transition"
+    );
+    assert!(
+        session
+            .inventories()
+            .unwrap()
+            .radio_state(grant)
+            .unwrap()
+            .enabled
     );
 }

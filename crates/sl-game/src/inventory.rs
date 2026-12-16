@@ -1045,6 +1045,7 @@ pub struct Inventories {
     item_messages: Vec<Vec<u8>>,
     radios: HashMap<u16, crate::item_states::RadioState>,
     radio_sent: HashMap<ConnectionId, Vec<u8>>,
+    depleted_world_radios: Vec<u16>,
     lights: HashMap<u16, bool>,
     coin_flips: HashMap<u16, f64>,
     dirty_capacity: std::collections::HashSet<ConnectionId>,
@@ -1148,6 +1149,7 @@ impl Inventories {
             item_messages: Vec::new(),
             radios: HashMap::new(),
             radio_sent: HashMap::new(),
+            depleted_world_radios: Vec::new(),
             lights: HashMap::new(),
             coin_flips: HashMap::new(),
             dirty_capacity: Default::default(),
@@ -2493,6 +2495,10 @@ impl Inventories {
         }
     }
 
+    pub(crate) fn take_depleted_world_radios(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.depleted_world_radios)
+    }
+
     pub fn take_radio_updates(&mut self, players: &Players) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         for (&conn, inv) in &self.players {
@@ -3153,6 +3159,9 @@ impl Inventories {
             .max(0.0);
             if radio.battery == 0.0 {
                 radio.enabled = false;
+                if owner.is_none() {
+                    self.depleted_world_radios.push(serial);
+                }
                 if let Some(owner) = owner
                     && owner >= 0
                 {

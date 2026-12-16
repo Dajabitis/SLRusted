@@ -146,6 +146,34 @@ impl Session {
         let Some(inv) = &mut self.inventories else {
             return Vec::new();
         };
+        for serial in inv.take_depleted_world_radios() {
+            if !inv
+                .radio_state(serial)
+                .is_some_and(|r| !r.enabled && r.battery == 0.0)
+            {
+                continue;
+            }
+            let Some(net_id) = self.searches.net_id_for_serial(serial) else {
+                continue;
+            };
+            let radio = crate::inventory::item::RADIO;
+            if self.searches.pickup_item(net_id) != Some(radio) {
+                continue;
+            }
+            if let Some((template, _)) = self.searches.template(radio)
+                && let Some(object) = world.get_mut(net_id)
+            {
+                // PB1 RadioPickup.LateUpdate publishes the disabled world light/audio state.
+                let _ = crate::objects::set_sync_var(
+                    &self.schema,
+                    template,
+                    object,
+                    "InventorySystem.Items.Radio.RadioPickup",
+                    "SavedEnabled",
+                    serde_json::json!(false),
+                );
+            }
+        }
         let outbox = inv.take_outbox();
         let mut item_messages = inv.take_item_messages();
         item_messages.extend(inv.take_radio_updates(players));
