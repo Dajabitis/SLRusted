@@ -178,3 +178,18 @@ Validation on Windows, 2026-12-15:
   a focused test of the actual managed owner queue and schedulers, with a
   manually controlled delay for deterministic ordering, not a live-server
   timing claim.
+
+## Unsigned native service values
+
+A linked Rust module's explicit service contract can use C# type `uint` for
+method arguments and results, record fields, and list elements. Use
+`abi::Writer::u32` and `abi::Reader::u32` in Rust; generated C# uses the
+existing `UInt32` codec on both sides of the managed wrapper. The payload is
+four bytes, little-endian, and covers the full range from 0 to 4,294,967,295.
+
+This is an additive exporter capability, not a Host ABI22 change. Changing
+`int` or `long` to `uint` in an existing service changes its schema
+fingerprint. Version the contract deliberately, deploy matching providers
+and regenerate consumers; do not silently replace an older contract or
+reinterpret old signed wire data. Existing wrappers, optional method-only
+negotiation, and generation/owner checks are unchanged.

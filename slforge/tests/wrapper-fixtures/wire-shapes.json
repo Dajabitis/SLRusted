@@ -16,6 +16,19 @@
           "csType": "int"
         }
       ]
+    },
+    {
+      "name": "UnsignedCounts",
+      "fields": [
+        {
+          "name": "count",
+          "csType": "uint"
+        },
+        {
+          "name": "samples",
+          "csType": "IReadOnlyList<uint>"
+        }
+      ]
     }
   ],
   "enums": [
@@ -56,6 +69,21 @@
       "csName": "ModesAsync",
       "parameters": [],
       "result": "IReadOnlyList<SampleMode>"
+    },
+    {
+      "name": "unsigned_round_trip",
+      "csName": "UnsignedRoundTripAsync",
+      "parameters": [
+        {
+          "name": "input",
+          "csType": "uint"
+        },
+        {
+          "name": "payload",
+          "csType": "UnsignedCounts"
+        }
+      ],
+      "result": "UnsignedCounts"
     }
   ],
   "events": [

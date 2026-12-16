@@ -12,6 +12,11 @@ static unsafe class Program
         3, 0, 0, 0, 2, 0, 0, 0, 42, 0, 0, 0, 249, 255, 255, 255,
         0, 0, 0, 0, 1, 0, 0, 0, 101, 0, 0, 0
     ];
+    // Independent wire vector: max scalar, high-bit record field, [0, max].
+    static readonly byte[] Unsigned =
+    [
+        255, 255, 255, 255, 0, 0, 0, 128, 2, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255
+    ];
     static bool invalid;
     static bool pendingEvent;
 
@@ -36,6 +41,13 @@ static unsafe class Program
             if (!dto.WasEnabled || dto.Id != 99 ||
                 !wrapper.ModesAsync().GetAwaiter().GetResult().SequenceEqual(new[] { SampleMode.Default, SampleMode.Advanced }))
                 throw new Exception("DTO or typed enum collection mismatch");
+            var counts = wrapper.UnsignedRoundTripAsync(
+                uint.MaxValue, new UnsignedCounts(0x8000_0000u, [0u, uint.MaxValue]))
+                .GetAwaiter().GetResult();
+            if (counts.Count != 0x8000_0000u ||
+                !counts.Samples.SequenceEqual(new uint[] { 0, uint.MaxValue }))
+                throw new Exception("Unsigned values lost precision or changed wire width");
+
             invalid = true;
             try
             {
@@ -43,6 +55,7 @@ static unsafe class Program
                 throw new Exception("Impossible wire length accepted");
             }
             catch (InvalidDataException) { }
+            Console.WriteLine("PASS: generated C# uint codec retains zero, high bit and max");
             Console.WriteLine("PASS: generated C# codecs validated against independent wire vectors");
             return 0;
         }
@@ -62,6 +75,10 @@ static unsafe class Program
                 if (!new ReadOnlySpan<byte>(args, argsLen).SequenceEqual(Nested)) return 2;
                 pendingEvent = !invalid;
                 response = invalid ? [255, 255, 255, 255] : Nested;
+                break;
+            case "unsigned_round_trip":
+                if (!new ReadOnlySpan<byte>(args, argsLen).SequenceEqual(Unsigned)) return 2;
+                response = Unsigned[sizeof(uint)..]; // Echo the record only.
                 break;
             case "rows":
                 response = [1, 0, 0, 0, 1, 99, 0, 0, 0];

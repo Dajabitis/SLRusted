@@ -107,7 +107,7 @@ impl<'a> Reader<'a> {
 }
 
 pub fn checked_type(value: &str, contract: &Contract) -> bool {
-    if ["long", "int", "double", "float", "bool", "string"].contains(&value) {
+    if ["long", "int", "uint", "double", "float", "bool", "string"].contains(&value) {
         return true;
     }
     if let Some(inner) = value
@@ -118,4 +118,28 @@ pub fn checked_type(value: &str, contract: &Contract) -> bool {
     }
     contract.dtos.iter().any(|dto| dto.name == value)
         || contract.enums.iter().any(|item| item.name == value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Reader, Writer};
+
+    #[test]
+    fn unsigned_counts_preserve_all_bits_in_four_byte_fields() {
+        // Independent little-endian fixture, also used in the managed wrapper test.
+        let wire = [
+            255, 255, 255, 255, 0, 0, 0, 128, 2, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255,
+        ];
+        let values = [u32::MAX, 0x8000_0000, 2, 0, u32::MAX];
+        let mut writer = Writer::default();
+        for value in values {
+            writer.u32(value);
+        }
+        assert_eq!(writer.bytes(), wire);
+        let mut reader = Reader::new(&wire);
+        for value in values {
+            assert_eq!(reader.u32().unwrap(), value);
+        }
+        reader.finish().unwrap();
+    }
 }

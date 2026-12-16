@@ -16,7 +16,7 @@ fn ident(value: &str) -> bool {
 }
 
 fn checked_type(value: &str, contract: &Contract) -> bool {
-    if ["long", "int", "double", "float", "bool", "string"].contains(&value) {
+    if ["long", "int", "uint", "double", "float", "bool", "string"].contains(&value) {
         return true;
     }
     if let Some(inner) = value
@@ -58,6 +58,7 @@ fn write_abi(code: &mut String, expr: &str, ty: &str, contract: &Contract, depth
     match ty {
         "bool" => code.push_str(&format!("w.Bool({expr});\n")),
         "int" => code.push_str(&format!("w.Int32({expr});\n")),
+        "uint" => code.push_str(&format!("w.UInt32({expr});\n")),
         "long" => code.push_str(&format!("w.Int64({expr});\n")),
         "float" => code.push_str(&format!("w.Single({expr});\n")),
         "double" => code.push_str(&format!("w.Double({expr});\n")),
@@ -89,6 +90,7 @@ fn minimum_wire_size(ty: &str, contract: &Contract) -> usize {
         let computed = match ty {
             "bool" => 1,
             "long" | "double" => 8,
+            "uint" => 4,
             _ => contract
                 .dtos
                 .iter()
@@ -111,6 +113,7 @@ fn read_abi(ty: &str, contract: &Contract, reader: &str, depth: usize) -> String
     match ty {
         "bool" => format!("{reader}.Bool()"),
         "int" => format!("{reader}.Int32()"),
+        "uint" => format!("{reader}.UInt32()"),
         "long" => format!("{reader}.Int64()"),
         "float" => format!("{reader}.Single()"),
         "double" => format!("{reader}.Double()"),
@@ -736,6 +739,48 @@ mod tests {
             contract.fingerprint().unwrap()
         )));
         assert_eq!(generated, render(&contract, test_sdk()).unwrap());
+    }
+
+    #[test]
+    fn unsigned_contract_fields_use_u32_in_both_wrapper_modes() {
+        let mut contract: Contract = serde_json::from_str(include_str!(
+            "../../../slforge/tests/wrapper-fixtures/wire-shapes.json"
+        ))
+        .unwrap();
+        let method = contract
+            .methods
+            .iter()
+            .find(|method| method.name == "unsigned_round_trip")
+            .unwrap();
+        assert_eq!(method.parameters[0].cs_type, "uint");
+        assert!(crate::abi::checked_type("uint", &contract));
+        assert!(crate::abi::checked_type("IReadOnlyList<uint>", &contract));
+
+        // Signed and unsigned have the same width, not the same service schema.
+        let mut signed = contract.clone();
+        let method = signed
+            .methods
+            .iter_mut()
+            .find(|method| method.name == "unsigned_round_trip")
+            .unwrap();
+        method.parameters[0].cs_type = "int".into();
+        assert_ne!(
+            contract.fingerprint().unwrap(),
+            signed.fingerprint().unwrap()
+        );
+
+        let legacy = render(&contract, test_sdk()).unwrap();
+        contract.events.clear(); // NegotiatedServiceV1 intentionally supports methods only.
+        let strict = render_mode(&contract, test_sdk(), true).unwrap();
+        for rendered in [&legacy, &strict] {
+            let code = std::str::from_utf8(&rendered[0].1).unwrap();
+            assert!(code.contains("Task<UnsignedCounts> @UnsignedRoundTripAsync(uint @input"));
+            assert!(code.contains("w.UInt32(@input);"));
+            assert!(code.contains("w.UInt32(value.@Count);"));
+            assert!(code.contains("w.UInt32(__slforgeItem0);"));
+            assert!(code.contains("new UnsignedCounts(r.UInt32(), ReadList<uint>(ref r, 4,"));
+            assert!(code.contains("static (ref AbiReader r1) => r1.UInt32()"));
+        }
     }
 
     #[test]
