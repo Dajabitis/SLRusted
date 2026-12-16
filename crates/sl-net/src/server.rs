@@ -284,6 +284,10 @@ impl OwnerReceiveSchedule {
         accepted
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "return the owned cursor without allocating when another cursor is queued"
+    )]
     pub fn enqueue(&mut self, cursor: ReadyOwnerCursor) -> Result<(), ReadyOwnerCursor> {
         if self
             .ready
