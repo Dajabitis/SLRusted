@@ -49,6 +49,8 @@ pub use physics::RaycastHit;
 mod private_point_light;
 pub use private_point_light::{PointLightSpec, PrivatePointLight};
 #[cfg(test)]
+mod departure_tests;
+#[cfg(test)]
 mod lobby_tests;
 mod scp_abilities;
 pub use scp_abilities::{
@@ -298,6 +300,11 @@ impl std::ops::BitOr for RoleSpawnFlags {
     }
 }
 
+/// An opaque, process-local key for one tracked player life, not an account or
+/// connection identity. Role and identity transitions can replace this key.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PlayerIncarnation(u64);
+
 /// A player is bound to the exact life in which the handle was obtained.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Player {
@@ -310,6 +317,11 @@ pub struct Player {
 impl Player {
     pub fn id(self) -> i32 {
         self.id
+    }
+
+    /// Key for state owned by this particular life, even after this handle goes stale.
+    pub fn incarnation_key(self) -> PlayerIncarnation {
+        PlayerIncarnation(self.incarnation)
     }
 
     pub fn is_current(self, game: &Game<'_>) -> bool {
@@ -1982,6 +1994,26 @@ impl Registration<'_> {
                     incarnation: e.player_incarnation,
                 },
             ))
+        })
+    }
+
+    /// Observe a tracked player's departure on the owner queue, including scene
+    /// teardown. Use the copied key to clean up only the departed incarnation.
+    /// The callback may run after the connection has been reused; it has no live
+    /// player or game access. This does not fire on role changes, replay old
+    /// notices, or promise a final callback at plugin or process shutdown.
+    pub fn on_leaving(
+        &mut self,
+        handler: impl Fn(PlayerIncarnation) -> Result + Send + Sync + 'static,
+    ) -> Result {
+        let handler = Arc::new(handler);
+        self.after(move |event: &raw::PlayerLeaving| {
+            if event.player_incarnation == 0 {
+                return None;
+            }
+            let key = PlayerIncarnation(event.player_incarnation);
+            let handler = handler.clone();
+            Some(Callback::Command(Box::new(move |_| handler(key))))
         })
     }
 

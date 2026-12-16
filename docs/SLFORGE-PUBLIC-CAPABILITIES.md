@@ -141,6 +141,15 @@ Use [C# example](../slforge/tests/FixturePlugin/AdminCommands.cs) and [Rust exam
 | EV InteractingDoorEventArgs, PickingUpItemEventArgs; map events | L PlayerPickingUpItemEventArgs; N DoorVariant | bus item, world, round and ability notices | `ItemPickedUp/DoorInteracted/RoundStarted/AbilityUsed` | PARTIAL 2/4 | Post notifications cannot veto. No broad pre-interaction or map generation hook demonstrated. |
 | Event traffic with no subscribers | SLForge dispatch, not a 15.0 wrapper | `has_handlers` guard | existing managed interest path | UNVERIFIED 1/2 | R command absent before load/after shutdown; M unknown after unload. No independent zero-subscriber interop counter measured. |
 
+### Rust departure cleanup
+
+Use `Player::incarnation_key()` for state tied to a particular tracked life
+and `Registration::on_leaving` to remove that key on departure. The queued
+notice contains no `Player` or `Game` and cannot resolve a replacement on a
+reused connection. It includes scene teardown for players the owner retires;
+it is not a synchronous LabAPI `Leaving` or `Left` hook. It does not report
+role changes or guarantee cleanup callbacks on plugin or process shutdown.
+
 ### Rust and C# lobby-entry notification
 
 Register `Registration::on_waiting_for_players_entered` before the scene
