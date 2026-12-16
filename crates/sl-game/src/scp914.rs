@@ -119,7 +119,7 @@ impl Config {
             self.item_upgrade_time,
             self.door_open_time,
         ];
-        if times.iter().any(|v| !v.is_finite() || *v < 0.0) {
+        if times.iter().any(|v| !(*v as f32).is_finite() || *v < 0.0) {
             return Err("SCP-914 timings must be finite and nonnegative");
         }
         // `Enum.TryParse<Scp914Mode>` also accepts numeric values with unnamed
@@ -266,9 +266,8 @@ pub enum Event {
 pub struct Controller {
     config: Config,
     setting: u8,
-    remaining_cooldown: f64,
+    remaining_cooldown: f32,
     upgrading: bool,
-    elapsed: f64,
     items_upgraded: bool,
     doors_open: bool,
 }
@@ -288,7 +287,6 @@ impl Controller {
             setting: initial_setting,
             remaining_cooldown: 0.0,
             upgrading: false,
-            elapsed: 0.0,
             items_upgraded: false,
             doors_open,
         })
@@ -307,7 +305,7 @@ impl Controller {
         self.config.mode
     }
     pub fn remaining_cooldown(&self) -> f64 {
-        self.remaining_cooldown
+        f64::from(self.remaining_cooldown)
     }
     pub fn upgrading(&self) -> bool {
         self.upgrading
@@ -330,15 +328,14 @@ impl Controller {
                 self.setting = requested_setting
                     .filter(|s| *s < knob::COUNT)
                     .unwrap_or((previous + 1) % knob::COUNT);
-                self.remaining_cooldown = self.config.knob_change_cooldown;
+                self.remaining_cooldown = self.config.knob_change_cooldown as f32;
                 Some(Event::KnobChanged {
                     previous,
                     current: self.setting,
                 })
             }
             interact::ACTIVATE => {
-                self.remaining_cooldown = self.config.total_sequence_time;
-                self.elapsed = 0.0;
+                self.remaining_cooldown = self.config.total_sequence_time as f32;
                 self.upgrading = true;
                 self.items_upgraded = false;
                 Some(Event::BeginCycle)
@@ -349,34 +346,39 @@ impl Controller {
 
     /// Mirrors the controller's ordered time gates, including at-most-once item processing.
     pub fn update(&mut self, delta: f64) -> Vec<Event> {
-        if !delta.is_finite() || delta < 0.0 {
+        let frame_delta = delta as f32;
+        if !frame_delta.is_finite() || delta < 0.0 {
             return Vec::new();
         }
         let mut events = Vec::new();
         if self.upgrading {
-            self.elapsed += delta;
-            if self.elapsed >= self.config.door_close_time
-                && self.elapsed < self.config.door_open_time
+            // PB1 UpdateServerside reads its float stopwatch at frame start.
+            // The same RemainingCooldown gates the knob, phases and cycle end.
+            let elapsed = self.config.total_sequence_time as f32 - self.remaining_cooldown;
+            if elapsed >= self.config.door_close_time as f32
+                && elapsed < self.config.door_open_time as f32
                 && self.doors_open
             {
                 self.doors_open = false;
                 events.push(Event::CloseDoors);
-            } else if self.elapsed >= self.config.item_upgrade_time && !self.items_upgraded {
+            } else if elapsed >= self.config.item_upgrade_time as f32 && !self.items_upgraded {
                 self.items_upgraded = true;
                 events.push(Event::UpgradeContents {
                     setting: self.setting,
                     mode: self.config.mode,
                 });
-            } else if self.elapsed >= self.config.door_open_time && !self.doors_open {
+            } else if elapsed >= self.config.door_open_time as f32 && !self.doors_open {
                 self.doors_open = true;
                 events.push(Event::OpenDoors);
             }
-            if self.elapsed >= self.config.total_sequence_time {
+        }
+        if self.remaining_cooldown >= 0.0 {
+            self.remaining_cooldown -= frame_delta;
+            if self.remaining_cooldown < 0.0 && self.upgrading {
                 self.upgrading = false;
                 events.push(Event::CycleFinished);
             }
         }
-        self.remaining_cooldown -= delta;
         events
     }
 }
@@ -855,12 +857,13 @@ mod tests {
 
     #[test]
     fn cycle_observes_close_process_open_order_once() {
+        // Regular and Christmas PB1 LCZ_914 chamber settings.
         let cfg = Config {
-            knob_change_cooldown: 1.0,
-            total_sequence_time: 10.0,
-            door_close_time: 2.0,
-            item_upgrade_time: 4.0,
-            door_open_time: 8.0,
+            knob_change_cooldown: 0.15,
+            total_sequence_time: 16.0,
+            door_close_time: 0.8,
+            item_upgrade_time: 10.0,
+            door_open_time: 13.5,
             mode: mode::DROPPED_AND_HELD,
         };
         let mut c = Controller::new(cfg, knob::ROUGH, true).unwrap();
@@ -868,17 +871,24 @@ mod tests {
             c.interact(interact::ACTIVATE, None),
             Some(Event::BeginCycle)
         );
-        assert_eq!(c.update(2.0), vec![Event::CloseDoors]);
+        assert!(c.update(1.0).is_empty(), "new cycle samples elapsed zero");
+        assert!(c.doors_open());
+        assert_eq!(c.update(9.0), vec![Event::CloseDoors]);
         assert_eq!(
-            c.update(2.0),
+            c.update(3.5),
             vec![Event::UpgradeContents {
                 setting: knob::ROUGH,
                 mode: mode::DROPPED_AND_HELD
             }]
         );
+        assert_eq!(c.update(2.5), vec![Event::OpenDoors]);
+        assert_eq!(c.remaining_cooldown(), 0.0);
+        assert!(c.upgrading(), "exact zero is still a native active cycle");
+        assert!(c.update(0.0).is_empty());
+        assert_eq!(c.update(0.125), vec![Event::CycleFinished]);
+        assert!(!c.upgrading());
         assert!(c.update(1.0).is_empty());
-        assert_eq!(c.update(3.0), vec![Event::OpenDoors]);
-        assert_eq!(c.update(2.0), vec![Event::CycleFinished]);
+        assert_eq!(c.remaining_cooldown(), -0.125);
     }
     #[test]
     fn standard_processor_reads_unity_integer_upgrade_trigger() {

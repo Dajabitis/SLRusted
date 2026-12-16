@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use super::*;
 use crate::firearms::Effect;
@@ -9,6 +9,12 @@ use crate::scp914::{Config, Instance, Recipes, interact, knob, mode};
 use crate::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use crate::waypoints::Waypoints;
 use sl_physics::data::{ColliderFile, WorldBuilder};
+
+fn fixture_root() -> PathBuf {
+    std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+}
 
 const OWNER: ConnectionId = 1;
 const ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -32,7 +38,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(physics: bool) -> Option<Self> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = fixture_root();
         let [schema, identities, roles, items, colliders] = [
             "schema/schema.json",
             "world/identities.json",
@@ -46,6 +52,12 @@ impl Fixture {
             .any(|path| !path.exists())
             || (physics && !colliders.exists())
         {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing required SCP-914 fixtures under {}",
+                root.display()
+            );
             eprintln!("skipped: need extracted SCP-914 and pickup fixtures");
             return None;
         }
@@ -306,7 +318,7 @@ impl Fixture {
         sounds
     }
 
-    /// Advances the cycle in 0.1s steps from its current elapsed time up to `until` seconds
+    /// Advances the cycle at 120 Hz from its current elapsed time up to `until` seconds
     /// after activation, running the doors like the main loop does. Stops early once the
     /// controller finished the cycle.
     fn run_cycle(&mut self, until: f64) {
@@ -318,7 +330,7 @@ impl Fixture {
         let mut elapsed = config.total_sequence_time - controller.remaining_cooldown();
         let mut now = 1.0;
         while elapsed < until && self.station().controller.upgrading() {
-            let dt = (until - elapsed).min(0.1);
+            let dt = (until - elapsed).min(1.0 / 120.0);
             elapsed += dt;
             now += dt;
             self.doors.update(&mut self.world, dt as f32);
@@ -345,7 +357,7 @@ impl Fixture {
             .iter()
             .map(|v| v.as_str().unwrap().to_owned())
             .collect();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let root = fixture_root();
         let templates =
             sl_proto::Templates::load(&self.session.schema, &root.join("world/identities.json"))
                 .unwrap();
@@ -1131,22 +1143,6 @@ fn scp914_adds_armor_results_even_when_another_armor_is_carried() {
 /// already covered by the door-cycle test above.)
 #[test]
 fn scp914_fine_turns_a_dropped_flashlight_into_a_radio() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    let fixtures_ready = [
-        "schema/schema.json",
-        "world/identities.json",
-        "world/roles.json",
-        "world/items.json",
-    ]
-    .iter()
-    .all(|p| root.join(p).exists());
-    if !fixtures_ready {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing SCP-914 fixtures"
-        );
-    }
     let Some(mut f) = Fixture::new(false) else {
         return;
     };
