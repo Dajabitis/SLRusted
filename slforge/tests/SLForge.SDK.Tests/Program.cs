@@ -84,8 +84,15 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} firearm ADS outcome assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_SCP914_OUTCOME_ONLY") == "1")
+            {
+                Scp914OutcomeEventTests();
+                Console.WriteLine($"PASS: {assertions} SCP-914 outcome assertions");
+                return 0;
+            }
             Scp049EventTests();
             FirearmAdsEventTests();
+            Scp914OutcomeEventTests();
             Check(sizeof(EntityHandle) == 8, "handle ABI size");
             Check(sizeof(PlayerInfoNative) == 16, "player info ABI size");
             Check(sizeof(GameApiNative) == 7 * IntPtr.Size, "ABI 2 game table size");

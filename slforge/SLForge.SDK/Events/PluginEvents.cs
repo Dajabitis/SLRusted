@@ -3,6 +3,9 @@ namespace SLForge.SDK.Events;
 /// <summary>Typed event subscriptions owned by one plugin instance/generation.</summary>
 public interface IPluginEvents
 {
+    /// <summary>Observe a committed SCP-914 item conversion. Older hosts do not emit this optional event.</summary>
+    IDisposable Scp914ItemOutcome(Action<Scp914ItemOutcomeEvent> handler, int priority = 0) =>
+        throw new NotSupportedException("This event source does not support SCP-914 item outcomes.");
     /// <summary>Observe a committed aim-state edge. Older hosts do not emit this optional event.</summary>
     IDisposable FirearmAdsChanged(Action<FirearmAdsChangedEvent> handler, int priority = 0) =>
         throw new NotSupportedException("This event source does not support firearm ADS outcomes.");
@@ -416,6 +419,16 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
+    readonly EventChannel<Scp914ItemOutcomeEvent> scp914Outcome = new();
+
+    public IDisposable Scp914ItemOutcome(Action<Scp914ItemOutcomeEvent> handler, int priority = 0) =>
+        scp914Outcome.Subscribe(handler, priority);
+
+    internal bool HasScp914OutcomeSubscribers => scp914Outcome.HasSubscribers;
+
+    internal void DispatchScp914Outcome(Scp914ItemOutcomeEvent value, Action<Exception> onError) =>
+        scp914Outcome.Dispatch(value, onError);
+
     readonly EventChannel<FirearmAdsChangedEvent> firearmAds = new();
 
     public IDisposable FirearmAdsChanged(Action<FirearmAdsChangedEvent> handler, int priority = 0) =>
@@ -1222,6 +1235,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         customEffectAppliedHandlers.Clear();
         customEffectRemovedHandlers.Clear();
         customEffectTickedHandlers.Clear();
+        scp914Outcome.Clear();
         firearmAds.Clear();
         scp049Resurrection.Clear();
     }

@@ -33,6 +33,7 @@ mod medkit_start_admission;
 mod player_view;
 mod private_point_light;
 mod scp049_event;
+mod scp914_event;
 pub use player_view::{PlayerViewApiV1, PlayerViewPositionV1};
 pub use private_point_light::{PointLightHandleV1, PointLightStateV1, PrivatePointLightApiV1};
 
@@ -797,6 +798,7 @@ impl Drop for CallbackGuard<'_> {
 /// Direct managed callbacks. Calls from any thread other than the owner are rejected.
 pub struct Host {
     firearm_ads_v1: Option<ManagedFunction<firearm_ads_event::Callback>>,
+    scp914_outcome_v1: Option<ManagedFunction<scp914_event::Callback>>,
     scp049_resurrection_v1: Option<ManagedFunction<scp049_event::Callback>>,
     owner: ThreadId,
     active: AtomicBool,
@@ -1553,6 +1555,12 @@ impl Host {
                 pdcstr!("HostFirearmAdsChangedV1"),
             )
             .ok();
+        let scp914_outcome_v1 = loader
+            .get_function_with_unmanaged_callers_only::<scp914_event::Callback>(
+                name,
+                pdcstr!("HostScp914ItemOutcomeV1"),
+            )
+            .ok();
         let scp049_resurrection_v1 = loader
             .get_function_with_unmanaged_callers_only::<scp049_event::Callback>(
                 name,
@@ -1688,6 +1696,7 @@ impl Host {
             audio_log_playback_started,
             pocket_dimension_captured: Some(pocket_dimension_captured),
             firearm_ads_v1,
+            scp914_outcome_v1,
             scp049_resurrection_v1,
             pocket_dimension_escaped: Some(pocket_dimension_escaped),
             pocket_dimension_failed: Some(pocket_dimension_failed),
@@ -4353,6 +4362,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(
             sl_plugin_api::FirearmAdsChanged,
             |h: &Host, e: &mut sl_plugin_api::FirearmAdsChanged| h.firearm_ads_changed(e)
+        );
+    }
+    if host.scp914_outcome_v1.is_some() {
+        subscribe!(
+            sl_plugin_api::Scp914ItemOutcome,
+            |h: &Host, e: &mut sl_plugin_api::Scp914ItemOutcome| h.scp914_item_outcome(e)
         );
     }
     if host.scp049_resurrection_v1.is_some() {

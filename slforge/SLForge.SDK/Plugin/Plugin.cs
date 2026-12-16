@@ -463,6 +463,12 @@ public abstract partial class Plugin
         subscriptions.DispatchCustomEffectApplied(value, customEffectAppliedError);
     internal void DispatchCustomEffectRemovedTyped(CustomEffectRemovedEvent value) =>
         subscriptions.DispatchCustomEffectRemoved(value, customEffectRemovedError);
+    internal bool HasScp914OutcomeSubscribers => subscriptions.HasScp914OutcomeSubscribers;
+
+    internal void DispatchScp914OutcomeTyped(Scp914ItemOutcomeEvent value) =>
+        subscriptions.DispatchScp914Outcome(value,
+            error => Log.Error($"Scp914ItemOutcome handler failed: {error}"));
+
     internal bool HasFirearmAdsSubscribers => subscriptions.HasFirearmAdsSubscribers;
 
     internal void DispatchFirearmAdsChangedTyped(FirearmAdsChangedEvent value) =>
