@@ -226,3 +226,140 @@ fn cards_radio_lights_and_coin_keep_serial_state_and_validate_ownership() {
     inv.on_autosync(1, w.as_bytes(), 602.1).unwrap();
     assert!(inv.take_outbox().is_empty(), "coin flip cooldown");
 }
+
+#[test]
+fn pb1_map_radio_starts_off_and_stays_off_when_collected() {
+    use sl_game::{
+        inventory::item,
+        pickups::SEARCH_REQUEST,
+        roles::role,
+        session::{Session, SessionConfig},
+        spawnpoints::RoleSpawnpoints,
+        waypoints::Waypoints,
+    };
+    use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
+
+    let root = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        std::path::PathBuf::from,
+    );
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let data = ItemData::parse(&std::fs::read_to_string(root.join("world/items.json")).unwrap())
+        .expect("required PB1 item data");
+    let template = &templates.prefabs[&248_357_067]; // PB1 RadioPickup asset.
+    let mut rng = rand::thread_rng();
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema.clone(),
+        RoleSpawnpoints::new(&[], &sl_mapgen::Facility::default(), &mut rng),
+        Waypoints::default(),
+        None,
+        20,
+    );
+    session.set_inventories(Inventories::new(data));
+    session.add_pickup_template(item::RADIO, template.clone(), Some(0.6));
+    let mut players = Players::new(
+        PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
+        "pb1-radio-test".into(),
+    );
+    let mut world = World::new();
+    let mut server = MirrorServer::new(ServerConfig::default());
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    for conn in [1, 2] {
+        server.on_connected(conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(conn);
+        session.set_role(
+            conn,
+            role::CLASS_D,
+            &players,
+            &mut world,
+            &mut server,
+            0.0,
+            &mut rng,
+        );
+    }
+
+    let position = session.role(1).unwrap().position;
+    let net_id = session
+        .place_pickup(
+            &SpawnedPickup {
+                item_type: item::RADIO,
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                weight: Some(0.6),
+                locked: false,
+                source: PickupSource::Spawnpoint("PB1 map radio".into()),
+                deferred: None,
+            },
+            &mut world,
+            &mut server,
+            0.0,
+        )
+        .unwrap();
+    let serial = session
+        .pickup_views(&world)
+        .into_iter()
+        .find(|pickup| pickup.net_id == net_id)
+        .unwrap()
+        .serial;
+    let i = template
+        .behaviour_index("InventorySystem.Items.Radio.RadioPickup")
+        .unwrap();
+    let component = &template.behaviours[i];
+    let vars = &world.get(net_id).unwrap().components[i].state().sync_vars;
+    assert_eq!(
+        vars.get(component.sync_var_index("SavedEnabled").unwrap()),
+        [0]
+    );
+    assert_eq!(
+        vars.get(component.sync_var_index("SavedRange").unwrap()),
+        [1]
+    );
+
+    session.inventories_mut().unwrap().update(60.0);
+    let mut search = NetworkWriter::new();
+    search
+        .write_u8(1)
+        .write_u32(net_id)
+        .write_f64(60.0)
+        .write_f64(60.0);
+    assert!(session.on_search(
+        1,
+        message_id(SEARCH_REQUEST),
+        search.as_bytes(),
+        &mut world,
+        &mut server,
+        60.0
+    ));
+    session.update(&players, &mut world, &mut server, &[], 61.0);
+    assert!(world.get(net_id).is_none());
+    let inv = session.inventories_mut().unwrap();
+    assert!(inv.items(1).contains(&(serial, item::RADIO)));
+    let state = inv.radio_state(serial).unwrap();
+    assert_eq!(
+        (state.enabled, state.range, state.percent()),
+        (false, 1, 100)
+    );
+
+    assert!(inv.on_radio_command(1, &[0])); // Normal owner's Enable action.
+    let state = inv.radio_state(serial).unwrap();
+    assert_eq!(
+        (state.enabled, state.range, state.percent()),
+        (true, 1, 100)
+    );
+
+    let grant = inv
+        .give(2, item::RADIO, 1, &players, &mut world, &mut server, 61.0)
+        .unwrap();
+    let granted = inv.radio_state(grant).unwrap();
+    assert_eq!(
+        (granted.enabled, granted.range, granted.percent()),
+        (true, 1, 100)
+    );
+}

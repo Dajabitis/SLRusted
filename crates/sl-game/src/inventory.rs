@@ -2275,6 +2275,16 @@ impl Inventories {
     /// Initialize a map item once, before its pickup is spawned. Its serial is retained when
     /// collected, including magazine, chamber, attachment code, energy, wear and cooldowns.
     pub fn distribute_pickup(&mut self, serial: u16, item_type: i32) {
+        if item_type == item::RADIO {
+            // PB1 RadioPickup starts off, even though a RadioItem granted
+            // without a pickup starts on. Collecting preserves the pickup state.
+            self.radios
+                .entry(serial)
+                .or_insert(crate::item_states::RadioState {
+                    enabled: false,
+                    ..Default::default()
+                });
+        }
         self.initialize_pickup(serial, item_type, AddReason::MapPickup);
     }
 
