@@ -4971,7 +4971,13 @@ impl Session {
             return self.on_visor_use(conn, payload, server, now);
         }
         if held.is_some_and(|(_, item)| item == crate::inventory::item::SCP1576) {
-            return match self.scp1576.request(conn, payload, held, now) {
+            return match self.scp1576.request_with_level_time(
+                conn,
+                payload,
+                held,
+                now,
+                simulation_now,
+            ) {
                 Ok(None) => true,
                 Ok(Some(crate::scp1576::Request::Start(serial))) => {
                     self.dispatch_item_use_started(conn, serial, crate::inventory::item::SCP1576);
@@ -5300,7 +5306,7 @@ impl Session {
             crate::scp1576::Event::Stop(conn, serial) => {
                 // `Scp1576Item.ServerStopTransmitting`.
                 self.effects.disable(conn, Status::Scp1576, players, world);
-                self.scp1576.start_cooldown(serial, now);
+                self.scp1576.start_cooldown(serial, simulation_now);
                 self.broadcast_use(serial, false, server, now);
                 if conn != HOST_CONNECTION && server.is_ready(conn) {
                     server.send_packed(

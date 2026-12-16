@@ -119,16 +119,17 @@ impl Scp1576 {
         self.receivers.contains(&conn)
     }
 
-    /// The remaining global cooldown of a serial, in seconds.
-    pub fn cooldown(&self, serial: u16, now: f64) -> f64 {
+    /// `UsableItemsController.GetCooldown` subtracts `Time.timeSinceLevelLoad`.
+    pub fn cooldown(&self, serial: u16, level_now: f64) -> f64 {
         self.cooldowns
             .get(&serial)
-            .map_or(0.0, |until| (until - now).max(0.0))
+            .map_or(0.0, |until| (until - level_now).max(0.0))
     }
 
-    /// `UsableItemsController.ServerSetGlobalItemCooldown`.
-    pub fn start_cooldown(&mut self, serial: u16, now: f64) {
-        self.cooldowns.insert(serial, now + f64::from(USE_COOLDOWN));
+    /// `UsableItem.ServerSetGlobalItemCooldown` stores a deadline in level time.
+    pub fn start_cooldown(&mut self, serial: u16, level_now: f64) {
+        self.cooldowns
+            .insert(serial, level_now + f64::from(USE_COOLDOWN));
     }
 
     /// `UsableItemsController.ServerReceivedStatus` for a held headset.
@@ -138,6 +139,18 @@ impl Scp1576 {
         payload: &[u8],
         held: Option<(u16, i32)>,
         now: f64,
+    ) -> Result<Option<Request>, ReadError> {
+        self.request_with_level_time(conn, payload, held, now, now)
+    }
+
+    /// Keep the item's stopwatch separate from the global cooldown's level clock.
+    pub(crate) fn request_with_level_time(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        held: Option<(u16, i32)>,
+        now: f64,
+        level_now: f64,
     ) -> Result<Option<Request>, ReadError> {
         let mut r = NetworkReader::new(payload);
         let status = r.read_u8()?;
@@ -154,7 +167,7 @@ impl Scp1576 {
                 if self.uses.contains_key(&conn) {
                     return Ok(None);
                 }
-                let remaining = self.cooldown(serial, now);
+                let remaining = self.cooldown(serial, level_now);
                 if remaining > 0.0 {
                     return Ok(Some(Request::Cooldown(serial, remaining as f32)));
                 }

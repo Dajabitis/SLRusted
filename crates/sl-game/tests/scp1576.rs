@@ -12,7 +12,7 @@ use sl_game::{
 };
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::{ConnectionId, MirrorServer, ServerConfig, world::World};
-use std::{path::Path, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 const STATUS: &str = "InventorySystem.Items.Usables.StatusMessage";
 const COOLDOWN: &str = "InventorySystem.Items.Usables.ItemCooldownMessage";
@@ -82,7 +82,9 @@ struct Setup {
 
 /// One Class-D with a headset, and optionally a spectator to receive warnings.
 fn setup(with_spectator: bool) -> Option<Setup> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     if !root.join("world/items.json").exists() {
         return None;
     }
@@ -232,6 +234,59 @@ fn headset_use_transmission_and_cooldown_run_through_the_session() {
     let messages = sent(&mut server, 284.2);
     assert_eq!(statuses(&messages, false), [serial]);
     assert_eq!(intensity(&world), 0);
+}
+
+#[test]
+fn pb1_headset_global_cooldown_counts_level_time_after_transmitting() {
+    let Setup {
+        mut session,
+        players,
+        mut world,
+        mut server,
+    } = setup(false).expect("required PB1 SCP-1576 fixtures");
+    let serial = session
+        .inventories_mut()
+        .unwrap()
+        .give(1, item::SCP1576, 1, &players, &mut world, &mut server, 0.0)
+        .expect("grant stock headset");
+    select(&mut session, serial, &players, &mut world);
+    let _ = sent(&mut server, 0.0);
+    assert!(session.on_usable(1, &request(serial, true), &mut server, 0.0));
+    assert_eq!(statuses(&sent(&mut server, 0.0), true), [serial]);
+    session.update_with_simulation(&players, &mut world, &mut server, &[], 4.1, 4.1, 4.1);
+    assert!(session.effect_intensity(1, "Scp1576") > 0);
+    let _ = sent(&mut server, 4.1);
+
+    // The item's Stopwatch ends the transmission at 34 wall seconds, even
+    // though its level clock has barely advanced since the effect began.
+    session.update_with_simulation(&players, &mut world, &mut server, &[], 34.1, 4.5, 0.4);
+    let stopped = sent(&mut server, 34.1);
+    assert_eq!(statuses(&stopped, false), [serial]);
+    assert_eq!(cooldowns(&stopped), [(serial, 120.0)]);
+    assert_eq!(session.effect_intensity(1, "Scp1576"), 0);
+
+    // Plenty of wall time passed, but only one second of the cooldown elapsed.
+    session.update_with_simulation(&players, &mut world, &mut server, &[], 200.0, 5.5, 1.0);
+    assert!(session.on_usable_with_simulation(1, &request(serial, true), &mut server, 200.0, 5.5));
+    let refused = sent(&mut server, 200.0);
+    assert!(statuses(&refused, true).is_empty());
+    assert_eq!(cooldowns(&refused), [(serial, 119.0)]);
+    assert_eq!(session.effect_intensity(1, "Scp1576"), 0);
+
+    // At 120 level seconds since the stop, the same held item can start again.
+    session.update_with_simulation(&players, &mut world, &mut server, &[], 400.0, 124.5, 119.0);
+    assert!(session.on_usable_with_simulation(
+        1,
+        &request(serial, true),
+        &mut server,
+        400.0,
+        124.5
+    ));
+    let restarted = sent(&mut server, 400.0);
+    assert_eq!(statuses(&restarted, true), [serial]);
+    assert!(cooldowns(&restarted).is_empty());
+    session.update_with_simulation(&players, &mut world, &mut server, &[], 404.1, 128.6, 4.1);
+    assert!(session.effect_intensity(1, "Scp1576") > 0);
 }
 
 /// `Scp1576SpectatorWarningHandler`: the start warning goes out in the last two seconds of
