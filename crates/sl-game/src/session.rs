@@ -1297,8 +1297,9 @@ impl Session {
         self.drain_effect_changes(server, players);
     }
 
-    /// Queues the RoundRestarted plugin event on the replacement session; it is
-    /// delivered by that session's first drain (after scene installation).
+    /// Queues the replacement session's after-build restart notification.
+    /// The first drain after scene installation delivers it. If lobby entry
+    /// would come first, publish the pending restart before the lobby notice.
     pub fn queue_round_restarted(&mut self) {
         self.pending_world_events
             .push(admin::PendingWorldEvent::RoundRestarted);
@@ -7516,6 +7517,7 @@ impl Session {
         server: &mut MirrorServer,
     ) {
         if self.waiting_for_players_entered
+            || self.draining_world_events
             || self.physics.is_none()
             || self.round.started()
             || !players.has_started_host(world)
@@ -7524,6 +7526,7 @@ impl Session {
         }
         // Mark before dispatch. A late subscription does not replay a scene's transition.
         self.waiting_for_players_entered = true;
+        self.drain_round_restarted_before_lobby(server);
         let bus = server.plugin_events();
         if bus.has_handlers::<sl_plugin_api::WaitingForPlayersEntered>() {
             bus.dispatch(&mut sl_plugin_api::WaitingForPlayersEntered {

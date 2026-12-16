@@ -1650,6 +1650,30 @@ impl Session {
         }
     }
 
+    pub(super) fn drain_round_restarted_before_lobby(&mut self, server: &mut MirrorServer) {
+        debug_assert!(!self.draining_world_events);
+        let Some(index) = self
+            .pending_world_events
+            .iter()
+            .position(|event| matches!(event, PendingWorldEvent::RoundRestarted))
+        else {
+            return;
+        };
+        // Leave every other event in FIFO order at the regular drain. Retain the
+        // same reentrancy guard so a restart callback cannot drain them early.
+        self.pending_world_events.remove(index);
+        self.draining_world_events = true;
+        Self::dispatch_round_restarted(server);
+        self.draining_world_events = false;
+    }
+
+    fn dispatch_round_restarted(server: &mut MirrorServer) {
+        let bus = server.plugin_events();
+        if bus.has_handlers::<sl_plugin_api::RoundRestarted>() {
+            bus.dispatch(&mut sl_plugin_api::RoundRestarted);
+        }
+    }
+
     pub(crate) fn drain_world_events(&mut self, server: &mut MirrorServer, players: &Players) {
         // Plugin callbacks may re-enter through a draining entry point; the nested
         // call defers to this loop so events keep recording (FIFO) order.
@@ -2594,16 +2618,7 @@ impl Session {
                             .dispatch(&mut sl_plugin_api::RoundRestartRequested { automatic });
                     }
                 }
-                PendingWorldEvent::RoundRestarted => {
-                    if server
-                        .plugin_events()
-                        .has_handlers::<sl_plugin_api::RoundRestarted>()
-                    {
-                        server
-                            .plugin_events()
-                            .dispatch(&mut sl_plugin_api::RoundRestarted);
-                    }
-                }
+                PendingWorldEvent::RoundRestarted => Self::dispatch_round_restarted(server),
                 PendingWorldEvent::GrenadeExploded { attacker, position } => {
                     if server
                         .plugin_events()

@@ -156,3 +156,105 @@ fn waiting_for_players_uses_live_host_and_collisions_once_per_scene() {
     );
     assert_eq!(&*captured.lock().unwrap(), &[initial, fresh]);
 }
+
+#[test]
+fn replacement_round_restarted_precedes_lobby_entry_once() {
+    #[derive(Debug, Eq, PartialEq)]
+    enum Notice {
+        Restarted,
+        Lobby(u64),
+    }
+
+    let data = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+    let schema = Arc::new(Schema::load(&data.join("schema/schema.json")).expect("PB1 schema"));
+    let templates =
+        Templates::load(&schema, &data.join("world/identities.json")).expect("PB1 identities");
+    let mut server = MirrorServer::new(Default::default());
+    let mut world = World::new();
+
+    // Compare the two synchronous Rust notices. A deferred typed lobby
+    // callback on its own could make reversed publication look correct.
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let restarts = order.clone();
+    server
+        .plugin_events()
+        .subscribe(move |_: &mut raw::RoundRestarted| {
+            restarts.lock().unwrap().push(Notice::Restarted);
+        })
+        .unwrap();
+    let lobbies = order.clone();
+    server
+        .plugin_events()
+        .subscribe(move |event: &mut WaitingForPlayersEntered| {
+            lobbies.lock().unwrap().push(Notice::Lobby(event.scene_id));
+        })
+        .unwrap();
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let mut plugins = Plugins::default();
+    let (mut initial, mut players) = scene(&schema, &templates);
+    let first = initial.world_id();
+    plugins
+        .load(
+            &mut Game::new(&mut initial, &players, &mut world, &mut server, 0.0),
+            ObserveLobby(captured.clone()),
+        )
+        .unwrap();
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    players.update(&mut world, 0.1).unwrap();
+    initial.set_physics(collisions(), &world);
+    initial.update(&players, &mut world, &mut server, &[], 0.1);
+    assert_eq!(&*order.lock().unwrap(), &[Notice::Lobby(first)]);
+    assert_eq!(
+        plugins.drain(&mut Game::new(
+            &mut initial,
+            &players,
+            &mut world,
+            &mut server,
+            0.1,
+        )),
+        Ok(1)
+    );
+
+    // The real reload queues the after-build event on its replacement Session.
+    // No remote connections, Ready messages or intervening generic drain.
+    world.clear_scene();
+    let (mut next, mut players) = scene(&schema, &templates);
+    next.carry_resource_lifecycle(&initial);
+    assert!(next.note_round_restarted());
+    next.queue_round_restarted();
+    let replacement = next.world_id();
+    assert_ne!(replacement, first);
+    players.spawn_host(&mut world, &mut server, 1.0).unwrap();
+    players.update(&mut world, 1.1).unwrap();
+    next.set_physics(collisions(), &world);
+    assert_eq!(&*order.lock().unwrap(), &[Notice::Lobby(first)]);
+    next.update(&players, &mut world, &mut server, &[], 1.1);
+
+    let expected = [
+        Notice::Lobby(first),
+        Notice::Restarted,
+        Notice::Lobby(replacement),
+    ];
+    assert_eq!(&*order.lock().unwrap(), &expected);
+    next.drain_pending_events(&mut server, &players);
+    next.update(&players, &mut world, &mut server, &[], 1.2);
+    assert_eq!(&*order.lock().unwrap(), &expected);
+
+    let mut game = Game::new(&mut next, &players, &mut world, &mut server, 1.2);
+    assert_eq!(plugins.drain(&mut game), Ok(1));
+    assert_eq!(
+        &*captured.lock().unwrap(),
+        &[
+            WaitingForPlayersEntered { scene_id: first },
+            WaitingForPlayersEntered {
+                scene_id: replacement,
+            },
+        ]
+    );
+    assert!(!plugins.has_pending());
+    plugins.shutdown(&mut game);
+    println!("PB1_RESTARTED_BEFORE_LOBBY_ONCE=1");
+}
