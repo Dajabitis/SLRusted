@@ -541,7 +541,9 @@ impl Elevators {
         rotation: [f32; 4],
         world_scale: Vec3,
     ) {
-        for b in &template.behaviours {
+        // A nested identity registers the door with its own transform and net id.
+        // Its parent template can also describe that component, but not a second stop.
+        for b in template.behaviours.iter().filter(|b| !b.path.contains('/')) {
             let Some(e) = &b.elevator else {
                 continue;
             };
@@ -1498,6 +1500,67 @@ mod chamber_motion_tests {
         assert_eq!(door.top, [8.0, 38.0, 42.0]);
         assert_eq!(door.bottom, [8.0, 14.0, 42.0]);
         assert_eq!(door.local_scale, [1.0; 3], "bounds still use local scale");
+    }
+
+    #[test]
+    fn pb1_miniwave_nested_floor_registers_only_on_its_own_identity() {
+        use sl_proto::templates::{BehaviourTemplate, ElevatorDoorData};
+
+        let group = group::SZ_MINIWAVE_SPAWN_01;
+        let rotation = [0.0, 0.0, 0.0, 1.0];
+        let upper = BehaviourTemplate {
+            script: "Interactables.Interobjects.ElevatorDoor".into(),
+            path: "CargoElevator".into(),
+            enabled: true,
+            state: Default::default(),
+            custom_serialize: None,
+            unset: Vec::new(),
+            sync_vars: Vec::new(),
+            effects: Vec::new(),
+            settings: Default::default(),
+            door: None,
+            blast: None,
+            elevator: Some(ElevatorDoorData {
+                group,
+                target_position: [0.0, 1.0, 0.0],
+                top_position: [0.0, 2.0, 0.0],
+                bottom_position: [0.0; 3],
+            }),
+            airlock: None,
+            decontamination: Vec::new(),
+        };
+        let mut lower = upper.clone();
+        lower.path = "Bottom Floor".into();
+        let mut alias = lower.clone();
+        alias.path = "CargoElevator/Bottom Floor".into();
+        let upper = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 1,
+            server_only: false,
+            object: "CargoElevator".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: rotation,
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![upper, alias],
+        };
+        let lower = ObjectTemplate {
+            asset_id: 2,
+            object: "Bottom Floor".into(),
+            behaviours: vec![lower],
+            ..upper.clone()
+        };
+
+        // Production registers the parent record before the nested floor record.
+        let mut elevators = Elevators::default();
+        elevators.add_door_with_world_scale(7, &upper, [0.0, 20.0, 0.0], rotation, [1.0; 3]);
+        elevators.add_door_with_world_scale(8, &lower, [0.0, -10.0, 0.0], rotation, [1.0; 3]);
+        assert_eq!(elevators.level_count(group), 2);
+        assert_eq!(
+            elevators.group_doors(group),
+            vec![(8, [0.0, -9.0, 0.0]), (7, [0.0, 21.0, 0.0])]
+        );
     }
 
     #[test]
