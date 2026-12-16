@@ -1,6 +1,6 @@
 //! `Session` integration for SCP-049: the subroutine commands, the per-frame ability updates,
 //! the cardiac-arrest attacker, the corpse registry the resurrection reads and the revival that
-//! turns a spectator into SCP-049-2.
+//! turns a spectator into SCP-049-2 or a zombie flamingo.
 
 use mirror_proto::ReadError;
 use sl_net::world::{HOST_CONNECTION, World};
@@ -386,7 +386,7 @@ impl Session {
         }
     }
 
-    /// `Scp049ResurrectAbility.ServerComplete`: the reward, `ServerSetRole(Scp0492, Revived)` at
+    /// `Scp049ResurrectAbility.ServerComplete`: the reward, `ServerSetRole(..., Revived)` at
     /// SCP-049's position and the ground check override.
     #[allow(clippy::too_many_arguments)]
     fn scp049_revive(
@@ -405,9 +405,32 @@ impl Session {
         if !self.scp049_spawnable(target) {
             return Vec::new();
         }
+        let (Some(corpse), Some(body)) = (self.ragdoll_records.get(&net_id), world.get(net_id))
+        else {
+            return Vec::new();
+        };
+        if corpse.owner != Some(target) {
+            return Vec::new();
+        }
+        // ServerComplete looks at the ragdoll class, not its owner's former team. Use the
+        // actual spawned body's asset and its extracted network behaviour to make the distinction.
+        let flamingo_body = self
+            .ragdolls
+            .prefab(corpse.role)
+            .is_some_and(|(template, _)| {
+                template.asset_id == body.asset_id
+                    && template
+                        .behaviour_index("PlayerRoles.PlayableScps.Scp1507.Scp1507Ragdoll")
+                        .is_some()
+            });
+        let revived_role = if flamingo_body {
+            role::ZOMBIE_FLAMINGO
+        } else {
+            role::SCP_049_2
+        };
         if !self.change_role_inner(
             target,
-            role::SCP_049_2,
+            revived_role,
             players,
             world,
             server,
@@ -419,12 +442,17 @@ impl Session {
             "scp049",
             "resurrection",
             |session, accepted, _, _| {
-                // ZombieRole has no spawnpoint handler. Stage the sync position after approval.
-                if accepted == role::SCP_049_2 {
-                    session.roles.entry(target).or_default().position = position;
+                // Both revived roles keep the doctor's position rather than using a spawnpoint.
+                if accepted == revived_role {
+                    let state = session.roles.entry(target).or_default();
+                    state.position = position;
+                    if flamingo_body {
+                        // This drives Scp1507 spawn initialization, max health and public data.
+                        state.spawn_reason = crate::roles::change_reason::REVIVED;
+                    }
                 }
             },
-        ) || self.role(target).is_none_or(|s| s.role != role::SCP_049_2)
+        ) || self.role(target).is_none_or(|s| s.role != revived_role)
         {
             return Vec::new();
         }
@@ -435,6 +463,11 @@ impl Session {
         }
         self.ragdolls_alive.retain(|(id, _)| *id != net_id);
         self.ragdoll_records.remove(&net_id);
+        if flamingo_body {
+            // The destroyed Scp1507Ragdoll also stops participating in its own vocal revival.
+            self.ragdolls.forget(net_id);
+            self.flamingo_revival.remove(&net_id);
+        }
         world.destroy(server, net_id, now);
         if reward {
             let max = self
@@ -467,8 +500,13 @@ impl Session {
                     .dispatch(&mut sl_plugin_api::Scp049ResurrectionCompleted { doctor, revived });
             }
         }
+        let label = if flamingo_body {
+            "ZombieFlamingo"
+        } else {
+            "SCP-049-2"
+        };
         vec![format!(
-            "connection {target} was resurrected as SCP-049-2 by connection {doctor}"
+            "connection {target} was resurrected as {label} by connection {doctor}"
         )]
     }
 

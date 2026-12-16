@@ -710,6 +710,148 @@ fn resurrection_revives_the_victim_as_scp0492() {
 }
 
 #[test]
+#[ignore = "requires extracted PB1 roles, schema, identities and mapgen via SLRUSTED_TEST_DATA"]
+fn scp049_revives_actual_flamingo_bodies_as_revived_zombie_flamingo() {
+    use sl_game::roles::change_reason;
+    use sl_game::scp049::resurrect_error;
+    use sl_game::scp1507::Scp1507Params;
+
+    const FLAMINGO_BODY_ASSET: u32 = 3_654_754_970;
+    let data = std::env::var_os("SLRUSTED_TEST_DATA").expect("point at the extracted PB1 datapack");
+    let roles: Vec<HumanRoleData> = serde_json::from_slice(
+        &std::fs::read(std::path::PathBuf::from(data).join("world/roles.json")).unwrap(),
+    )
+    .unwrap();
+    let flamingo_params = Scp1507Params::from_roles(&roles).expect("PB1 flamingo params");
+    for (victim_role, expected) in [
+        (role::FLAMINGO, Some(role::ZOMBIE_FLAMINGO)),
+        (role::ALPHA_FLAMINGO, Some(role::ZOMBIE_FLAMINGO)),
+        (role::ZOMBIE_FLAMINGO, Some(role::ZOMBIE_FLAMINGO)),
+        (role::NTF_FLAMINGO, Some(role::ZOMBIE_FLAMINGO)),
+        (role::CHAOS_FLAMINGO, Some(role::ZOMBIE_FLAMINGO)),
+        (role::CLASS_D, Some(role::SCP_049_2)),
+        (role::SCP_173, None),
+    ] {
+        let mut f = fixture().expect("PB1 role and ragdoll fixtures");
+        f.session.set_scp1507(flamingo_params.clone());
+        f.session.set_role(
+            2,
+            victim_role,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.6,
+            &mut f.rng,
+        );
+        for conn in [1, 2] {
+            f.session
+                .set_gravity(conn, [0.0; 3], &f.players, &mut f.server, 0.6);
+            let position = if conn == 1 { [0.0, 0.0, 0.5] } else { [0.0; 3] };
+            assert!(f.session.teleport(conn, position, &mut f.server, 0.6));
+        }
+        f.update(1.0);
+        // Use the ordinary server death/ragdoll path. Environmental damage also
+        // avoids giving the doctor an inapposite attack/mark reward in this scenario.
+        assert!(f.session.kill(
+            2,
+            &sl_game::damage::DamageHandler::universal(
+                sl_game::damage::KILL,
+                sl_game::damage::translation::FALLDOWN,
+            ),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            1.5,
+        ));
+        assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+        let ragdolls = f.session.ragdoll_ids();
+        assert_eq!(ragdolls.len(), 1);
+        let body = ragdolls[0];
+        let info = f.session.ragdoll_info(body).unwrap();
+        assert_eq!(info.role, victim_role);
+        assert_eq!(info.owner_player_id, f.players.get(2).unwrap().player_id);
+        assert_eq!(
+            f.world.get(body).unwrap().asset_id == FLAMINGO_BODY_ASSET,
+            expected == Some(role::ZOMBIE_FLAMINGO)
+        );
+
+        let mut cmd = NetworkWriter::new();
+        cmd.write_u32(body).write_u8(0);
+        f.command(1, f.params.resurrect, cmd.as_bytes(), 2.0);
+        let rpcs = f.rpcs(1, f.params.resurrect, 2.0);
+        assert_eq!(rpcs.len(), 1);
+        let mut response = NetworkReader::new(&rpcs[0]);
+        let Some(expected) = expected else {
+            assert_eq!(
+                response.read_u32().unwrap(),
+                0,
+                "SCP-173 corpse not selected"
+            );
+            assert_eq!(response.read_f64().unwrap(), 0.0);
+            assert_eq!(response.read_u8().unwrap(), resurrect_error::TARGET_INVALID);
+            f.update(9.5);
+            assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+            assert!(f.world.get(body).is_some());
+            continue;
+        };
+        assert_eq!(response.read_u32().unwrap(), body);
+        assert_eq!(response.read_u8().unwrap(), 0);
+        assert_eq!(response.read_f64().unwrap(), 9.0);
+        assert_eq!(response.read_u8().unwrap(), resurrect_error::NONE);
+        f.update(9.5);
+        let revived = f.session.role(2).unwrap();
+        assert_eq!(revived.role, expected, "source role {victim_role}");
+        assert_eq!(revived.position, f.session.role(1).unwrap().position);
+        assert!(f.world.get(body).is_none());
+        assert!(!f.session.ragdoll_ids().contains(&body));
+        let health = f.session.health(2).unwrap();
+        let victim_net = f.players.get(2).unwrap().net_id;
+        let messages = f.messages(9.5);
+        let packet = messages
+            .iter()
+            .rfind(|(receiver, m)| {
+                let (id, body) = unpack(m).unwrap();
+                *receiver == 1
+                    && id == message_id(ROLE_SYNC_INFO)
+                    && body.starts_with(&victim_net.to_le_bytes())
+            })
+            .map(|(_, m)| unpack(m).unwrap().1)
+            .expect("public role sync to the doctor");
+        let mut wire = NetworkReader::new(packet);
+        assert_eq!(wire.read_u32().unwrap(), victim_net);
+        assert_eq!(wire.read_i8().unwrap(), expected);
+        if expected == role::ZOMBIE_FLAMINGO {
+            assert_eq!(revived.spawn_reason, change_reason::REVIVED);
+            assert_eq!(wire.read_u8().unwrap(), change_reason::REVIVED);
+            assert_eq!((health.health, health.max_health), (200.0, 200.0));
+            assert_eq!(f.session.role_max_health(2), Some(200.0));
+            assert!(
+                f.session.ragdoll_info(body).is_none(),
+                "vocal revival cannot see consumed body"
+            );
+
+            f.session.set_role(
+                2,
+                role::FLAMINGO,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                10.0,
+                &mut f.rng,
+            );
+            let next_life = f.session.role(2).unwrap();
+            assert_ne!(next_life.spawn_reason, change_reason::REVIVED);
+            assert_eq!(f.session.health(2).unwrap().max_health, 300.0);
+        } else {
+            assert_eq!(wire.read_u16().unwrap(), 400);
+            assert!(wire.read_bool().unwrap(), "ordinary zombie confirmation");
+            assert_eq!((health.health, health.max_health), (400.0, 400.0));
+        }
+    }
+    println!("PB1_SCP049_FLAMINGO_RESURRECTION_VERIFIED=1");
+}
+
+#[test]
 fn resurrection_refuses_a_second_use_of_the_same_corpse_and_a_walking_doctor() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 1.0, 0);

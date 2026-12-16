@@ -7874,7 +7874,8 @@ impl Session {
     ) -> bool {
         let requested = r;
         let trace_note = std::mem::replace(&mut self.trace_note, "none");
-        let previous_role = self.role(conn).map_or(role::NONE, |state| state.role);
+        let previous = self.role(conn).unwrap_or_default();
+        let previous_role = previous.role;
         // Plugin decision point, before any teardown: handlers may cancel the
         // assignment or replace role/flags. Replacements are re-validated below;
         // an unsupported replacement is treated as a cancellation. The death ->
@@ -7917,6 +7918,14 @@ impl Session {
         };
         // Role-specific side effects may run only after the final plugin decision.
         let keep_escaped_items = keep_escaped_items && r == requested;
+        // A flamingo's Revived reason belongs to its outgoing life. An approved revive
+        // may stage it again below; an unrelated new role must not inherit half health.
+        if is_flamingo(previous_role)
+            && previous.spawn_reason == crate::roles::change_reason::REVIVED
+            && let Some(state) = self.roles.get_mut(&conn)
+        {
+            state.spawn_reason = crate::roles::change_reason::NONE;
+        }
         before_commit(self, r, world, server);
         self.teammate_outlines.retire_model(conn);
         // `RoleSpawnpointManager.SetPosition` / `InventoryItemProvider.RoleChanged`:
@@ -8017,7 +8026,7 @@ impl Session {
             client_ready: ready,
             round_started: self.round.started(),
             respawn_queue: crate::role_trace::in_respawn_queue(prev_role, ready),
-            spawn_reason: prev.spawn_reason,
+            spawn_reason: previous.spawn_reason,
             note: trace_note,
         });
         // `Scp049ResurrectAbility.Init` / `Scp049SenseAbility.OnRoleChanged` on every role change.
@@ -9651,6 +9660,10 @@ impl Session {
         let mut max = stats.max_health;
         if is_scp(state.role) && self.scps_overflowing {
             max *= 1.1;
+        }
+        // Scp1507Role.MaxHealth halves the base maximum for a life spawned as Revived.
+        if is_flamingo(state.role) && state.spawn_reason == crate::roles::change_reason::REVIVED {
+            max *= 0.5;
         }
         Some(Health {
             health: max,

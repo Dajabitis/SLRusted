@@ -576,8 +576,8 @@ impl Scp049 {
             if now - corpse.creation_time > max_age {
                 return resurrect_error::EXPIRED;
             }
-            // IsResurrectableRole: humans and flamingos (flamingos are not ported).
-            if !is_human(corpse.role) {
+            // PB1 IsResurrectableRole admits both humans and all flamingo role variants.
+            if !is_human(corpse.role) && !crate::roles::is_flamingo(corpse.role) {
                 return resurrect_error::TARGET_INVALID;
             }
             if corpse.owner.is_none() {
