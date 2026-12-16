@@ -18,6 +18,7 @@ const RANGE_SQR: f32 = 20.0 * 20.0;
 
 struct Alarm {
     component: usize,
+    runtime_asset_id: u32,
     position: Vec3,
     // AlarmTriggerBase binds RoomUtils.TryGetRoom once; the native fallback is its own transform.
     origin: Option<Vec3>,
@@ -34,6 +35,7 @@ impl ExplosionAlarms {
         template: &ObjectTemplate,
         position: Vec3,
         room: Option<usize>,
+        world: &World,
     ) {
         self.0.remove(&id);
         if room.is_none()
@@ -63,10 +65,15 @@ impl ExplosionAlarms {
         {
             return;
         }
+        // Room identities use the generated wire asset id, not the prefab template id.
+        let Some(net_object) = world.get(id).filter(|object| !object.server_only) else {
+            return;
+        };
         self.0.insert(
             id,
             Alarm {
                 component,
+                runtime_asset_id: net_object.asset_id,
                 position,
                 origin: None,
                 remaining: 0.0,
@@ -112,7 +119,7 @@ impl ExplosionAlarms {
             let (Some(metadata), Some(net_object)) = (objects.get(&id), world.get_mut(id)) else {
                 return false;
             };
-            if net_object.asset_id != metadata.template.asset_id || net_object.server_only {
+            if net_object.asset_id != alarm.runtime_asset_id || net_object.server_only {
                 return false;
             }
             let Some(component) = net_object.components.get(alarm.component) else {

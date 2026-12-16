@@ -143,7 +143,8 @@ impl FacilityObjects {
                 );
             }
         }
-        self.explosion_alarms.register(id, template, position, room);
+        self.explosion_alarms
+            .register(id, template, position, room, world);
         self.objects.insert(
             id,
             Object {
