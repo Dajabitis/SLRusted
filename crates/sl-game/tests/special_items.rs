@@ -2,7 +2,10 @@
 
 mod fixture_guard;
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use mirror_proto::{NetworkWriter, function_hash, message_id};
 use sl_game::doors::Doors;
@@ -42,7 +45,9 @@ fn setup_with_holiday(active_holiday: i32) -> Option<Setup> {
 }
 
 fn setup_with_holiday_and_waypoints(active_holiday: i32, waypoints: Waypoints) -> Option<Setup> {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let [schema, identities, items, roles] = [
         "schema/schema.json",
         "world/identities.json",
