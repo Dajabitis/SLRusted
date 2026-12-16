@@ -267,6 +267,29 @@ fn pb1_headset_global_cooldown_counts_level_time_after_transmitting() {
 
     // Plenty of wall time passed, but only one second of the cooldown elapsed.
     session.update_with_simulation(&players, &mut world, &mut server, &[], 200.0, 5.5, 1.0);
+    server.set_ready(1);
+    assert_eq!(
+        session.on_select_item(1, &[0, 0], &players, &mut world, &mut server, 200.0),
+        Some((0, -1))
+    );
+    assert_eq!(
+        session.on_select_item(
+            1,
+            &serial.to_le_bytes(),
+            &players,
+            &mut world,
+            &mut server,
+            200.0,
+        ),
+        Some((serial, item::SCP1576))
+    );
+    let equipped = sent(&mut server, 200.0);
+    assert_eq!(cooldowns(&equipped), [(serial, 119.0)]);
+    assert!(
+        statuses(&equipped, true).is_empty(),
+        "selection alone must not start use"
+    );
+
     assert!(session.on_usable_with_simulation(1, &request(serial, true), &mut server, 200.0, 5.5));
     let refused = sent(&mut server, 200.0);
     assert!(statuses(&refused, true).is_empty());

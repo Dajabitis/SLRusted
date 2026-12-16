@@ -217,6 +217,62 @@ fn scp268_turns_the_owner_invisible_and_holsters_the_hat() {
 }
 
 #[test]
+fn pb1_scp268_reselect_sends_owner_cooldown_without_use_input() {
+    let mut s = setup().expect("required PB1 SCP-268 fixtures");
+    s.server.set_ready(1);
+    s.server.on_connected(2, 0.0);
+    s.server.set_ready(2);
+    assert!(s.use_item(item::SCP268, 0.0));
+    let serial = s.session.inventories().unwrap().current(1).unwrap().0;
+    s.step(1.5);
+    s.step(16.6);
+    assert_eq!(s.session.inventories().unwrap().current(1), None);
+
+    let select = |s: &mut Setup, serial: u16| {
+        s.session.on_select_item(
+            1,
+            &serial.to_le_bytes(),
+            &s.players,
+            &mut s.world,
+            &mut s.server,
+            s.now,
+        )
+    };
+    let cooldowns = |s: &mut Setup| {
+        s.server.flush(s.now);
+        let mut result = Vec::new();
+        while let Some(tx) = s.server.poll_transmit() {
+            for msg in unbatch(&tx.data).unwrap().1 {
+                let (id, body) = unpack(msg).unwrap();
+                if id == message_id(sl_game::scp268::COOLDOWN) {
+                    result.push((
+                        tx.conn,
+                        u16::from_le_bytes(body[..2].try_into().unwrap()),
+                        f32::from_le_bytes(body[2..].try_into().unwrap()),
+                    ));
+                }
+            }
+        }
+        result
+    };
+    s.step(20.0);
+    assert!(cooldowns(&mut s).is_empty());
+    assert_eq!(select(&mut s, serial), Some((serial, item::SCP268)));
+    assert_eq!(cooldowns(&mut s), [(1, serial, 101.5)]);
+    assert_eq!(s.intensity("CustomPlayerEffects.Invisible"), 0);
+    assert_eq!(select(&mut s, serial), None);
+    assert!(
+        cooldowns(&mut s).is_empty(),
+        "unchanged selection is not an equip"
+    );
+
+    assert_eq!(select(&mut s, 0), Some((0, -1)));
+    s.step(137.0);
+    assert_eq!(select(&mut s, serial), Some((serial, item::SCP268)));
+    assert_eq!(cooldowns(&mut s), [(1, serial, -15.5)]);
+}
+
+#[test]
 fn scp268_use_and_cooldown_follow_level_time_but_wear_uses_stopwatch() {
     let mut s = setup().expect("required PB1 SCP-268 fixtures");
     let step = |s: &mut Setup, real, level, dt| {
