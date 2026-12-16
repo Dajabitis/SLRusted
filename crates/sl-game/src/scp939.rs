@@ -248,6 +248,8 @@ pub struct Target {
     pub player_id: i32,
     pub team: i32,
     pub fpc: bool,
+    /// `IsFlamingo()` excludes every SCP-1507 form from the cloud, regardless of team.
+    pub flamingo: bool,
     pub position: Vec3,
     pub yaw: f32,
     pub radius: f32,
@@ -398,6 +400,7 @@ impl Cloud {
                     let dx = t.position[0] - source[0];
                     let dz = t.position[2] - source[2];
                     if !t.fpc
+                        || t.flamingo
                         || !is_enemy_of_scps(t.team)
                         || (t.position[1] - source[1]).abs() > p.cloud_max_height_distance
                         || dx * dx + dz * dz > self.range * self.range
@@ -1237,6 +1240,7 @@ mod tests {
             player_id: conn + 1,
             team: 4,
             fpc: true,
+            flamingo: false,
             position,
             yaw: 0.0,
             radius: 0.36,

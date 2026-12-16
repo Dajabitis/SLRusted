@@ -256,6 +256,7 @@ impl Session {
                 player_id: handle.player_id,
                 team,
                 fpc: self.fpc.contains_key(&conn),
+                flamingo: crate::roles::is_flamingo(state.role),
                 position: state.position,
                 yaw,
                 radius,

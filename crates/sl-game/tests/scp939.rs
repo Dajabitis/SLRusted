@@ -1212,6 +1212,113 @@ fn cloud_amnesias_a_player_inside() {
 }
 
 #[test]
+#[ignore = "requires extracted PB1 roles, schema and hazard prefab via SLRUSTED_TEST_DATA"]
+fn cloud_scope_exempts_all_flamingo_forms_while_attached_and_detached() {
+    use sl_game::scp939::cloud_state;
+
+    const INSIDE: [f32; 3] = [0.0, 0.0, 1.0];
+    const FORMS: [(ConnectionId, i8); 5] = [
+        (3, role::FLAMINGO),
+        (4, role::ALPHA_FLAMINGO),
+        (5, role::ZOMBIE_FLAMINGO),
+        (6, role::NTF_FLAMINGO),
+        (7, role::CHAOS_FLAMINGO),
+    ];
+
+    fn place_peer(f: &mut Fixture, conn: ConnectionId, position: [f32; 3], now: f64) {
+        f.session
+            .set_gravity(conn, [0.0; 3], &f.players, &mut f.server, now);
+        assert!(f.session.teleport(conn, position, &mut f.server, now));
+        assert_eq!(f.session.role(conn).unwrap().position, position);
+    }
+
+    fn add_peer(f: &mut Fixture, conn: ConnectionId, new_role: i8, now: f64) {
+        f.server.on_connected(conn, now);
+        f.server.set_ready(conn);
+        f.players
+            .on_add_player(&mut f.world, &mut f.server, conn, now)
+            .unwrap()
+            .unwrap();
+        f.session.on_player_added(conn);
+        f.ready.push((conn, format!("ID_Offline_{conn}")));
+        f.session.set_role(
+            conn,
+            new_role,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            now,
+            &mut f.rng,
+        );
+        assert_eq!(f.session.role(conn).unwrap().role, new_role);
+        place_peer(f, conn, INSIDE, now);
+    }
+
+    let mut f = fixture().expect("PB1 roles, mapgen, schema and identities required");
+    let asset = f
+        .session
+        .scp939_cloud_asset_for_test()
+        .expect("cloud prefab");
+    place_peer(&mut f, 1, [0.0; 3], 0.6);
+    place_peer(&mut f, 2, INSIDE, 0.6);
+    for (conn, flamingo) in FORMS {
+        add_peer(&mut f, conn, flamingo, 0.6);
+    }
+    f.update(1.0);
+    f.command(1, f.params.cloud, &[1], 1.1);
+    for tick in 1..=20 {
+        f.update(1.1 + f64::from(tick) * 0.1);
+    }
+    f.command(1, f.params.cloud, &[0], 3.2);
+    f.update(3.3);
+    f.update(3.4);
+    let hazard = f
+        .world
+        .objects()
+        .find(|(_, object)| object.asset_id == asset)
+        .expect("placed cloud still present")
+        .0;
+    assert_eq!(cloud_sync_vars(&f).unwrap().1, cloud_state::CREATED);
+    assert!(f.session.effect_intensity(2, "AmnesiaVision") > 0);
+    for (conn, flamingo) in FORMS {
+        assert_eq!(f.session.role(conn).unwrap().position, INSIDE);
+        assert_eq!(
+            f.session.effect_intensity(conn, "AmnesiaVision"),
+            0,
+            "flamingo form {flamingo} inside the active cloud"
+        );
+    }
+
+    // The existing successful cloud lives through the owner's role change. A fresh ordinary
+    // body inside it shows the detached hazard is still active, not inadvertently disabled.
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        3.5,
+        &mut f.rng,
+    );
+    place_peer(&mut f, 1, [0.0, 0.0, 10.0], 3.5);
+    add_peer(&mut f, 8, role::CLASS_D, 3.5);
+    f.update(3.6);
+    f.update(3.7);
+    assert!(f.world.get(hazard).is_some());
+    assert_eq!(cloud_sync_vars(&f).unwrap().1, cloud_state::CREATED);
+    assert!(f.session.effect_intensity(8, "AmnesiaVision") > 0);
+    for (conn, flamingo) in FORMS {
+        assert_eq!(f.session.role(conn).unwrap().position, INSIDE);
+        assert_eq!(
+            f.session.effect_intensity(conn, "AmnesiaVision"),
+            0,
+            "flamingo form {flamingo} inside the detached cloud"
+        );
+    }
+    println!("PB1_SCP939_CLOUD_FLAMINGO_SCOPE_VERIFIED=1");
+}
+
+#[test]
 fn a_second_failed_cloud_does_not_orphan_the_first_network_identity() {
     use sl_game::scp939::cloud_state;
 
