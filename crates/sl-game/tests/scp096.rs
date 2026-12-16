@@ -450,6 +450,130 @@ fn public_sdk_reads_live_scp096_phases_and_rejects_an_old_life() {
 }
 
 #[test]
+fn public_sdk_observes_only_committed_scp096_rage_phase_changes() {
+    use sl_game::slforge_sdk::Scp096RagePhase::{Calming, Distressed, Docile, Enraged};
+    use sl_game::slforge_sdk::{Plugin, Plugins, Registration, Scp096RagePhaseChanged};
+    use std::sync::Mutex;
+
+    struct Recorder(Arc<Mutex<Vec<Scp096RagePhaseChanged>>>);
+    impl Plugin for Recorder {
+        const ID: &'static str = "fixture.scp096.rage";
+        fn register(&self, cx: &mut Registration<'_>) -> sl_game::slforge_sdk::Result {
+            let seen = self.0.clone();
+            cx.on_scp096_rage_phase_changed(move |game, event| {
+                // When feedback is drained promptly, the copied phase matches
+                // the live state. One late delivery deliberately follows re-role.
+                match event.player().scp096_state(game) {
+                    Ok(state) => assert_eq!(state.rage, event.current()),
+                    Err(Error::Stale) => {}
+                    Err(error) => return Err(error),
+                }
+                seen.lock().unwrap().push(event);
+                Ok(())
+            })
+        }
+    }
+
+    for slow_tick in [false, true] {
+        let mut f = fixture().expect("required PB1 SCP-096 fixtures");
+        let player_id = f.players.get(1).unwrap().player_id;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut plugins = Plugins::default();
+        plugins
+            .load(&mut f.sdk_game(0.5), Recorder(seen.clone()))
+            .unwrap();
+        let mut drain = |f: &mut Fixture, now| plugins.drain(&mut f.sdk_game(now)).unwrap();
+
+        // A regular stare only enables input. The first accepted press commits Distressed.
+        place(&mut f.session, 1, 0.0, 0);
+        place(&mut f.session, 2, 5.0, 32768);
+        f.update(1.0);
+        assert_eq!(drain(&mut f, 1.0), 0);
+        f.command(1, f.params.rage_cycle, &[], 1.5);
+        assert!(seen.lock().unwrap().is_empty(), "callbacks are queued");
+        assert_eq!(drain(&mut f, 1.5), 1);
+        let owner = seen.lock().unwrap()[0].player();
+        assert_eq!(owner.id(), player_id);
+
+        // A second press while Distressed is a normal no-op.
+        f.command(1, f.params.rage_cycle, &[], 1.6);
+        assert_eq!(drain(&mut f, 1.6), 0);
+
+        let expected = if slow_tick {
+            // One overdue tick traverses Enraged before committing Calming.
+            f.update(40.0);
+            assert_eq!(owner.scp096_state(&f.sdk_game(40.0)).unwrap().rage, Calming);
+            assert_eq!(seen.lock().unwrap().len(), 1);
+            f.session.set_role(
+                1,
+                role::CLASS_D,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                40.1,
+                &mut f.rng,
+            );
+            f.session.set_role(
+                1,
+                role::SCP_096,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                40.2,
+                &mut f.rng,
+            );
+            // Exactly the previous observation remains; neither role replacement
+            // queued a new rage transition.
+            assert_eq!(drain(&mut f, 40.2), 1);
+            let game = f.sdk_game(40.2);
+            assert_eq!(owner.scp096_state(&game), Err(Error::Stale));
+            assert_eq!(
+                game.player(player_id)
+                    .unwrap()
+                    .scp096_state(&game)
+                    .unwrap()
+                    .rage,
+                Docile
+            );
+            vec![(Docile, Distressed), (Distressed, Calming)]
+        } else {
+            let mut now = 1.6;
+            for _ in 0..70 {
+                now += 0.1;
+                f.update(now);
+                drain(&mut f, now);
+            }
+            // The owner ends the rage. The game sends two timer RPCs but
+            // commits only one phase change.
+            now += 0.1;
+            f.command(1, f.params.rage_cycle, &[], now);
+            assert_eq!(drain(&mut f, now), 1);
+            for _ in 0..60 {
+                now += 0.1;
+                f.update(now);
+                drain(&mut f, now);
+            }
+            vec![
+                (Docile, Distressed),
+                (Distressed, Enraged),
+                (Enraged, Calming),
+                (Calming, Docile),
+            ]
+        };
+
+        let changes = seen.lock().unwrap();
+        assert_eq!(
+            changes
+                .iter()
+                .map(|evt| (evt.previous(), evt.current()))
+                .collect::<Vec<_>>(),
+            expected,
+        );
+        assert!(changes.iter().all(|evt| evt.player() == owner));
+    }
+}
+
+#[test]
 fn the_charge_damages_a_target_in_its_path() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);

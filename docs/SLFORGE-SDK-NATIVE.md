@@ -97,6 +97,31 @@ reads, SCP-173 Breakneck/Tantrum timing, and deliberately scoped action or
 transition hooks. Establish each mechanism's clock and ownership before exposing
 it; do not treat internal fields as a stable public contract.
 
+## Rust SCP-096 phase notifications
+
+`Registration::on_scp096_rage_phase_changed` queues a read-only observation
+with the SCP-096 owner's life-scoped player handle and typed previous/current
+rage phases. The owner processes it with `Plugins::drain` after game actions and
+state have committed; there are no per-frame callbacks for an unchanged phase.
+A long tick may traverse internal phases before committing; the notification
+describes the previous committed phase and the final one, not each intermediate
+phase or RPC. Initial role spawn or replacement is not a rage transition.
+A queued notification keeps its old handle and snapshots even if the player
+subsequently changes role or phase. Use `Player::is_current` or read the live
+state again before acting on the player. No target identities are included.
+
+There is no C# binding for this event. A future adapter can use a dedicated
+optional `HostScp096RagePhaseChangedV1` export and a reserved bit in the existing
+`SetEventInterestSink512` extended word (legacy word 0 is full). Publish managed
+interest on subscribe, unload and reload; gate the transition before the
+CoreCLR call while no managed plugin is interested. To avoid a crate dependency
+cycle, a future transport record can live in `sl-plugin-api`; the Rust SDK can
+still expose its typed phase and player snapshot. Version the fixed payload
+(one owner life identity, two validated phase codes), ignore hosts missing
+either optional capability, and verify load, delivery and reload in the real
+CoreCLR fixture. No polling, legacy event-mask changes, or ABI22 game-table
+slots are needed.
+
 ## Verification
 
 With the shared Cargo target selected and the build slot reserved, run

@@ -366,6 +366,7 @@ impl Session {
         } else {
             None
         };
+        let previous_rage = s.rage();
         let result = s.on_command(
             &p,
             &self.scp096_context(now),
@@ -376,6 +377,8 @@ impl Session {
             &targets,
             &destructibles,
         );
+        let rage_changed =
+            (previous_rage != s.rage()).then(|| self.plugin_player_incarnation(conn));
         self.scp096.insert(conn, s);
         let mut logs = Vec::new();
         for a in result? {
@@ -388,6 +391,15 @@ impl Session {
                 now,
                 doors.as_deref_mut(),
             ));
+        }
+        if let Some(incarnation) = rage_changed {
+            self.notify_scp096_rage_phase_changed(
+                conn,
+                previous_rage,
+                incarnation,
+                players,
+                server.plugin_events(),
+            );
         }
         Ok(logs)
     }
@@ -441,6 +453,7 @@ impl Session {
             // `ServerCheckTargets` iterates every hub including 096 itself:
             // a self-attacker target (own grenade) is removed by the enemy gate.
             s.on_player_removed(conn);
+            let previous_rage = s.rage();
             let actions = s.update(
                 &p,
                 &self.scp096_context(now),
@@ -449,9 +462,20 @@ impl Session {
                 &destructibles,
                 dt,
             );
+            let rage_changed =
+                (previous_rage != s.rage()).then(|| self.plugin_player_incarnation(conn));
             self.scp096.insert(conn, s);
             for a in actions {
                 logs.extend(self.run_scp096_action(conn, a, players, world, server, now, None));
+            }
+            if let Some(incarnation) = rage_changed {
+                self.notify_scp096_rage_phase_changed(
+                    conn,
+                    previous_rage,
+                    incarnation,
+                    players,
+                    server.plugin_events(),
+                );
             }
         }
         logs

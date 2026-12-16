@@ -1,7 +1,12 @@
-//! Typed, read-only SCP ability state from the live owner session.
+//! Typed SCP ability observations from the live owner session.
 
-use super::{Error, Game, Player, Result};
+use sl_net::ConnectionId;
+use std::sync::Arc;
+
+use super::{Callback, Error, EventBus, Game, Player, Registration, Result};
+use crate::players::Players;
 use crate::scp096::{ability_state, rage_state};
+use crate::session::Session;
 
 /// Current gameplay phase of a live SCP-096 life, not a network byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -11,6 +16,108 @@ pub enum Scp096RagePhase {
     Distressed,
     Enraged,
     Calming,
+}
+
+impl Scp096RagePhase {
+    fn from_game(value: u8) -> Option<Self> {
+        match value {
+            rage_state::DOCILE => Some(Self::Docile),
+            rage_state::DISTRESSED => Some(Self::Distressed),
+            rage_state::ENRAGED => Some(Self::Enraged),
+            rage_state::CALMING => Some(Self::Calming),
+            _ => None,
+        }
+    }
+}
+
+/// A change to the committed rage phase of the same living SCP-096.
+///
+/// This is a queued observation, not an interception or a raw ability input.
+/// The subject's life or phase may have changed again before delivery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Scp096RagePhaseChanged {
+    player: Player,
+    previous: Scp096RagePhase,
+    current: Scp096RagePhase,
+}
+
+impl Scp096RagePhaseChanged {
+    /// The SCP-096 owner, scoped to the life which changed phase.
+    pub fn player(self) -> Player {
+        self.player
+    }
+
+    /// The phase before the command or tick.
+    pub fn previous(self) -> Scp096RagePhase {
+        self.previous
+    }
+
+    /// The finally committed phase, not a live query.
+    pub fn current(self) -> Scp096RagePhase {
+        self.current
+    }
+}
+
+impl Session {
+    /// Observation produced only after a normal action or tick commits.
+    pub(crate) fn notify_scp096_rage_phase_changed(
+        &self,
+        conn: ConnectionId,
+        previous: u8,
+        incarnation: u64,
+        players: &Players,
+        events: &mut EventBus,
+    ) {
+        if !events.has_handlers::<Scp096RagePhaseChanged>()
+            || incarnation == 0
+            || self.plugin_player_incarnation(conn) != incarnation
+        {
+            return;
+        }
+        let (Some((current, _)), Some(player)) = (self.scp096_phase_bytes(conn), players.get(conn))
+        else {
+            return;
+        };
+        let (Some(previous), Some(current)) = (
+            Scp096RagePhase::from_game(previous),
+            Scp096RagePhase::from_game(current),
+        ) else {
+            return;
+        };
+        if previous == current {
+            return;
+        }
+        events.dispatch(&mut Scp096RagePhaseChanged {
+            player: Player {
+                conn,
+                net: player.net_id,
+                id: player.player_id,
+                incarnation,
+            },
+            previous,
+            current,
+        });
+    }
+}
+
+impl Registration<'_> {
+    /// Observe committed rage changes on the plugin's owner queue. If a
+    /// command or tick advances through multiple internal phases, only its
+    /// previous and final committed phases are reported. Role replacement
+    /// is not a transition; queued observations keep the old life handle.
+    pub fn on_scp096_rage_phase_changed(
+        &mut self,
+        handler: impl Fn(&mut Game<'_>, Scp096RagePhaseChanged) -> Result + Send + Sync + 'static,
+    ) -> Result {
+        let handler = Arc::new(handler);
+        self.after(move |event: &Scp096RagePhaseChanged| {
+            let handler = Arc::clone(&handler);
+            let copied = *event;
+            Some(Callback::Command(Box::new(move |game| {
+                handler(game, copied)
+            })))
+        })
+    }
 }
 
 /// Current SCP-096 action, independent of the rage phase.
@@ -77,13 +184,7 @@ impl Player {
             .session
             .scp096_phase_bytes(self.conn)
             .ok_or(Error::Unavailable)?;
-        let rage = match rage {
-            rage_state::DOCILE => Scp096RagePhase::Docile,
-            rage_state::DISTRESSED => Scp096RagePhase::Distressed,
-            rage_state::ENRAGED => Scp096RagePhase::Enraged,
-            rage_state::CALMING => Scp096RagePhase::Calming,
-            _ => return Err(Error::Unavailable),
-        };
+        let rage = Scp096RagePhase::from_game(rage).ok_or(Error::Unavailable)?;
         let ability = match ability {
             ability_state::NONE => Scp096AbilityPhase::Idle,
             ability_state::TRYING_NOT_TO_CRY => Scp096AbilityPhase::TryingNotToCry,

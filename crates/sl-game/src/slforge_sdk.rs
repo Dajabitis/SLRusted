@@ -45,7 +45,8 @@ mod private_point_light;
 pub use private_point_light::{PointLightSpec, PrivatePointLight};
 mod scp_abilities;
 pub use scp_abilities::{
-    Scp079AuxPower, Scp096AbilityPhase, Scp096RagePhase, Scp096State, Scp106Vigor,
+    Scp079AuxPower, Scp096AbilityPhase, Scp096RagePhase, Scp096RagePhaseChanged, Scp096State,
+    Scp106Vigor,
 };
 
 pub type Result<T = ()> = std::result::Result<T, Error>;
