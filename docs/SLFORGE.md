@@ -3070,3 +3070,16 @@ Full release gates (after targeted work, actual candidate SHA): `cargo fmt --all
 | `Starting` = | `LabApi.Events.LabEvent<LabApi.Events.Arguments.WarheadEvents.WarheadStartingEventArgs>` | `AlphaWarheadController.StartDetonation` (0x06000109, IL_0051) |
 | `Stopped` = | `LabApi.Events.LabEvent<LabApi.Events.Arguments.WarheadEvents.WarheadStoppedEventArgs>` | `AlphaWarheadController.CancelDetonation` (0x0600010B, IL_016F) |
 | `Stopping` = | `LabApi.Events.LabEvent<LabApi.Events.Arguments.WarheadEvents.WarheadStoppingEventArgs>` | `AlphaWarheadController.CancelDetonation` (0x0600010B, IL_0042) |
+
+### Точный выброс предмета (ABI22)
+
+C#: из снимка инвентаря выбери нужный экземпляр и вызови
+`item.TryDrop()` (или `item.Drop()`, если отказ должен стать исключением).
+Rust: возьми пару `(serial, item)` из `inventory.items_with_serials(&game)?`
+и вызови `inventory.drop_by_serial(&mut game, serial)?` в контексте owner-thread.
+Например, обработчик может отобрать нужную копию аптечки по serial, не трогая
+остальные копии того же типа. Используется обычный игровой выброс: предмет
+переходит в мир, а не уничтожается; отсутствие у владельца или запрет на
+выброс дают отказ. Serial может переиспользоваться, поэтому повторно получай
+снимок перед поздним вызовом. Для уничтожения обычного предмета этот API
+не подходит.

@@ -153,6 +153,43 @@ impl Fixture {
 }
 
 #[test]
+fn rust_sdk_drops_only_the_requested_carried_serial() {
+    let Some(mut f) = fixture() else { return };
+    let pid = f.players.get(1).unwrap().player_id;
+    let other_pid = f.players.get(2).unwrap().player_id;
+    let mut game = f.game();
+    let inv = game.player(pid).unwrap().inventory();
+    let other = game.player(other_pid).unwrap().inventory();
+    let previous = inv.items_with_serials(&game).unwrap();
+    inv.add(&mut game, ItemType::MEDKIT).unwrap();
+    inv.add(&mut game, ItemType::MEDKIT).unwrap();
+    let new_medkits: Vec<_> = inv
+        .items_with_serials(&game)
+        .unwrap()
+        .into_iter()
+        .filter(|(serial, item)| {
+            item.kind == ItemType::MEDKIT && previous.iter().all(|(old, _)| old != serial)
+        })
+        .map(|(serial, _)| serial)
+        .collect();
+    let [keep, drop] = new_medkits[..] else {
+        panic!("two fresh medkits")
+    };
+    assert_eq!(other.drop_by_serial(&mut game, drop), Err(Error::Rejected));
+    assert_eq!(inv.drop_by_serial(&mut game, drop), Ok(()));
+    assert_eq!(inv.drop_by_serial(&mut game, drop), Err(Error::Rejected));
+    let current = inv.items_with_serials(&game).unwrap();
+    assert!(current.iter().any(|(serial, _)| *serial == keep));
+    assert!(current.iter().all(|(serial, _)| *serial != drop));
+    assert!(
+        f.session
+            .pickup_views(&f.world)
+            .iter()
+            .any(|item| item.serial == drop)
+    );
+}
+
+#[test]
 fn spectator_join_gets_a_welcome_without_an_inventory_mutation() {
     let Some(mut f) = fixture() else { return };
     f.session.set_role(

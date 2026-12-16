@@ -84,6 +84,12 @@ public readonly struct Item : IEquatable<Item>
             throw new GameEntityUnavailableException($"Item serial {Serial} cannot be selected for this player");
     }
 
+    /// <summary>Drops this serial from its current owner through normal gameplay. This is not deletion.</summary>
+    public bool TryDrop() => Owner.Inventory.TryDrop(Serial);
+
+    /// <summary>Drops the item, or throws if the game rejects the operation.</summary>
+    public void Drop() => Owner.Inventory.Drop(Serial);
+
     public bool Equals(Item other) => Owner.Handle.Equals(other.Owner.Handle) && Serial == other.Serial;
     public override bool Equals(object? obj) => obj is Item other && Equals(other);
     public override int GetHashCode() => HashCode.Combine(Owner.Handle, Serial);

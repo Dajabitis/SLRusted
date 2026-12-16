@@ -429,6 +429,36 @@ impl Inventory {
             .collect())
     }
 
+    /// Captures item snapshots with their current owner-scoped serial numbers.
+    /// Serials can be reused; refresh before acting in a later callback.
+    pub fn items_with_serials(&self, game: &Game<'_>) -> Result<Vec<(u16, Item)>> {
+        self.0.check(game)?;
+        Ok(game
+            .session
+            .inventory_items(self.0.conn)
+            .into_iter()
+            .map(|(serial, kind)| (serial, self.snapshot(game, serial, ItemType(kind))))
+            .collect())
+    }
+
+    /// Drops exactly this carried serial through the normal gameplay drop path.
+    /// This is not deletion. The host can reject dropping the item.
+    pub fn drop_by_serial(&self, game: &mut Game<'_>, serial: u16) -> Result<()> {
+        self.0.check(game)?;
+        if game.session.plugin_drop_item(
+            self.0.conn,
+            serial,
+            game.players,
+            game.world,
+            game.server,
+            game.now,
+        ) {
+            Ok(())
+        } else {
+            Err(Error::Rejected)
+        }
+    }
+
     pub fn add(&self, game: &mut Game<'_>, kind: ItemType) -> Result<Item> {
         self.0.check(game)?;
         let serial = game
