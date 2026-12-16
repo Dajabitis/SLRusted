@@ -952,10 +952,10 @@ impl Scp939 {
         }
     }
 
-    /// `Scp939FocusAbility.TargetState`: whether the focus is actually engaged, independently
-    /// of the 0..1 transition state used by the RPC and the client.
+    /// PB1 `Scp939FocusAbility.TargetState`: a triggered lunge stays focused even after
+    /// the held-key target switches off. The Focus RPC still serializes the latter.
     pub fn focus_target(&self) -> bool {
-        self.focus_target
+        self.focus_target || self.lunge_state == lunge_state::TRIGGERED
     }
 
     /// The per-frame update: the focus state, the lunge landing, the cloud and the damaged decay.
@@ -986,7 +986,7 @@ impl Scp939 {
             self.focus_send_cooldown = AbilityCooldown::default();
         }
         self.focus_state = (self.focus_state
-            + dt * if self.focus_target {
+            + dt * if self.focus_target() {
                 p.focus_transition_speed
             } else {
                 -p.focus_transition_speed
@@ -1358,6 +1358,68 @@ mod tests {
         assert!(jump > 0.0);
         assert_eq!(s.lunge_state, lunge_state::TRIGGERED);
         assert!(s.speed(&p, 4.6, now) > 4.6);
+    }
+
+    #[test]
+    fn pb1_lunge_keeps_focus_until_landing_even_when_key_is_released() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let mut out = Vec::new();
+        let mut now = 0.0;
+        s.on_command(&p, &ctx(now), p.focus_key, &[1], &me(), &[], &[])
+            .unwrap();
+        for _ in 0..25 {
+            now += 0.1;
+            s.update(&p, &ctx(now), &me(), &[], 0.1, &mut out);
+        }
+        let (_, triggered) = s
+            .start_grounded_lunge(&p, 0.0, 0.0, me().position)
+            .expect("ready grounded lunge");
+        assert!(matches!(triggered, Action::Rpc { index, payload, .. }
+            if index == p.lunge && payload == [lunge_state::TRIGGERED]));
+
+        s.on_command(&p, &ctx(now), p.focus_key, &[0], &me(), &[], &[])
+            .unwrap();
+        let airborne = Me {
+            grounded: false,
+            ..me()
+        };
+        out.clear();
+        // Longer than the normal focus fade, but not a landing.
+        for _ in 0..25 {
+            now += 0.1;
+            s.update(&p, &ctx(now), &airborne, &[], 0.1, &mut out);
+        }
+        assert_eq!(s.lunge_state, lunge_state::TRIGGERED);
+        assert!(
+            s.focus_target(),
+            "effective focus still mutes the soundtrack"
+        );
+        assert_eq!(s.focus_state, 1.0);
+        let focus = s.focus_rpc_payload(0);
+        assert!(NetworkReader::new(&focus).read_i16().unwrap() < 0);
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Rpc { index, .. } if *index == p.lunge))
+        );
+
+        out.clear();
+        now += 0.1;
+        s.update(&p, &ctx(now), &me(), &[], 0.1, &mut out);
+        assert_eq!(s.lunge_state, lunge_state::LAND_REGULAR);
+        assert!(!s.focus_target());
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::Rpc { index, payload, .. }
+            if *index == p.lunge && payload == &[lunge_state::LAND_REGULAR]))
+        );
+
+        for _ in 0..25 {
+            now += 0.1;
+            s.update(&p, &ctx(now), &me(), &[], 0.1, &mut out);
+        }
+        assert_eq!(s.focus_state, 0.0);
+        assert_eq!(s.lunge_state, lunge_state::NONE);
     }
 
     #[test]
