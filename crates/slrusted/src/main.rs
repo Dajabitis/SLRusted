@@ -103,6 +103,31 @@ fn take_admin_round_restart_request(
     }
     std::mem::take(pending)
 }
+
+/// Admit one complete owner tick only after the collision result has been installed.
+/// Anchor simulation time on first readiness, even between scheduled ticks: loading
+/// time must not be replayed as gameplay. Wall, network and idle cadence keep running.
+fn take_gameplay_delta(
+    last_simulation_time: &mut f64,
+    simulation_now: f64,
+    due: bool,
+    physics_was_settled: bool,
+    physics_settled: bool,
+) -> Option<f64> {
+    if !physics_settled {
+        return None;
+    }
+    if !physics_was_settled {
+        *last_simulation_time = simulation_now;
+    }
+    if !due {
+        return None;
+    }
+    let dt = (simulation_now - *last_simulation_time).max(0.0);
+    *last_simulation_time = simulation_now;
+    Some(dt)
+}
+
 /// `ServerLogs.AppendLog` writes queued entries every 100 ms.
 const SERVER_LOGS_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 /// `CustomNetworkManager.FastRestartDelay`.
@@ -4380,37 +4405,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "profiling")]
         drop(_profile_auth_fixed);
         let gameplay_due = idle.gameplay_due(Instant::now());
-        let simulation_dt = (simulation_now - last_gameplay_simulation_time).max(0.0);
+        let physics_was_settled = physics_settled;
         let game_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_game_tick = sl_profiling::begin(sl_profiling::scopes::GAME_TICK);
-        if gameplay_due && physics_settled {
-            if adaptive_physics {
-                let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
-                session.set_pickup_physics_deadline(frame_start + period);
-            }
-            last_gameplay_simulation_time = simulation_now;
-            players.update(&mut world, now)?;
-            doors.update(&mut world, simulation_dt as f32);
-            for message in session.update_scp914(
-                &players,
-                &mut world,
-                &mut driver.mirror,
-                &mut doors,
-                now,
-                simulation_dt,
-            ) {
-                log(message);
-            }
-            if let Some(l) = session.update_map_with_simulation(
-                &mut world,
-                &mut doors,
-                now,
-                simulation_dt as f32,
-            ) {
-                log(l);
-            }
-        }
         // A build that never answers must not freeze the round forever.
         if !physics_settled && collision_build_started.elapsed() > Duration::from_secs(30) {
             return Err(
@@ -4517,7 +4515,37 @@ fn run() -> Result<(), Box<dyn Error>> {
                 physics_settled = true;
             }
         }
-        if gameplay_due && physics_settled {
+        if let Some(simulation_dt) = take_gameplay_delta(
+            &mut last_gameplay_simulation_time,
+            simulation_now,
+            gameplay_due,
+            physics_was_settled,
+            physics_settled,
+        ) {
+            if adaptive_physics {
+                let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
+                session.set_pickup_physics_deadline(frame_start + period);
+            }
+            players.update(&mut world, now)?;
+            doors.update(&mut world, simulation_dt as f32);
+            for message in session.update_scp914(
+                &players,
+                &mut world,
+                &mut driver.mirror,
+                &mut doors,
+                now,
+                simulation_dt,
+            ) {
+                log(message);
+            }
+            if let Some(l) = session.update_map_with_simulation(
+                &mut world,
+                &mut doors,
+                now,
+                simulation_dt as f32,
+            ) {
+                log(l);
+            }
             for pass in 0..2 {
                 let changed = doors.take_changed(&world);
                 for &(door, open) in &changed {
@@ -4615,8 +4643,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
             }
-        }
-        if gameplay_due && physics_settled {
             if let Some(previous) = previous_gameplay_start {
                 metrics.record(
                     sl_metrics::Probe::FrameInterval,
@@ -5151,7 +5177,56 @@ fn metrics_report(metrics: &Metrics) -> Vec<String> {
 
 #[cfg(test)]
 mod round_restart_admission_tests {
-    use super::{NextRoundAction, take_admin_round_restart_request};
+    use super::{NextRoundAction, take_admin_round_restart_request, take_gameplay_delta};
+
+    #[test]
+    fn collision_readiness_admits_one_full_tick_without_replaying_load_time() {
+        let mut last = 0.0;
+        // A pending build cannot start gameplay even when the cadence is due.
+        assert_eq!(
+            take_gameplay_delta(&mut last, 2.0, true, false, false),
+            None
+        );
+        assert_eq!(last, 0.0);
+
+        // A result landing on a due frame admits the whole tick, starting at dt=0.
+        assert_eq!(
+            take_gameplay_delta(&mut last, 3.0, true, false, true),
+            Some(0.0)
+        );
+        assert_eq!(
+            take_gameplay_delta(&mut last, 3.125, false, true, true),
+            None
+        );
+        assert_eq!(
+            take_gameplay_delta(&mut last, 3.25, true, true, true),
+            Some(0.25)
+        );
+        assert_eq!(
+            take_gameplay_delta(&mut last, 3.5, true, true, true),
+            Some(0.25)
+        );
+
+        // After a restart a result may land between two due frames. The first
+        // complete tick gets only the interval since readiness, not the build.
+        assert_eq!(
+            take_gameplay_delta(&mut last, 7.0, true, false, false),
+            None
+        );
+        assert_eq!(
+            take_gameplay_delta(&mut last, 8.0, false, false, true),
+            None
+        );
+        assert_eq!(last, 8.0);
+        assert_eq!(
+            take_gameplay_delta(&mut last, 8.125, true, true, true),
+            Some(0.125)
+        );
+        assert_eq!(
+            take_gameplay_delta(&mut last, 8.375, true, true, true),
+            Some(0.25)
+        );
+    }
 
     #[test]
     fn in_process_restart_waits_for_collision_readiness_and_is_taken_once() {
