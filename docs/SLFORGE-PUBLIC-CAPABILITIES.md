@@ -14,6 +14,25 @@ fn request_arrivals_floor(game: &mut Game<'_>) -> Result {
 
 As with C# `Elevator.TrySend(ElevatorGroup.GateA01, 1)`, level indices are zero-based and resolved against the current map. Success means accepted or queued, not arrived; these calls do not change lock reasons or raise the player-interaction event `ElevatorUsed`.
 
+For a role-play event that enables the standard lock on the other landings,
+a Rust callback can use the same dynamic lock as C# `Elevator.TrySetDynamicLock`:
+
+```rust
+use sl_game::slforge_sdk::{ElevatorGroup, Game, Result};
+
+// Call from an owner callback with doors attached; use false when the event ends.
+fn set_event_elevator_mode(game: &mut Game<'_>, active: bool) -> Result {
+    game.set_elevator_dynamic_lock(ElevatorGroup::GateA01, active)
+}
+```
+
+This applies the shared admin-command reason to the other floors, not to the
+destination. Clearing it preserves other reasons, but does not restore an
+older owner of that same shared reason. Coordinate the use of this bit with
+other code. The setting is not swept on plugin unload, and is not an
+interlock, a permission change, or a player interaction. A missing chamber
+or door context returns `Error::Unavailable` without changing the map.
+
 ## First slice: one private reply, never to the next occupant
 
 A command like `rp-status` used to require posting an owner action and re-resolving the managed command context yourself. The Rust high-level command exposed arguments and a console flag, not a sender. Using a typed player ID supplied by the caller would change whose status was read. The new path needs no user-supplied ID, native calls or generation arithmetic.
@@ -106,7 +125,7 @@ Use [C# example](../slforge/tests/FixturePlugin/AdminCommands.cs) and [Rust exam
 | Source / operation | Meaning and 15.0 anchor | Rust | C# | Status / owner | Test, difference or blocker |
 |---|---|---|---|---|---|
 | E Room.cs:42 `List`, Doors/Door.cs:65 `List` | L Room, Door; N MapGeneration.RoomIdentifier | `Game::rooms/doors`, `Door::room`, `Room::doors` | `Map.Rooms/Doors`, `Door.TryGetRoom`, `Room.Doors` | EQUIVALENT 2/6 | R/M WorldInteraction verifies bidirectional membership for one real entrance. |
-| E Doors/Door.cs:125 `IsOpen`, Lift.cs:129 `Status` | N DoorVariant/ElevatorChamber | bus `DoorInteracted/ElevatorUsed`, `Game::send_elevator` | `Door.SetOpen/SetLock`, `Elevator.TrySend/TrySetDynamicLock` | PARTIAL 2/6 | Rust can set/queue the elevator destination; door controls and dynamic elevator locks remain managed-only. Door target is not physical closure; no interlock or pre-interaction veto implied. |
+| E Doors/Door.cs:125 `IsOpen`, Lift.cs:129 `Status` | N DoorVariant/ElevatorChamber | bus `DoorInteracted/ElevatorUsed`, `Game::send_elevator/set_elevator_dynamic_lock` | `Door.SetOpen/SetLock`, `Elevator.TrySend/TrySetDynamicLock` | PARTIAL 2/6 | Destination and dynamic elevator lock share the existing game path; individual door controls remain managed-only. Door target is not physical closure; no interlock or pre-interaction veto implied. |
 | E Lockers/Locker.cs:219 `AddItem(ItemType)`, Generator.cs:99 `IsEngaged` | L Locker, Generator | bus `LockerToggled/GeneratorEngaged` | `Facility.TryEngageAllGenerators`, notices | PARTIAL 2/6 | Missing locker content and per-generator controls. |
 | E Pickups/Pickup.cs:569 `CreateAndSpawn` | L Pickup, N ItemPickupBase | `Game::spawn_pickup`, `Pickup::destroy` | `Map.SpawnPickup`, `Pickup.Destroy` | EQUIVALENT 2/6 | R/M own medkit spawn, discovery, destruction; original object retained. No full pickup option parity. |
 | E Ragdoll.cs:387 `CreateAndSpawn` | L Ragdoll; N RagdollManager | — | — | MISSING 2/6 | No validated public corpse lifecycle, serial binding or late-join replay. |

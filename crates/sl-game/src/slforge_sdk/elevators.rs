@@ -49,6 +49,23 @@ impl Game<'_> {
             .set_elevator_destination(group, level, true, self.world);
         Ok(())
     }
+
+    /// Set or clear the same shared dynamic admin lock as C# Elevator.TrySetDynamicLock.
+    ///
+    /// The current destination is not locked by this mode. This is a trusted facility
+    /// operation, not a player button press, and raises no player-interaction event.
+    /// Returns [Error::Unavailable] if the current map has no such chamber or the
+    /// owner context has no door registry. The setting is not a plugin-owned resource.
+    pub fn set_elevator_dynamic_lock(&mut self, group: ElevatorGroup, locked: bool) -> Result {
+        let group = group as i32;
+        let doors = self.doors.as_deref_mut().ok_or(Error::Unavailable)?;
+        if !self.session.elevators().has_chamber(group) {
+            return Err(Error::Unavailable);
+        }
+        self.session
+            .set_elevator_dynamic_lock(self.world, doors, group, locked);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -64,7 +81,7 @@ mod tests {
     use sl_proto::{ObjectTemplate, Schema, Templates};
 
     use super::*;
-    use crate::doors::Doors;
+    use crate::doors::{Doors, lock};
     use crate::elevators::{ElevatorData, Elevators, Sequence};
     use crate::player::PlayerFactory;
     use crate::players::Players;
@@ -105,8 +122,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn typed_elevator_send_validates_and_preserves_a_queued_destination() {
+    struct Fixture {
+        session: Session,
+        players: Players,
+        world: World,
+        server: MirrorServer,
+        doors: Doors,
+        floors: [u32; 2],
+    }
+
+    fn fixture(register_doors: bool) -> Fixture {
         let schema: Arc<Schema> = Arc::new(
             serde_json::from_value(json!({
                 "messages": [], "behaviours": [],
@@ -159,17 +184,42 @@ mod tests {
         let mut door = identity(3, "Door", &["Interactables.Interobjects.ElevatorDoor"]);
         let mut world = World::new();
         let mut server = MirrorServer::new(Default::default());
-        let target = ElevatorGroup::GateA01;
+        let mut doors = Doors::new(schema.clone());
         door.behaviours[0].elevator = Some(ElevatorDoorData {
             group: group::GATE_A01,
             target_position: [0.0; 3],
             top_position: [0.0; 3],
             bottom_position: [0.0; 3],
         });
-        for height in [-10.0, 10.0] {
-            let id = world.spawn(&mut server, NetObject::new(0, 3, vec![]), None, 0.0);
-            elevators.add_door(id, &door, [0.0, height, 0.0], door.local_rotation);
+        if register_doors {
+            let component = &mut door.behaviours[0];
+            component.door = Some(
+                serde_json::from_value(json!({
+                    "permissions": 0, "require_all": false, "cooldown": 1.0,
+                }))
+                .unwrap(),
+            );
+            component.state =
+                ComponentState::new(SyncVars::new(vec![2], vec![vec![0], vec![0; 2]]), 0);
+            component.sync_vars = vec![
+                ("TargetState".into(), "bool".into()),
+                ("ActiveLocks".into(), "ushort".into()),
+            ];
         }
+        let floors = [-10.0, 10.0].map(|height| {
+            let object = if register_doors {
+                crate::objects::instantiate(&door)
+            } else {
+                NetObject::new(0, 3, vec![])
+            };
+            let id = world.spawn(&mut server, object, None, 0.0);
+            let position = [0.0, height, 0.0];
+            if register_doors {
+                doors.add(id, &door, position, door.local_rotation);
+            }
+            elevators.add_door(id, &door, position, door.local_rotation);
+            id
+        });
         elevators.spawn_chambers(
             &schema,
             &templates,
@@ -178,7 +228,6 @@ mod tests {
             &mut StepRng::new(0, 0),
             0.0,
         );
-        let mut doors = Doors::new(schema.clone());
         let mut session = Session::new(
             Default::default(),
             schema,
@@ -188,6 +237,27 @@ mod tests {
             20,
         );
         session.set_elevators(elevators);
+        Fixture {
+            session,
+            players,
+            world,
+            server,
+            doors,
+            floors,
+        }
+    }
+
+    #[test]
+    fn typed_elevator_send_validates_and_preserves_a_queued_destination() {
+        let Fixture {
+            mut session,
+            players,
+            mut world,
+            mut server,
+            mut doors,
+            ..
+        } = fixture(false);
+        let target = ElevatorGroup::GateA01;
         let _ = session.update_map(&mut world, &mut doors, 1.0);
         assert_eq!(session.elevators().destination(group::GATE_A01), Some(0));
 
@@ -224,5 +294,78 @@ mod tests {
         assert_eq!(session.elevators().destination(group::GATE_A01), Some(1));
         let _ = session.update_map(&mut world, &mut doors, 7.0);
         assert_eq!(session.elevators().destination(group::GATE_A01), Some(0));
+    }
+
+    #[test]
+    fn typed_elevator_dynamic_lock_changes_only_its_shared_reason() {
+        let Fixture {
+            mut session,
+            players,
+            mut world,
+            mut server,
+            mut doors,
+            floors: [lower, upper],
+        } = fixture(true);
+        let target = ElevatorGroup::GateA01;
+        let _ = session.update_map(&mut world, &mut doors, 1.0);
+        assert_eq!(session.elevators().destination(group::GATE_A01), Some(0));
+        assert_eq!(
+            session.elevators().dynamic_lock(group::GATE_A01),
+            Some(false)
+        );
+        doors.change_lock(&mut world, upper, lock::ISOLATION, true);
+        let lock_bytes = |world: &World, id: u32| {
+            let vars = &world.get(id).unwrap().components[0].state().sync_vars;
+            u16::from_le_bytes(vars.get(1).try_into().unwrap())
+        };
+        assert_eq!(lock_bytes(&world, lower), 0);
+        assert_eq!(lock_bytes(&world, upper), lock::ISOLATION);
+
+        {
+            let mut game = Game::new(&mut session, &players, &mut world, &mut server, 1.0);
+            assert_eq!(
+                game.set_elevator_dynamic_lock(target, true),
+                Err(Error::Unavailable)
+            );
+            let mut game = game.with_doors(&mut doors);
+            assert_eq!(
+                game.set_elevator_dynamic_lock(ElevatorGroup::GateB, true),
+                Err(Error::Unavailable)
+            );
+        }
+        assert_eq!(
+            session.elevators().dynamic_lock(group::GATE_A01),
+            Some(false)
+        );
+        assert_eq!(lock_bytes(&world, lower), 0);
+        assert_eq!(lock_bytes(&world, upper), lock::ISOLATION);
+
+        {
+            let mut game = Game::new(&mut session, &players, &mut world, &mut server, 1.0)
+                .with_doors(&mut doors);
+            assert_eq!(game.set_elevator_dynamic_lock(target, true), Ok(()));
+        }
+        assert_eq!(
+            session.elevators().dynamic_lock(group::GATE_A01),
+            Some(true)
+        );
+        assert_eq!(lock_bytes(&world, lower), 0);
+        assert_eq!(
+            lock_bytes(&world, upper),
+            lock::ISOLATION | lock::ADMIN_COMMAND
+        );
+
+        {
+            let mut game = Game::new(&mut session, &players, &mut world, &mut server, 1.0)
+                .with_doors(&mut doors);
+            assert_eq!(game.set_elevator_dynamic_lock(target, false), Ok(()));
+        }
+        assert_eq!(
+            session.elevators().dynamic_lock(group::GATE_A01),
+            Some(false)
+        );
+        assert_eq!(session.elevators().destination(group::GATE_A01), Some(0));
+        assert_eq!(lock_bytes(&world, lower), 0);
+        assert_eq!(lock_bytes(&world, upper), lock::ISOLATION);
     }
 }
