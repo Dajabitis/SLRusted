@@ -714,7 +714,8 @@ impl Session {
         })
     }
 
-    /// `FlyingCorpse.ServerGrant`: a scaled ragdoll 6.05 m ahead, thrown away.
+    /// `FlyingCorpse.ServerGrant`: spawn a scaled ragdoll at the camera ray hit.
+    /// The native follow-up impulse on each linked Rigidbody is not simulated here.
     fn spawn_flying_corpse(
         &mut self,
         conn: ConnectionId,
@@ -750,7 +751,17 @@ impl Session {
         let nickname = format!("SCP-2536-{}", rng.gen_range(6..self.order.len().max(7)));
         let handler =
             crate::damage::DamageHandler::universal(0.0, crate::damage::translation::ASPHYXIATED);
-        let rotation = crate::geometry::euler(camera.pitch, camera.yaw, 0.0);
+        // Unity LookRotation uses world up and points prefab +Z along this vector.
+        // Unity Euler's positive X points down, unlike Camera::pitch.
+        let [x, y, z] = sub(position, add(camera.position, [0.0, 5.0, 0.0]));
+        let horizontal = x.hypot(z);
+        // For a vertical forward direction the shortest rotation from +Z has only pitch.
+        let yaw = if horizontal == 0.0 {
+            0.0
+        } else {
+            x.atan2(z).to_degrees()
+        };
+        let rotation = crate::geometry::euler((-y).atan2(horizontal).to_degrees(), yaw, 0.0);
         self.ragdolls.spawn_at(
             world,
             server,
@@ -1658,6 +1669,138 @@ mod tests {
         );
         assert_eq!(session.effect_intensity(3, "AnomalousTarget"), 0);
         assert_eq!(session.effect_intensity(5, "AnomalousTarget"), 0);
+    }
+
+    #[test]
+    fn pb1_flying_corpse_faces_the_spawn_from_above_the_givers_camera() {
+        use crate::damage::Ragdolls;
+        use crate::geometry::{read_low_precision_quaternion, yaw_rotation};
+        use crate::player::{PlayerConfig, PlayerFactory};
+        use crate::session::SessionConfig;
+        use crate::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+        use crate::waypoints::{RelativePosition, Waypoints};
+        use mirror_proto::{NetworkReader, NetworkWriter};
+        use rand::SeedableRng;
+        use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+        use std::{path::PathBuf, sync::Arc};
+
+        let root = std::env::var_os("SLRUSTED_TEST_DATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let [schema, identities, roles] = [
+            "schema/schema.json",
+            "world/identities.json",
+            "world/roles.json",
+        ]
+        .map(|path| root.join(path));
+        if [&schema, &identities, &roles]
+            .iter()
+            .any(|path| !path.exists())
+        {
+            assert_ne!(
+                std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
+                Ok("1"),
+                "missing FlyingCorpse fixtures under {}",
+                root.display()
+            );
+            eprintln!("skipped: missing FlyingCorpse fixtures");
+            return;
+        }
+        let schema = Arc::new(sl_proto::Schema::load(&schema).unwrap());
+        let templates = Templates::load(&schema, &identities).unwrap();
+        let roles: Vec<HumanRoleData> =
+            serde_json::from_slice(&std::fs::read(roles).unwrap()).unwrap();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(2536);
+        let mut session = Session::new(
+            SessionConfig::default(),
+            schema.clone(),
+            RoleSpawnpoints::new(&roles, &sl_mapgen::Facility::default(), &mut rng),
+            Waypoints::from_net_ids(vec![(5, [0.0; 3])]),
+            None,
+            20,
+        );
+        session.set_ragdolls(Ragdolls::new(&roles, &templates));
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        let mut players = Players::new(
+            PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
+            "flying-corpse".into(),
+        );
+        players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+        server.on_connected(1, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, 1, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(1);
+        session.set_role(
+            1,
+            role::SCP_3114,
+            &players,
+            &mut world,
+            &mut server,
+            0.0,
+            &mut rng,
+        );
+        assert!(session.teleport(1, [0.0, 1.0, 0.0], &mut server, 0.0));
+
+        let camera = session.camera(1, session.roles.get(&1).unwrap());
+        let forward = camera.forward();
+        assert!(forward[1].abs() < 0.001, "fixture must be looking level");
+        // A one-metre slab whose near face is 3 m from the camera.
+        let wall = Affine::from_pose(
+            add(camera.position, scale(forward, 3.5)),
+            yaw_rotation(camera.yaw),
+        );
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![(Shape::Box, wall, 0, false, 0, 1)],
+        );
+        session.set_physics(physics, &world);
+        session
+            .grant_special_gift(
+                1,
+                SpecialGift::FlyingCorpse,
+                &players,
+                &mut world,
+                &mut server,
+                1.0,
+                &mut rng,
+            )
+            .unwrap();
+
+        let mut spawned = session.ragdoll_infos();
+        let (id, info) = spawned
+            .next()
+            .expect("gift actually spawns a ragdoll at the hit");
+        assert!(spawned.next().is_none());
+        let expected_pos = add(add(camera.position, scale(forward, 3.0)), [0.0, 0.5, 0.0]);
+        let expected_forward = normalized(add(scale(forward, 3.0), [0.0, -4.5, 0.0]));
+        assert!(length(sub(info.position, expected_pos)) < 0.001);
+        let identity = world.get(id).unwrap();
+        assert!(
+            length(sub(
+                rotate(identity.rotation, [0.0, 0.0, 1.0]),
+                expected_forward
+            )) < 0.001
+        );
+
+        let wire = identity.components[0].state().sync_vars.get(0);
+        let mut prefix = NetworkWriter::new();
+        prefix
+            .write_u8(info.role as u8)
+            .write_string(Some(&info.nickname));
+        info.handler.write_handler(&mut prefix, [0.0; 3]);
+        assert!(wire.starts_with(prefix.as_bytes()));
+        let mut fields = NetworkReader::new(&wire[prefix.as_bytes().len()..]);
+        let position = RelativePosition::read(&mut fields).unwrap();
+        assert!(length(sub(session.waypoints.world(&position), expected_pos)) < 0.01);
+        let rotation = read_low_precision_quaternion(&mut fields).unwrap();
+        assert!(length(sub(rotate(rotation, [0.0, 0.0, 1.0]), expected_forward)) < 0.03);
     }
 
     #[test]
