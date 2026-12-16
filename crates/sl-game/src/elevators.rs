@@ -814,7 +814,10 @@ impl Elevators {
             .sum::<f32>()
             .sqrt();
         let floor_locks = floor_door.map_or(0, |d| doors.locks(world, d));
-        let destination_locks = doors.locks(world, c.doors[c.destination].net_id);
+        // DestinationDoor reads the last applied DestinationLevel, not a pending
+        // SyncVar written by an earlier call in this owner tick.
+        let committed_level = c.last_set.unwrap_or(c.destination);
+        let destination_locks = doors.locks(world, c.doors[committed_level].net_id);
         let reason = if distance > crate::doors::MAX_DISTANCE {
             "out_of_reach"
         } else if floor_locks != 0 {

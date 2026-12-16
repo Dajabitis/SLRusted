@@ -820,6 +820,50 @@ fn parity15_lift_miniwave_skips_launch_close_and_stays_shut_at_staging() {
     assert!(f.doors.open_states(&f.world).contains(&(stops[0].0, true)));
 }
 
+#[test]
+#[ignore = "requires extracted stock PB1 facility data"]
+fn pb1_lift_panel_reads_current_floor_lock_while_admin_call_is_pending() {
+    let mut f = Fixture::new(&[]).expect("PB1 fixture missing");
+    let group = group::GATE_A01;
+    assert_eq!(f.sequence(), Sequence::Ready);
+    let committed = f.level();
+    let pending = 1 - committed;
+    let stops = f.session.elevators().group_doors(group);
+    let active_door = stops[committed].0;
+    let pending_door = stops[pending].0;
+    let chamber = f.chamber_net_id();
+
+    // The remote admin send path accepts queueing; because the lift is Ready, it
+    // writes the new synced level immediately without applying it to the chamber.
+    f.session
+        .set_elevator_destination(group, pending, true, &mut f.world);
+    assert_eq!(f.sequence(), Sequence::Ready);
+    assert_eq!(f.level(), pending);
+    let reason = sl_game::doors::lock::ADMIN_COMMAND;
+    f.doors.change_lock(&mut f.world, active_door, reason, true);
+    assert_ne!(f.doors.locks(&f.world, active_door), 0);
+    assert_eq!(f.doors.locks(&f.world, pending_door), 0);
+    let accepted_while_current_locked =
+        f.session
+            .elevator_interact(THROWER, chamber, &mut f.world, &f.doors);
+
+    f.doors
+        .change_lock(&mut f.world, active_door, reason, false);
+    f.doors
+        .change_lock(&mut f.world, pending_door, reason, true);
+    assert_eq!(f.doors.locks(&f.world, active_door), 0);
+    assert_ne!(f.doors.locks(&f.world, pending_door), 0);
+    let accepted_while_pending_locked =
+        f.session
+            .elevator_interact(THROWER, chamber, &mut f.world, &f.doors);
+
+    assert_eq!(
+        (accepted_while_current_locked, accepted_while_pending_locked),
+        (false, true),
+        "the cabin panel must read the applied DestinationDoor in both lock directions",
+    );
+}
+
 /// The player's server motor, not a test teleport, must follow the Gate A cabin.
 #[test]
 fn passenger_rides_surface_elevator_without_position_overrides() {
