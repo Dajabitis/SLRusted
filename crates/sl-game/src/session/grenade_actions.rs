@@ -478,7 +478,12 @@ impl Session {
                 // The Surface room is on its own 100 m floor in the generated Facility.
                 let surface = (body[1] / 100.0).round_ties_even() == 3.0;
                 for (effect, seconds) in flash.effects_at(length(delta), facing, surface) {
-                    if effect == Effect::Flashed && seconds > 0.0 {
+                    if effect == Effect::Flashed {
+                        // PB1 only enables and counts a new flash, even when deafness and
+                        // blurring from the same grenade are still allowed to stack.
+                        if seconds <= 0.0 || self.effects.intensity(conn, Effect::Flashed) > 0 {
+                            continue;
+                        }
                         flash_hits += 1.0;
                     }
                     // `FlashbangGrenade`/`ExplosionGrenade` enable these with addDuration: true.
@@ -1032,5 +1037,137 @@ mod explosion_query_tests {
             explosion_blocked(&physics, [0.0; 3], 0, &candidates, Some(&mut executor)),
             vec![false; 3]
         );
+    }
+}
+
+#[cfg(test)]
+mod flash_tests {
+    use std::{path::PathBuf, sync::Arc};
+
+    use mirror_proto::{unbatch, unpack};
+    use sl_mapgen::{MapGenData, MapGenerator};
+
+    use super::*;
+    use crate::inventory::{Inventories, ItemData, item};
+    use crate::player::{PlayerConfig, PlayerFactory};
+    use crate::roles::role;
+    use crate::session::SessionConfig;
+    use crate::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+    use crate::waypoints::Waypoints;
+    use sl_net::ServerConfig;
+
+    #[test]
+    #[ignore = "requires extracted PB1 datapack via SLRUSTED_TEST_DATA"]
+    fn pb1_second_flash_does_not_refresh_blindness_or_count_another_hit() {
+        let data =
+            PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("required PB1 data"));
+        let schema = Arc::new(sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap());
+        assert_eq!(schema.game_version.as_deref(), Some("15.0.0"));
+        let templates = Templates::load(&schema, &data.join("world/identities.json")).unwrap();
+        let facility =
+            MapGenerator::new(&MapGenData::load(data.join("world/mapgen.json")).unwrap())
+                .unwrap()
+                .generate(424242);
+        let roles: Vec<HumanRoleData> =
+            serde_json::from_slice(&std::fs::read(data.join("world/roles.json")).unwrap()).unwrap();
+        let mut rng = rand::thread_rng();
+        let mut session = Session::new(
+            SessionConfig::default(),
+            schema.clone(),
+            RoleSpawnpoints::new(&roles, &facility, &mut rng),
+            Waypoints::from_net_ids(vec![(100, [0.0; 3])]),
+            None,
+            20,
+        );
+        let items =
+            ItemData::parse(&std::fs::read_to_string(data.join("world/items.json")).unwrap())
+                .unwrap();
+        session.set_inventories(Inventories::new(items));
+        assert!(session.set_grenade_templates(&templates) >= 2);
+
+        let factory =
+            PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+        let mut players = Players::new(factory, "salt".into());
+        let mut world = World::new();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+        for (conn, role) in [(1, role::CLASS_D), (2, role::SCIENTIST)] {
+            server.on_connected(conn, 0.0);
+            players
+                .on_add_player(&mut world, &mut server, conn, 0.0)
+                .unwrap()
+                .unwrap();
+            session.on_player_added(conn);
+            session.set_role(conn, role, &players, &mut world, &mut server, 0.5, &mut rng);
+            assert!(session.teleport(conn, [conn as f32 * 2.0, 1.0, 0.0], &mut server, 0.5));
+        }
+        let camera = session.camera(2, &session.roles[&2]);
+        let center = add(camera.position, camera.forward());
+        let attacker = session.attacker(1, &players).unwrap();
+        for (serial, now) in [(10, 1.0), (11, 1.1)] {
+            assert!(session.grenades.spawn(
+                1,
+                attacker.clone(),
+                item::GRENADE_FLASH,
+                serial,
+                None,
+                center,
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0; 3],
+                [0.0; 3],
+                &schema,
+                &session.waypoints,
+                &mut world,
+                &mut server,
+                now,
+                false,
+                None,
+            ));
+        }
+        assert_eq!(session.grenades.active.len(), 2);
+        let first = session.grenades.active[0].end + 0.01;
+        let second = session.grenades.active[1].end + 0.01;
+        let take_hitmarkers = |server: &mut MirrorServer, now| {
+            server.broadcast(now, |_| Vec::new());
+            let mut hits = 0;
+            while let Some(tx) = server.poll_transmit() {
+                if tx.conn == 1 {
+                    hits += unbatch(&tx.data)
+                        .unwrap()
+                        .1
+                        .iter()
+                        .filter(|message| {
+                            unpack(message).unwrap().0 == message_id(crate::damage::HITMARKER)
+                        })
+                        .count();
+                }
+            }
+            hits
+        };
+        let observed = [Effect::Flashed, Effect::Deafened, Effect::Blurred];
+        session.simulation_now = first;
+        session.update_grenades_prepared(&players, &mut world, &mut server, first, 0.0, None);
+        assert_eq!(session.grenades.active.len(), 1);
+        assert_eq!(take_hitmarkers(&mut server, first), 1);
+        let initial = observed.map(|effect| session.effects.time_left(2, effect, first).unwrap());
+        assert!(
+            initial
+                .iter()
+                .all(|duration| duration.is_finite() && *duration > 0.1)
+        );
+
+        let remaining_before_second =
+            observed.map(|effect| session.effects.time_left(2, effect, second).unwrap());
+        session.simulation_now = second;
+        session.update_grenades_prepared(&players, &mut world, &mut server, second, 0.0, None);
+        assert!(session.grenades.active.is_empty());
+        assert_eq!(take_hitmarkers(&mut server, second), 0);
+        let remaining_after_second =
+            observed.map(|effect| session.effects.time_left(2, effect, second).unwrap());
+        assert_eq!(remaining_after_second[0], remaining_before_second[0]);
+        for i in [1, 2] {
+            assert!((remaining_after_second[i] - initial[i] * 2.0).abs() < 1e-4);
+        }
+        println!("PB1_SECOND_FLASH_NO_REFRESH_VERIFIED=1");
     }
 }
