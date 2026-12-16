@@ -69,6 +69,19 @@ ID 30 has a label and ID 31 has none, so the latter takes the enum fallback.
 No original translation files are included here. Exact data-free case:
 pb1_role_list_includes_visible_roles_and_uses_role_id_localization.
 
+## Round time display
+
+The PB1 Remote Admin command roundtime (aliases rtime and rt) checks the
+quantized TimeSpan for zero, not the raw clock value. Its RoundStart.RoundLength
+uses TimeSpan.FromSeconds; the Dedicated Mono mscorlib.dll
+(SHA-256 EAF6B07FD716403E8FEDC054BDD1650142D1DC95D34C01D9485DE97B5A0DD84B)
+rounds nonnegative values to whole milliseconds with a half-up midpoint.
+The command now follows this before building its hh:mm:ss.fff text. The
+gameplay clock and existing server-stats formatter are unchanged. The command
+remains Remote Admin only with the same permission behavior.
+
+Data-free case: pb1_roundtime_quantizes_before_reporting_and_preserves_ra_routing.
+
 ## Gift checks
 
 Focused checks: pb1_random_gift_and_alias_are_remote_admin_only (no fixtures);

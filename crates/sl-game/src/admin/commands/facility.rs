@@ -849,7 +849,10 @@ fn lobby_lock(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 
 /// `TimeSpan.ToString("hh\:mm\:ss\.fff")`.
 pub(crate) fn format_round_time(seconds: f64) -> String {
-    let ms = (seconds * 1000.0).floor() as u64;
+    format_round_time_millis((seconds * 1000.0).floor() as u64)
+}
+
+fn format_round_time_millis(ms: u64) -> String {
     format!(
         "{:02}:{:02}:{:02}.{:03}",
         (ms / 3_600_000) % 24,
@@ -861,10 +864,22 @@ pub(crate) fn format_round_time(seconds: f64) -> String {
 
 /// `RoundTimeCommand`.
 fn round_time(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
-    match ctx.session.round_length(ctx.now) {
-        Some(t) if t > 0.0 => (true, format!("Round time: {}", format_round_time(t))),
-        _ => (false, "The round has not started yet!".to_owned()),
+    round_time_response(ctx.session.round_length(ctx.now))
+}
+
+fn round_time_response(elapsed_seconds: Option<f64>) -> Outcome {
+    // PB1's RoundLength uses Mono TimeSpan.FromSeconds. For nonnegative
+    // elapsed times it adds half a millisecond before truncating to ticks.
+    let ms = elapsed_seconds
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .map_or(0, |seconds| (seconds * 1000.0 + 0.5) as u64);
+    if ms == 0 {
+        return (false, "The round has not started yet!".to_owned());
     }
+    (
+        true,
+        format!("Round time: {}", format_round_time_millis(ms)),
+    )
 }
 
 fn warhead_subcommands() -> Registry {
@@ -2973,6 +2988,36 @@ mod tests {
     #[test]
     fn round_time_format() {
         assert_eq!(format_round_time(3725.5), "01:02:05.500");
+    }
+
+    #[test]
+    fn pb1_roundtime_quantizes_before_reporting_and_preserves_ra_routing() {
+        for elapsed in [None, Some(0.0), Some(0.0004)] {
+            assert_eq!(
+                round_time_response(elapsed),
+                (false, "The round has not started yet!".to_owned())
+            );
+        }
+        for (elapsed, expected) in [
+            (0.0005, "00:00:00.001"),
+            (59.9994, "00:00:59.999"),
+            (59.9996, "00:01:00.000"),
+            (86_399.9996, "00:00:00.000"),
+        ] {
+            assert_eq!(
+                round_time_response(Some(elapsed)),
+                (true, format!("Round time: {expected}"))
+            );
+        }
+        // Keep the existing, separate formatting for server stats.
+        assert_eq!(format_round_time(59.9996), "00:00:59.999");
+
+        let handlers = crate::admin::Handlers::new();
+        for name in ["roundtime", "rtime", "rt"] {
+            assert_eq!(handlers.remote_admin.get(name).unwrap().name, "roundtime");
+            assert!(handlers.game_console.get(name).is_none());
+            assert!(handlers.client.get(name).is_none());
+        }
     }
 
     #[test]
