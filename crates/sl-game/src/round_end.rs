@@ -58,6 +58,12 @@ impl ClassList {
         *count += 1;
     }
 
+    /// PB1 `RoundSummary.OnServerRoleSet`: a completed SCP-049 conversion
+    /// increases the starting zombie count even if the zombie later dies.
+    pub(crate) fn add_revived_zombie(&mut self) {
+        self.zombies += 1;
+    }
+
     pub fn add(&mut self, role_id: i8, team_id: u8) {
         let count = match team_id {
             team::CLASS_D => &mut self.class_ds,

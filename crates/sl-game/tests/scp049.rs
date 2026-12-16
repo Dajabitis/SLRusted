@@ -5,13 +5,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
+use mirror_proto::{
+    Message, NetworkReader, NetworkWriter, function_hash, message_id, unbatch, unpack,
+};
 use sl_game::damage::{HITMARKER, Ragdolls};
 use sl_game::fpc::{SyncData, write_player_id};
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::{ROLE_SYNC_INFO, role};
+use sl_game::round_end::{self, Winner};
 use sl_game::scp049::Scp049Params;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
@@ -67,7 +70,14 @@ struct Fixture {
 }
 
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    fixture_impl(false)
+}
+
+fn fixture_impl(with_round_summary: bool) -> Option<Fixture> {
+    let root = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        std::path::PathBuf::from,
+    );
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -109,6 +119,21 @@ fn fixture() -> Option<Fixture> {
     );
     session.set_scp049(params.clone());
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
+    if with_round_summary {
+        let template = templates
+            .scene
+            .iter()
+            .find(|template| template.behaviour_index(round_end::COMPONENT).is_some())
+            .expect("PB1 RoundSummary scene identity")
+            .clone();
+        let net_id = world.spawn(
+            &mut server,
+            sl_game::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        session.set_round_summary(net_id, template, 0.0);
+    }
     for conn in [1, 2] {
         server.on_connected(conn, 0.0);
         players
@@ -437,6 +462,69 @@ fn cancelled_resurrection_keeps_the_corpse_and_spectator() {
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
     assert_eq!(f.session.role(2).unwrap().position, position);
     assert!(f.world.get(corpse).is_some());
+}
+
+#[test]
+fn round_summary_counts_only_committed_scp049_conversions() {
+    use sl_plugin_api::Cancellable;
+
+    for veto in [false, true] {
+        let mut f = fixture_impl(true).expect("required PB1 SCP-049 and RoundSummary fixtures");
+        assert!(f.session.force_start(&mut f.world, 0.5));
+        place(&mut f.session, 1, 1.0, 0);
+        place(&mut f.session, 2, 0.0, 0);
+        f.update(1.0);
+        f.kill_victim(1.5);
+        let corpse = f.session.ragdoll_ids()[0];
+        if veto {
+            f.server
+                .plugin_events()
+                .subscribe::<sl_plugin_api::BeforeRoleChange>(|event| {
+                    if event.new_role() == role::SCP_049_2 {
+                        event.cancel();
+                    }
+                })
+                .unwrap();
+        }
+        let mut payload = NetworkWriter::new();
+        payload.write_u32(corpse).write_u8(0);
+        f.command(1, f.params.resurrect, payload.as_bytes(), 2.0);
+        f.update(9.5);
+        let expected_role = if veto {
+            role::SPECTATOR
+        } else {
+            role::SCP_049_2
+        };
+        assert_eq!(f.session.role(2).unwrap().role, expected_role);
+
+        f.update(20.0);
+        f.update(21.5);
+        let summary = f
+            .messages(21.5)
+            .into_iter()
+            .find_map(|(conn, packet)| {
+                if conn == 1
+                    && let Ok(Some(Message::Rpc(call))) = Message::decode(&packet)
+                    && call.function_hash == function_hash(round_end::SHOW)
+                {
+                    Some(call.payload)
+                } else {
+                    None
+                }
+            })
+            .expect("doctor receives the PB1 round summary");
+        let mut r = NetworkReader::new(&summary);
+        let start = std::array::from_fn::<_, 8, _>(|_| r.read_i32().unwrap());
+        let finish = std::array::from_fn::<_, 8, _>(|_| r.read_i32().unwrap());
+        assert_eq!(
+            start[5],
+            i32::from(!veto),
+            "one native Revived role assignment at most"
+        );
+        assert_eq!(finish[4], 1, "the doctor is still alive");
+        assert_eq!(finish[5], i32::from(!veto));
+        assert_eq!(r.read_u8().unwrap(), Winner::Anomalies as u8);
+    }
 }
 
 #[test]

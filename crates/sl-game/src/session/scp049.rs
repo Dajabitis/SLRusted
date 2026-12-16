@@ -428,6 +428,11 @@ impl Session {
         {
             return Vec::new();
         }
+        // Native RoundSummary records Revived in classlistStart. This path
+        // reached a committed SCP-049 conversion rather than a veto or replacement.
+        if let Some(summary) = &mut self.summary {
+            summary.end.starting.add_revived_zombie();
+        }
         self.ragdolls_alive.retain(|(id, _)| *id != net_id);
         self.ragdoll_records.remove(&net_id);
         world.destroy(server, net_id, now);
