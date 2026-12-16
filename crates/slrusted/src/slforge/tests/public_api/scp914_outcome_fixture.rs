@@ -203,3 +203,284 @@ fn scp914_item_outcomes_match_across_coreclr_and_rust_generations() {
     assert!(f.runtime.shutdown);
     println!("SLFORGE_SCP914_MIXED_OUTCOME_BRIDGE_VERIFIED=1");
 }
+
+#[test]
+#[ignore = "stage the local Scp914OutcomeProbe with the exact Host/SDK and PB1 fixtures"]
+fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
+    use sl_game::geometry::{add, rotate};
+    use sl_game::scp914::{Config, Instance, Recipes, interact};
+
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let (mut f, unrelated) = Harness::with_map();
+    let original_pos = f.world.get(unrelated).unwrap().position;
+    let data = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+    let templates =
+        sl_proto::Templates::load(&f.schema, &data.join("world/identities.json")).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(data.join("world/mapgen.json")).unwrap())
+        .unwrap()
+        .generate(12345);
+    let (objects, _) = sl_game::map::map_objects(&facility, &templates);
+    const SCRIPT: &str = "Scp914.Scp914Controller";
+    let station = objects
+        .iter()
+        .find(|entry| entry.template.behaviour_index(SCRIPT).is_some())
+        .expect("generated PB1 map must have SCP-914");
+    let cfg = Config::from_template(&station.template).unwrap().0;
+    let transform = |point| {
+        add(
+            station.world_position,
+            rotate(station.world_rotation, point),
+        )
+    };
+    let collider = |id| {
+        transform(
+            station
+                .template
+                .colliders
+                .iter()
+                .find(|c| {
+                    c.collider_id == id && c.target.as_ref().is_some_and(|t| t.script == SCRIPT)
+                })
+                .expect("stock SCP-914 control collider")
+                .point,
+        )
+    };
+    let door_names = station.template.behaviours[station.template.behaviour_index(SCRIPT).unwrap()]
+        .settings["Doors"]
+        .as_array()
+        .unwrap();
+    for door in objects.iter().filter(|o| {
+        o.instance == station.instance
+            && door_names
+                .iter()
+                .any(|name| name.as_str() == Some(o.template.object.as_str()))
+    }) {
+        let id = f.world.spawn(
+            &mut f.server,
+            sl_game::objects::instantiate(&door.template),
+            None,
+            0.0,
+        );
+        f.doors
+            .add(id, &door.template, door.world_position, door.world_rotation);
+        f.session.register_facility_object(
+            id,
+            &door.template,
+            door.world_position,
+            door.world_rotation,
+            Some(door.instance),
+            &mut f.world,
+        );
+    }
+    let station_id = f.world.spawn(
+        &mut f.server,
+        sl_game::objects::instantiate(&station.template),
+        None,
+        0.0,
+    );
+    f.session.register_facility_object(
+        station_id,
+        &station.template,
+        station.world_position,
+        station.world_rotation,
+        Some(station.instance),
+        &mut f.world,
+    );
+    f.session
+        .add_scp914(
+            station_id,
+            &station.template,
+            station.world_position,
+            station.world_rotation,
+        )
+        .unwrap();
+    let pose = Instance::from_template(
+        station_id,
+        &station.template,
+        station.world_position,
+        station.world_rotation,
+        vec![],
+        true,
+    )
+    .unwrap();
+    assert!(pose.contains(pose.intake_position));
+    assert!(
+        !pose.contains(original_pos),
+        "neighbor pickup must be outside the intake"
+    );
+
+    let items: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("world/items.json")).unwrap()).unwrap();
+    f.session
+        .set_scp914_recipes(Recipes::from_items_value(&items).unwrap());
+    for kind in [item::SCP2176, item::COIN] {
+        let asset = items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["item_type"].as_i64() == Some(i64::from(kind)))
+            .unwrap()["pickup"]["asset_id"]
+            .as_u64()
+            .unwrap() as u32;
+        f.session
+            .add_pickup_template(kind, templates.prefabs[&asset].clone(), Some(1.0));
+    }
+    let source_id = f
+        .session
+        .plugin_spawn_pickup(
+            item::SCP2176,
+            pose.intake_position,
+            [0., 0., 0., 1.],
+            &mut f.world,
+            &mut f.server,
+            0.0,
+        )
+        .unwrap();
+    let input = f
+        .session
+        .pickup_views(&f.world)
+        .into_iter()
+        .find(|p| p.net_id == source_id)
+        .unwrap();
+    f.connect();
+    f.session.set_role(
+        PLAYER,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.0,
+        &mut rand::thread_rng(),
+    );
+    let mut native = Plugins::default();
+    let trace = Trace::default();
+    native
+        .load(&mut game(&mut f), NativeProbe(trace.clone()))
+        .unwrap();
+    let activate = |fixture: &mut Harness, control| {
+        assert!(fixture.session.teleport(
+            PLAYER,
+            collider(control),
+            &mut fixture.server,
+            fixture.now
+        ));
+        assert!(fixture.session.interact_scp914(
+            PLAYER,
+            station_id,
+            control,
+            &fixture.players,
+            &mut fixture.world,
+            &mut fixture.server,
+            fixture.now,
+        ));
+    };
+    for _ in 0..2 {
+        activate(&mut f, interact::CHANGE_MODE);
+        let dt = cfg.knob_change_cooldown + 0.1;
+        f.now += dt;
+        f.session.update_scp914(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &mut f.doors,
+            f.now,
+            dt,
+        );
+    }
+    activate(&mut f, interact::ACTIVATE);
+
+    const REPORT: &str = "scp914-outcome-probe/outcome.tsv";
+    assert!(
+        !f.root.join("data").join(REPORT).exists(),
+        "fresh probe data required"
+    );
+    // One ordinary station cycle followed by the owner-frame world-event drain.
+    // No direct dispatch, packet, mocked recipe, socket, or external process.
+    let dt = 0.05;
+    for _ in 0..((cfg.total_sequence_time + 0.25) / dt).ceil() as usize {
+        f.now += dt;
+        f.session.update_scp914(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &mut f.doors,
+            f.now,
+            dt,
+        );
+    }
+    assert!(
+        f.world.get(source_id).is_none(),
+        "stock recipe consumed the source"
+    );
+    assert!(
+        !native.has_pending(),
+        "game state commits before delivering outcomes"
+    );
+    f.tick(0.0);
+    assert_eq!(native.drain(&mut game(&mut f)), Ok(1));
+    f.drain();
+    let outcomes = trace.lock().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    let outcome = &outcomes[0];
+    assert_eq!(outcome.setting(), Scp914ItemSetting::OneToOne);
+    assert_eq!(
+        outcome.source(),
+        Scp914ItemSource::WorldPickup {
+            item_type: item::SCP2176,
+            serial: input.serial,
+            net_id: source_id,
+        }
+    );
+    assert_eq!(outcome.outputs().len(), 12);
+    let receipt = f.read(REPORT);
+    assert_eq!(receipt.lines().count(), 1);
+    let cells: Vec<_> = receipt.trim_end().split('\t').collect();
+    assert_eq!(cells.len(), 16);
+    assert_eq!(cells[0], outcome.scene().to_string());
+    assert_eq!(cells[1], "2");
+    assert_eq!(
+        cells[2],
+        format!(
+            "WorldPickup,{},{},{},-",
+            item::SCP2176,
+            input.serial,
+            source_id
+        )
+    );
+    assert_eq!(cells[3], "12");
+    let mut distinct = std::collections::BTreeSet::new();
+    for (&output, cell) in outcome.outputs().iter().zip(&cells[4..]) {
+        let Scp914ItemOutput::WorldPickup {
+            item_type: item::COIN,
+            serial,
+            net_id,
+            position: Some(pos),
+            ammo_rounds: None,
+        } = output
+        else {
+            panic!("stock outcome must contain twelve actual coin pickups: {output:?}");
+        };
+        assert!(distinct.insert(serial));
+        assert_eq!(f.world.get(net_id).unwrap().position, pos);
+        let row: Vec<_> = cell.split(',').collect();
+        assert_eq!(row.len(), 7);
+        assert_eq!(row[0], "WorldPickup");
+        assert_eq!(row[1], item::COIN.to_string());
+        assert_eq!(row[2], serial.to_string());
+        assert_eq!(row[3], net_id.to_string());
+        let projected: Vec<_> = row[4]
+            .split(':')
+            .map(|n| n.parse::<f32>().unwrap())
+            .collect();
+        assert_eq!(projected, pos);
+        assert_eq!(row[5..], ["-", "-"]);
+    }
+    assert_eq!(f.world.get(unrelated).unwrap().position, original_pos);
+    drop(outcomes);
+    native.shutdown(&mut game(&mut f));
+    f.runtime.shutdown_with_bus(f.server.plugin_events());
+    assert!(f.runtime.shutdown);
+    println!("SLFORGE_SCP914_MIXED_STOCK_RECIPE_VERIFIED=1");
+}
