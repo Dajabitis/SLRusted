@@ -28,7 +28,8 @@ pub(super) struct Payload {
     revived: Identity,
 }
 
-pub(super) type Callback = unsafe extern "C" fn(*const Payload) -> i32;
+// netcorehost returns a ManagedFunction with the system ABI.
+pub(super) type Callback = unsafe extern "system" fn(*const Payload) -> i32;
 
 impl Host {
     pub(super) fn scp049_resurrection(
