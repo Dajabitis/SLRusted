@@ -137,6 +137,55 @@ fn retained_completion_buffers_do_not_leak_ids_across_windows() {
 }
 
 #[test]
+fn evicting_completed_history_preserves_a_reused_task_id() {
+    let workers = WorkerSnapshot::new(2, 0);
+    let config = PolicyConfig {
+        max_queue_depth: 1, // two admission records in the bounded history
+        ..PolicyConfig::default()
+    };
+    let mut engine = scheduler(config, CpuCapacity::new(2, 2_000_000));
+    let now = t(1_000);
+    let first = task(1, Priority::High, KIND_A, true, now);
+    let reused = task(1, Priority::High, KIND_B, true, now);
+    let other = task(2, Priority::High, KIND_A, true, now);
+
+    // Independent decisions can share the same microsecond timestamp.
+    assert!(
+        engine
+            .schedule(input(now, &[first], &[], workers))
+            .admitted(TaskId(1))
+    );
+    let finished = completion(1, KIND_A, Duration::from_millis(1));
+    assert!(
+        engine
+            .schedule(input(now, &[reused], &[finished], workers))
+            .admitted(TaskId(1))
+    );
+    assert!(
+        engine
+            .schedule(input(now, &[other], &[], workers))
+            .admitted(TaskId(2))
+    );
+
+    let measurement = completion(1, KIND_B, Duration::from_millis(3));
+    let decision = engine.schedule(input(now, &[], &[measurement], workers));
+    assert_eq!(engine.cost_model().known_ns(KIND_B), Some(3_000_000));
+    assert!(
+        !decision
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::UnknownCompletion { .. }))
+    );
+    let duplicate = engine.schedule(input(now, &[], &[measurement], workers));
+    assert!(
+        duplicate
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::UnknownCompletion { id: TaskId(1) }))
+    );
+}
+
+#[test]
 fn identical_histories_produce_identical_decisions() {
     let config = PolicyConfig::default();
     let capacity = CpuCapacity::new(4, 4_000_000);

@@ -97,8 +97,9 @@ pub struct AdaptiveScheduler {
     capacity_limitations: Vec<&'static str>,
     limitations_emitted: bool,
     overload_subsystem: Option<SubsystemId>,
-    inflight_ids: HashSet<TaskId>,
-    inflight_order: VecDeque<(TaskId, Timestamp)>,
+    inflight_ids: HashMap<TaskId, u64>,
+    inflight_order: VecDeque<(TaskId, u64)>,
+    next_ticket: u64,
     // Scratch buffers are retained between decisions so repeated windows reuse their capacity.
     completion_scratch: Vec<Completion>,
     completion_ids: HashSet<TaskId>,
@@ -131,8 +132,9 @@ impl AdaptiveScheduler {
             capacity_limitations: Vec::new(),
             limitations_emitted: false,
             overload_subsystem: None,
-            inflight_ids: HashSet::new(),
+            inflight_ids: HashMap::new(),
             inflight_order: VecDeque::new(),
+            next_ticket: 0,
             completion_scratch: Vec::new(),
             completion_ids: HashSet::new(),
         })
@@ -530,7 +532,7 @@ impl AdaptiveScheduler {
         for (index, admission) in admissions.iter_mut().enumerate() {
             admission.sequence = index + 1;
         }
-        self.remember_admissions(&admissions, input.now);
+        self.remember_admissions(&admissions);
 
         let (diagnostics, suppressed) = cap_diagnostics(diagnostics);
         Decision {
@@ -764,10 +766,10 @@ impl AdaptiveScheduler {
     }
 
     fn consume_completion(&mut self, id: TaskId) -> bool {
-        self.inflight_ids.remove(&id)
+        self.inflight_ids.remove(&id).is_some()
     }
 
-    fn remember_admissions(&mut self, admissions: &[Admission], now: Timestamp) {
+    fn remember_admissions(&mut self, admissions: &[Admission]) {
         let limit = self
             .config
             .max_queue_depth
@@ -775,13 +777,20 @@ impl AdaptiveScheduler {
             .clamp(1, MAX_INFLIGHT_IDS);
         for admission in admissions {
             let id = admission.request.id;
-            if !self.inflight_ids.insert(id) {
-                continue;
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.inflight_ids.entry(id) {
+                // A completed ID may be reused even at the same timestamp. Its old FIFO
+                // record must never evict a newer admission. Tickets cannot wrap within
+                // the bounded history, and completion still needs no queue scan.
+                let ticket = self.next_ticket;
+                self.next_ticket = ticket.wrapping_add(1);
+                slot.insert(ticket);
+                self.inflight_order.push_back((id, ticket));
             }
-            self.inflight_order.push_back((id, now));
         }
         while self.inflight_order.len() > limit {
-            if let Some((id, _)) = self.inflight_order.pop_front() {
+            if let Some((id, ticket)) = self.inflight_order.pop_front()
+                && self.inflight_ids.get(&id) == Some(&ticket)
+            {
                 self.inflight_ids.remove(&id);
             }
         }
