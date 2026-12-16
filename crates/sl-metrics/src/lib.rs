@@ -4,7 +4,7 @@
 //! Recording is a handful of relaxed atomic operations (no allocation, no locks, no clock
 //! formatting); the whole registry is off until [`Metrics::set_enabled`] turns it on, so an
 //! unconfigured server pays one relaxed load per probe. Histograms keep every sample in
-//! 64 log-spaced buckets from 1 µs to ~18 s, which bounds memory regardless of run length
+//! 64 log-spaced buckets starting at 1 µs, which bounds memory regardless of run length
 //! and gives mean/p50/p95/p99/max at bucket resolution.
 //!
 //! Security: this crate never formats player ids, user ids, addresses or keys. Metric names
@@ -17,8 +17,8 @@ mod export;
 pub use export::prometheus;
 pub mod http;
 
-/// Histogram bucket count. Bucket `i` covers durations below `2^((i+1)/2)` microseconds
-/// (two buckets per octave), from 1 µs up to ~18 s; the last bucket is the overflow.
+/// Two buckets per octave, starting at 1 microsecond. Each upper bound is
+/// inclusive (Prometheus le); the last bucket captures overflow.
 pub const BUCKETS: usize = 64;
 
 /// The upper bound of bucket `i` in nanoseconds (`+Inf` for the overflow bucket).
@@ -38,7 +38,7 @@ fn bucket_of(ns: u64) -> usize {
     let mut hi = BUCKETS - 1;
     while lo < hi {
         let mid = (lo + hi) / 2;
-        if ns < bucket_bound_ns(mid) {
+        if ns <= bucket_bound_ns(mid) {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -80,9 +80,16 @@ impl Histogram {
     }
 
     pub fn snapshot(&self) -> HistogramSnapshot {
+        self.snapshot_with_sum().0
+    }
+
+    // Preserve the accumulator for exposition. Multiplying the integer mean by
+    // the count loses the remainder and can make a cumulative sum decrease.
+    fn snapshot_with_sum(&self) -> (HistogramSnapshot, u64) {
         let count = self.count.load(Relaxed);
         let sum_ns = self.sum_ns.load(Relaxed);
         let buckets: [u64; BUCKETS] = std::array::from_fn(|i| self.buckets[i].load(Relaxed));
+        let max_ns = self.max_ns.load(Relaxed);
         // Approximate percentile: the upper bound of the bucket containing the rank.
         let percentile = |p: f64| -> u64 {
             if count == 0 {
@@ -93,20 +100,21 @@ impl Histogram {
             for (i, &n) in buckets.iter().enumerate() {
                 seen += n;
                 if seen >= rank {
-                    return bucket_bound_ns(i).min(self.max_ns.load(Relaxed).max(1));
+                    return bucket_bound_ns(i).min(max_ns);
                 }
             }
-            self.max_ns.load(Relaxed)
+            max_ns
         };
-        HistogramSnapshot {
+        let snapshot = HistogramSnapshot {
             count,
             mean_ns: sum_ns.checked_div(count).unwrap_or(0),
             p50_ns: percentile(0.50),
             p95_ns: percentile(0.95),
             p99_ns: percentile(0.99),
-            max_ns: self.max_ns.load(Relaxed),
+            max_ns,
             buckets,
-        }
+        };
+        (snapshot, sum_ns)
     }
 }
 

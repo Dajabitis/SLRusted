@@ -5,13 +5,14 @@
 
 use std::fmt::Write;
 
-use crate::{BUCKETS, Metrics, bucket_bound_ns};
+use crate::{BUCKETS, Metrics, PROBES, bucket_bound_ns};
 
 /// Renders the registry as Prometheus text. Histograms export cumulative `_bucket` counts
 /// with `le` in seconds, plus `_sum`/`_count`; counters and gauges export as-is.
 pub fn prometheus(m: &Metrics) -> String {
     let mut out = String::new();
-    for (probe, snap) in m.histograms() {
+    for probe in PROBES {
+        let (snap, sum_ns) = m.histogram(probe).snapshot_with_sum();
         let name = format!("slrusted_{}_seconds", probe.name());
         let _ = writeln!(out, "# TYPE {name} histogram");
         let mut cumulative = 0u64;
@@ -26,8 +27,9 @@ pub fn prometheus(m: &Metrics) -> String {
         }
         let _ = writeln!(
             out,
-            "{name}_sum {:.9}",
-            snap.mean_ns as f64 * snap.count as f64 / 1e9
+            "{name}_sum {}.{:09}",
+            sum_ns / 1_000_000_000,
+            sum_ns % 1_000_000_000
         );
         let _ = writeln!(out, "{name}_count {}", snap.count);
         let _ = writeln!(
@@ -280,6 +282,44 @@ mod tests {
         assert!(text.contains("slrusted_network_thread_in_flight_commands 7"));
         assert!(text.contains("slrusted_network_thread_in_flight_command_bytes 99"));
     }
+    #[test]
+    fn exact_boundaries_and_sum_survive_exposition() {
+        let m = Metrics::default();
+        m.set_enabled(true);
+        for ns in [0, 999, 1_000, 1_001, 1_414, 1_415] {
+            m.record(Probe::Frame, Duration::from_nanos(ns));
+        }
+        let text = prometheus(&m);
+        for expected in [
+            "slrusted_frame_seconds_bucket{le=\"0.000001000\"} 3",
+            "slrusted_frame_seconds_bucket{le=\"0.000001414\"} 5",
+            "slrusted_frame_seconds_bucket{le=\"0.000002000\"} 6",
+            "slrusted_frame_seconds_bucket{le=\"+Inf\"} 6",
+            "slrusted_frame_seconds_count 6",
+            "slrusted_frame_seconds_sum 0.000005829",
+        ] {
+            assert!(text.lines().any(|line| line == expected), "{expected}");
+        }
+        assert_eq!(m.histogram(Probe::Frame).snapshot().p50_ns, 1_000);
+    }
+
+    #[test]
+    fn zero_duration_does_not_lower_the_sum_or_inflate_percentiles() {
+        let m = Metrics::default();
+        m.set_enabled(true);
+        m.record(Probe::Frame, Duration::ZERO);
+        let snap = m.histogram(Probe::Frame).snapshot();
+        assert_eq!(
+            (snap.p50_ns, snap.p95_ns, snap.p99_ns, snap.max_ns),
+            (0, 0, 0, 0)
+        );
+
+        m.record(Probe::GameTick, Duration::from_nanos(1_000_000_001));
+        m.record(Probe::GameTick, Duration::ZERO);
+        let text = prometheus(&m);
+        assert!(text.contains("slrusted_game_tick_seconds_sum 1.000000001\n"));
+    }
+
     #[test]
     fn exposition_shape() {
         let m = Metrics::default();
