@@ -491,6 +491,69 @@ fn lifecycle_rejects_stale_handles_and_queued_work() {
 }
 
 #[test]
+fn rust_effect_extend_preserves_stack_identity_rate_state_and_tick_cadence() {
+    let Some(mut f) = fixture() else { return };
+    f.step(0.0);
+    let mut plugins = Plugins::default();
+    plugins.load(&mut f.game(), Bleeding).unwrap();
+    let pid = f.players.get(1).unwrap().player_id;
+    let p = f.game().player(pid).unwrap();
+    p.set_health(&mut f.game(), 50.0).unwrap();
+    let first = p
+        .effects()
+        .apply::<Bleeding>(&mut f.game(), 0.75, 2.0)
+        .unwrap();
+    let second = p
+        .effects()
+        .apply::<Bleeding>(&mut f.game(), 0.75, 1.0)
+        .unwrap();
+    assert_eq!(plugins.drain(&mut f.game()), Ok(2));
+    first.set_state(&mut f.game(), "first").unwrap();
+    second.set_state(&mut f.game(), "second").unwrap();
+    let incarnation = f.session.plugin_player_incarnation(1);
+    let ids = f
+        .session
+        .custom_effect_generations(1, incarnation, "public:bleeding");
+    assert_eq!(ids.len(), 2);
+
+    // Nonzero native healing rate exercises the existing compatibility parameter
+    // also available through ABI22; the public Rust helper must preserve it.
+    assert!(
+        f.session
+            .update_custom_effect_params(1, incarnation, ids[0], 2.0, 0.75, 4.0)
+    );
+    f.step(0.25);
+    for invalid in [0.0, -0.5, f32::NAN, f32::INFINITY] {
+        assert_eq!(first.extend(&mut f.game(), invalid), Err(Error::Invalid));
+    }
+    assert_eq!(first.extend(&mut f.game(), 3600.0), Err(Error::Rejected));
+    assert_eq!(first.extend(&mut f.game(), 0.5), Ok(()));
+    let live = |f: &Fixture, idx: usize| {
+        let (_, intensity, remaining, rate, state) = f
+            .session
+            .custom_effect_info(1, incarnation, ids[idx])
+            .unwrap();
+        (intensity, remaining, rate, state)
+    };
+    assert_eq!(live(&f, 0), (2.0, 1.0, 4.0, "first".into()));
+    assert_eq!(live(&f, 1), (1.0, 0.5, 0.0, "second".into()));
+
+    f.step(0.25); // Original first tick: 2 HP accrued + both existing damage callbacks.
+    assert_eq!(plugins.drain(&mut f.game()), Ok(2));
+    assert_eq!(p.health(&f.game()), Ok(37.0));
+    f.step(0.25); // The unextended sibling expires at its own deadline.
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    assert_eq!(second.extend(&mut f.game(), 1.0), Err(Error::Stale));
+    assert_eq!(first.state(&f.game()), Ok("first"));
+    f.step(0.25); // The remaining stack keeps its second tick (and native rate).
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    assert_eq!(p.health(&f.game()), Ok(29.0));
+    f.set_scientist(1);
+    assert_eq!(first.extend(&mut f.game(), 1.0), Err(Error::Stale));
+    plugins.shutdown(&mut f.game());
+}
+
+#[test]
 fn delayed_drain_preserves_only_ticks_from_a_started_expired_stack() {
     let Some(mut f) = fixture() else { return };
     f.step(0.0);

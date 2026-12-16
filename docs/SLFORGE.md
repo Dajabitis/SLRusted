@@ -501,6 +501,15 @@ if session.plugin_player_incarnation(conn) == incarnation
 }
 ```
 
+For a typed Rust effect, keep the exact handle returned by
+`player.effects().apply::<T>(game, duration, intensity)` or delivered to its
+callback. Call `effect.extend(game, 1.0)?` to add one simulation second to
+that stack, like C# `effect.TryExtend(1)`. Other stacks, intensity, native
+healing rate, opaque state and tick cadence stay unchanged. Owner-thread and
+generation checks still apply: expiry, role change, disconnect or unload cannot
+turn an old handle into a new stack. Extending an existing handle does not
+enumerate or grant access to any other plugin's effects.
+
 Executable examples with real item use, HP assertions and lifecycle checks:
 `crates/sl-game/tests/custom_items.rs` (`RegenProbe`) and
 `slforge/tests/CustomItemsFixture/CustomItemsFixture.cs` with

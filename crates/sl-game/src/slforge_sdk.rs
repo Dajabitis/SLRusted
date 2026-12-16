@@ -637,13 +637,47 @@ impl Effect {
             .lookup(self.player.conn, self.player.incarnation, self.generation)
             .ok_or(Error::Stale)?
             .heal_per_sec;
+        self.update_params(game, intensity, duration, rate)
+    }
+
+    /// Extend just this live stack by simulation seconds. Its intensity, healing
+    /// rate, state and original periodic tick cadence do not change.
+    ///
+    /// Non-finite or non-positive additions are invalid. An expired or retired
+    /// handle cannot revive a stack; the usual maximum remaining duration applies.
+    pub fn extend(self, game: &mut Game<'_>, seconds: f32) -> Result {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return Err(Error::Invalid);
+        }
+        self.player.check(game)?;
+        let instance = game
+            .session
+            .custom_effects
+            .lookup(self.player.conn, self.player.incarnation, self.generation)
+            .ok_or(Error::Stale)?;
+        let remaining = instance.expires_at - game.session.simulation_now;
+        if remaining <= 0.0 {
+            return Err(Error::Stale);
+        }
+        let duration = (remaining + f64::from(seconds)) as f32;
+        let (intensity, rate) = (instance.intensity, instance.heal_per_sec);
+        self.update_params(game, intensity, duration, rate)
+    }
+
+    fn update_params(
+        self,
+        game: &mut Game<'_>,
+        intensity: f32,
+        duration: f32,
+        heal_per_sec: f32,
+    ) -> Result {
         accepted(game.session.update_custom_effect_params(
             self.player.conn,
             self.player.incarnation,
             self.generation,
             intensity,
             duration,
-            rate,
+            heal_per_sec,
         ))
     }
 
