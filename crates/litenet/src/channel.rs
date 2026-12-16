@@ -676,6 +676,10 @@ impl ReliableChannel {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "keep the reliable receive tests adjacent to their channel implementation"
+)]
 mod receive_reorder_ack_tests {
     use super::*;
 
