@@ -1,0 +1,8 @@
+{
+  "id": "example.nvd-ads-pilot",
+  "entryAssembly": "NvdAdsPilot.dll",
+  "entryType": "SlForge.Examples.NvdAds.NvdAdsPilot",
+  "apiVersion": 1,
+  "dependencies": [],
+  "sharedAssemblies": []
+}

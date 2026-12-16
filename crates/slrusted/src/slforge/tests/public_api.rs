@@ -33,6 +33,7 @@ mod light_fixture;
 mod marker_fixture;
 mod medical_pulse_fixture;
 mod medkit_refill_fixture;
+mod nvd_ads_fixture;
 mod outcome_event_fixture;
 mod player_view_fixture;
 mod scene_fixture;
