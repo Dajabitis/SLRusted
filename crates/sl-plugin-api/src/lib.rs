@@ -339,6 +339,22 @@ pub struct RoleChangeCompleted {
     pub change_reason: String,
 }
 
+/// Copied identity for the committed SCP-049 conversion. Not a live handle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResurrectionPlayer {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub incarnation: u64,
+}
+
+/// A normal SCP-049 resurrection finished, after role and world changes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Scp049ResurrectionCompleted {
+    pub doctor: ResurrectionPlayer,
+    pub revived: ResurrectionPlayer,
+}
+
 /// Sender kinds for a plugin command attempt. Values cross to the managed host.
 pub mod command_sender {
     pub const SERVER_CONSOLE: i32 = 0;

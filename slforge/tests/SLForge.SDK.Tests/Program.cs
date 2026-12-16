@@ -66,6 +66,13 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} owner schedule assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_SCP049_EVENT_ONLY") == "1")
+            {
+                Scp049EventTests();
+                Console.WriteLine($"PASS: {assertions} SCP-049 outcome assertions");
+                return 0;
+            }
+            Scp049EventTests();
             Check(sizeof(EntityHandle) == 8, "handle ABI size");
             Check(sizeof(PlayerInfoNative) == 16, "player info ABI size");
             Check(sizeof(GameApiNative) == 7 * IntPtr.Size, "ABI 2 game table size");

@@ -3,6 +3,9 @@ namespace SLForge.SDK.Events;
 /// <summary>Typed event subscriptions owned by one plugin instance/generation.</summary>
 public interface IPluginEvents
 {
+    /// <summary>Observe a committed SCP-049 conversion. This is informational only.</summary>
+    IDisposable Scp049ResurrectionCompleted(Action<Scp049ResurrectionCompletedEvent> handler, int priority = 0) =>
+        throw new NotSupportedException("This event source does not support SCP-049 resurrection outcomes.");
     /// <summary>Scoped player lifecycle callbacks and synchronous staged decisions.</summary>
     PlayerSubscriptions Player { get; }
 
@@ -406,6 +409,15 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
+    readonly EventChannel<Scp049ResurrectionCompletedEvent> scp049Resurrection = new();
+
+    public IDisposable Scp049ResurrectionCompleted(Action<Scp049ResurrectionCompletedEvent> handler, int priority = 0) =>
+        scp049Resurrection.Subscribe(handler, priority);
+
+    internal bool HasScp049ResurrectionSubscribers => scp049Resurrection.HasSubscribers;
+
+    internal void DispatchScp049Resurrection(Scp049ResurrectionCompletedEvent value, Action<Exception> onError) =>
+        scp049Resurrection.Dispatch(value, onError);
     readonly EventChannel<RoleChangedEvent> roleChanged = new();
     readonly EventChannel<PlayerEvent> playerAdded = new();
     readonly EventChannel<PlayerEvent> playerJoined = new();
@@ -1184,5 +1196,6 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         customEffectAppliedHandlers.Clear();
         customEffectRemovedHandlers.Clear();
         customEffectTickedHandlers.Clear();
+        scp049Resurrection.Clear();
     }
 }

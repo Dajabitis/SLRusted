@@ -528,6 +528,117 @@ fn round_summary_counts_only_committed_scp049_conversions() {
 }
 
 #[test]
+fn scp049_completed_event_reports_only_committed_resurrection() {
+    use sl_game::slforge_sdk::{Game, Plugin, Plugins, Registration, Result};
+    use sl_plugin_api::{Cancellable, Scp049ResurrectionCompleted};
+    use std::sync::{Arc, Mutex};
+
+    struct Probe(Arc<Mutex<Vec<Scp049ResurrectionCompleted>>>);
+    impl Plugin for Probe {
+        const ID: &'static str = "scp049-outcome-probe";
+
+        fn register(&self, cx: &mut Registration<'_>) -> Result {
+            let events = self.0.clone();
+            cx.on_scp049_resurrection_completed(move |_game, value| {
+                events.lock().unwrap().push(value);
+                Ok(())
+            })
+        }
+    }
+
+    for veto in [false, true] {
+        let mut f = fixture_impl(true).expect("required PB1 SCP-049 fixtures");
+        place(&mut f.session, 1, 1.0, 0);
+        place(&mut f.session, 2, 0.0, 0);
+        f.update(1.0);
+        f.kill_victim(1.5);
+        let corpse = f.session.ragdoll_ids()[0];
+        let dead_life = f.session.plugin_player_incarnation(2);
+        let mut plugins = Plugins::default();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        plugins
+            .load(
+                &mut Game::new(&mut f.session, &f.players, &mut f.world, &mut f.server, 1.5),
+                Probe(events.clone()),
+            )
+            .unwrap();
+        if veto {
+            f.server
+                .plugin_events()
+                .subscribe::<sl_plugin_api::BeforeRoleChange>(|event| {
+                    if event.new_role() == role::SCP_049_2 {
+                        event.cancel();
+                    }
+                })
+                .unwrap();
+        }
+        let mut payload = NetworkWriter::new();
+        payload.write_u32(corpse).write_u8(0);
+        f.command(1, f.params.resurrect, payload.as_bytes(), 2.0);
+        assert!(
+            !plugins.has_pending(),
+            "mere ability invocation is not a completion"
+        );
+        f.update(9.5);
+        assert_eq!(f.world.get(corpse).is_some(), veto);
+        assert!(events.lock().unwrap().is_empty(), "callbacks are queued");
+        assert_eq!(
+            plugins.drain(&mut Game::new(
+                &mut f.session,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                9.5
+            )),
+            Ok(if veto { 0 } else { 1 })
+        );
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), usize::from(!veto));
+        if let Some(e) = events.first() {
+            assert_eq!(e.doctor.net_id, f.players.get(1).unwrap().net_id);
+            assert_eq!(e.revived.net_id, f.players.get(2).unwrap().net_id);
+            assert_eq!(
+                e.revived.incarnation,
+                f.session.plugin_player_incarnation(2)
+            );
+            assert_ne!(e.revived.incarnation, dead_life);
+            assert_eq!(f.session.role(2).unwrap().role, role::SCP_049_2);
+        }
+        drop(events);
+        f.command(1, f.params.resurrect, payload.as_bytes(), 10.0);
+        f.update(20.0);
+        assert!(
+            !plugins.has_pending(),
+            "no duplicate after stale-corpse retry"
+        );
+        if !veto {
+            for new_role in [role::CLASS_D, role::SCP_049_2] {
+                assert!(f.session.plugin_set_role(
+                    2,
+                    new_role,
+                    0,
+                    &f.players,
+                    &mut f.world,
+                    &mut f.server,
+                    20.0,
+                ));
+            }
+            assert!(
+                !plugins.has_pending(),
+                "an administrative assignment is not a revival"
+            );
+        }
+        plugins.shutdown(&mut Game::new(
+            &mut f.session,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            20.0,
+        ));
+    }
+}
+
+#[test]
 fn resurrection_revives_the_victim_as_scp0492() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 1.0, 0);

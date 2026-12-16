@@ -457,6 +457,12 @@ public abstract partial class Plugin
         subscriptions.DispatchCustomEffectApplied(value, customEffectAppliedError);
     internal void DispatchCustomEffectRemovedTyped(CustomEffectRemovedEvent value) =>
         subscriptions.DispatchCustomEffectRemoved(value, customEffectRemovedError);
+    internal bool HasScp049ResurrectionSubscribers => subscriptions.HasScp049ResurrectionSubscribers;
+
+    internal void DispatchScp049ResurrectionTyped(Scp049ResurrectionCompletedEvent value) =>
+        subscriptions.DispatchScp049Resurrection(value,
+            error => Log.Error($"Scp049ResurrectionCompleted handler failed: {error}"));
+
     internal void DispatchCustomEffectTickedTyped(CustomEffectTickedEvent value) =>
         subscriptions.DispatchCustomEffectTicked(value, customEffectTickedError);
 

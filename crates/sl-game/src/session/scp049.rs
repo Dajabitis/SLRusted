@@ -450,6 +450,23 @@ impl Session {
             // No ground within MaxRespawnGroundDistance: TryOverridePosition after the spawn.
             self.teleport(target, position, server, now);
         }
+        let events = server.plugin_events();
+        if events.has_handlers::<sl_plugin_api::Scp049ResurrectionCompleted>() {
+            let identity = |conn| {
+                let player = players.get(conn)?;
+                let incarnation = self.plugin_player_incarnation(conn);
+                (incarnation != 0).then_some(sl_plugin_api::ResurrectionPlayer {
+                    connection_id: conn,
+                    net_id: player.net_id,
+                    player_id: player.player_id,
+                    incarnation,
+                })
+            };
+            if let (Some(doctor), Some(revived)) = (identity(doctor), identity(target)) {
+                events
+                    .dispatch(&mut sl_plugin_api::Scp049ResurrectionCompleted { doctor, revived });
+            }
+        }
         vec![format!(
             "connection {target} was resurrected as SCP-049-2 by connection {doctor}"
         )]

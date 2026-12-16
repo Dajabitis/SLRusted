@@ -423,7 +423,7 @@ public unsafe struct ManagedServiceCallArgs
     public int* OutWritten;
 }
 
-public static unsafe class EntryPoint
+public static unsafe partial class EntryPoint
 {
     static PluginManager? manager;
     static bool stopping;
@@ -460,6 +460,8 @@ public static unsafe class EntryPoint
         Pin<NativeDecontaminationPhase>(8, ("PhaseIndex", 0), ("Elapsed", 4));
         Pin<NativePlayerEscaped>(32, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Scenario", 24), ("NewRole", 28));
         Pin<NativePlayerTeleported>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("FromX", 24), ("FromY", 28), ("FromZ", 32), ("ToX", 36), ("ToY", 40), ("ToZ", 44));
+        Pin<NativeResurrectionIdentityV1>(24, ("Incarnation", 0), ("Connection", 8), ("Net", 12), ("Player", 16), ("Reserved", 20));
+        Pin<NativeScp049ResurrectionV1>(48, ("Doctor", 0), ("Revived", 24));
         Pin<NativePocketDimension>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("AttackerConnectionId", 24), ("AttackerNetId", 28), ("AttackerPlayerId", 32), ("AttackerIncarnation", 40));
         Pin<NativeThrowableThrown>(48, ("ConnectionId", 0), ("NetId", 4), ("PlayerId", 8), ("Incarnation", 16), ("Serial", 24), ("ItemType", 28), ("ProjectileNetId", 32), ("Full", 36), ("Cooked", 40));
         Pin<NativeCassieQueued>(24, ("ContentPtr", 0), ("ContentLen", 8), ("Background", 12), ("SubtitlesMode", 16), ("Priority", 20));

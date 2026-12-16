@@ -30,6 +30,7 @@ mod medkit_activation;
 mod medkit_start_admission;
 mod player_view;
 mod private_point_light;
+mod scp049_event;
 pub use player_view::{PlayerViewApiV1, PlayerViewPositionV1};
 pub use private_point_light::{PointLightHandleV1, PointLightStateV1, PrivatePointLightApiV1};
 
@@ -793,6 +794,7 @@ impl Drop for CallbackGuard<'_> {
 
 /// Direct managed callbacks. Calls from any thread other than the owner are rejected.
 pub struct Host {
+    scp049_resurrection_v1: Option<ManagedFunction<scp049_event::Callback>>,
     owner: ThreadId,
     active: AtomicBool,
     depth: std::sync::atomic::AtomicU8,
@@ -1535,6 +1537,12 @@ impl Host {
                 pdcstr!("SetEventInterestSink"),
             )
             .ok();
+        let scp049_resurrection_v1 = loader
+            .get_function_with_unmanaged_callers_only::<scp049_event::Callback>(
+                name,
+                pdcstr!("HostScp049ResurrectionCompletedV1"),
+            )
+            .ok();
         let set_interest512 = loader
             .get_function_with_unmanaged_callers_only::<SetEventInterest512>(
                 name,
@@ -1662,6 +1670,7 @@ impl Host {
             admin_toy_interacted: Some(admin_toy_interacted),
             landline_used: Some(landline_used),
             pocket_dimension_captured: Some(pocket_dimension_captured),
+            scp049_resurrection_v1,
             pocket_dimension_escaped: Some(pocket_dimension_escaped),
             pocket_dimension_failed: Some(pocket_dimension_failed),
             intercom_usage_started: Some(intercom_usage_started),
@@ -4291,6 +4300,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
     if host.landline_used.is_some() {
         subscribe!(LandlineUsed, |h: &Host, e: &mut LandlineUsed| h
             .landline_used(e));
+    }
+    if host.scp049_resurrection_v1.is_some() {
+        subscribe!(
+            sl_plugin_api::Scp049ResurrectionCompleted,
+            |h: &Host, e: &mut sl_plugin_api::Scp049ResurrectionCompleted| h.scp049_resurrection(e)
+        );
     }
     if host.pocket_dimension_captured.is_some() {
         subscribe!(

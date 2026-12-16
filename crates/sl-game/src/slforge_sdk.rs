@@ -27,6 +27,8 @@ use crate::players::Players;
 use crate::roles;
 use crate::session::Session;
 
+pub use sl_plugin_api::{ResurrectionPlayer, Scp049ResurrectionCompleted};
+
 pub use sl_plugin_api::damage_patch::{
     DamageArguments, DamagePatch, DamagePatchError, DamagePrefix,
 };
@@ -1871,6 +1873,22 @@ impl Registration<'_> {
                     incarnation: e.player_incarnation,
                 },
             ))
+        })
+    }
+
+    /// Observe a completed conversion on the owner queue. The copied
+    /// identity pair does not guarantee either player is still in that life.
+    pub fn on_scp049_resurrection_completed(
+        &mut self,
+        handler: impl Fn(&mut Game<'_>, Scp049ResurrectionCompleted) -> Result + Send + Sync + 'static,
+    ) -> Result {
+        let handler = Arc::new(handler);
+        self.after(move |event: &Scp049ResurrectionCompleted| {
+            let copied = *event;
+            let handler = handler.clone();
+            Some(Callback::Command(Box::new(move |game| {
+                handler(game, copied)
+            })))
         })
     }
 
