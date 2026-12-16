@@ -795,11 +795,15 @@ impl Scp953 {
         Action::Rpc { index, payload, to }
     }
 
-    fn fox_rpc(&self, p: &Scp953Params) -> Action {
+    pub(crate) fn fox_hunt_rpc_payload(&self) -> Vec<u8> {
         let mut w = NetworkWriter::new();
         w.write_bool(self.hunt_target);
         self.hunt_cooldown.write(&mut w);
-        self.rpc(p.fox_hunt, w.into_bytes(), Recipients::All)
+        w.into_bytes()
+    }
+
+    fn fox_rpc(&self, p: &Scp953Params) -> Action {
+        self.rpc(p.fox_hunt, self.fox_hunt_rpc_payload(), Recipients::All)
     }
 
     fn pounce_rpc(&self, p: &Scp953Params) -> Action {

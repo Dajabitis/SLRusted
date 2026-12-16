@@ -3,7 +3,7 @@
 //! the slash, and the fox-hunt pounce grapples a hexed victim (kill decision). Needs the
 //! extracted data (skipped otherwise).
 
-use std::path::Path;
+mod scp_fixtures;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
@@ -98,11 +98,7 @@ struct Fixture {
 /// test instead of silently skipping it.
 fn require(f: Option<Fixture>) -> Option<Fixture> {
     if f.is_none() {
-        assert_ne!(
-            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
-            Ok("1"),
-            "missing SCP-953 fixtures"
-        );
+        scp_fixtures::missing("missing SCP-953 fixtures");
     }
     f
 }
@@ -118,7 +114,7 @@ fn fixture_bare(with_params: bool) -> Option<Fixture> {
 }
 
 fn fixture_inner(assign_roles: bool, with_params: bool, with_rig: bool) -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = scp_fixtures::root();
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -362,6 +358,72 @@ fn spawn_disguised_slash_gated_until_reveal() {
 }
 
 #[test]
+fn fox_hunt_ready_replays_active_state_and_cooldown_once_per_hub() {
+    let mut f = fixture_inner(true, true, false).expect("required extracted 15.0 server fixture");
+    let hunt = f.params.fox_hunt;
+    let owner = f.players.get(1).unwrap().player_id;
+    let connect = |f: &mut Fixture, now: f64| {
+        f.server.on_connected(3, now);
+        f.world.on_ready(&mut f.server, 3, now);
+        let hub = f
+            .players
+            .on_add_player(&mut f.world, &mut f.server, 3, now)
+            .unwrap()
+            .unwrap();
+        f.session.on_player_added(3);
+        hub.net_id
+    };
+    let ready = |f: &mut Fixture, now: f64| {
+        f.session
+            .on_ready_client(3, &f.players, &mut f.world, &mut f.server, now);
+        f.server.flush(now);
+        f.messages(now)
+            .into_iter()
+            .filter_map(|(to, packet)| {
+                let (kind, body) = unpack(&packet).unwrap();
+                if kind != message_id(sl_game::subroutines::SUBROUTINE_MESSAGE) {
+                    return None;
+                }
+                let rpc = SubroutineMessage::read(&mut NetworkReader::new(body)).unwrap();
+                if rpc.role != role::SCP_953 || rpc.index != hunt {
+                    return None;
+                }
+                assert_eq!(rpc.target, owner);
+                let mut r = NetworkReader::new(&rpc.payload);
+                let target = r.read_bool().unwrap();
+                let next_use = r.read_f64().unwrap();
+                let initial = r.read_f64().unwrap();
+                assert_eq!(r.remaining(), 0);
+                Some((to, target, next_use, initial))
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let start = f.reveal(1.0);
+    f.command(1, hunt, &[], start);
+    f.step_frames(start, 90);
+    let now = start + 1.5;
+    f.server.flush(now);
+    let _ = f.messages(now); // Discard the live toggle before the new client exists.
+    let first = connect(&mut f, now);
+    assert_eq!(ready(&mut f, now), [(3, true, 1.0, 0.0)]);
+    assert!(ready(&mut f, now).is_empty());
+
+    f.session.on_disconnected(3, Some(first));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 3, now);
+    f.server.on_disconnected(3);
+    f.command(1, hunt, &[], now);
+    f.server.flush(now);
+    let _ = f.messages(now);
+    // A new hub must get the original manual exit deadline, not a reset timer.
+    let later = now + 0.5;
+    assert_ne!(connect(&mut f, later), first);
+    assert_eq!(ready(&mut f, later), [(3, false, now + 10.0, now)]);
+    assert!(ready(&mut f, later).is_empty());
+}
+
+#[test]
 fn fox_hunt_pounce_grapple_kill_decision() {
     check_grapple_decision(
         sl_game::scp953::grapple_decision::KILL,
@@ -382,7 +444,7 @@ fn check_grapple_decision(choice: u8, final_fate: u8) {
         return;
     };
     // Physics floor so the motor grounds the pounce (pattern from the SCP-939 tests).
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/colliders.json");
+    let path = scp_fixtures::root().join("world/colliders.json");
     if !path.exists() {
         assert_ne!(
             std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),
@@ -771,7 +833,7 @@ fn direct_assignment_without_params_is_inert() {
 /// hunt, charged pounce. Returns the time the grapple landed, or `None` when the
 /// collider fixture is absent.
 fn grapple_hexed_victim(f: &mut Fixture, start: f64) -> Option<f64> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/colliders.json");
+    let path = scp_fixtures::root().join("world/colliders.json");
     if !path.exists() {
         assert_ne!(
             std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref(),

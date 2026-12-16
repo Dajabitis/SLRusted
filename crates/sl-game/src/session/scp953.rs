@@ -1189,6 +1189,17 @@ impl Session {
             if !send_collection {
                 continue;
             }
+            // Scp953FoxHuntAbility subscribes its targeted RPC to OnPlayerAdded,
+            // independently of whether a grapple simulator exists.
+            self.send_subroutine(
+                owner,
+                p.fox_hunt,
+                s.fox_hunt_rpc_payload(),
+                &Recipients::Only(vec![conn]),
+                players,
+                server,
+                now,
+            );
             if let Some(g) = &s.grapple {
                 if matches!(
                     g.fate_sent,
