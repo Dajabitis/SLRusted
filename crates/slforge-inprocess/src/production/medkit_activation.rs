@@ -221,6 +221,10 @@ struct Reserved {
     lease: Arc<()>,
 }
 
+#[expect(
+    clippy::needless_late_init,
+    reason = "the map lock must drop before the upgraded host, including on early return"
+)]
 fn reserve(ctx: usize, token: u64) -> Result<Reserved, i32> {
     use std::sync::TryLockError;
     // Keep an upgraded host outside the scope of the map guard, including on errors.
