@@ -12,6 +12,8 @@ public sealed class WaitingForPlayersProbe : Plugin
         });
     }
 
+    public override void OnDisabled() { }
+
     void Record(ulong sceneId)
     {
         var data = DataDirectory ?? throw new InvalidOperationException("Missing scoped probe data.");
