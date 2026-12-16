@@ -42,10 +42,19 @@ impl Fixture {
     }
 
     fn command(&mut self, sender: Sender, query: &str) -> String {
+        self.command_with_permissions(sender, query, 0)
+    }
+
+    fn command_with_permissions(
+        &mut self,
+        sender: Sender,
+        query: &str,
+        permissions: u64,
+    ) -> String {
         let mut roles = ServerRoles::default();
         roles.on_player_added(1);
         let player = roles.get_mut(1).unwrap();
-        player.permissions = 0;
+        player.permissions = permissions;
         player.remote_admin = true;
         let mut ctx = Ctx {
             handlers: &Handlers::new(),
@@ -307,6 +316,44 @@ fn sender_command_is_private_and_never_retargets_a_new_life_or_plugin() {
     plugins.shutdown(&mut f.game());
     assert_eq!(run(&mut f), "Unknown command!");
     assert!(!plugins.has_pending());
+}
+
+#[test]
+fn rust_training_role_example_checks_permission_and_original_life() {
+    use sl_admin::permissions::perm::FORCECLASS_WITHOUT_RESTRICTIONS;
+    use sl_game::roles::{role, spawn_flags};
+
+    let Some(mut f) = fixture() else { return };
+    let mut plugins = Plugins::default();
+    plugins.load(&mut f.game(), AdminCommands).unwrap();
+    let command = "rp-training-role";
+    let denied = f.command(Sender::Player(1), command);
+    assert!(denied.contains("do not have permission"), "{denied}");
+    assert_eq!(
+        f.command(Sender::Console, command),
+        "Training role not queued."
+    );
+    assert!(!plugins.has_pending());
+
+    let request = |f: &mut Fixture| {
+        f.command_with_permissions(Sender::Player(1), command, FORCECLASS_WITHOUT_RESTRICTIONS)
+    };
+    assert_eq!(request(&mut f), "Training role queued.");
+    f.set_scientist(1);
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    assert_eq!(f.session.role(1).unwrap().role, role::SCIENTIST);
+
+    assert_eq!(request(&mut f), "Training role queued.");
+    assert_eq!(f.session.role(1).unwrap().role, role::SCIENTIST);
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    let state = f.session.role(1).unwrap();
+    assert_eq!(state.role, role::CLASS_D);
+    assert_eq!(
+        state.spawn_flags,
+        spawn_flags::ASSIGN_INVENTORY | spawn_flags::USE_SPAWNPOINT
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::SCIENTIST);
+    plugins.shutdown(&mut f.game());
 }
 
 #[test]

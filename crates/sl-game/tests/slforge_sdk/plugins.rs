@@ -134,6 +134,29 @@ impl Plugin for AdminCommands {
                 Err(err) => Err(err),
             }
         })?;
+        // A test-only migration sample: the existing RA dispatcher checks the
+        // named permission, and the callback can affect only its original sender.
+        cx.command(
+            "rp-training-role",
+            &[],
+            "ForceclassWithoutRestrictions",
+            |cmd| {
+                if !cmd.args.is_empty() {
+                    return Ok("Usage: rp-training-role".into());
+                }
+                match cmd.defer_for_sender(|game, player| {
+                    player.set_role(
+                        game,
+                        RoleTypeId::CLASS_D,
+                        RoleSpawnFlags::ASSIGN_INVENTORY | RoleSpawnFlags::USE_SPAWNPOINT,
+                    )
+                }) {
+                    Ok(()) => Ok("Training role queued.".into()),
+                    Err(Error::Unavailable) => Ok("Training role not queued.".into()),
+                    Err(err) => Err(err),
+                }
+            },
+        )?;
         cx.command("rp-notice", &["rp-msg"], "Broadcasting", |cmd| {
             let message = cmd.args.join(" ");
             let message = message.trim();
