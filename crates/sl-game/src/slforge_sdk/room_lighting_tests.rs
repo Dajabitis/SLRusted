@@ -9,7 +9,7 @@ use sl_net::{MirrorServer, world::World};
 use sl_proto::templates::BehaviourTemplate;
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
-use super::{Error, Game};
+use super::{Error, Game, RoomNameId, RoomSnapshot, ZoneId};
 use crate::objects::instantiate;
 use crate::player::PlayerFactory;
 use crate::players::Players;
@@ -228,4 +228,124 @@ fn lighting_uses_live_room_scope_and_preserves_existing_light_state() {
     assert_eq!(captured.blackout(&mut game, 1.0), Err(Error::Stale));
     assert_eq!(light_vars(game.world, new_light).get(0), [1]);
     assert_eq!(light_vars(game.world, new_light).get(1), [0; 16]);
+}
+
+#[test]
+fn room_snapshot_reads_typed_live_metadata_but_is_not_a_handle_after_restart() {
+    let schema = Arc::new(
+        serde_json::from_value::<Schema>(json!({
+            "messages": [], "behaviours": [], "generated_writers": {},
+            "writers": {"System.Boolean": "Mirror.NetworkWriterExtensions::WriteBool"}
+        }))
+        .unwrap(),
+    );
+    let facility = Facility {
+        rooms: [
+            ([15.0, -100.0, 30.0], 18, zone::HEAVY_CONTAINMENT),
+            ([-30.0, 0.0, 0.0], 91, 73),
+            ([30.0, 100.0, 0.0], 36, zone::NONE),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (position, name, zone))| SpawnedRoom {
+            room: format!("Fixture{i}"),
+            prefab: format!("Fixture{i}"),
+            name,
+            shape: 0,
+            zone,
+            position,
+            rotation: IDENTITY_ROTATION,
+            world_bounds: None,
+            cullable: false,
+            not_aligned_with_grid: false,
+            additional_preculling_points: Vec::new(),
+            duplicate_id: 0,
+            coords: None,
+            identities: Vec::new(),
+        })
+        .collect(),
+        ..Default::default()
+    };
+    let player = identity(
+        "Player",
+        &[
+            "ReferenceHub",
+            "PlayerEffectsController",
+            "InventorySystem.Inventory",
+            "CharacterClassManager",
+            "NicknameSync",
+            "CentralAuth.PlayerAuthenticationManager",
+            "EncryptedChannelManager",
+            "ServerTime",
+        ],
+    );
+    let players = Players::new(
+        PlayerFactory::new(
+            schema.clone(),
+            &Templates {
+                prefabs: [(player.asset_id, player)].into(),
+                ..Default::default()
+            },
+            Default::default(),
+            0,
+        )
+        .unwrap(),
+        "room-snapshot-fixture".into(),
+    );
+    let mut template = identity("RoomLights", &["RoomLightController"]);
+    template.behaviours[0].sync_vars = vec![("LightsEnabled".into(), "System.Boolean".into())];
+    template.behaviours[0].state = ComponentState::new(SyncVars::new(vec![1], vec![vec![1]]), 0);
+    let mut first = session(schema.clone(), &facility);
+    let world_id = first.world_id();
+    let mut world = World::new();
+    let mut server = MirrorServer::new(Default::default());
+    let light = register_light(&mut first, &mut world, &mut server, &template, 0);
+    let (old_handle, saved) = {
+        let mut game = Game::new(&mut first, &players, &mut world, &mut server, 0.0);
+        let rooms: Vec<_> = game.rooms().collect();
+        let snapshot = rooms[0].snapshot(&game).unwrap();
+        assert_eq!(
+            snapshot,
+            RoomSnapshot {
+                world_id,
+                index: 0,
+                room_name_id: RoomNameId::from_id(18),
+                zone_id: ZoneId::HEAVY_CONTAINMENT,
+                position: [15.0, -100.0, 30.0],
+                has_light: true,
+            }
+        );
+        assert_eq!(rooms[0].position(&game), Ok(snapshot.position));
+        assert_eq!(rooms[0].has_light(&game), Ok(snapshot.has_light));
+        let unknown = rooms[1].snapshot(&game).unwrap();
+        assert_eq!(unknown.index, 1);
+        assert_eq!(unknown.room_name_id.id(), 91);
+        assert_eq!(unknown.zone_id.id(), 73);
+        assert!(!unknown.has_light);
+        let none = rooms[2].snapshot(&game).unwrap();
+        assert_eq!(none.room_name_id, RoomNameId::POCKET);
+        assert_eq!(none.zone_id, ZoneId::NONE);
+
+        // A registered controller stays present while its lamps are off.
+        assert_eq!(rooms[0].blackout(&mut game, 1.0), Ok(1));
+        assert_eq!(light_vars(game.world, light).get(0), [0]);
+        assert_eq!(rooms[0].snapshot(&game), Ok(snapshot));
+        (rooms[0], snapshot)
+    };
+
+    let mut second = session(schema, &facility);
+    let mut new_world = World::new();
+    let mut new_server = MirrorServer::new(Default::default());
+    let game = Game::new(&mut second, &players, &mut new_world, &mut new_server, 0.0);
+    let replacement = game.rooms().next().unwrap();
+    let fresh = replacement.snapshot(&game).unwrap();
+    assert_eq!(old_handle.snapshot(&game), Err(Error::Stale));
+    assert_ne!(replacement, old_handle);
+    assert_ne!(fresh.world_id, saved.world_id);
+    assert_eq!(fresh.index, saved.index);
+    assert_eq!(fresh.room_name_id, saved.room_name_id);
+    assert_eq!(fresh.zone_id, saved.zone_id);
+    assert_eq!(fresh.position, saved.position);
+    assert!(saved.has_light);
+    assert!(!fresh.has_light);
 }

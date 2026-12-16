@@ -141,6 +141,16 @@ Use [C# example](../slforge/tests/FixturePlugin/AdminCommands.cs) and [Rust exam
 | EV InteractingDoorEventArgs, PickingUpItemEventArgs; map events | L PlayerPickingUpItemEventArgs; N DoorVariant | bus item, world, round and ability notices | `ItemPickedUp/DoorInteracted/RoundStarted/AbilityUsed` | PARTIAL 2/4 | Post notifications cannot veto. No broad pre-interaction or map generation hook demonstrated. |
 | Event traffic with no subscribers | SLForge dispatch, not a 15.0 wrapper | `has_handlers` guard | existing managed interest path | UNVERIFIED 1/2 | R command absent before load/after shutdown; M unknown after unload. No independent zero-subscriber interop counter measured. |
 
+### Rust room snapshots
+
+Read `room.snapshot(game)?` in an owner callback for the same room index,
+schema name and zone, world position, and light-controller presence as C#
+`Room.Snapshot`. `RoomNameId` and `ZoneId` preserve their raw 32-bit
+values (`.id()`); unknown values are not mapped to `NONE`. Keep a
+`RoomSnapshot` as an observation, not as a live room handle. Resolve a new
+`Room` in the new scene; calling `snapshot` on an older handle returns
+`Error::Stale`.
+
 ### Rust room lighting
 
 Capture a room value, then use it within an owner-thread callback:

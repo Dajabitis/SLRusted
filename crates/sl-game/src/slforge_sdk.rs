@@ -848,6 +848,58 @@ mod pickup_pose_tests;
 #[cfg(test)]
 mod room_lighting_tests;
 
+/// Raw MapGeneration.RoomName identifier, kept distinct from a room instance index.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct RoomNameId(i32);
+
+impl RoomNameId {
+    pub const POCKET: Self = Self(crate::zones::room_name::POCKET);
+
+    /// Wrap a schema ID without changing it, including values not known to this SDK.
+    pub const fn from_id(id: i32) -> Self {
+        Self(id)
+    }
+
+    pub const fn id(self) -> i32 {
+        self.0
+    }
+}
+
+/// Raw MapGeneration.FacilityZone identifier.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ZoneId(i32);
+
+impl ZoneId {
+    pub const NONE: Self = Self(crate::zones::zone::NONE);
+    pub const LIGHT_CONTAINMENT: Self = Self(crate::zones::zone::LIGHT_CONTAINMENT);
+    pub const HEAVY_CONTAINMENT: Self = Self(crate::zones::zone::HEAVY_CONTAINMENT);
+    pub const ENTRANCE: Self = Self(crate::zones::zone::ENTRANCE);
+    pub const SURFACE: Self = Self(crate::zones::zone::SURFACE);
+    pub const OTHER: Self = Self(crate::zones::zone::OTHER);
+
+    /// Wrap a schema ID without changing it, including values not known to this SDK.
+    pub const fn from_id(id: i32) -> Self {
+        Self(id)
+    }
+
+    pub const fn id(self) -> i32 {
+        self.0
+    }
+}
+
+/// Captured facility data. It stays readable after a scene change, but is not
+/// a live handle. The pair (world_id, index) identifies a room only in that scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoomSnapshot {
+    pub world_id: u64,
+    pub index: u32,
+    pub room_name_id: RoomNameId,
+    pub zone_id: ZoneId,
+    pub position: [f32; 3],
+    /// Whether a light controller was registered, not whether its lamps were on.
+    pub has_light: bool,
+}
+
 /// Scene-bound world value. No net id is exposed as a durable identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Room {
@@ -856,6 +908,30 @@ pub struct Room {
 }
 
 impl Room {
+    /// Read the same facility metadata as C# World.RoomSnapshot.
+    ///
+    /// An expired scene/index returns [Error::Stale]; missing metadata returns
+    /// [Error::Unavailable]. In particular, a zone ID of NONE is a real
+    /// recorded zone, not a stand-in for an invalid index.
+    pub fn snapshot(self, game: &Game<'_>) -> Result<RoomSnapshot> {
+        self.check(game)?;
+        let session = &game.session;
+        let index = u32::try_from(self.index).map_err(|_| Error::Unavailable)?;
+        let position = session
+            .room_position(self.index)
+            .ok_or(Error::Unavailable)?;
+        let name = session.room_name(self.index).ok_or(Error::Unavailable)?;
+        // room_position and room_zone read the same in-range room entry.
+        Ok(RoomSnapshot {
+            world_id: self.scene,
+            index,
+            room_name_id: RoomNameId::from_id(name),
+            zone_id: ZoneId::from_id(session.room_zone(self.index)),
+            position,
+            has_light: session.room_has_light(self.index),
+        })
+    }
+
     pub fn position(self, game: &Game<'_>) -> Result<[f32; 3]> {
         self.check(game)?;
         game.session
