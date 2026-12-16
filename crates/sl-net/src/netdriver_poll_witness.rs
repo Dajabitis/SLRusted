@@ -78,6 +78,40 @@ fn connected(driver: &mut WitnessDriver, addr: SocketAddr) -> (ConnectionId, Rec
 }
 
 #[test]
+fn owner_poll_counts_only_live_requests_before_callback() {
+    for (timeout_ms, live) in [(0, false), (60_000, true)] {
+        let config = Config {
+            limits: litenet::Limits {
+                pending_request_timeout_ms: timeout_ms,
+                ..Default::default()
+            },
+            ..Config::default()
+        };
+        let ingress = OrderedOwnerIngress::new(OwnerIngressLimits {
+            generations: 1,
+            ordinary_units: 1,
+            ordinary_bytes: MTU,
+            progress_bytes: MTU,
+        });
+        let (udp, mut link) = scoped_memory_udp(OWNER, config, ingress);
+        let mut driver = NetDriver::from_udp(udp, ServerConfig::default());
+        let mut handler = AcceptWitness::default();
+        let mut client = Host::new(Config::default());
+        client.connect(OWNER, HELLO).unwrap();
+        assert_eq!(offer_client(&mut client, A, &mut link), 1);
+
+        driver.poll(&mut handler).unwrap();
+        assert_eq!(driver.udp.receive_stats().datagrams(), 1);
+        assert_eq!(driver.udp.host.pending_requests(), 0);
+        assert_eq!(handler.requests, usize::from(live));
+        if live {
+            connected(&mut driver, A);
+        }
+        assert!(driver.poll_owner_event().is_none());
+    }
+}
+
+#[test]
 fn scoped_netdriver_poll_gate_ordinary_fragment_pressure_and_stamped_cleanup() {
     let transport = Config {
         ping_interval_ms: 60_000,

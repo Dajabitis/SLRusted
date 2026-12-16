@@ -263,13 +263,24 @@ impl<I: DatagramIo> NetDriver<I> {
         }
         self.udp.poll()?;
         let now = self.now();
-        let events: Vec<_> = std::iter::from_fn(|| self.udp.host.poll_stamped_event())
-            .map(|stamped| stamped.into_parts())
-            .collect();
-        let mut pending = events
-            .iter()
-            .filter(|(event, _)| matches!(event, Event::ConnectionRequest { .. }))
-            .count();
+        let mut events = Vec::new();
+        let mut pending = 0;
+        while let Some(stamped) = self.udp.host.poll_stamped_event() {
+            let item = stamped.into_parts();
+            if let Event::ConnectionRequest {
+                addr, request_id, ..
+            } = &item.0
+            {
+                // Transport timers run before callbacks. Match the worker's request
+                // identity check before counting a request or changing preauth state.
+                if !self.udp.host.request_is_current(*addr, *request_id) {
+                    self.udp.host.discard_request(*addr);
+                    continue;
+                }
+                pending += 1;
+            }
+            events.push(item);
+        }
         for (event, stamp) in events {
             match event {
                 Event::ConnectionRequest { addr, data, .. } => {
