@@ -94,6 +94,7 @@ pub const REMOTE_ADMIN: &[&str] = &[
     "KeyCommand",
     "KillCommand",
     "LobbyLockCommand",
+    "LongerGrappleCommand",
     "IntercomResetCommand",
     "IntercomSpeakCommand",
     "IntercomTimeoutCommand",

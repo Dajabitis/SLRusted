@@ -6,7 +6,7 @@
 //! response is approximate and diverges from native PhysX after spawn.
 //!
 //! The server owner's gameplay config provides the equivalent of the stock
-//! `LongerGrappleCommand.ExtraDecisionTime` value; the RA command is not exposed.
+//! `LongerGrappleCommand.ExtraDecisionTime` value or the configured default.
 
 use std::collections::HashMap;
 

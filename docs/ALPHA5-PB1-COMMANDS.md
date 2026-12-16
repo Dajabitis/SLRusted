@@ -121,3 +121,16 @@ SzGateB position by name and number through the normal RA registry and
 dispatcher, tests the old exterior name and canonical PB1 name, and
 confirms the command cannot move an unauthorized player. It does not open
 a socket or run the stock client.
+
+## SCP-953 grapple decision time
+
+Native PB1 longergrapple is Remote Admin only, has no aliases and requires
+PlayersManagement. The no-argument toggle uses the same long-duration
+sentinel and zero reset. Signed finite values flow into the existing
+grapple client timer and owner timeout. Non-finite/overflowing values
+are refused consistently with the existing gameplay configuration validator.
+The override lasts for the running server, across a round or config reload,
+and is not written to config. A fresh process uses the configured default.
+This command does not create or force a grapple. Its focused RA test
+exercises valid, denied and malformed commands and the new-scene handoff
+without a game, sockets or a stock client.

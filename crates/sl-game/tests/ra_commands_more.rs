@@ -4321,6 +4321,77 @@ fn pb1_roomtp_aliases_reach_the_generated_nested_gate_b_with_the_same_permission
 }
 
 #[test]
+fn pb1_longergrapple_keeps_ra_permission_and_owner_timing_across_rounds() {
+    let mut f = fixture().expect("required PB1 Remote Admin fixtures");
+    let def = f.handlers.remote_admin.get("longergrapple").unwrap();
+    assert!(def.aliases.is_empty());
+    assert!(f.handlers.game_console.get("longergrapple").is_none());
+    assert!(f.handlers.client.get("longergrapple").is_none());
+
+    let admin = Sender::Player(1);
+    let denial = f.run(&Sender::Player(2), "longergrapple 20", 1.0).unwrap();
+    assert!(
+        denial.contains("Required permission: PlayersManagement"),
+        "{denial}"
+    );
+    assert_eq!(f.session.scp953_grapple_extra_decision_time(), 0.0);
+
+    let run = |fixture: &mut Fixture, command: &str, expected: &str, extra: f32| {
+        assert_eq!(fixture.run(&admin, command, 1.0).as_deref(), Some(expected),);
+        assert_eq!(fixture.session.scp953_grapple_extra_decision_time(), extra);
+    };
+    run(
+        &mut f,
+        "longergrapple",
+        "Grapple decision time is now infinite.",
+        999_999.0,
+    );
+    run(
+        &mut f,
+        "longergrapple",
+        "Grapple decision time restored to defaults.",
+        0.0,
+    );
+    run(
+        &mut f,
+        "longergrapple 2.25",
+        "Default grapple decision time is now longer by 2.25 seconds.",
+        2.25,
+    );
+    for invalid in ["NaN", "inf", "not-a-number"] {
+        run(
+            &mut f,
+            &format!("longergrapple {invalid}"),
+            "Unable to cast time argument.",
+            2.25,
+        );
+    }
+
+    f.session.reload_gameplay_config(SessionConfig {
+        scp953_grapple_extra_decision_time: 12.0,
+        ..SessionConfig::default()
+    });
+    assert_eq!(f.session.scp953_grapple_extra_decision_time(), 2.25);
+    let mut next = fixture().expect("required second scene fixture");
+    assert_eq!(next.session.scp953_grapple_extra_decision_time(), 0.0);
+    next.session.carry_scp953_admin_timing(&f.session);
+    assert_eq!(next.session.scp953_grapple_extra_decision_time(), 2.25);
+    run(
+        &mut next,
+        "longergrapple -2.25",
+        "Default grapple decision time is now shorter by 2.25 seconds.",
+        -2.25,
+    );
+    run(
+        &mut next,
+        "longergrapple 0",
+        "Grapple decision time restored to defaults.",
+        0.0,
+    );
+    println!("PB1_LONGERGRAPPLE_RA_OWNER_LIFETIME_OK");
+}
+
+#[test]
 fn buffer_reports_the_standard_output_console() {
     let Some(mut f) = fixture() else { return };
     assert_eq!(

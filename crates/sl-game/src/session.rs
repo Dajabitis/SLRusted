@@ -749,6 +749,8 @@ pub struct Session {
     scp939_cloud_template: Option<ObjectTemplate>,
     scp939_cloud_ids: HashMap<ConnectionId, u32>,
     scp953_params: Option<crate::scp953::Scp953Params>,
+    /// RA's process-lifetime override, independent of the reloadable setting.
+    scp953_admin_grapple_extra_time: Option<f32>,
     chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
     scp953_prefab: Option<crate::scp953::physics::GrapplePrefab>,
@@ -1069,6 +1071,7 @@ impl Session {
             scp939_cloud_ids: HashMap::new(),
             detached_scp939_clouds: Vec::new(),
             scp953_params: None,
+            scp953_admin_grapple_extra_time: None,
             chaoscar_params: None,
             scp953: HashMap::new(),
             scp953_prefab: None,
@@ -1429,11 +1432,37 @@ impl Session {
 
     /// Enables SCP-953's abilities.
     pub fn set_scp953(&mut self, mut params: crate::scp953::Scp953Params) {
-        params.grapple_extra_decision_time = self.config.scp953_grapple_extra_decision_time;
+        params.grapple_extra_decision_time = self.scp953_grapple_extra_decision_time();
         self.scp953_params = Some(params);
         // Valid registry data: SCP-953 may enter the round-start pool. Without
         // this call (missing/broken `disguises.json`) it stays excluded.
         self.assigner.set_scp953_available(true);
+    }
+
+    /// Effective seconds added to the stock SCP-953 decision window.
+    pub fn scp953_grapple_extra_decision_time(&self) -> f32 {
+        self.scp953_admin_grapple_extra_time
+            .unwrap_or(self.config.scp953_grapple_extra_decision_time)
+    }
+
+    pub(crate) fn set_scp953_admin_grapple_extra_time(&mut self, extra: f32) {
+        debug_assert!(extra.is_finite(), "validated by the RA command");
+        self.scp953_admin_grapple_extra_time = Some(extra);
+        self.refresh_scp953_grapple_extra_time();
+    }
+
+    /// Stock LongerGrappleCommand keeps its override across scenes. Preserve
+    /// that owner state, not the old gameplay config or any active grapple.
+    pub fn carry_scp953_admin_timing(&mut self, previous: &Self) {
+        self.scp953_admin_grapple_extra_time = previous.scp953_admin_grapple_extra_time;
+        self.refresh_scp953_grapple_extra_time();
+    }
+
+    fn refresh_scp953_grapple_extra_time(&mut self) {
+        let extra = self.scp953_grapple_extra_decision_time();
+        if let Some(params) = &mut self.scp953_params {
+            params.grapple_extra_decision_time = extra;
+        }
     }
 
     /// Whether SCP-953's abilities were initialized from valid extracted data.
@@ -2853,10 +2882,8 @@ impl Session {
         if let Some(instance) = &mut self.scp914 {
             instance.set_mode(config.scp914_mode);
         }
-        if let Some(params) = &mut self.scp953_params {
-            params.grapple_extra_decision_time = config.scp953_grapple_extra_decision_time;
-        }
         self.config = config;
+        self.refresh_scp953_grapple_extra_time();
     }
 
     /// The net ids of the ragdolls still spawned (`RagdollManager.AllRagdolls`).

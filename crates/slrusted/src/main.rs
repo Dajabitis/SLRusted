@@ -4423,6 +4423,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 next.session.carry_custom_item_types(&mut session);
                 next.session.carry_custom_effect_types(&mut session);
                 next.session.carry_resource_lifecycle(&session);
+                next.session.carry_scp953_admin_timing(&session);
                 next.session.note_round_restarted();
                 next.session.queue_round_restarted();
                 // RoundSummary.RoundLock and RoundStart.LobbyLock are static: they outlive

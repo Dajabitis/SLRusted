@@ -14,7 +14,7 @@ use sl_net::ConnectionId;
 use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::roles::{DelegationRights, QueryDelegation};
-use crate::admin::text::{format_float_fixed, parse_float, parse_float_any};
+use crate::admin::text::{format_float, format_float_fixed, parse_float, parse_float_any};
 use crate::admin::{Ctx, Sender, targets};
 use crate::roles::{is_supported, role, role_display_name, role_name};
 use crate::session::admin::admin_flag;
@@ -37,6 +37,15 @@ pub fn commands() -> Vec<Entry> {
             CommandDef::new("gift", "Grant a random SCP-2536 gift to a player.", gift)
                 .aliases(&["addgift"])
                 .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "LongerGrappleCommand",
+            CommandDef::new(
+                "longergrapple",
+                "Allows to extend how much time SCP-953 can take to make a decision regarding what to do with a grappled target.",
+                longer_grapple,
+            )
+            .usage(&["Target amount of time (leave blank for toggle between default and infinite)"]),
         ),
         Entry::new(
             "GiveLoadoutCommand",
@@ -1014,6 +1023,52 @@ fn give(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             format!("Failed to execute the command! Failures: {failures}\nLast error log:\n{last}"),
         )
     }
+}
+
+/// `LongerGrappleCommand`: the stock RA override applies on the owner thread.
+fn longer_grapple(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    const STOCK_LONG: f32 = 999_999.0;
+    let (extra, response) = if let Some(text) = args.first() {
+        let Some(extra) = parse_float(text) else {
+            return (false, "Unable to cast time argument.".to_owned());
+        };
+        let response = if extra > 0.0 {
+            format!(
+                "Default grapple decision time is now longer by {} seconds.",
+                format_float(extra)
+            )
+        } else if extra < 0.0 {
+            format!(
+                "Default grapple decision time is now shorter by {} seconds.",
+                format_float(-extra)
+            )
+        } else {
+            "Grapple decision time restored to defaults.".to_owned()
+        };
+        (extra, response)
+    } else if ctx.session.scp953_grapple_extra_decision_time() == 0.0 {
+        (
+            STOCK_LONG,
+            "Grapple decision time is now infinite.".to_owned(),
+        )
+    } else {
+        (
+            0.0,
+            "Grapple decision time restored to defaults.".to_owned(),
+        )
+    };
+
+    ctx.session.set_scp953_admin_grapple_extra_time(extra);
+    let text = format!(
+        "{} set LongerGrappleCommand override to {}.",
+        ctx.log_name(sender),
+        format_float(extra)
+    );
+    game_changing(ctx, &text);
+    (true, response)
 }
 
 /// `GiftCommand`: keep the normal SCP-2536 selection and eligibility rules.
