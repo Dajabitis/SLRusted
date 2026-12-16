@@ -37,6 +37,8 @@ pub use sl_plugin_api::medkit_start_admission::{
 
 mod elevators;
 pub use elevators::ElevatorGroup;
+mod physics;
+pub use physics::RaycastHit;
 mod private_point_light;
 pub use private_point_light::{PointLightSpec, PrivatePointLight};
 mod scp_abilities;
