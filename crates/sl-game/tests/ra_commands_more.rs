@@ -290,6 +290,60 @@ fn goto_uses_the_target_pivot_and_publishes_to_an_observer() {
     assert_eq!(observer_position, Some(expected));
 }
 
+#[test]
+fn pb1_gift_alias_uses_the_authorized_seasonal_gameplay_path() {
+    use sl_game::seasonal::{SeasonalData, holiday};
+
+    let mut f = fixture().expect("required PB1 Remote Admin fixtures");
+    let root = scp_fixtures::root();
+    let templates = sl_proto::Templates::load(&f.schema, &root.join("world/identities.json"))
+        .expect("required PB1 templates");
+    f.session.reload_gameplay_config(SessionConfig {
+        active_holiday: holiday::CHRISTMAS,
+        ..SessionConfig::default()
+    });
+    f.session.set_seasonal_data(
+        SeasonalData::load(&root.join("world/seasonal.json")).expect("required PB1 seasonal data"),
+    );
+    let spawned =
+        f.session
+            .spawn_holiday_objects(53845, &templates, &mut f.world, &mut f.server, 1.0);
+    assert!(f.session.tree_net_id().is_some(), "{spawned:?}");
+    f.set_role(2, role::SCP_939);
+    let id = f.players.get(2).unwrap().player_id;
+    let effect = "FocusedVision";
+
+    let denied = f
+        .run(&Sender::Player(1), &format!("gift {id}"), 1.0)
+        .unwrap();
+    assert!(
+        denied.contains("Required permission: GivingItems"),
+        "{denied}"
+    );
+    assert_eq!(f.session.effect_intensity(2, effect), 0);
+
+    f.roles.get_mut(1).unwrap().permissions |= perm::GIVING_ITEMS;
+    assert_eq!(
+        f.run(
+            &Sender::Player(1),
+            &format!("gift {id} TemporaryFocus"),
+            2.0
+        )
+        .as_deref(),
+        Some("Named gift grants are not supported.")
+    );
+    assert_eq!(f.session.effect_intensity(2, effect), 0);
+
+    // In this fixture TargetFinder has no round summary, and the fresh 939's
+    // charge cooldown is inactive, leaving TemporaryFocus as the eligible gift.
+    assert_eq!(
+        f.run(&Sender::Player(1), &format!("addgift {id}"), 3.0)
+            .as_deref(),
+        Some("Gift granted!")
+    );
+    assert!(f.session.effect_intensity(2, effect) > 0);
+}
+
 /// Load the extracted item prefabs needed by inventory-dependent dummy tests.
 fn install_inventory_data(f: &mut Fixture) -> bool {
     use sl_game::inventory::{Inventories, ItemData};

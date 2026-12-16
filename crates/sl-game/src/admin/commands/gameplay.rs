@@ -33,6 +33,12 @@ pub fn commands() -> Vec<Entry> {
                 .usage(&["%player%", "%item%"]),
         ),
         Entry::new(
+            "GiftCommand",
+            CommandDef::new("gift", "Grant a random SCP-2536 gift to a player.", gift)
+                .aliases(&["addgift"])
+                .usage(&["%player%"]),
+        ),
+        Entry::new(
             "GiveLoadoutCommand",
             CommandDef::new(
                 "giveloadout",
@@ -1007,6 +1013,53 @@ fn give(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             true,
             format!("Failed to execute the command! Failures: {failures}\nLast error log:\n{last}"),
         )
+    }
+}
+
+/// `GiftCommand`: keep the normal SCP-2536 selection and eligibility rules.
+fn gift(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return not_enough("gift", 1);
+    }
+    let targets = targets::process(ctx, args, 0, false);
+    if targets.players.is_empty() {
+        return (
+            false,
+            "Cannot find player! Try using the player ID!".to_owned(),
+        );
+    }
+    if targets.rest.as_ref().is_some_and(|rest| !rest.is_empty()) {
+        return (false, "Named gift grants are not supported.".to_owned());
+    }
+    let total = targets.players.len();
+    let mut granted = 0;
+    for conn in targets.players {
+        let Some(gift) =
+            ctx.session
+                .admin_grant_random_gift(conn, ctx.players, ctx.world, ctx.server, ctx.now)
+        else {
+            continue;
+        };
+        granted += 1;
+        let text = format!(
+            "{} granted an SCP-2536 gift ({gift}) to {}.",
+            ctx.log_name(sender),
+            ctx.logged_name(conn)
+        );
+        game_changing(ctx, &text);
+    }
+    if granted == total {
+        (true, "Gift granted!".to_owned())
+    } else if granted > 0 {
+        (
+            true,
+            format!("Gift granted to {granted} of {total} players."),
+        )
+    } else {
+        (false, "No eligible target received a gift.".to_owned())
     }
 }
 

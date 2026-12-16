@@ -294,6 +294,23 @@ impl Session {
         Some(format!("connection {conn} opened a SCP-2536 gift: {gift}"))
     }
 
+    /// The authorized Remote Admin random-gift route uses the current controller
+    /// and the same reward selector as a normal tree interaction.
+    pub(crate) fn admin_grant_random_gift(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<&'static str> {
+        if !server.is_active() || world.get(self.tree_net_id()?).is_none() {
+            return None;
+        }
+        let role = self.roles.get(&conn).filter(|r| r.is_alive())?.role;
+        self.grant_random_gift(conn, role, players, world, server, now)
+    }
+
     /// `Scp2536GiftController.ServerGrantRandomGift`: pick and grant one gift, returning its
     /// name for the log.
     fn grant_random_gift(

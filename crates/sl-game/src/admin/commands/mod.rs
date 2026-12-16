@@ -323,6 +323,18 @@ mod tests {
     }
 
     #[test]
+    fn pb1_random_gift_and_alias_are_remote_admin_only() {
+        let handlers = Handlers::new();
+        for name in ["gift", "ADDGIFT"] {
+            let command = handlers.remote_admin.get(name).expect("PB1 RA gift");
+            assert_eq!(command.name, "gift");
+            assert_eq!(command.usage, Some(&["%player%"][..]));
+            assert!(handlers.game_console.get(name).is_none());
+            assert!(handlers.client.get(name).is_none());
+        }
+    }
+
+    #[test]
     fn slrusted_console_commands_are_server_console_only() {
         let h = Handlers::new();
         for name in ["tp", "decontime", "givecard"] {
