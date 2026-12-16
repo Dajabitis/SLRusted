@@ -430,6 +430,132 @@ fn six_rust_plugins_through_gameplay_and_permissions() {
 }
 
 #[test]
+fn rust_role_assignment_preserves_native_flags_and_rejects_stale_players() {
+    let Some(mut f) = fixture() else { return };
+    let pid = f.players.get(1).unwrap().player_id;
+    let net = f.players.get(1).unwrap().net_id;
+    let player = f.game().player(pid).unwrap();
+    player
+        .inventory()
+        .add(&mut f.game(), ItemType::RADIO)
+        .unwrap();
+    let carried = f.session.inventory_items(1);
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = events.clone();
+    let _subscription = f
+        .server
+        .plugin_events()
+        .subscribe::<sl_plugin_api::RoleChangeCompleted>(move |event| {
+            if event.connection_id == 1 {
+                record
+                    .lock()
+                    .unwrap()
+                    .push((event.new_role, event.spawn_flags));
+            }
+        })
+        .unwrap();
+    let owner_flags = |f: &mut Fixture, net, role| {
+        let mut flags = Vec::new();
+        f.server.flush(f.now);
+        while let Some(tx) = f.server.poll_transmit() {
+            if tx.conn != 1 {
+                continue;
+            }
+            for message in unbatch(&tx.data).unwrap().1 {
+                let (id, payload) = mirror_proto::unpack(message).unwrap();
+                if id == mirror_proto::message_id(sl_game::roles::ROLE_SYNC_INFO) {
+                    let mut r = mirror_proto::NetworkReader::new(payload);
+                    if r.read_u32().unwrap() == net && r.read_i8().unwrap() == role {
+                        flags.push(r.read_u8().unwrap());
+                    }
+                }
+            }
+        }
+        flags
+    };
+    let _ = owner_flags(&mut f, net, RoleTypeId::CLASS_D.id());
+    assert_eq!(
+        player.set_role(
+            &mut f.game(),
+            RoleTypeId::from_id(i8::MAX),
+            RoleSpawnFlags::ALL
+        ),
+        Err(Error::Rejected)
+    );
+    assert_eq!(
+        player.role(&f.game()).unwrap().type_id(),
+        RoleTypeId::SCIENTIST
+    );
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(f.session.inventory_items(1), carried);
+
+    for (role, flags, expected) in [
+        (RoleTypeId::CLASS_D, RoleSpawnFlags::NONE, 0),
+        (
+            RoleTypeId::SCIENTIST,
+            RoleSpawnFlags::ASSIGN_INVENTORY | RoleSpawnFlags::SHOW_INTRO_SCREEN,
+            5,
+        ),
+        (RoleTypeId::CLASS_D, RoleSpawnFlags::ALL, 255),
+    ] {
+        let current = f.game().player(pid).unwrap();
+        current.set_role(&mut f.game(), role, flags).unwrap();
+        assert_eq!(current.role(&f.game()), Err(Error::Stale));
+        assert_eq!(
+            f.game()
+                .player(pid)
+                .unwrap()
+                .role(&f.game())
+                .unwrap()
+                .type_id(),
+            role
+        );
+        assert_eq!(
+            events.lock().unwrap().drain(..).collect::<Vec<_>>(),
+            [(role.id(), expected)]
+        );
+        assert_eq!(owner_flags(&mut f, net, role.id()), [expected]);
+        if expected == 0 {
+            assert_eq!(f.session.inventory_items(1), carried);
+        } else {
+            assert_ne!(f.session.inventory_items(1), carried);
+        }
+    }
+
+    let before_disconnect = f.game().player(pid).unwrap();
+    f.session.on_disconnected(1, Some(net));
+    f.players
+        .on_disconnected(&mut f.world, &mut f.server, 1, f.now);
+    f.server.on_disconnected(1);
+    f.server.on_connected(1, f.now);
+    f.server.set_ready(1);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 1, f.now)
+        .unwrap();
+    f.session.on_player_added(1);
+    f.set_scientist(1);
+    events.lock().unwrap().clear();
+    let replacement_pid = f.players.get(1).unwrap().player_id;
+    let replacement = f.game().player(replacement_pid).unwrap();
+    assert_eq!(
+        before_disconnect.set_role(&mut f.game(), RoleTypeId::CLASS_D, RoleSpawnFlags::ALL),
+        Err(Error::Stale)
+    );
+    assert_eq!(
+        replacement.role(&f.game()).unwrap().type_id(),
+        RoleTypeId::SCIENTIST
+    );
+    assert!(events.lock().unwrap().is_empty());
+    replacement
+        .set_role(&mut f.game(), RoleTypeId::CLASS_D, RoleSpawnFlags::NONE)
+        .unwrap();
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [(RoleTypeId::CLASS_D.id(), 0)]
+    );
+}
+
+#[test]
 fn lifecycle_rejects_stale_handles_and_queued_work() {
     let Some(mut f) = fixture() else { return };
     f.step(0.0);

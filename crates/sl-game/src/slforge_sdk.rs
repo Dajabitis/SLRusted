@@ -231,12 +231,54 @@ impl Role {
         is_scp: false,
     };
 
+    pub fn type_id(self) -> RoleTypeId {
+        RoleTypeId::from_id(self.kind)
+    }
+
     pub fn is_scp(self) -> bool {
         self.is_scp
     }
 
     pub fn name(self) -> &'static str {
         roles::role_name(self.kind)
+    }
+}
+
+/// Vanilla role identifier; runtime availability is checked by Session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RoleTypeId(i8);
+
+impl RoleTypeId {
+    pub const CLASS_D: Self = Self(roles::role::CLASS_D);
+    pub const SCIENTIST: Self = Self(roles::role::SCIENTIST);
+    pub const SPECTATOR: Self = Self(roles::role::SPECTATOR);
+
+    pub const fn from_id(id: i8) -> Self {
+        Self(id)
+    }
+
+    pub const fn id(self) -> i8 {
+        self.0
+    }
+}
+
+/// Named PB1 spawn behaviors on the existing single-byte protocol.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RoleSpawnFlags(u8);
+
+impl RoleSpawnFlags {
+    pub const NONE: Self = Self(roles::spawn_flags::NONE);
+    pub const ASSIGN_INVENTORY: Self = Self(roles::spawn_flags::ASSIGN_INVENTORY);
+    pub const USE_SPAWNPOINT: Self = Self(roles::spawn_flags::USE_SPAWNPOINT);
+    pub const SHOW_INTRO_SCREEN: Self = Self(roles::spawn_flags::SHOW_INTRO_SCREEN);
+    pub const ALL: Self = Self(roles::spawn_flags::ALL);
+}
+
+impl std::ops::BitOr for RoleSpawnFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
     }
 }
 
@@ -280,6 +322,23 @@ impl Player {
                 is_scp: game.session.team_of(self.conn) == i32::from(roles::team::SCPS),
             })
             .ok_or(Error::Unavailable)
+    }
+
+    /// Request a role through the native lifecycle used by the managed SDK.
+    /// Returns success only if the requested role was committed. A native role
+    /// policy may refuse or replace it. Reacquire the player after any committed
+    /// transition: the old life-scoped handle is stale.
+    pub fn set_role(self, game: &mut Game<'_>, role: RoleTypeId, flags: RoleSpawnFlags) -> Result {
+        self.check(game)?;
+        accepted(game.session.plugin_set_role(
+            self.conn,
+            role.id(),
+            flags.0,
+            game.players,
+            game.world,
+            game.server,
+            game.now,
+        ))
     }
 
     pub fn health(self, game: &Game<'_>) -> Result<f32> {
