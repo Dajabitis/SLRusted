@@ -763,6 +763,9 @@ impl Effects {
     }
 }
 
+#[cfg(test)]
+mod room_lighting_tests;
+
 /// Scene-bound world value. No net id is exposed as a durable identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Room {
@@ -782,6 +785,38 @@ impl Room {
         (self.scene == game.session.world_id() && self.index < game.session.room_count())
             .then_some(())
             .ok_or(Error::Stale)
+    }
+
+    /// Whether this live room has a registered light controller.
+    pub fn has_light(self, game: &Game<'_>) -> Result<bool> {
+        self.check(game)?;
+        Ok(game.session.room_has_light(self.index))
+    }
+
+    /// Set the shared room lighting color, as normalized RGBA.
+    /// This changes the facility, not a plugin-owned light. A room with no
+    /// light controller returns [Error::Unavailable].
+    pub fn set_light_color(self, game: &mut Game<'_>, color: [f32; 4]) -> Result {
+        if !color.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return Err(Error::Invalid);
+        }
+        if !self.has_light(game)? {
+            return Err(Error::Unavailable);
+        }
+        game.session
+            .set_room_color(Some(self.index), color, game.world);
+        Ok(())
+    }
+
+    /// Darken this room for finite, non-negative seconds. Zero restores its
+    /// lights immediately. Returns the number of affected controllers, which
+    /// can be zero. Uses each controller's existing shared timer.
+    pub fn blackout(self, game: &mut Game<'_>, seconds: f32) -> Result<usize> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(Error::Invalid);
+        }
+        self.check(game)?;
+        Ok(game.session.blackout(Some(self.index), seconds, game.world))
     }
 
     pub fn doors(self, game: &Game<'_>) -> Result<Vec<Door>> {

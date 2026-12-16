@@ -113,13 +113,31 @@ Use [C# example](../slforge/tests/FixturePlugin/AdminCommands.cs) and [Rust exam
 | E Warhead.cs:201 `Start()`, Intercom.cs:40 `State`, Scp914.cs:142 `Start` | L Warhead, IntercomRoom, Scp914Room | bus `WarheadStarted/IntercomUsageStarted/Scp914Activated` | `Warhead.TryStart`, `Intercom.TrySetState`, 914 notifications | PARTIAL 2/6 | Notice is not operation. Rust controls and a paired 914 activation path missing. |
 | E Toys/Primitive.cs:97 `Create` | N AdminToys.PrimitiveObjectToy | `spawn_primitive`, `destroy_admin_toy` | `AdminToys.TrySpawnPrimitive`, `AdminToy.TrySetTransform/TryDestroy` | PARTIAL 3/6 | No validated universal components, interactable ownership or host-level atomic batch in this slice. |
 | E P:4160 query and E Toys/Primitive.cs collision use cases | L PrimitiveObjectToy; N HitboxIdentity | `spawn_physics_collider`, `PhysicsCollider::set_transform` | `Physics.TryRaycast`, `PhysicsBodies.CreateBox` | PARTIAL 2/6 | A hidden replicated toy is not Rust's nonreplicated collider. Need optional C# contract; no new mandatory slot. |
-| E Room.cs:257 `Get(Vector3)`; lighting and environment | L Room, LightsController; N CustomPlayerEffects.FogControl | `create_zone`, `Zone::contains/set_fog`, `set_player_fog` | `Room.TrySetLightColor/TryBlackout`, `Environment.TrySetFog` | PARTIAL 2/6 | C# has no corresponding zone handle. Per-player preset does not prove arbitrary weather; late join, leave and priority still need testing here. |
+| E Room.cs:257 `Get(Vector3)`; lighting and environment | L Room, LightsController; N CustomPlayerEffects.FogControl | `Room::has_light/set_light_color/blackout`, `create_zone`, `Zone::contains/set_fog`, `set_player_fog` | `Room.TrySetLightColor/TryBlackout`, `Environment.TrySetFog` | PARTIAL 2/6 | C# has no corresponding zone handle. Per-player preset does not prove arbitrary weather; late join, leave and priority still need testing here. |
 | L Item.GameObject; E API uses live Unity objects | N AdminToyBase | server-side handles | `World.GameObject` network descriptor | NOT_APPLICABLE 3 | A Unity object reference cannot be dereferenced in Rust. Model components separately; no pretend Unity API. |
 | E P:2618 targeted output and private visuals | N Broadcast, PrimitiveObjectToy | `spawn_private_primitive/update_private_primitive` | `Player.ClientWorld.TrySpawnPrimitive`, `ClientVisual.TryUpdate` | PARTIAL 2/6 | R/M targeted serialized broadcast only. Verify foreign-recipient refusal, reconnect, late join and scene expiry on visuals separately. |
 | Stock model, rendered state | L PrimitiveObjectToy / LightSourceToy | server data | server data | CLIENT_LIMITED 6 | No arbitrary client RPC, new assets or visual guarantee inferred from serialization. Real client QA outstanding. |
 | EV VerifiedEventArgs versus player joined | N ReferenceHub; compare L Player.List | `on_joined`, bus lifecycle events | `Events.Player.Joined`, `PlayerLeaving` | PARTIAL 2/5 | R/M join and stale slot. Joined is not an authentication guarantee or drop-in Verified timing. |
 | EV InteractingDoorEventArgs, PickingUpItemEventArgs; map events | L PlayerPickingUpItemEventArgs; N DoorVariant | bus item, world, round and ability notices | `ItemPickedUp/DoorInteracted/RoundStarted/AbilityUsed` | PARTIAL 2/4 | Post notifications cannot veto. No broad pre-interaction or map generation hook demonstrated. |
 | Event traffic with no subscribers | SLForge dispatch, not a 15.0 wrapper | `has_handlers` guard | existing managed interest path | UNVERIFIED 1/2 | R command absent before load/after shutdown; M unknown after unload. No independent zero-subscriber interop counter measured. |
+
+### Rust room lighting
+
+Capture a room value, then use it within an owner-thread callback:
+
+    let room = game.rooms().next().ok_or(Error::Unavailable)?;
+    if room.has_light(game)? {
+        room.set_light_color(game, [0.2, 0.5, 1.0, 1.0])?;
+        let _affected = room.blackout(game, 2.0)?;
+    }
+
+Like the existing C# Room methods, this edits the shared facility's registered
+light controllers. It does not create plugin-owned or private lights. Passing
+zero seconds restores the room's lights; zero affected controllers is valid.
+The color must be normalized RGBA, and setting color in a room with no light
+is unavailable. A captured room from a previous scene is stale even when the
+room index is reused. The focused Rust test checks server-side state only, not
+stock-client rendering.
 
 ## Validation record (Windows, 2026-12-15)
 
