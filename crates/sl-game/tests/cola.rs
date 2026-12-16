@@ -269,6 +269,35 @@ fn vitality_suppresses_scp207_tick_damage() {
 }
 
 #[test]
+fn pb1_first_anti_cola_with_scp1853_starts_poison() {
+    let mut control = setup().expect("required PB1 cola fixtures");
+    control.drink(item::ANTI_SCP207);
+    assert_eq!(control.session.effect_intensity(1, "AntiScp207"), 1);
+    assert_eq!(control.session.effect_intensity(1, "Poisoned"), 0);
+
+    let mut mixed = setup().expect("required PB1 cola fixtures");
+    mixed.drink(item::SCP1853);
+    assert!(mixed.session.effect_intensity(1, "Scp1853") > 0);
+    assert_eq!(mixed.session.effect_intensity(1, "AntiScp207"), 0);
+    assert_eq!(mixed.session.effect_intensity(1, "Poisoned"), 0);
+
+    mixed.drink(item::ANTI_SCP207);
+    assert_eq!(mixed.session.effect_intensity(1, "AntiScp207"), 1);
+    assert_eq!(mixed.session.effect_intensity(1, "Poisoned"), 1);
+    assert!(
+        !mixed
+            .session
+            .inventories()
+            .unwrap()
+            .has_item(1, item::ANTI_SCP207)
+    );
+
+    mixed.drink(item::ANTI_SCP207);
+    assert_eq!(mixed.session.effect_intensity(1, "AntiScp207"), 2);
+    assert_eq!(mixed.session.effect_intensity(1, "Poisoned"), 1);
+}
+
+#[test]
 fn mixing_the_colas_explodes_the_drinker() {
     let Some(mut s) = setup() else {
         return;

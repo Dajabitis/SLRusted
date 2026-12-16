@@ -170,6 +170,15 @@ impl Session {
                 exploding,
                 self.simulation_now + CONFLICT_EXPLOSION_DELAY,
             ));
+        } else if effect == Status::AntiScp207
+            && current == 0
+            && self.effects.intensity(conn, effect) > 0
+            && self.effects.intensity(conn, Status::Scp1853) > 0
+        {
+            // PB1 IConflictableEffect.Init checks Scp1853 against the newly
+            // enabled CokeBase, including AntiScp207. Adding a stack is not
+            // another enable, and a refused activation must not start poison.
+            self.on_scp1853_cola_conflict(conn, self.simulation_now, players, world);
         }
     }
 
