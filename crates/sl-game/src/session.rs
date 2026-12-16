@@ -6588,7 +6588,7 @@ impl Session {
                     .then_some(*c)
             })
             .map(|c| {
-                // WaveSpawner.CalculatePriority: 15 seconds per point, 3 for prior faction.
+                // WaveSpawner.CalculatePriority: 15 seconds per point, 3 for the exact prior team.
                 let active = self.role_started_at.get(&c).map_or(0.0, |t| now - t);
                 let same_team = if self.previous_wave.get(&c) == Some(&wave.primary()) {
                     3.0
@@ -7854,7 +7854,7 @@ impl Session {
             }
         }
         if r == role::SPECTATOR
-            && let Some(wave) = Wave::for_team(self.team_of(conn) as u8)
+            && let Some(wave) = Wave::for_spawn_team(self.team_of(conn) as u8)
         {
             self.previous_wave.insert(conn, wave);
         } else {

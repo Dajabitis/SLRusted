@@ -136,6 +136,16 @@ impl Wave {
         }
     }
 
+    /// PB1 WaveSpawner.GetSpawnableTeam: allied civilians count for faction
+    /// objectives, but not for the previous-team bonus when selecting spectators.
+    pub(crate) fn for_spawn_team(team: u8) -> Option<Self> {
+        match team {
+            team::FOUNDATION_FORCES => Some(Self::Ntf),
+            team::CHAOS_INSURGENCY => Some(Self::Chaos),
+            _ => None,
+        }
+    }
+
     pub fn for_team(team: u8) -> Option<Self> {
         match team {
             team::FOUNDATION_FORCES | team::SCIENTISTS => Some(Self::Ntf),

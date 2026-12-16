@@ -3529,6 +3529,64 @@ fn timed_miniwaves_use_quarter_of_hub_count_rounded_up() {
 }
 
 #[test]
+fn miniwave_priority_requires_exact_previous_team() {
+    use sl_game::respawn::Wave;
+
+    // PB1 WaveSpawner.CalculatePriority uses the same selector for both sizes.
+    // Two spectators plus the host at 25% leave one seat. The older spectator
+    // leads by one point (15 s): more than the jitter (0.25), less than the
+    // exact-team bonus (3). An allied civilian must not receive that bonus.
+    for wave in Wave::ALL {
+        let (older, civilian, teammate) = match wave {
+            Wave::Ntf | Wave::NtfMini => (role::CLASS_D, role::SCIENTIST, role::FACILITY_GUARD),
+            Wave::Chaos | Wave::ChaosMini => (role::SCIENTIST, role::CLASS_D, role::CHAOS_RIFLEMAN),
+        };
+        let assigned = match wave {
+            Wave::Ntf => role::NTF_PRIVATE,
+            Wave::NtfMini => role::NTF_SERGEANT,
+            Wave::Chaos => role::CHAOS_RIFLEMAN,
+            Wave::ChaosMini => role::CHAOS_MARAUDER,
+        };
+        for (younger, winner, waiting) in [(civilian, 1, 2), (teammate, 2, 1)] {
+            let Some(mut f) = fixture() else { return };
+            f.session.configure_waves([true; 4], [0.25; 2]);
+            f.set_role(1, older);
+            f.set_role(2, younger);
+            assert_eq!(f.session.role(1).unwrap().role, older);
+            assert_eq!(f.session.role(2).unwrap().role, younger);
+            for (conn, start) in [(1, 1.0), (2, 16.0)] {
+                f.session.set_role(
+                    conn,
+                    role::SPECTATOR,
+                    &f.players,
+                    &mut f.world,
+                    &mut f.server,
+                    start,
+                    &mut rand::thread_rng(),
+                );
+                assert_eq!(f.session.role(conn).unwrap().role, role::SPECTATOR);
+            }
+            assert_eq!(f.session.wave_debug(wave, 31.0).max_size, 1);
+            let spawned = f.session.force_spawn_wave(
+                wave,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                &[(1, "ID_1".into()), (2, "ID_2".into())],
+                31.0,
+            );
+            assert_eq!(spawned, 1);
+            assert_eq!(
+                f.session.role(winner).unwrap().role,
+                assigned,
+                "{wave:?}, previous role {younger}"
+            );
+            assert_eq!(f.session.role(waiting).unwrap().role, role::SPECTATOR);
+        }
+    }
+}
+
+#[test]
 fn wave_spawn_true_force_spawns_and_updates_the_timer_bookkeeping() {
     use sl_game::respawn::Wave;
 
