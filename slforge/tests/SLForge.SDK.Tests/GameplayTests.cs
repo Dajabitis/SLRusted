@@ -151,8 +151,9 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => p.TrySetAdminFlag(AdminFlag.GodMode | AdminFlag.BypassMode, true));
         Check(p.TrySetMuteFlags(VoiceMuteFlags.GlobalRegular) && p.TryGetMuteFlags(out var muteFlags) && muteFlags == VoiceMuteFlags.GlobalRegular, "mute flags round trip");
         Check(p.TryDisarm() && p.TryRelease(), "disarm/release delegate");
-        Check(p.Inventory.GetItem(17).TryDrop() && lastDropSerial == 17u, "item facade forwards exact serial");
-        p.Inventory.GetItem(18).Drop();
+        // This fixture binds GameplayApi only; inventory lookup is tested separately.
+        Check(new Item(p, 17).TryDrop() && lastDropSerial == 17u, "item facade forwards exact serial");
+        new Item(p, 18).Drop();
         Check(lastDropSerial == 18u, "item Drop cannot select the first item instead");
         Check(p.Inventory.TryDrop(42) && lastDropSerial == 42u, "drop item delegates");
         Check(p.Movement.TryGetScale(out var readScale) && readScale == new System.Numerics.Vector3(2, 3, 4), "scale read delegates");
