@@ -65,7 +65,7 @@ mod tests {
 
     use super::*;
     use crate::doors::Doors;
-    use crate::elevators::{ElevatorData, Elevators};
+    use crate::elevators::{ElevatorData, Elevators, Sequence};
     use crate::player::PlayerFactory;
     use crate::players::Players;
     use crate::session::Session;
@@ -215,7 +215,12 @@ mod tests {
         for time in 3..=6 {
             let _ = session.update_map(&mut world, &mut doors, f64::from(time));
         }
-        assert!(session.elevators().chamber_ready(group::GATE_A01));
+        // Physically arrived/open, but user input is blocked while the next destination
+        // is queued. The following owner tick consumes it, not the current ride.
+        let arrived = session.elevators().chamber_frames().next().unwrap();
+        assert_eq!(arrived.sequence, Sequence::Ready);
+        assert_eq!(arrived.position, [0.0, 10.0, 0.0]);
+        assert!(!session.elevators().chamber_ready(group::GATE_A01));
         assert_eq!(session.elevators().destination(group::GATE_A01), Some(1));
         let _ = session.update_map(&mut world, &mut doors, 7.0);
         assert_eq!(session.elevators().destination(group::GATE_A01), Some(0));
