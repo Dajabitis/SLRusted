@@ -15,6 +15,10 @@ internal sealed class OwnerSchedule : IDisposable
         TimeSpan delay, Action action, bool repeat, Func<TimeSpan, CancellationToken, Task>? wait = null)
     {
         if (MedkitStartPolicyPhase.IsActive) throw MedkitStartPolicyPhase.OwnerWorkRejected();
+        // Task.Delay truncates sub-millisecond intervals to a completed task.
+        // A periodic retry after a full queue must still yield to the owner.
+        var minimumPeriod = TimeSpan.FromMilliseconds(1);
+        if (repeat && delay > TimeSpan.Zero && delay < minimumPeriod) delay = minimumPeriod;
         cancellation = new();
         var token = cancellation.Token;
         generation = lifetime.UnsafeRegister(static value => ((OwnerSchedule)value!).Dispose(), this);

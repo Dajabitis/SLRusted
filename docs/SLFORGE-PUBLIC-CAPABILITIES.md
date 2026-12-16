@@ -127,7 +127,8 @@ The SDK tests use simulated calls; the Rust and managed fixtures exercise the re
 `RunOnce` posts one synchronous owner callback after the requested delay.
 `RunEvery` waits the full period after the previous attempt settles: it has at
 most one queued or running callback per timer and does not catch up missed
-ticks. Both use the same bounded owner queue. If the queue is full, the SDK
+ticks. Positive periodic intervals below 1 ms use 1 ms, including retries.
+Both use the same bounded owner queue. If the queue is full, the SDK
 logs the refusal: a one-shot ends; a repeating timer waits its normal period
 before trying again. A plugin action that throws is logged and does not stop
 the periodic timer.

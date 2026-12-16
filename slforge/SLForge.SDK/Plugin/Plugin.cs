@@ -665,7 +665,8 @@ public abstract partial class Plugin
 
     /// <summary>
     /// Runs <paramref name="action"/> on the owner thread after <paramref name="period"/>,
-    /// then waits a full period again after each callback completes. Slow owner
+    /// then waits a full period again after each callback completes. Positive
+    /// periods shorter than one millisecond use one millisecond. Slow owner
     /// drains do not accumulate callbacks from one timer. Dispose the returned
     /// token to skip pending callbacks. Unload also cancels it. A callback that
     /// has already begun may finish.

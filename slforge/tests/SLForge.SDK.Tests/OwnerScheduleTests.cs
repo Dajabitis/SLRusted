@@ -61,6 +61,29 @@ internal static unsafe partial class Program
         probe.CancelLifetime();
 
         var log = new PluginLogger(() => "schedule-test");
+        TimeSpan FirstWait(TimeSpan requested, bool repeat)
+        {
+            // Observe the timer request without real timing or a busy retry loop.
+            var steps = new ScheduleSteps();
+            var observed = TimeSpan.MinValue;
+            using var timer = new OwnerSchedule(new OwnerQueue(), default, log, requested,
+                static () => { }, repeat, (delay, token) =>
+                {
+                    observed = delay;
+                    return steps.Delay(delay, token);
+                });
+            timer.Dispose();
+            JoinSchedule(timer);
+            return observed;
+        }
+
+        var millisecond = TimeSpan.FromMilliseconds(1);
+        var subMillisecond = TimeSpan.FromTicks(1);
+        Check(FirstWait(subMillisecond, true) == millisecond, "periodic delay cannot truncate to zero");
+        Check(FirstWait(millisecond, true) == millisecond, "minimum whole period is unchanged");
+        Check(FirstWait(millisecond + subMillisecond, true) == millisecond + subMillisecond,
+            "longer periods are passed through unchanged");
+        Check(FirstWait(subMillisecond, false) == subMillisecond, "one-shot delay is unchanged");
         var queue = new OwnerQueue();
         var manual = new ScheduleSteps();
         int finished = 0;
