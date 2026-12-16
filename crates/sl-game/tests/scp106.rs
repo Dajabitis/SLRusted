@@ -1780,3 +1780,149 @@ fn extracted_scp106_params_match_the_15_prefab() {
     assert!((p.height - 1.875).abs() < 1e-4);
     assert_eq!(p.dot_over_distance.keys.len(), 6);
 }
+
+/// PB1 FlashbangGrenade.ServerFuseEnd tests Scp106Role.FlashbangImmunity (= StalkActive)
+/// before all effects and hit counting. Exercise the normal throw and stalk commands.
+#[test]
+#[ignore = "requires extracted PB1 datapack via SLRUSTED_TEST_DATA"]
+fn pb1_scp106_stalk_prevents_flash_before_the_sinkhole_animation() {
+    use sl_game::damage::HITMARKER;
+    use sl_game::inventory::{Inventories, ItemData, item};
+
+    let root = scp_fixtures::root();
+    let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let flash = templates
+        .prefabs
+        .values()
+        .find(|template| template.object == "FlashbangProjectile")
+        .unwrap();
+    let fuse_component = flash
+        .behaviours
+        .iter()
+        .position(|component| component.sync_var_index("_syncTargetTime").is_some())
+        .unwrap();
+    let fuse_var = flash.behaviours[fuse_component]
+        .sync_var_index("_syncTargetTime")
+        .unwrap();
+    let items =
+        ItemData::parse(&std::fs::read_to_string(root.join("world/items.json")).unwrap()).unwrap();
+    let waypoints = Waypoints::from_net_ids(vec![
+        (100, [0.0, 0.0, 0.0]),
+        (101, [40.0, 0.0, 0.0]),
+        (102, [0.0, -300.0, 0.0]),
+    ]);
+
+    for stalking in [false, true] {
+        let mut f = fixture_with_config(SessionConfig {
+            lobby_waiting_time: 120,
+            ..Default::default()
+        })
+        .expect("required PB1 SCP-106 fixtures");
+        f.session.set_inventories(Inventories::new(items.clone()));
+        assert!(f.session.set_grenade_templates(&templates) >= 2);
+        for (conn, position) in [(1, [0.0, 1.0, 0.0]), (2, [0.0, 1.0, 1.0])] {
+            f.world.on_ready(&mut f.server, conn, 0.6);
+            assert!(f.session.teleport(conn, position, &mut f.server, 0.7));
+            place_rel(&mut f.session, conn, waypoints.relative(position), 0);
+        }
+        f.update(0.8);
+        let inv = f.session.inventories_mut().unwrap();
+        inv.give(
+            2,
+            item::GRENADE_FLASH,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.9,
+        );
+        let serial = inv
+            .items(2)
+            .into_iter()
+            .find(|&(_, kind)| kind == item::GRENADE_FLASH)
+            .unwrap()
+            .0;
+        assert!(
+            inv.select(2, &serial.to_le_bytes(), &f.players, &mut f.world)
+                .is_some()
+        );
+        for (action, now) in [(0, 1.0), (1, 2.0)] {
+            let mut request = NetworkWriter::new();
+            request.write_u16(serial).write_u8(action);
+            if action == 1 {
+                request.write_bytes(&[0, 0, 0, 127]);
+                waypoints.relative([0.0, 1.6, 1.0]).write(&mut request);
+                for _ in 0..3 {
+                    request.write_f32(0.0);
+                }
+            }
+            assert!(f.session.on_throwable(
+                2,
+                request.as_bytes(),
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                now
+            ));
+        }
+        let (projectile_id, projectile) = f
+            .world
+            .objects()
+            .find(|(_, object)| object.asset_id == flash.asset_id)
+            .expect("flash projectile from real throw");
+        let deadline = NetworkReader::new(
+            projectile.components[fuse_component]
+                .state()
+                .sync_vars
+                .get(fuse_var),
+        )
+        .read_f64()
+        .unwrap();
+        assert!(deadline > 2.1, "activated grenade fuse");
+        if stalking {
+            let before_fuse = deadline - 0.05;
+            assert!(f.session.scp106_boost_vigor(
+                1,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                before_fuse
+            ));
+            f.command(1, f.params.stalk, &[], before_fuse);
+            assert!(
+                f.rpcs(1, f.params.stalk, before_fuse)
+                    .iter()
+                    .any(|payload| payload.first() == Some(&sl_game::scp106::stalk_rpc::ACTIVE))
+            );
+        }
+        let now = deadline + 0.01;
+        // Hold the exposed projectile pose still in both cases: this test is
+        // about fuse/application and not about flight physics or line of sight.
+        f.session.update_with_simulation(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &f.ready,
+            now,
+            now,
+            0.0,
+        );
+        assert!(f.world.get(projectile_id).is_none());
+        for name in ["Flashed", "Deafened", "Blurred"] {
+            assert_eq!(
+                f.session.effect_intensity(1, name),
+                u8::from(!stalking),
+                "{name}"
+            );
+        }
+        let hits = f
+            .messages(now)
+            .into_iter()
+            .filter(|(conn, bytes)| *conn == 2 && unpack(bytes).unwrap().0 == message_id(HITMARKER))
+            .count();
+        assert_eq!(hits, usize::from(!stalking));
+    }
+    println!("PB1_SCP106_STALK_FLASH_IMMUNITY_VERIFIED=1");
+}

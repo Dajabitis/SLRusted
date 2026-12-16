@@ -458,6 +458,8 @@ impl Session {
             let body = role.position;
             {
                 if attacker == Some(conn)
+                    // Scp106Role.FlashbangImmunity is StalkActive, not sinkhole visibility.
+                    || self.scp106.get(&conn).is_some_and(|scp| scp.stalk_active)
                     || (!self.config.friendly_fire
                         && attacker_team.is_some_and(|t| !is_enemy(t, self.team_of(conn))))
                 {
