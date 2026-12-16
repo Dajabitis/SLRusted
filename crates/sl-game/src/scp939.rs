@@ -1368,9 +1368,14 @@ mod tests {
         let mut now = 0.0;
         s.on_command(&p, &ctx(now), p.focus_key, &[1], &me(), &[], &[])
             .unwrap();
-        for _ in 0..25 {
+        // The default claw cooldown is not ready before t=1, and
+        // normal grounded focusing then takes another two seconds.
+        for _ in 0..40 {
             now += 0.1;
             s.update(&p, &ctx(now), &me(), &[], 0.1, &mut out);
+            if s.lunge_ready(&p, me().yaw) {
+                break;
+            }
         }
         let (_, triggered) = s
             .start_grounded_lunge(&p, 0.0, 0.0, me().position)
