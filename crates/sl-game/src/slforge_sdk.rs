@@ -27,7 +27,7 @@ use crate::players::Players;
 use crate::roles;
 use crate::session::Session;
 
-pub use sl_plugin_api::{ResurrectionPlayer, Scp049ResurrectionCompleted};
+pub use sl_plugin_api::{FirearmAdsChanged, ResurrectionPlayer, Scp049ResurrectionCompleted};
 
 pub use sl_plugin_api::damage_patch::{
     DamageArguments, DamagePatch, DamagePatchError, DamagePrefix,
@@ -1963,6 +1963,23 @@ impl Registration<'_> {
     ) -> Result {
         let handler = Arc::new(handler);
         self.after(move |event: &Scp049ResurrectionCompleted| {
+            let copied = *event;
+            let handler = handler.clone();
+            Some(Callback::Command(Box::new(move |game| {
+                handler(game, copied)
+            })))
+        })
+    }
+
+    /// Observe committed native aim-in and aim-out edges for a held firearm.
+    /// Queued on the owner thread; the event carries copied life and item identifiers,
+    /// not a live weapon. Holsters and life teardown have independent lifecycles.
+    pub fn on_firearm_ads_changed(
+        &mut self,
+        handler: impl Fn(&mut Game<'_>, FirearmAdsChanged) -> Result + Send + Sync + 'static,
+    ) -> Result {
+        let handler = Arc::new(handler);
+        self.after(move |event: &FirearmAdsChanged| {
             let copied = *event;
             let handler = handler.clone();
             Some(Callback::Command(Box::new(move |game| {

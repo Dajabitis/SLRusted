@@ -635,6 +635,104 @@ fn rust_player_current_room_uses_authoritative_position_and_life() {
 }
 
 #[test]
+fn rust_firearm_ads_reports_only_committed_held_weapon_edges() {
+    use sl_game::firearms::{FirearmTemplates, write_autosync};
+    use std::sync::{Arc, Mutex};
+
+    struct Probe(Arc<Mutex<Vec<FirearmAdsChanged>>>);
+    impl Plugin for Probe {
+        const ID: &'static str = "ads-outcome-probe";
+
+        fn register(&self, cx: &mut Registration<'_>) -> Result {
+            let events = self.0.clone();
+            cx.on_firearm_ads_changed(move |_game, value| {
+                events.lock().unwrap().push(value);
+                Ok(())
+            })
+        }
+    }
+
+    let mut f = fixture().expect("required PB1 firearm fixtures");
+    let source = super::fixture_data_root().join("world/items.json");
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(source).unwrap()).unwrap();
+    let kind = item::GUN_FSP9;
+    let ads = templates
+        .get(kind)
+        .unwrap()
+        .inaccuracy_tmpl
+        .ads_sync_id
+        .unwrap();
+    let inventory = f.session.inventories_mut().unwrap();
+    let serial = inventory
+        .give(1, kind, 1, &f.players, &mut f.world, &mut f.server, f.now)
+        .unwrap();
+    inventory
+        .select_serial(1, serial, &f.players, &mut f.world)
+        .unwrap();
+    let cmd = |flag: u8| {
+        let mut writer = mirror_proto::NetworkWriter::new();
+        write_autosync(&mut writer, serial, kind, &[ads, flag]);
+        writer.into_bytes()
+    };
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut plugins = Plugins::default();
+    plugins.load(&mut f.game(), Probe(events.clone())).unwrap();
+
+    let _ = f.session.on_autosync(2, &cmd(1), f.now);
+    assert!(!f.session.on_autosync(1, &cmd(2), f.now));
+    f.step(0.01);
+    assert!(
+        !plugins.has_pending(),
+        "foreign and malformed input are not commits"
+    );
+
+    assert!(f.session.on_autosync(1, &cmd(1), f.now));
+    assert!(!plugins.has_pending(), "input is not a transition");
+    f.step(0.01);
+    assert!(
+        !plugins.has_pending(),
+        "mid-draw aim input is still uncommitted"
+    );
+    f.steps(2.0);
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+
+    assert!(f.session.on_autosync(1, &cmd(1), f.now));
+    f.step(0.1);
+    assert_eq!(plugins.drain(&mut f.game()), Ok(0), "unchanged aim input");
+    assert!(f.session.on_autosync(1, &cmd(0), f.now));
+    f.step(0.1);
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+
+    let row = events.lock().unwrap();
+    assert_eq!(row.len(), 2);
+    assert!(row[0].aimed && !row[1].aimed);
+    assert!(row.iter().all(|e| e.connection_id == 1
+        && e.net_id == f.players.get(1).unwrap().net_id
+        && e.player_id == f.players.get(1).unwrap().player_id
+        && e.player_incarnation == f.session.plugin_player_incarnation(1)
+        && e.serial == serial
+        && e.item_type == kind));
+    drop(row);
+
+    assert!(f.session.on_autosync(1, &cmd(1), f.now));
+    f.step(0.1);
+    assert_eq!(plugins.drain(&mut f.game()), Ok(1));
+    let _ = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .select_serial(1, 0, &f.players, &mut f.world);
+    assert!(f.session.inventories().unwrap().current(1).is_none());
+    f.step(0.1);
+    assert_eq!(
+        plugins.drain(&mut f.game()),
+        Ok(0),
+        "holster reset is not an aim edge"
+    );
+    plugins.shutdown(&mut f.game());
+}
+
+#[test]
 fn lifecycle_rejects_stale_handles_and_queued_work() {
     let Some(mut f) = fixture() else { return };
     f.step(0.0);

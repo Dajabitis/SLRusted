@@ -3213,9 +3213,16 @@ impl Inventories {
             let Some(inv) = self.players.get_mut(&conn) else {
                 continue;
             };
+            let ads_before = self.firearms.get(serial).map(|f| f.inaccuracy.ads_target());
             effects.clear();
             self.firearms
                 .update_with_context_into(serial, inv, &ctx, now, &mut effects);
+            if let Some(before) = ads_before
+                && let Some(after) = self.firearms.get(serial).map(|f| f.inaccuracy.ads_target())
+                && before != after
+            {
+                effects.push(Effect::AdsChanged(after));
+            }
             self.push_effects_iter(conn, serial, item_type, effects.drain(..));
         }
         self.update_effects = effects;

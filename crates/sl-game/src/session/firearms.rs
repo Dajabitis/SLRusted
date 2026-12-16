@@ -227,6 +227,35 @@ impl Session {
                     }
                     logs.extend(self.fire(o.owner, &shot, players, world, server, now));
                 }
+                Effect::AdsChanged(aimed) => {
+                    let events = server.plugin_events();
+                    if !events.has_handlers::<sl_plugin_api::FirearmAdsChanged>()
+                        || !self.roles.get(&o.owner).is_some_and(|r| r.is_alive())
+                        || !self.inventories.as_ref().is_some_and(|inventory| {
+                            inventory.current(o.owner) == Some((o.serial, o.item_type))
+                                && inventory
+                                    .firearms
+                                    .get(o.serial)
+                                    .is_some_and(|firearm| firearm.inaccuracy.ads_target() == aimed)
+                        })
+                    {
+                        continue;
+                    }
+                    if let Some(player) = players.get(o.owner) {
+                        let incarnation = self.plugin_player_incarnation(o.owner);
+                        if incarnation != 0 {
+                            events.dispatch(&mut sl_plugin_api::FirearmAdsChanged {
+                                connection_id: o.owner,
+                                net_id: player.net_id,
+                                player_id: player.player_id,
+                                player_incarnation: incarnation,
+                                serial: o.serial,
+                                item_type: o.item_type,
+                                aimed,
+                            });
+                        }
+                    }
+                }
                 Effect::DryFired => {
                     if self
                         .roles

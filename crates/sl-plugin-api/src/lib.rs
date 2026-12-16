@@ -538,6 +538,19 @@ item_use_event!(
     "A usable item's use was cancelled/interrupted before completion."
 );
 
+/// The existing held firearm ADS target changed during a committed equip update.
+/// A holster, drop or role teardown is a separate lifecycle, not an ADS edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FirearmAdsChanged {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub player_incarnation: u64,
+    pub serial: u16,
+    pub item_type: i32,
+    pub aimed: bool,
+}
+
 /// A firearm shot was committed (after-only; ammo already spent, hitreg follows).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShotFired {
