@@ -247,7 +247,7 @@ impl Flash {
         distance: f32,
         facing: bool,
         surface: bool,
-    ) -> [(Effect, f32); 3] {
+    ) -> impl Iterator<Item = (Effect, f32)> {
         let distance = if surface {
             distance / self.surface_distance
         } else {
@@ -264,28 +264,16 @@ impl Flash {
         } else {
             blur * self.blind_time
         };
+        // A failed PB1 predicate means no application, not a duration of zero:
+        // StatusEffectBase treats an actual non-positive duration as indefinite.
         [
-            (
-                Effect::Flashed,
-                if blind > self.min_duration {
-                    blind * self.blind_time
-                } else {
-                    0.0
-                },
-            ),
-            (
-                Effect::Deafened,
-                if deaf > self.min_duration { deaf } else { 0.0 },
-            ),
-            (
-                Effect::Blurred,
-                if distance <= 10.0 {
-                    blur * (self.blind_time + self.extra_blur)
-                } else {
-                    0.0
-                },
-            ),
+            (blind > self.min_duration).then_some((Effect::Flashed, blind * self.blind_time)),
+            (deaf > self.min_duration).then_some((Effect::Deafened, deaf)),
+            (distance <= 10.0)
+                .then_some((Effect::Blurred, blur * (self.blind_time + self.extra_blur))),
         ]
+        .into_iter()
+        .flatten()
     }
 }
 

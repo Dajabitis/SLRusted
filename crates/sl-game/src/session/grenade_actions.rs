@@ -1063,9 +1063,7 @@ mod flash_tests {
     use crate::waypoints::Waypoints;
     use sl_net::ServerConfig;
 
-    #[test]
-    #[ignore = "requires extracted PB1 datapack via SLRUSTED_TEST_DATA"]
-    fn pb1_second_flash_does_not_refresh_blindness_or_count_another_hit() {
+    fn fixture() -> (Arc<sl_proto::Schema>, Session, Players, World, MirrorServer) {
         let data =
             PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("required PB1 data"));
         let schema = Arc::new(sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap());
@@ -1108,6 +1106,13 @@ mod flash_tests {
             session.set_role(conn, role, &players, &mut world, &mut server, 0.5, &mut rng);
             assert!(session.teleport(conn, [conn as f32 * 2.0, 1.0, 0.0], &mut server, 0.5));
         }
+        (schema, session, players, world, server)
+    }
+
+    #[test]
+    #[ignore = "requires extracted PB1 datapack via SLRUSTED_TEST_DATA"]
+    fn pb1_second_flash_does_not_refresh_blindness_or_count_another_hit() {
+        let (schema, mut session, players, mut world, mut server) = fixture();
         let camera = session.camera(2, &session.roles[&2]);
         let center = add(camera.position, camera.forward());
         let attacker = session.attacker(1, &players).unwrap();
@@ -1176,5 +1181,64 @@ mod flash_tests {
             assert!((remaining_after_second[i] - initial[i] * 2.0).abs() < 1e-4);
         }
         println!("PB1_SECOND_FLASH_NO_REFRESH_VERIFIED=1");
+    }
+
+    #[test]
+    #[ignore = "requires extracted PB1 datapack via SLRUSTED_TEST_DATA"]
+    fn pb1_flash_omits_effects_outside_their_own_guards() {
+        let (schema, mut session, players, mut world, mut server) = fixture();
+        let Blast::Flash(flash) = &session.grenades.configs[&item::GRENADE_FLASH].blast else {
+            panic!("real PB1 flash prefab");
+        };
+        // At the inclusive blur boundary facing away, PB1 explicitly calls
+        // EnableEffect with the actual zero produced by that curve. That is
+        // different from an omitted effect outside the boundary.
+        assert_eq!(
+            flash.effects_at(10.0, false, false).collect::<Vec<_>>(),
+            vec![(Effect::Blurred, 0.0)]
+        );
+
+        let camera = session.camera(2, &session.roles[&2]);
+        let center = add(camera.position, scale(camera.forward(), 25.0));
+        assert!(length(sub(center, camera.position)) < flash.radius);
+        let attacker = session.attacker(1, &players).unwrap();
+        assert!(session.grenades.spawn(
+            1,
+            attacker,
+            item::GRENADE_FLASH,
+            10,
+            None,
+            center,
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0; 3],
+            [0.0; 3],
+            &schema,
+            &session.waypoints,
+            &mut world,
+            &mut server,
+            1.0,
+            false,
+            None,
+        ));
+        let now = session.grenades.active[0].end + 0.01;
+        session.simulation_now = now;
+        session.update_grenades_prepared(&players, &mut world, &mut server, now, 0.0, None);
+        assert!(session.grenades.active.is_empty());
+        assert!(
+            session
+                .effects
+                .time_left(2, Effect::Flashed, now)
+                .is_some_and(|remaining| remaining.is_finite() && remaining > 0.0),
+            "facing recipient inside the flash radius still receives a finite flash",
+        );
+        for effect in [Effect::Deafened, Effect::Blurred] {
+            assert_eq!(
+                session.effects.time_left(2, effect, now),
+                None,
+                "{effect:?}"
+            );
+            assert_eq!(session.effects.intensity(2, effect), 0);
+        }
+        println!("PB1_FLASH_EFFECT_GUARDS_VERIFIED=1");
     }
 }
