@@ -61,10 +61,9 @@ pub enum Event {
     /// The override set back to `None` or `Disabled`: `EnableElevators` and
     /// `ServerDisableDecontamination` (`DeconReset`, the effect lifted in the zone).
     Reset,
-    /// A phase boundary was crossed (15.0): the session sends the phase's
-    /// `DecontaminationAnnouncementMessage` and the elapsed-time message.
+    /// The phase's sound announcement and SDK notification at a phase boundary.
     PhaseAdvanced { index: usize, elapsed: f32 },
-    /// PB1 broadcasts its current elapsed clock when the override is set.
+    /// Synchronize the elapsed clock after a phase or an explicit PB1 override.
     ElapsedSync(f32),
 }
 
@@ -309,6 +308,14 @@ impl Decontamination {
         if elapsed as f32 <= phase.trigger {
             return events;
         }
+        let index = self.next_phase;
+        let elapsed = elapsed as f32;
+        let phase_advanced = || Event::PhaseAdvanced { index, elapsed };
+        if self.pb1_elapsed.is_some() {
+            // PB1 UpdateCountdown sends the sound first. Its client would ignore
+            // this announcement immediately after an elapsed message resets the gate.
+            events.push(phase_advanced());
+        }
         if phase.announcement && self.just_joined_cooldown >= 10.0 {
             events.push(Event::Announce {
                 message: subtitle_message(self.next_phase),
@@ -321,10 +328,10 @@ impl Decontamination {
         if phase.function == function::OPEN_CHECKPOINTS {
             events.push(Event::Evacuate);
         }
-        events.push(Event::PhaseAdvanced {
-            index: self.next_phase,
-            elapsed: elapsed as f32,
-        });
+        if self.pb1_elapsed.is_none() {
+            events.push(phase_advanced());
+        }
+        events.push(Event::ElapsedSync(elapsed));
         if self.next_phase == self.phases.len() - 1 {
             self.stop_updating = true;
         } else {

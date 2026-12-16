@@ -267,9 +267,9 @@ impl Session {
                         now,
                     );
                 }
-                Event::PhaseAdvanced { index, elapsed } => {
-                    // 15.0 `UpdateCountdown`: announcement (type = phase index as
-                    // i32) then the elapsed clock, to authenticated clients.
+                Event::PhaseAdvanced { index, .. } => {
+                    // PB1 UpdateCountdown announces the phase index as i32.
+                    // ElapsedSync is independently ordered around the final override.
                     let announcement = pack(
                         message_id(
                             "LightContainmentZoneDecontamination.DecontaminationAnnouncementMessage",
@@ -281,7 +281,6 @@ impl Session {
                             server.send_packed(conn, &announcement, RELIABLE, now);
                         }
                     }
-                    self.broadcast_decontamination_elapsed(elapsed, server, now);
                 }
                 Event::ElapsedSync(elapsed) => {
                     self.broadcast_decontamination_elapsed(elapsed, server, now);
@@ -532,6 +531,119 @@ mod tests {
         // Reset clears only the decontamination lock, without retargeting the chambers.
         assert!(session.set_decontamination_status(Status::None, &mut world, &mut doors));
         assert_groups(&session, &world, &doors, true, false);
+    }
+
+    #[test]
+    fn pb1_final_decon_announces_before_resetting_the_client_announcement_clock() {
+        let schema: Arc<Schema> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "game_version": "15.0.0",
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let mut scene = identity("Decontamination", &[crate::decontamination::COMPONENT]);
+        scene.behaviours[0].decontamination = [0.7, 4.0, 7.3, 10.6, 11.1, 11.25, 11.75]
+            .into_iter()
+            .enumerate()
+            .map(|(index, time_trigger)| DecontaminationPhase {
+                time_trigger,
+                function: match index {
+                    5 => 2, // OpenCheckpoints.
+                    6 => 3, // Final.
+                    _ => 0,
+                },
+                announcement: index != 5,
+            })
+            .collect();
+        let player = identity(
+            "Player",
+            &[
+                "ReferenceHub",
+                "PlayerEffectsController",
+                "InventorySystem.Inventory",
+                "CharacterClassManager",
+                "NicknameSync",
+                "CentralAuth.PlayerAuthenticationManager",
+                "EncryptedChannelManager",
+                "ServerTime",
+            ],
+        );
+        let templates = Templates {
+            prefabs: [(player.asset_id, player)].into(),
+            ..Default::default()
+        };
+        let players = Players::new(
+            PlayerFactory::new(schema.clone(), &templates, Default::default(), 0).unwrap(),
+            "announcement-test".into(),
+        );
+        let mut session = Session::new(
+            Default::default(),
+            schema.clone(),
+            RoleSpawnpoints::new(&[], &Default::default(), &mut rand::thread_rng()),
+            Waypoints::default(),
+            None,
+            20,
+        );
+        let mut world = World::new();
+        let mut doors = Doors::new(schema);
+        let mut server = MirrorServer::new(Default::default());
+        let observer = 1;
+        server.on_connected(observer, 10.0);
+        server.set_ready(observer);
+        session.on_player_added(observer);
+        assert!(session.set_decontamination(42, &scene));
+        session.start_decontamination(&mut world, 10.0);
+
+        let mut previous = 0.0;
+        for elapsed in [43.0, 241.0, 439.0, 637.0, 667.0, 676.0, 706.0_f32] {
+            let now = 10.0 + f64::from(elapsed);
+            session.update_decontamination_map(
+                &mut world,
+                &mut doors,
+                now,
+                Some(elapsed - previous),
+            );
+            session.update_decontamination(
+                &players,
+                &mut world,
+                &mut server,
+                now,
+                f64::from(elapsed),
+            );
+            previous = elapsed;
+
+            if elapsed < 706.0 {
+                // Earlier unrelated phases may already have sent clock updates.
+                let _ = elapsed_deliveries(&mut server, now);
+            }
+        }
+        assert!(session.decontamination().unwrap().killing());
+
+        // PB1 UpdateCountdown sends final audio and subtitle before the status
+        // setter sends an elapsed sync. The two elapsed packets are intentional;
+        // the client suppresses announcements for 1 s after consuming either one.
+        let mut final_packets = Vec::new();
+        server.flush(716.0);
+        while let Some(tx) = server.poll_transmit() {
+            assert_eq!(tx.conn, observer);
+            for packet in unbatch(&tx.data).unwrap().1 {
+                let (id, payload) = unpack(packet).unwrap();
+                if matches!(id, 8_555 | 36_805 | 24_416) {
+                    assert_eq!(tx.channel, RELIABLE);
+                    final_packets.push((id, payload.to_vec()));
+                }
+            }
+        }
+        assert_eq!(
+            final_packets,
+            [
+                (8_555, 6_i32.to_le_bytes().to_vec()),
+                (36_805, vec![1, 0, 23]), // DecontaminationLockdown (no arguments).
+                (24_416, 706.0_f32.to_le_bytes().to_vec()),
+                (24_416, 706.0_f32.to_le_bytes().to_vec()),
+            ]
+        );
     }
 
     #[test]
