@@ -36,7 +36,7 @@ fn pb1_gate_b_registers_both_floors_and_spawns_diagonal_cabin() {
         );
     }
 
-    assert_eq!(elevators.level_count(group::GATE_A), 2, "Gate A control");
+    assert_eq!(elevators.level_count(group::GATE_A01), 2, "Gate A control");
     assert_eq!(elevators.level_count(group::GATE_B), 2, "Gate B floors");
     let floors = elevators.group_doors(group::GATE_B);
     assert_ne!(floors[0].0, floors[1].0, "independent floor doors");
