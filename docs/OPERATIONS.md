@@ -12,6 +12,64 @@ cargo build --locked --release -p slrusted --jobs 2
 
 Use `--frozen` for reproducible offline checks when dependencies are already cached. `--version` identifies the actual executable. Keep Alpha 4 and 15.0 datasets/packages isolated.
 
+### Attributing a selected Windows test in a shared target
+
+**P0-BUILD-01.** Cargo can report the *current* manifest and `fresh: true` for the
+previous worktree's library. A new test executable can link that library. The
+local `CheckDepInfo` fingerprint used relative paths and `checksum: false`; an
+older input timestamp need not invalidate it. Even a correct Git stamp on the
+server binary says nothing about a sibling crate. A clean checkout, the Git SHA,
+a `Fresh` line or the test name alone is not proof.
+
+Use the native Windows x64 MSVC 1.99.1 toolchain and Python 3.11+ from the root of
+a clean **development** worktree. Hold the exclusive build lease for the entire
+command, including both phases (`tools/run-locked.ps1 -BuildJobs 2` uses the
+shared mutex). Do not run competing builders, change sources or replace binaries.
+Use a previously reviewed, offline exact selector. Example in PowerShell:
+
+```powershell
+$env:CARGO_TARGET_DIR = 'D:\SLRusted-build-cache\target'
+$head = (git rev-parse HEAD).Trim() # compare with intended review SHA
+$out = "D:\SLRusted-build-cache\metrics-$([guid]::NewGuid())"
+$proof = @('-I','tools/cargo-proof.py','--head',$head,'--out',$out,
+           '--exact','tests::empty_snapshot_is_zero','--','test','-p','sl-metrics','--lib')
+./tools/run-locked.ps1 -Executable python -CommandArguments $proof -BuildJobs 2
+if ($LASTEXITCODE) { throw 'not proven' }
+```
+
+Record the printed SHA-256 separately. For a second selector in the **same**
+harness, use a new output directory and add `--reuse <first-dir>\proof.json
+--reuse-sha <previously-recorded-digest>` before the separator. Never derive the
+trusted digest from an unverified receipt. Repeat `--exact <full-name>` for several
+names in one harness. Other supported endings: `-- test -p <package> --test <target>`
+or `-- test -p <package> --bin <binary>`. An ignored offline case must be selected
+explicitly with `--ignored` before the separator. This is **not** permission to
+run server/client, network, managed or other integration fixtures.
+
+- Without a prior receipt, refresh timestamps of tracked local target roots in
+  the package dependency graph. This is only an invalidation hint; source bytes
+  and registry dependencies are not rewritten. If an unknown workspace output
+  is still Fresh, stop instead of trusting it. No cleaning or alternate target.
+- `cargo test --no-run` records JSON artifacts and verbose rustc invocations. Check
+  workspace path/HEAD, all tracked file bytes, recipe, toolchain, actual dep-info
+  inputs, direct Rust extern paths and hashes. Reuse requires the exact pinned
+  receipt and matching current bytes including library and executable. Unexpected
+  workspace generators, foreign package roots or unsupported overrides are refused.
+- The second Cargo phase must run the same harness with the requested names,
+  matching bytes, no rebuild and nonzero exact results. A visible skip marker
+  invalidates the run. Only a successful exit **and** `TEST_RUN_PROVEN` in the
+  new directory count; keep logs private. To test the validator without Cargo,
+  run `python -I -B tools/test_cargo_proof.py -v`.
+- Scope: local workspace libtest artifacts, default test profile, standard paths
+  without spaces. Not a signed supply-chain attestation. External crates, linker,
+  OS and rustup installation are trusted; unrecognized command formats can fail
+  closed. No coverage of silent fixture early returns, actual DLL loads, managed
+  SDK/Host, Release EXE, live sockets, isolation or game behavior beyond the
+  selected assertions. Inspect fixture requirements separately; strict mode
+  alone does not establish that inputs were consumed. Never infer workspace or
+  RC acceptance from a targeted receipt.
+
+
 ## 2. Private data generation
 
 Choose matching original Dedicated Server installation. 15.0 uses Northwood.SCPSL and related assemblies, older versions use Assembly-CSharp. Never commit generated schema, world, assets, private vectors, original translations, DLLs or decompilations. The supplied archive contains private extracted data; the ZIP is a local handoff only, not a publication.
