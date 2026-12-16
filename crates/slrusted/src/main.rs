@@ -2773,6 +2773,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         port: config.network.port,
         seed,
         online: config.network.online,
+        central_http_key_refresh: config.network.online && config.central_server.refresh_keys,
+        central_http_listing: config.network.online && config.central_server.listing,
         max_players: u32::from(config.network.slots),
         server_name: game_settings.settings.server_name.clone(),
         whitelist: config.admin.enable_whitelist,

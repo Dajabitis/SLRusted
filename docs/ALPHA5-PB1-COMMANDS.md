@@ -82,6 +82,20 @@ remains Remote Admin only with the same permission behavior.
 
 Data-free case: pb1_roundtime_quantizes_before_reporting_and_preserves_ra_routing.
 
+## HTTP console diagnostic
+
+PB1 GameConsole registers httpinfo, httpconfig and httpconfiguration, but
+Remote Admin and the player dot handler do not register them. PB1's
+HttpQuery.GetInfo reads the managed client, encryption policy and weak
+security mode without making a request. SLRusted reports its real outbound
+client instead: ureq, whose pinned default HTTPS backend is rustls with
+WebPKI roots, and the effective Central Server startup switches. These are
+configuration details, not a live HTTPS test, current negotiated TLS version,
+or worker health check. The command does not print addresses or credentials,
+read files, make requests, or change any transport or access setting.
+
+Data-free case: pb1_httpinfo_routes_console_only_and_reports_loaded_http_config.
+
 ## Gift checks
 
 Focused checks: pb1_random_gift_and_alias_are_remote_admin_only (no fixtures);

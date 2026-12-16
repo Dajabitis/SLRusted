@@ -111,6 +111,9 @@ pub struct ServerInfo {
     pub seed: i32,
     /// `PlayerAuthenticationManager.OnlineMode`.
     pub online: bool,
+    /// Effective Central Server switches at process startup, not worker health.
+    pub central_http_key_refresh: bool,
+    pub central_http_listing: bool,
     /// `max_players`.
     pub max_players: u32,
     /// `server_name`.
@@ -195,6 +198,8 @@ impl Default for ServerInfo {
             port: 7777,
             seed: 0,
             online: true,
+            central_http_key_refresh: false,
+            central_http_listing: false,
             max_players: 20,
             server_name: String::new(),
             whitelist: false,

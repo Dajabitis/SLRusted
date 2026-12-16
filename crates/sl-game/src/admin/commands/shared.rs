@@ -1,8 +1,8 @@
 //! `CommandSystem.Commands.Shared` and `CommandSystem.Commands.Console`: the commands the
 //! Remote Admin, the server console and the game console share, and the console-only ones.
 //!
-//! Not ported: `IpCommand` (asks the Central Server), `HttpInfoCommand`, `AudioPoolDebug` (the Unity audio pool is client-side) and
-//! the client-only debug commands.
+//! Not ported: `IpCommand` (asks the Central Server), `AudioPoolDebug` (the Unity audio pool
+//! is client-side), and the other client-only debug commands.
 
 use sl_admin::PermissionsHandler;
 use sl_admin::config_file::GAME_VERSION;
@@ -12,7 +12,7 @@ use sl_admin::permissions::{PERMISSION_CODES, perm, permission_type, permission_
 use super::Entry;
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::text::{format_arguments, parse_bool};
-use crate::admin::{Ctx, NextRoundAction, Sender, roles};
+use crate::admin::{Ctx, NextRoundAction, Sender, ServerInfo, roles};
 use crate::roles::{role, role_display_name, role_name};
 
 pub fn commands() -> Vec<Entry> {
@@ -173,6 +173,15 @@ pub fn commands() -> Vec<Entry> {
                 buffer_size,
             )
             .aliases(&["bs"]),
+        ),
+        Entry::new(
+            "HttpInfoCommand",
+            CommandDef::new(
+                "httpinfo",
+                "Returns information about the currently used HTTP handling",
+                http_info,
+            )
+            .aliases(&["httpconfig", "httpconfiguration"]),
         ),
         Entry::new(
             "IdCommand",
@@ -1066,6 +1075,22 @@ fn buffer_size(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         return (false, e);
     }
     (false, "Current ServerOutput is not TcpConsole!".to_owned())
+}
+
+/// `HttpInfoCommand`: report the configured outbound HTTP stack, not a live probe.
+fn http_info(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    (true, http_info_text(ctx.info))
+}
+
+fn http_info_text(info: &ServerInfo) -> String {
+    let enabled = |value| if value { "enabled" } else { "disabled" };
+    // These are the transport and default TLS backend used by sl-auth. No
+    // request is made here, and these fields don't attest remote availability.
+    format!(
+        "HTTP client: ureq (outbound Central Server)\nEncryption: rustls with WebPKI roots for HTTPS\nWeak security override: unavailable\nKey refresh at startup: {}\nPublic listing at startup: {}",
+        enabled(info.central_http_key_refresh),
+        enabled(info.central_http_listing),
+    )
 }
 
 /// `IdCommand`: `ReferenceHub.LocalHub.PlayerId`. The dedicated server has no local hub; a
@@ -2041,6 +2066,38 @@ mod tests {
         assert_eq!(tps_text(58.5, 120), "TPS: 58/120");
         assert_eq!(tps_text(59.5, 120), "TPS: 60/120");
         assert_eq!(tps_text(58.500_001, 120), "TPS: 59/120");
+    }
+
+    #[test]
+    fn pb1_httpinfo_routes_console_only_and_reports_loaded_http_config() {
+        let handlers = crate::admin::Handlers::new();
+        for name in ["httpinfo", "httpconfig", "httpconfiguration"] {
+            assert_eq!(handlers.game_console.get(name).unwrap().name, "httpinfo");
+            assert!(handlers.remote_admin.get(name).is_none());
+            assert!(handlers.client.get(name).is_none());
+        }
+
+        let mut info = ServerInfo::default();
+        let inactive = http_info_text(&info);
+        assert!(inactive.contains("HTTP client: ureq (outbound Central Server)"));
+        assert!(inactive.contains("Encryption: rustls with WebPKI roots for HTTPS"));
+        assert!(inactive.contains("Weak security override: unavailable"));
+        assert!(
+            inactive
+                .ends_with("Key refresh at startup: disabled\nPublic listing at startup: disabled")
+        );
+
+        info.central_http_key_refresh = true;
+        assert!(
+            http_info_text(&info)
+                .ends_with("Key refresh at startup: enabled\nPublic listing at startup: disabled")
+        );
+        info.central_http_key_refresh = false;
+        info.central_http_listing = true;
+        assert!(
+            http_info_text(&info)
+                .ends_with("Key refresh at startup: disabled\nPublic listing at startup: enabled")
+        );
     }
 
     #[test]
