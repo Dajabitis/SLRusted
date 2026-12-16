@@ -88,9 +88,12 @@ impl Scp268 {
 
     /// `UsableItemsController.GetCooldown`: the remaining personal cooldown, in seconds.
     pub fn cooldown(&self, conn: ConnectionId, level_now: f64) -> f64 {
-        self.cooldowns
-            .get(&conn)
-            .map_or(0.0, |until| (until - level_now).max(0.0))
+        self.equip_cooldown(conn, level_now).max(0.0)
+    }
+
+    /// Stock OnEquipped sends the signed level-time difference, even after expiry.
+    pub(crate) fn equip_cooldown(&self, conn: ConnectionId, level_now: f64) -> f64 {
+        self.cooldowns.get(&conn).copied().unwrap_or_default() - level_now
     }
 
     /// `ServerSetPersonalCooldown` adds the duration to `Time.timeSinceLevelLoad`.

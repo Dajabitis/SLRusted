@@ -121,9 +121,12 @@ impl Scp1576 {
 
     /// `UsableItemsController.GetCooldown` subtracts `Time.timeSinceLevelLoad`.
     pub fn cooldown(&self, serial: u16, level_now: f64) -> f64 {
-        self.cooldowns
-            .get(&serial)
-            .map_or(0.0, |until| (until - level_now).max(0.0))
+        self.equip_cooldown(serial, level_now).max(0.0)
+    }
+
+    /// Stock OnEquipped sends the signed level-time difference, even after expiry.
+    pub(crate) fn equip_cooldown(&self, serial: u16, level_now: f64) -> f64 {
+        self.cooldowns.get(&serial).copied().unwrap_or_default() - level_now
     }
 
     /// `UsableItem.ServerSetGlobalItemCooldown` stores a deadline in level time.

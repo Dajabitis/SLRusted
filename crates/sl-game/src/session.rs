@@ -4642,9 +4642,33 @@ impl Session {
         {
             self.holster_scp1576(conn, held, players, world, server, now);
         }
-        self.inventories
+        let selected = self
+            .inventories
             .as_mut()?
-            .select_serial(conn, serial, players, world)
+            .select_serial(conn, serial, players, world)?;
+        // Both stock usables inherit UsableItem.OnEquipped. The hat's timer
+        // belongs to the owner, while the headset cooldown follows its serial.
+        let remaining = match selected.1 {
+            crate::inventory::item::SCP268 => {
+                Some(self.scp268.equip_cooldown(conn, self.simulation_now))
+            }
+            crate::inventory::item::SCP1576 => {
+                Some(self.scp1576.equip_cooldown(selected.0, self.simulation_now))
+            }
+            _ => None,
+        };
+        if let Some(remaining) = remaining
+            && conn != HOST_CONNECTION
+            && server.is_ready(conn)
+        {
+            server.send_packed(
+                conn,
+                &crate::scp268::cooldown_message(selected.0, remaining as f32),
+                RELIABLE,
+                now,
+            );
+        }
+        Some(selected)
     }
 
     pub fn on_item_state_message(&mut self, conn: ConnectionId, id: u16, payload: &[u8]) -> bool {
