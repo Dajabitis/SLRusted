@@ -3,10 +3,14 @@
 
 use std::collections::HashMap;
 
+use mirror_proto::{RemoteCall, function_hash};
+use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
 use crate::player::{PlayerError, PlayerFactory, PlayerIds};
+
+pub(crate) mod ambient;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerHandle {
@@ -27,6 +31,7 @@ pub struct Players {
     server_random: String,
     /// When the host player started (`InvokeRepeating("IncreaseTime", 1f, 1f)`).
     host_started: Option<f64>,
+    ambient_sound: Option<ambient::AmbientSound>,
     server_time: i32,
     /// `PermissionsHandler.OverrideEnabled`, synced by every player's `QueryProcessor` when it
     /// starts.
@@ -44,6 +49,7 @@ impl Players {
             pending_start: Vec::new(),
             server_random,
             host_started: None,
+            ambient_sound: None,
             server_time: 0,
             override_password_enabled: false,
         }
@@ -126,6 +132,7 @@ impl Players {
         let handle = PlayerHandle { net_id, player_id };
         self.by_connection.insert(HOST_CONNECTION, handle);
         self.pending_start.push(HOST_CONNECTION);
+        self.ambient_sound = self.factory.ambient_sound();
         Ok(handle)
     }
 
@@ -167,6 +174,36 @@ impl Players {
         self.dummies.retain(|c| *c != conn);
         if let Some(handle) = self.by_connection.remove(&conn) {
             self.ids.release(handle.player_id);
+        }
+    }
+
+    /// Advance the stock host's ambient cue timer in gameplay time.
+    pub fn update_ambient(
+        &mut self,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+        simulation_now: f64,
+    ) {
+        let Some(host) = self.host().filter(|_| self.host_started.is_some()) else {
+            return;
+        };
+        let Some(ambient) = &mut self.ambient_sound else {
+            return;
+        };
+        if let Some(cue) = ambient.tick(simulation_now) {
+            world.send_rpc(
+                server,
+                RemoteCall {
+                    net_id: host.net_id,
+                    component_index: ambient.component,
+                    function_hash: function_hash(ambient::PLAY_SOUND),
+                    payload: cue.to_le_bytes().to_vec(),
+                },
+                true,
+                RELIABLE,
+                now,
+            );
         }
     }
 

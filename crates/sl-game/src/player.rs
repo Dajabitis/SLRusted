@@ -187,6 +187,10 @@ impl PlayerFactory {
         Ok(factory)
     }
 
+    pub(crate) fn ambient_sound(&self) -> Option<crate::players::ambient::AmbientSound> {
+        crate::players::ambient::AmbientSound::from_template(&self.template)
+    }
+
     /// The component index (`NetworkBehaviour.ComponentIndex`) of a script on the player.
     pub fn component_index(&self, script: &str) -> Option<u8> {
         self.template.behaviour_index(script).map(|i| i as u8)

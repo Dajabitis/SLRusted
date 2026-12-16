@@ -4626,6 +4626,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 session.set_pickup_physics_deadline(frame_start + period);
             }
             players.update(&mut world, now)?;
+            players.update_ambient(&world, &mut driver.mirror, now, simulation_now);
             doors.update(&mut world, simulation_dt as f32);
             for message in session.update_scp914(
                 &players,

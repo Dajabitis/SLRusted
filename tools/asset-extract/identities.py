@@ -135,6 +135,16 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "Christmas.Scp2536.Scp2536Controller": ("_minDistanceSqr", "_maxDistanceSqr"),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script == "AmbientSoundPlayer":
+                    # Preserve stock indices without exporting any audio references.
+                    entry["settings"] = {
+                        "minTime": tree["minTime"],
+                        "maxTime": tree["maxTime"],
+                        "ambient_cues": [
+                            {"repeatable": bool(clip["repeatable"]), "played": bool(clip["played"])}
+                            for clip in tree["clips"]
+                        ],
+                    }
                 if script.endswith(".NtfHelicopter.HelicopterSequenceSpawner"):
                     entry["settings"]["deployment"] = _ntf_deployment(ex, reader, tree, root_go)
                 if script.endswith(".NtfHelicopter.HelicopterSequenceAnimator"):
