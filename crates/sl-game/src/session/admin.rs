@@ -1340,9 +1340,7 @@ impl Session {
         // Keep the visual lifecycle on the real status changes, even when no
         // plugin subscribes. At the owner update, resolve only the final state.
         for &(conn, effect, _) in &pending {
-            if effect == crate::effects::Effect::Corroding {
-                self.teammate_outlines.note_corroding(conn);
-            }
+            self.teammate_outlines.note_status(conn, effect);
         }
         if pending.is_empty()
             || !server

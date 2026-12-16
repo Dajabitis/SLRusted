@@ -143,6 +143,97 @@ fn use_one(f: &mut Fixture, serial: u16, kind: i32, events: &Journal) {
     assert_ne!(completed.player_incarnation, 0);
 }
 
+#[test]
+fn pb1_cardiac_arrest_outline_is_removed_by_real_adrenaline_activation() {
+    let Some((mut f, events)) = local_fixture() else {
+        return;
+    };
+    let victim = f.players.get(PATIENT).unwrap().net_id;
+    let add = mirror_proto::message_id("Effects.Outlines.OutlineAddMessage");
+    let remove = mirror_proto::message_id("Effects.Outlines.OutlineRemoveMessage");
+    let collect = |f: &mut Fixture| {
+        f.server.flush(f.now);
+        let mut marks = Vec::new();
+        while let Some(tx) = f.server.poll_transmit() {
+            for msg in mirror_proto::unbatch(&tx.data).unwrap().1 {
+                let (kind, body) = mirror_proto::unpack(msg).unwrap();
+                let mut reader = mirror_proto::NetworkReader::new(body);
+                if kind == add && reader.read_i32() == Ok(0x20b3_dbb0) {
+                    let id = reader.read_i32().unwrap();
+                    if reader.read_u32() == Ok(victim) {
+                        assert_eq!(tx.channel, sl_net::server::RELIABLE);
+                        marks.push((tx.conn, kind, id));
+                    }
+                } else if kind == remove && reader.read_u32() == Ok(victim) {
+                    assert_eq!(tx.channel, sl_net::server::RELIABLE);
+                    marks.push((tx.conn, kind, reader.read_i32().unwrap()));
+                }
+            }
+        }
+        marks.sort_unstable();
+        marks
+    };
+    let doctor = 2;
+    let old_man = 3;
+    f.session.set_role(
+        doctor,
+        sl_game::roles::role::SCP_049,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+        &mut rand::thread_rng(),
+    );
+    f.server.on_connected(old_man, f.now);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, old_man, f.now)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(old_man);
+    f.session.set_role(
+        old_man,
+        sl_game::roles::role::SCP_106,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.now,
+        &mut rand::thread_rng(),
+    );
+    f.ready.push((old_man, "ID_Offline_3".to_owned()));
+    for conn in [PATIENT, doctor, old_man] {
+        f.session
+            .on_ready_client(conn, &f.players, &mut f.world, &mut f.server, f.now);
+    }
+    f.step(2.0);
+    assert!(collect(&mut f).is_empty());
+
+    assert!(
+        f.session
+            .enable_effect(PATIENT, "Corroding", 30.0, &f.players, &mut f.world)
+    );
+    assert!(
+        f.session
+            .enable_effect(PATIENT, "CardiacArrest", 30.0, &f.players, &mut f.world)
+    );
+    f.step(0.1);
+    let initial = collect(&mut f);
+    assert_eq!(initial.len(), 2, "{initial:?}");
+    let (to_doctor, addition, cardiac_id) = initial[0];
+    let (to_old_man, other_addition, corroding_id) = initial[1];
+    assert_eq!((to_doctor, addition), (doctor, add));
+    assert_eq!((to_old_man, other_addition), (old_man, add));
+    assert_ne!(cardiac_id, corroding_id);
+    assert_eq!(f.session.effect_intensity(PATIENT, "CardiacArrest"), 1);
+
+    let adrenaline = give(&mut f, item::ADRENALINE);
+    use_one(&mut f, adrenaline, item::ADRENALINE, &events);
+    assert_eq!(f.session.effect_intensity(PATIENT, "CardiacArrest"), 0);
+    assert_eq!(f.session.effect_intensity(PATIENT, "Corroding"), 1);
+    assert_eq!(collect(&mut f), vec![(doctor, remove, cardiac_id)]);
+    f.step(0.1);
+    assert!(collect(&mut f).is_empty());
+}
+
 fn hp(f: &Fixture) -> f32 {
     f.session.health(PATIENT).unwrap().health
 }

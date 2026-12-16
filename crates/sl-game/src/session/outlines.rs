@@ -1,10 +1,10 @@
-//! PB1 teammate contours and the ordinary Corroding status contour.
+//! PB1 teammate contours and the ordinary Corroding/CardiacArrest status contours.
 //!
 //! ServerRoleSetFinalize distributes OutlineAdd after the client creates its role model.
 //! The client owns the distance fade, POV selection and model teardown; a Distance modifier
 //! has no synchronized editable values. No generic/admin outline API is exposed.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mirror_proto::{NetworkWriter, message_id, pack, stable_hash};
 use sl_net::server::RELIABLE;
@@ -59,6 +59,18 @@ impl Profile {
         ],
         distance: [0.5, 1.0, 25.0, 10.0],
         ..Self::SCP
+    };
+
+    // Dedicated PB1 CardiacArrest component, also role-limited and occluded.
+    const CARDIAC_ARREST: Self = Self {
+        only_role: Some(role::SCP_049),
+        color: [
+            f32::from_bits(0x3eaa_aaab),
+            f32::from_bits(0x3e60_e0e1),
+            f32::from_bits(0x3eb2_b2b3),
+            1.0,
+        ],
+        ..Self::CORRODING
     };
 
     fn for_role(role: i8) -> Option<Self> {
@@ -150,13 +162,52 @@ impl Active {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusContour {
+    Corroding = 0,
+    CardiacArrest = 1,
+}
+
+impl StatusContour {
+    fn from_effect(effect: Effect) -> Option<Self> {
+        match effect {
+            Effect::Corroding => Some(Self::Corroding),
+            Effect::CardiacArrest => Some(Self::CardiacArrest),
+            _ => None,
+        }
+    }
+
+    fn effect(self) -> Effect {
+        match self {
+            Self::Corroding => Effect::Corroding,
+            Self::CardiacArrest => Effect::CardiacArrest,
+        }
+    }
+
+    fn profile(self) -> Profile {
+        match self {
+            Self::Corroding => Profile::CORRODING,
+            Self::CardiacArrest => Profile::CARDIAC_ARREST,
+        }
+    }
+}
+
+#[derive(Default)]
+struct StatusContours {
+    live: [Option<Active>; 2],
+    // PB1 broadcasts every Add and Remove. A role-finalize replay instead
+    // enumerates the controller's SortedSet, keyed solely by priority.
+    // These profiles have equal priority: retain only the first entry for replay.
+    replay: Option<StatusContour>,
+}
+
 pub(super) struct Outlines {
     enabled: bool,
-    corroding_enabled: bool,
+    status_enabled: bool,
     next_id: i32,
     current: HashMap<ConnectionId, Active>,
-    corroding: HashMap<ConnectionId, Active>,
-    pending_corroding: BTreeSet<ConnectionId>,
+    status: HashMap<ConnectionId, StatusContours>,
+    pending_status: BTreeMap<ConnectionId, [Option<StatusContour>; 2]>,
     ready_clients: HashSet<ConnectionId>,
 }
 
@@ -172,11 +223,11 @@ impl Outlines {
         let enabled = schema.game_version.as_deref() == Some("15.0.0") && has(ADD);
         Self {
             enabled,
-            corroding_enabled: enabled && has(REMOVE),
+            status_enabled: enabled && has(REMOVE),
             next_id: 0,
             current: HashMap::new(),
-            corroding: HashMap::new(),
-            pending_corroding: BTreeSet::new(),
+            status: HashMap::new(),
+            pending_status: BTreeMap::new(),
             ready_clients: HashSet::new(),
         }
     }
@@ -195,13 +246,23 @@ impl Outlines {
     pub(super) fn retire_model(&mut self, conn: ConnectionId) {
         // Returning a CharacterModel destroys its outline controller without Remove.
         self.current.remove(&conn);
-        self.corroding.remove(&conn);
-        self.pending_corroding.remove(&conn);
+        self.status.remove(&conn);
+        self.pending_status.remove(&conn);
     }
 
-    pub(super) fn note_corroding(&mut self, conn: ConnectionId) {
-        if self.corroding_enabled && conn != HOST_CONNECTION {
-            self.pending_corroding.insert(conn);
+    pub(super) fn note_status(&mut self, conn: ConnectionId, effect: Effect) {
+        if self.status_enabled
+            && conn != HOST_CONNECTION
+            && let Some(kind) = StatusContour::from_effect(effect)
+        {
+            // Coalesce same-frame intensity changes without reordering two
+            // different status transitions on this target model.
+            let pending = self.pending_status.entry(conn).or_default();
+            if !pending.contains(&Some(kind))
+                && let Some(slot) = pending.iter_mut().find(|slot| slot.is_none())
+            {
+                *slot = Some(kind);
+            }
         }
     }
 
@@ -231,21 +292,37 @@ impl Outlines {
         })
     }
 
-    fn set_corroding(
+    fn set_status_contour(
         &mut self,
         owner: ConnectionId,
         net_id: u32,
+        kind: StatusContour,
         enabled: bool,
     ) -> Option<(Active, Vec<u8>)> {
+        let index = kind as usize;
         if enabled {
-            if self.corroding.contains_key(&owner) || !self.corroding_enabled {
+            if !self.status_enabled
+                || self
+                    .status
+                    .get(&owner)
+                    .is_some_and(|s| s.live[index].is_some())
+            {
                 return None;
             }
-            let visual = self.allocate(net_id, Profile::CORRODING)?;
-            self.corroding.insert(owner, visual);
+            let visual = self.allocate(net_id, kind.profile())?;
+            let contours = self.status.entry(owner).or_default();
+            contours.live[index] = Some(visual);
+            contours.replay.get_or_insert(kind);
             Some((visual, visual.packed()))
         } else {
-            let visual = self.corroding.remove(&owner)?;
+            let contours = self.status.get_mut(&owner)?;
+            let visual = contours.live[index].take()?;
+            // TryRemoveOutline removes by priority in the SortedSet. Still send
+            // the requested effect ID, not the equal-priority replay slot's ID.
+            contours.replay = None;
+            if contours.live.iter().all(Option::is_none) {
+                self.status.remove(&owner);
+            }
             Some((visual, visual.remove_packed()))
         }
     }
@@ -357,14 +434,14 @@ impl Session {
         }
     }
 
-    pub(super) fn sync_corroding_outlines(
+    pub(super) fn sync_status_outlines(
         &mut self,
         players: &Players,
         world: &World,
         server: &mut MirrorServer,
         now: f64,
     ) {
-        for owner in std::mem::take(&mut self.teammate_outlines.pending_corroding) {
+        for (owner, pending) in std::mem::take(&mut self.teammate_outlines.pending_status) {
             let Some(handle) = players.get(owner) else {
                 continue;
             };
@@ -375,14 +452,16 @@ impl Session {
             }) {
                 continue;
             }
-            let enabled = self
-                .effects
-                .active(owner, Effect::Corroding, self.simulation_now);
-            if let Some((visual, packet)) =
-                self.teammate_outlines
-                    .set_corroding(owner, handle.net_id, enabled)
-            {
-                self.broadcast_outline(owner, visual, &packet, world, server, now);
+            for kind in pending.into_iter().flatten() {
+                let enabled = self
+                    .effects
+                    .active(owner, kind.effect(), self.simulation_now);
+                if let Some((visual, packet)) =
+                    self.teammate_outlines
+                        .set_status_contour(owner, handle.net_id, kind, enabled)
+                {
+                    self.broadcast_outline(owner, visual, &packet, world, server, now);
+                }
             }
         }
     }
@@ -400,11 +479,18 @@ impl Session {
         let audience = self.outline_audience(receiver);
         for &target in &self.order {
             let teammate = self.teammate_outlines.current.get(&target);
-            let corroding = self.teammate_outlines.corroding.get(&target).filter(|_| {
-                self.effects
-                    .active(target, Effect::Corroding, self.simulation_now)
-            });
-            for &visual in teammate.into_iter().chain(corroding) {
+            let status = self
+                .teammate_outlines
+                .status
+                .get(&target)
+                .and_then(|contours| {
+                    let kind = contours.replay?;
+                    contours.live[kind as usize].as_ref().filter(|_| {
+                        self.effects
+                            .active(target, kind.effect(), self.simulation_now)
+                    })
+                });
+            for &visual in teammate.into_iter().chain(status) {
                 if self
                     .teammate_outlines
                     .can_address(target, visual, receiver, audience, world, server)
@@ -497,6 +583,76 @@ mod tests {
             !contour
                 .profile
                 .can_send(role::CLASS_D, i32::from(team::CLASS_D))
+        );
+    }
+
+    #[test]
+    fn pb1_cardiac_outline_has_exact_role_style_and_equal_priority_lifecycle() {
+        let contour = Active {
+            net_id: 0x0102_0304,
+            id: 4,
+            profile: Profile::CARDIAC_ARREST,
+        };
+        assert_eq!(
+            contour.packed(),
+            [
+                174, 164, 176, 219, 179, 32, 4, 0, 0, 0, 4, 3, 2, 1, 0, 0, 0, 0, 171, 170, 170, 62,
+                225, 224, 96, 62, 179, 178, 178, 62, 0, 0, 128, 63, 0, 0, 32, 65, 0, 0, 0, 0, 0, 0,
+                1, 0, 0, 0, 117, 133, 50, 201, 0, 0, 0, 63, 0, 0, 128, 63, 0, 0, 200, 65, 0, 0, 32,
+                65, 1, 0, 0, 0, 5
+            ]
+        );
+        assert!(
+            contour
+                .profile
+                .can_send(role::SCP_049, i32::from(team::SCPS))
+        );
+        assert!(
+            contour
+                .profile
+                .can_send(role::SPECTATOR, i32::from(team::DEAD))
+        );
+        assert!(
+            !contour
+                .profile
+                .can_send(role::SCP_106, i32::from(team::SCPS))
+        );
+        assert!(
+            !contour
+                .profile
+                .can_send(role::CLASS_D, i32::from(team::CLASS_D))
+        );
+
+        let schema = serde_json::from_value(serde_json::json!({
+            "game_version": "15.0.0",
+            "messages": [{ "name": ADD, "id": 42158 }, { "name": REMOVE, "id": 51547 }],
+            "behaviours": [], "writers": {}, "generated_writers": {}
+        }))
+        .unwrap();
+        let mut outlines = Outlines::new(&schema);
+        let (corroding, _) = outlines
+            .set_status_contour(1, 42, StatusContour::Corroding, true)
+            .unwrap();
+        let (cardiac, _) = outlines
+            .set_status_contour(1, 42, StatusContour::CardiacArrest, true)
+            .unwrap();
+        assert_ne!(corroding.id, cardiac.id);
+        assert!(matches!(
+            outlines.status[&1].replay,
+            Some(StatusContour::Corroding)
+        ));
+        let (ended, remove) = outlines
+            .set_status_contour(1, 42, StatusContour::CardiacArrest, false)
+            .unwrap();
+        assert_eq!(ended.id, cardiac.id);
+        assert_eq!(remove, cardiac.remove_packed());
+        // Equal priority removes the replay entry, not the other live effect's identity.
+        assert!(outlines.status[&1].replay.is_none());
+        assert_eq!(
+            outlines.status[&1].live[StatusContour::Corroding as usize]
+                .unwrap()
+                .id,
+            corroding.id
         );
     }
 
