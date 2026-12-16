@@ -10,7 +10,8 @@ use std::path::Path;
 
 use mirror_proto::NetworkWriter;
 use sl_game::firearms::{
-    AddReason, AmmoBank, Effect, FirearmTemplates, Firearms, Shot, ShotKind, To, write_autosync,
+    AddReason, AmmoBank, DropAction, Effect, FirearmTemplates, Firearms, Shot, ShotKind, To,
+    write_autosync,
 };
 use sl_game::fpc::write_player_id;
 use sl_game::inventory::item;
@@ -1065,6 +1066,91 @@ fn shotgun_stop_during_unload_keeps_refunded_ammo() {
     assert!(!gun.busy());
     assert_eq!((gun.magazine_ammo(), gun.chambered()), (10, 2));
     assert_eq!(bank.ammo(item::AMMO_12GAUGE), 22);
+}
+
+#[test]
+fn shotgun_empty_unload_is_rejected_then_reload_completes() {
+    use ShotgunReloadEffect::{Phase, Start, Stop};
+
+    let (mut fa, mut bank, serial, reloader) = equipped_shotgun_for_reload();
+    let unload = [reloader, 1];
+    fa.on_command(serial, &unload, &mut bank, 2.5).unwrap();
+    run(&mut fa, serial, &mut bank, 2.5, 12.0);
+    let gun = fa.get(serial).unwrap();
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (0, 0));
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 34);
+
+    // Empty PB1 Unload is rejected to the owner, with a matching idle STOP.
+    let rejected = fa.on_command(serial, &unload, &mut bank, 12.0).unwrap();
+    assert!(rejected.iter().any(|e| matches!(e, Effect::Rpc {
+        to: To::Owner, payload
+    } if payload == &[reloader, 3])));
+    assert_eq!(shotgun_reload_effects(reloader, &rejected), [Stop]);
+    assert!(!fa.get(serial).unwrap().busy());
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 34);
+
+    let reload = fa
+        .on_command(serial, &[reloader, 0], &mut bank, 12.1)
+        .unwrap();
+    assert_eq!(
+        shotgun_reload_effects(reloader, &reload),
+        [Start, Phase(0, false)]
+    );
+    let finish = run(&mut fa, serial, &mut bank, 12.1, 25.0);
+    assert_eq!(
+        shotgun_reload_effects(reloader, &finish),
+        [Phase(1, false), Stop]
+    );
+    let gun = fa.get(serial).unwrap();
+    assert!(!gun.busy());
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (12, 2));
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 20);
+}
+
+#[test]
+fn shotgun_drop_during_unload_stops_and_keeps_remaining_ammo() {
+    use ShotgunReloadEffect::{Phase, Stop};
+
+    let (mut fa, mut bank, serial, reloader) = equipped_shotgun_for_reload();
+    fa.on_command(serial, &[reloader, 1], &mut bank, 2.5)
+        .unwrap();
+    run(&mut fa, serial, &mut bank, 2.5, 3.2);
+    assert!(fa.get(serial).unwrap().busy());
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 22);
+
+    // Exercise the firearm hooks in the same order as the inventory drop path.
+    // The test does not spawn a physical pickup or assign a network owner.
+    assert_eq!(fa.on_before_drop(serial), DropAction::SpawnPickup);
+    let holstered = fa.on_holstered_with_bank(serial, &mut bank);
+    assert_eq!(
+        shotgun_reload_effects(reloader, &holstered),
+        [Phase(2, true), Stop]
+    );
+    fa.on_pickup_removed(serial);
+    let gun = fa.get(serial).unwrap();
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (10, 2));
+    assert!(!gun.busy());
+    assert!(
+        shotgun_reload_effects(reloader, &run(&mut fa, serial, &mut bank, 3.2, 6.0)).is_empty()
+    );
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 22);
+
+    // The same serial can equip against another holder's reserve without
+    // resuming the prior unload or refunding rounds to either holder again.
+    let mut other_bank = Bank([(item::AMMO_12GAUGE, 8)].into());
+    fa.on_equipped(serial, 6.0);
+    let later = run(&mut fa, serial, &mut other_bank, 6.0, 12.0);
+    assert!(shotgun_reload_effects(reloader, &later).is_empty());
+    assert!(
+        !later
+            .iter()
+            .any(|effect| matches!(effect, Effect::AmmoChanged))
+    );
+    let gun = fa.get(serial).unwrap();
+    assert!(!gun.busy());
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (10, 2));
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 22);
+    assert_eq!(other_bank.ammo(item::AMMO_12GAUGE), 8);
 }
 
 #[test]
