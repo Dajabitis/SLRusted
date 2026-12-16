@@ -777,13 +777,9 @@ impl State {
         self.set_magazine_ammo(self.magazine_ammo() - self.chambered);
         let magazine = tmpl.magazine_sync(serial, self.magazine);
         let chambers = tmpl.resync_rpc(self.chambered, self.cocked);
-        if reload_event {
-            // Dedicated Pump resyncs its own module before ServerModifyAmmo
-            // publishes the concurrent magazine update.
-            out.extend([chambers, magazine]);
-        } else {
-            out.extend([magazine, chambers]);
-        }
+        // PB1 PumpActionModule.Pump calls ServerResync before
+        // MagazineModule.ServerModifyAmmo publishes the new tube count.
+        out.extend([chambers, magazine]);
     }
 
     /// `PullTrigger(clientside: false)`: fire up to `ShotsPerTriggerPull` cocked barrels.
@@ -1289,6 +1285,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shotgun_ordinary_pump_resyncs_chambers_before_tube() {
+        let template = Template {
+            action: 2,
+            magazine: 11,
+            barrels: 2,
+            ..Template::default()
+        };
+        let serial = 0x1234;
+        let mut state = State {
+            magazine: 9, // Eight shells plus the installed-magazine marker.
+            ..State::default()
+        };
+        let mut out = Vec::new();
+
+        state.pump(&template, serial, &mut EmptyReserve, &mut out, false);
+
+        assert_eq!((state.chambered(), state.magazine_ammo()), (2, 6));
+        assert!(matches!(
+            out.as_slice(),
+            [
+                Effect::Rpc { to: To::All, payload: chambers },
+                Effect::Rpc { to: To::All, payload: tube }
+            ] if chambers == &[2, msg::RESYNC_ONE, 2, 2]
+                && tube == &[11, 0x34, 0x12, 7, 0, 0, 0]
+        ));
+    }
     #[test]
     fn shotgun_stop_after_reload_still_clears_client_animation() {
         let template = Template {
