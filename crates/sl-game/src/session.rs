@@ -2741,10 +2741,6 @@ impl Session {
         self.roles.get(&conn).copied()
     }
 
-    /// `ConfigFile.ReloadGameConfigs` for the settings the session reads live: the lobby
-    /// countdown, the stamina rates of living players, the wave flags and the Deadman Switch.
-    /// Role assignment reads `team_queue` at the next round start; nothing here regenerates
-    /// the map or touches network sessions.
     /// The spawned `ServerConfigSynchronizer`: registered once the scene is built.
     pub fn set_config_synchronizer(&mut self, template: sl_proto::ObjectTemplate, net_id: u32) {
         self.config_synchronizer = Some((template, net_id));
@@ -2821,8 +2817,10 @@ impl Session {
         );
     }
 
+    /// `ConfigFile.ReloadGameConfigs` updates the live gameplay settings. The current lobby
+    /// keeps the countdown duration captured by `CharacterClassManager.Init`; a new facility
+    /// creates a new `Session` with the reloaded setting.
     pub fn reload_gameplay_config(&mut self, config: SessionConfig) {
-        self.round.set_lobby_waiting_time(config.lobby_waiting_time);
         for (&conn, motor) in &mut self.motors {
             let human = self
                 .roles

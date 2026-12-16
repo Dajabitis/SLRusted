@@ -7,6 +7,7 @@ use mirror_proto::{Message, NetworkReader, function_hash, unbatch};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
+use sl_game::round::RoundEvent;
 use sl_game::round_end::{self, Winner};
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
@@ -169,4 +170,42 @@ fn late_join_disconnect_reconnect_and_summary_restart_follow_the_session_path() 
         session.take_restart_request(),
         "round summary ends in scene restart"
     );
+}
+
+#[test]
+fn pb1_lobby_wait_duration_is_captured_until_the_next_facility() {
+    fn lobby(config: SessionConfig) -> Session {
+        let schema = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        Session::new(
+            config,
+            schema,
+            RoleSpawnpoints::new(&[], &Default::default(), &mut rand::thread_rng()),
+            Waypoints::default(),
+            None,
+            20,
+        )
+    }
+
+    let mut existing = lobby(SessionConfig {
+        lobby_waiting_time: 10,
+        ..Default::default()
+    });
+    let updated = SessionConfig {
+        lobby_waiting_time: 30,
+        ..Default::default()
+    };
+
+    assert_eq!(existing.round.update(0.0, 2), [RoundEvent::Timer(9)]);
+    existing.reload_gameplay_config(updated.clone());
+    assert_eq!(existing.round.update(1.0, 2), [RoundEvent::Timer(8)]);
+    assert_eq!(existing.round.update(2.0, 1), [RoundEvent::Timer(-2)]);
+    assert_eq!(existing.round.update(3.0, 2), [RoundEvent::Timer(9)]);
+
+    let mut next_facility = lobby(updated);
+    assert_eq!(next_facility.round.update(4.0, 2), [RoundEvent::Timer(29)]);
 }
