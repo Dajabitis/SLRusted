@@ -141,6 +141,15 @@ Use [C# example](../slforge/tests/FixturePlugin/AdminCommands.cs) and [Rust exam
 | EV InteractingDoorEventArgs, PickingUpItemEventArgs; map events | L PlayerPickingUpItemEventArgs; N DoorVariant | bus item, world, round and ability notices | `ItemPickedUp/DoorInteracted/RoundStarted/AbilityUsed` | PARTIAL 2/4 | Post notifications cannot veto. No broad pre-interaction or map generation hook demonstrated. |
 | Event traffic with no subscribers | SLForge dispatch, not a 15.0 wrapper | `has_handlers` guard | existing managed interest path | UNVERIFIED 1/2 | R command absent before load/after shutdown; M unknown after unload. No independent zero-subscriber interop counter measured. |
 
+### Rust door animation snapshots
+
+`door.animation(game)?` reads the same server-side component state as C#
+`Door.ReadAnimation()`: modeled progress, exact state, and whether the
+panel colliders are triggers. It is not the commanded open target and does
+not infer original-client rendering or whether a player can pass. Use it
+in an owner callback with a door registry. The result is a captured value;
+a despawned or previous-scene `Door` cannot be queried again.
+
 ### Rust room snapshots
 
 Read `room.snapshot(game)?` in an owner callback for the same room index,

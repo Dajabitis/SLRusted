@@ -37,6 +37,8 @@ pub use sl_plugin_api::medkit_start_admission::{
     MedkitStartAdmission, MedkitStartDecision, MedkitStartPolicyError,
 };
 
+mod door_animation;
+pub use door_animation::DoorAnimationSnapshot;
 mod elevators;
 pub use elevators::ElevatorGroup;
 mod physics;
