@@ -73,12 +73,15 @@ fn wire_state(payload: &[u8], initial: bool) -> bool {
     if initial {
         assert_eq!(reader.read_u8().unwrap(), 1, "one bool in Spawn");
     } else {
-        assert_eq!(reader.read_u8().unwrap(), 9, "dirty mask and bool");
+        // Stock PB1 writes a SyncObject dirty mask even when there are no SyncObjects.
+        assert_eq!(reader.read_u8().unwrap(), 17, "two dirty masks and bool");
+        assert_eq!(reader.read_u64().unwrap(), 0, "stock SyncObject mask");
         assert_eq!(reader.read_u64().unwrap(), 1, "stock IsEnabled bit");
     }
-    let enabled = reader.read_bool().unwrap();
+    let enabled = reader.read_u8().unwrap();
+    assert!(matches!(enabled, 0 | 1), "canonical stock IsEnabled bool");
     assert_eq!(reader.remaining(), 0);
-    enabled
+    enabled == 1
 }
 
 fn deltas(world: &mut World, peer: ConnectionId, now: f64, ids: &[u32]) -> Vec<(u32, bool)> {
