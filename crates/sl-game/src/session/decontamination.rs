@@ -57,7 +57,7 @@ impl Session {
         now: f64,
     ) {
         if let Some(controller) = &self.decontamination {
-            let elapsed = controller.elapsed(now).unwrap_or(0.0) as f32;
+            let elapsed = controller.elapsed_for_sync(now);
             server.send_packed(conn, &elapsed_packet(elapsed), RELIABLE, now);
         }
     }
@@ -90,6 +90,24 @@ impl Session {
             return false;
         };
         d.set_time_offset(&self.schema, world, value, now);
+        true
+    }
+
+    /// PB1's elapsed clock setter publishes the exact assignment immediately.
+    pub(crate) fn set_decontamination_elapsed(
+        &mut self,
+        elapsed: f32,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !self
+            .decontamination
+            .as_mut()
+            .is_some_and(|controller| controller.set_pb1_elapsed(elapsed))
+        {
+            return false;
+        }
+        self.broadcast_decontamination_elapsed(elapsed, server, now);
         true
     }
 

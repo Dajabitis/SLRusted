@@ -99,7 +99,7 @@ pub fn commands() -> Vec<Entry> {
                 decontamination,
             )
             .aliases(&["decont"])
-            .usage(&["status/enable/disable"])
+            .usage(&["status/enable/disable/settime"])
             .subcommands(decontamination_subcommands),
         ),
         Entry::new(
@@ -1389,6 +1389,11 @@ fn event_terminate_unconnected(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Ou
 fn decontamination_subcommands() -> Registry {
     Registry::of([
         CommandDef::new(
+            "settime",
+            "Sets the LCZ decontamination elapsed time of the ACTUAL (not timer) seconds.",
+            decont_set_time,
+        ),
+        CommandDef::new(
             "disable",
             "Disables the LCZ decontamination.",
             decont_disable,
@@ -1416,7 +1421,7 @@ fn decontamination(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     decontamination_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
         (
             false,
-            "Please specify a valid subcommand (status/enable/disable)!".to_owned(),
+            "Please specify a valid subcommand (status/enable/disable/settime)!".to_owned(),
         )
     })
 }
@@ -1480,6 +1485,35 @@ fn decont_force(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         (Status::Disabled, "Decontamination is currently disabled."),
         "forced the LCZ decontamination to begin.",
         "Decontamination has begun.",
+    )
+}
+
+/// PB1 DecontaminationSetTimeCommand assigns actual elapsed seconds, not an offset.
+fn decont_set_time(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    if decont_override(ctx) == Some(Status::Disabled) {
+        return (false, "Decontamination is currently disabled.".to_owned());
+    }
+    let [argument] = args else {
+        return (false, "Invalid time.".to_owned());
+    };
+    let Some(elapsed) = parse_float(argument) else {
+        return (false, "Invalid time.".to_owned());
+    };
+    if !ctx
+        .session
+        .set_decontamination_elapsed(elapsed, ctx.server, ctx.now)
+    {
+        return (false, "LCZ decontamination is not available.".to_owned());
+    }
+    (
+        true,
+        format!(
+            "Set the elapsed time to: {} seconds.",
+            crate::admin::text::format_float(elapsed)
+        ),
     )
 }
 

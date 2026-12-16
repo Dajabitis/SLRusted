@@ -4356,6 +4356,100 @@ fn pb1_infiniteessence_toggles_only_for_ra_players_management_and_survives_round
 }
 
 #[test]
+fn pb1_decontamination_settime_assigns_elapsed_and_sends_only_to_ready_peers() {
+    use sl_game::decontamination::{self, Status};
+
+    let mut f = fixture().expect("required PB1 Remote Admin fixtures");
+    let templates = sl_proto::Templates::load(
+        &f.schema,
+        &scp_fixtures::root().join("world/identities.json"),
+    )
+    .unwrap();
+    let template = templates
+        .scene
+        .iter()
+        .find(|t| t.behaviour_index(decontamination::COMPONENT).is_some())
+        .expect("PB1 scene controller");
+    let net_id = f.world.spawn(
+        &mut f.server,
+        sl_game::objects::instantiate(template),
+        None,
+        0.0,
+    );
+    assert!(f.session.set_decontamination(net_id, template));
+    f.roles.get_mut(1).unwrap().permissions |= perm::ROUND_EVENTS;
+    f.server.set_not_ready(2, 1.0);
+
+    let elapsed_updates = |f: &mut Fixture, time: f64| {
+        let id = mirror_proto::message_id(
+            "LightContainmentZoneDecontamination.DecontaminationElapsedMessage",
+        );
+        let mut elapsed = Vec::new();
+        f.server.flush(time);
+        while let Some(tx) = f.server.poll_transmit() {
+            for message in unbatch(&tx.data).unwrap().1 {
+                let (message_id, payload) = unpack(message).unwrap();
+                if message_id == id {
+                    elapsed.push((tx.conn, NetworkReader::new(payload).read_f32().unwrap()));
+                }
+            }
+        }
+        elapsed
+    };
+    assert!(elapsed_updates(&mut f, 1.0).is_empty());
+
+    let admin = Sender::Player(1);
+    let denial = f
+        .run(&Sender::Player(2), "decont settime 123", 1.1)
+        .unwrap();
+    assert!(
+        denial.contains("Required permission: RoundEvents"),
+        "{denial}"
+    );
+    for command in [
+        "decont settime",
+        "decont settime NaN",
+        "decont settime Infinity",
+        "decont settime 1 2",
+    ] {
+        assert_eq!(
+            f.run(&admin, command, 1.2).as_deref(),
+            Some("Invalid time.")
+        );
+    }
+    assert!(
+        f.session
+            .set_decontamination_status(Status::Disabled, &mut f.world, &mut f.doors)
+    );
+    assert_eq!(
+        f.run(&admin, "decont settime 1", 1.3).as_deref(),
+        Some("Decontamination is currently disabled."),
+    );
+    assert!(elapsed_updates(&mut f, 1.3).is_empty());
+    assert!(
+        f.session
+            .set_decontamination_status(Status::None, &mut f.world, &mut f.doors)
+    );
+    assert!(
+        f.session
+            .set_decontamination_time_offset(12.0, &mut f.world, 1.4)
+    );
+
+    assert_eq!(
+        f.run(&admin, "decont settime 33.25", 1.5).as_deref(),
+        Some("Set the elapsed time to: 33.25 seconds."),
+    );
+    assert_eq!(elapsed_updates(&mut f, 1.5), vec![(1, 33.25)]);
+    assert_eq!(f.session.decontamination().unwrap().time_offset(), 12.0);
+    assert_eq!(
+        f.run(&admin, "decontamination settime -3.5", 1.6)
+            .as_deref(),
+        Some("Set the elapsed time to: -3.5 seconds."),
+    );
+    assert_eq!(elapsed_updates(&mut f, 1.6), vec![(1, -3.5)]);
+}
+
+#[test]
 fn pb1_longergrapple_keeps_ra_permission_and_owner_timing_across_rounds() {
     let mut f = fixture().expect("required PB1 Remote Admin fixtures");
     let def = f.handlers.remote_admin.get("longergrapple").unwrap();

@@ -189,6 +189,24 @@ impl Decontamination {
         })
     }
 
+    /// PB1 can send a clock set in the lobby, even before countdown updates begin.
+    pub(crate) fn elapsed_for_sync(&self, now: f64) -> f32 {
+        self.pb1_elapsed
+            .unwrap_or_else(|| self.elapsed(now).unwrap_or(0.0) as f32)
+    }
+
+    /// PB1 ElapsedTime's setter changes the clock without resetting its phase cursor.
+    pub(crate) fn set_pb1_elapsed(&mut self, value: f32) -> bool {
+        if self.status == Status::Disabled || !value.is_finite() {
+            return false;
+        }
+        let Some(elapsed) = &mut self.pb1_elapsed else {
+            return false;
+        };
+        *elapsed = value;
+        true
+    }
+
     /// `ServersideSetup` once the round has started: `RoundStartTime` is set.
     pub fn start(&mut self, schema: &Schema, world: &mut World, now: f64) {
         self.ensure_started(schema, world, now, true);
