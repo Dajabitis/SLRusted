@@ -302,7 +302,12 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         and ex.script_name(c.component.deref()) == SCRIPT_EVENT_OPENER
                         for c in go.m_Component
                     )
-                if script == "Interactables.Interobjects.ElevatorDoor":
+                # PB1 DiagonalCargoElevatorDoor calls ElevatorDoor.Awake and
+                # registers the same inherited stop fields (notably for Gate B).
+                if script in (
+                    "Interactables.Interobjects.ElevatorDoor",
+                    "Interactables.Interobjects.DiagonalCargoElevatorDoor",
+                ):
                     entry["elevator"] = {
                         "group": tree.get("_group", 0),
                         "target_position": [tree["_targetPosition"][k] for k in "xyz"],
