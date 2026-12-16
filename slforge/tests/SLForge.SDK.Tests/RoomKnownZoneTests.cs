@@ -1,4 +1,5 @@
 using SLForge.SDK;
+using SLForge.SDK.Native;
 using SLForge.SDK.World;
 
 internal static unsafe partial class Program
