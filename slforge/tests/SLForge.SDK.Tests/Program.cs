@@ -48,6 +48,15 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_ROOM_ZONE_AND_FOG_ONLY") == "1")
+            {
+                RoomKnownZoneTests();
+                SlForgeGame.SetApi(CreateTable());
+                SetGameplayTable();
+                ForcedFogReadTests(Player.GetByConnectionId(ConnectionId));
+                Console.WriteLine($"PASS: {assertions} room zone and forced fog assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_ROOM_KNOWN_ZONE_ONLY") == "1")
             {
                 RoomKnownZoneTests();
