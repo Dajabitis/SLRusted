@@ -416,7 +416,7 @@ mod tests {
             .decontamination
             .push(DecontaminationPhase {
                 time_trigger: 0.02,
-                function: crate::decontamination::function::FINAL,
+                function: 3, // PB1 PhaseFunction.Final, as stored in the scene fixture.
                 announcement: false,
             });
         let script = "Interactables.Interobjects.StandardElevatorChamber";
