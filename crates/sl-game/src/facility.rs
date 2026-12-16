@@ -1,5 +1,7 @@
 //! Room lights, coffee, and audio-log interactions (`RoomLightController`, `Coffee`).
 
+mod explosion_alarm;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mirror_proto::{RemoteCall, function_hash};
@@ -99,6 +101,7 @@ pub struct FacilityObjects {
     flicker: HashMap<u32, f32>,
     // Registration in map spawn order mirrors the native OnPlayerAdded subscriptions.
     audio_logs: BTreeMap<u32, AudioLog>,
+    explosion_alarms: explosion_alarm::ExplosionAlarms,
 }
 
 impl FacilityObjects {
@@ -140,6 +143,7 @@ impl FacilityObjects {
                 );
             }
         }
+        self.explosion_alarms.register(id, template, position, room);
         self.objects.insert(
             id,
             Object {
@@ -424,10 +428,21 @@ impl FacilityObjects {
         count
     }
 
+    pub(crate) fn on_explosion_grenade(
+        &mut self,
+        position: Vec3,
+        rooms: &Rooms,
+        physics: Option<&sl_physics::PhysicsWorld>,
+    ) {
+        self.explosion_alarms.on_exploded(position, rooms, physics);
+    }
+
     pub fn update(&mut self, schema: &Schema, world: &mut World, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        self.explosion_alarms
+            .update(schema, world, &self.objects, dt);
         self.flicker.retain(|id, remaining| {
             *remaining -= dt;
             if *remaining > 0.0 {

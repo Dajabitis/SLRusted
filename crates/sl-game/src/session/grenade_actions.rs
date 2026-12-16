@@ -712,6 +712,10 @@ impl Session {
                 self.grenade_hitmarker(c, 1.0, server, now);
             }
         }
+        // ExplosionGrenade.OnExploded follows its blast work. Flash and unrelated local
+        // FX do not raise it; callers of ExplosionUtils.ServerExplode use this path too.
+        self.facility
+            .on_explosion_grenade(center, &self.rooms, self.physics.as_ref());
     }
 
     /// `ExplosionGrenade.ExplodeRigidbody`: one force application per overlapping collider,
@@ -966,6 +970,9 @@ fn explosion_velocity_change(
     let direction = normalized(add(delta, [0.0, lift / mass_factor, 0.0]));
     scale(direction, force / mass_factor * falloff)
 }
+
+#[cfg(test)]
+mod explosion_alarm_tests;
 
 #[cfg(test)]
 mod explosion_query_tests {
