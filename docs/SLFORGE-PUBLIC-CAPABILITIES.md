@@ -178,6 +178,15 @@ older hosts still load without it. It adds no struct or table slot to ABI22.
 Use the isolated run-scene.ps1 -WaitingForPlayersProbe fixture to verify both
 language consumers and managed generation retirement without a client.
 
+### Rust lobby state snapshot
+
+`Game::lobby_state()` can be read from an owner callback even if the plugin
+missed lobby entry. It returns the current lobby lock and the phase committed
+by the owner: waiting, countdown (including zero), start pending, started, or
+unavailable for an unknown timer value. The lobby lock is not the round-summary
+lock; it can change before the next countdown update. No clock extrapolation,
+event replay, client display, or game mutation is implied.
+
 ### Rust door animation snapshots
 
 `door.animation(game)?` reads the same server-side component state as C#

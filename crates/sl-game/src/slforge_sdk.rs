@@ -51,6 +51,8 @@ pub use private_point_light::{PointLightSpec, PrivatePointLight};
 #[cfg(test)]
 mod departure_tests;
 #[cfg(test)]
+mod lobby_state_tests;
+#[cfg(test)]
 mod lobby_tests;
 mod scp_abilities;
 pub use scp_abilities::{
@@ -223,6 +225,28 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Read the owner-side lobby phase and lock at this instant. The countdown
+    /// is the value last set by the round state machine, not a wall-clock
+    /// estimate or an acknowledgement from any client.
+    pub fn lobby_state(&self) -> LobbyState {
+        let round = &self.session.round;
+        let phase = if round.started() {
+            LobbyPhase::Started
+        } else {
+            match round.timer() {
+                -2 => LobbyPhase::Waiting,
+                -1 => LobbyPhase::StartPending,
+                timer => u16::try_from(timer).map_or(LobbyPhase::Unavailable, |seconds| {
+                    LobbyPhase::Countdown { seconds }
+                }),
+            }
+        };
+        LobbyState {
+            phase,
+            locked: round.lobby_lock,
+        }
+    }
+
     /// Resolve any vanilla item from the active schema, not a copied item list.
     pub fn item_type(&self, name: &str) -> Option<ItemType> {
         let value = self.session.schema.enum_value("ItemType", name)?;
@@ -235,6 +259,29 @@ pub struct Round {
     pub started: bool,
     pub locked: bool,
     pub ending: bool,
+}
+
+/// A snapshot of the lobby, independent of the in-round summary lock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LobbyState {
+    pub phase: LobbyPhase,
+    /// Current lobby lock; the last committed countdown may not have reset yet.
+    pub locked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum LobbyPhase {
+    /// Countdown is idle, whether locked or awaiting enough ready players.
+    Waiting,
+    /// Last value committed by the owner, including zero.
+    Countdown { seconds: u16 },
+    /// Starting was requested; the round has not started yet.
+    StartPending,
+    /// The owner has set the round-started flag.
+    Started,
+    /// The owner reported an unrecognized timer value.
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
