@@ -396,8 +396,15 @@ impl ConnectionEmit<'_> {
     }
 }
 
+#[derive(Debug, Default)]
+struct RestartJoin {
+    ready: bool,
+    add_player: bool,
+}
+
 #[derive(Debug)]
 struct Connection {
+    restart_join: Option<RestartJoin>,
     ready: bool,
     closing: bool,
     receive_generation: Option<ReceiveGeneration>,
@@ -425,6 +432,8 @@ pub struct MirrorServer {
     last_send_time: f64,
     events: VecDeque<ServerEvent>,
     credited_event: Option<OwnerServerEvent>,
+    /// At most one Ready and AddPlayer per surviving connection for this reload.
+    restart_events: VecDeque<(ConnectionId, ServerEvent)>,
     transmits: VecDeque<Transmit>,
     disconnects: VecDeque<(ConnectionId, Option<Vec<u8>>)>,
     metrics: Option<std::sync::Arc<Metrics>>,
@@ -461,6 +470,7 @@ impl MirrorServer {
             last_send_time: 0.0,
             events: VecDeque::new(),
             credited_event: None,
+            restart_events: VecDeque::new(),
             transmits: VecDeque::new(),
             disconnects: VecDeque::new(),
             metrics: None,
@@ -567,7 +577,10 @@ impl MirrorServer {
     pub fn poll_owner_event(&mut self) -> Option<OwnerServerEvent> {
         let event = match self.credited_event.take() {
             Some(event) => event,
-            None => OwnerServerEvent::legacy(self.events.pop_front()?),
+            None => match self.poll_restart_event() {
+                Some(event) => OwnerServerEvent::legacy(event),
+                None => OwnerServerEvent::legacy(self.events.pop_front()?),
+            },
         };
         if !matches!(
             event.event,
@@ -577,6 +590,22 @@ impl MirrorServer {
             metrics.message_events_delivered.inc();
         }
         Some(event)
+    }
+
+    fn poll_restart_event(&mut self) -> Option<ServerEvent> {
+        while let Some((conn, event)) = self.restart_events.pop_front() {
+            let Some(state) = self.connections.get_mut(&conn) else {
+                continue;
+            };
+            if state.closing || state.transport_close_pending {
+                continue;
+            }
+            if matches!(event, ServerEvent::Ready(_)) {
+                state.ready = true;
+            }
+            return Some(event);
+        }
+        None
     }
 
     pub fn poll_transmit(&mut self) -> Option<Transmit> {
@@ -649,6 +678,7 @@ impl MirrorServer {
         self.connections.insert(
             conn,
             Connection {
+                restart_join: None,
                 ready: false,
                 closing: false,
                 receive_generation,
@@ -691,8 +721,12 @@ impl MirrorServer {
     /// `ServerChangeScene`: keep the transport peers but stop publishing the old scene.
     pub fn begin_scene_reload(&mut self, now: f64) {
         self.scene_loading = true;
+        self.restart_events.clear();
         let connections: Vec<_> = self.connections().collect();
         for conn in connections {
+            let state = self.connections.get_mut(&conn).unwrap();
+            state.restart_join = (state.ready && !state.closing && !state.transport_close_pending)
+                .then(RestartJoin::default);
             self.set_not_ready(conn, now);
         }
     }
@@ -703,6 +737,16 @@ impl MirrorServer {
         let connections: Vec<_> = self.connections().collect();
         for conn in connections {
             self.send_scene(conn, now);
+            if let Some(join) = self.connections.get_mut(&conn).unwrap().restart_join.take() {
+                if join.ready {
+                    self.restart_events
+                        .push_back((conn, ServerEvent::Ready(conn)));
+                }
+                if join.add_player {
+                    self.restart_events
+                        .push_back((conn, ServerEvent::AddPlayer(conn)));
+                }
+            }
         }
     }
 
@@ -797,6 +841,7 @@ impl MirrorServer {
         receive: Option<OwnerDispatchLease>,
     ) {
         if self.connections.remove(&conn).is_some() {
+            self.restart_events.retain(|(owner, _)| *owner != conn);
             if let Some(metrics) = &self.metrics {
                 metrics
                     .active_connections
@@ -1060,7 +1105,16 @@ impl MirrorServer {
         }
         let c = self.connections.get_mut(&conn).unwrap();
         let event = match decoded {
-            Ok(Some(Message::Ready | Message::AddPlayer)) if self.scene_loading => {
+            Ok(Some(message @ (Message::Ready | Message::AddPlayer))) if self.scene_loading => {
+                // PB1 can finish the client's Facility load before the server. Retain
+                // only the genuine ordered lifecycle pair; never hold network payloads.
+                if let Some(join) = c.restart_join.as_mut() {
+                    match message {
+                        Message::Ready => join.ready = true,
+                        Message::AddPlayer if join.ready => join.add_player = true,
+                        _ => {}
+                    }
+                }
                 c.last_message_time = now;
                 return true;
             }

@@ -396,11 +396,6 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
                     assert!(dimmed && !restart);
                     assert_eq!(payload, [0]); // 15.0 RoundRestartType.RegularRestart, no extra data.
                     restart = true;
-                    // A queued Ready/AddPlayer for the old scene cannot republish it.
-                    client
-                        .host
-                        .send(peer, 0, DeliveryMethod::ReliableOrdered, &ready())
-                        .unwrap();
                 } else if id == role_sync {
                     let mut r = NetworkReader::new(payload);
                     let net_id = r.read_u32().unwrap();
@@ -423,6 +418,13 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
                     Some(Message::NotReady) => {
                         assert!(restart);
                         not_ready = true;
+                        // Model PB1's genuine early lifecycle pair on the same connection.
+                        // Do not resend it on the subsequent Scene+seed.
+                        client
+                            .host
+                            .send(peer, 0, DeliveryMethod::ReliableOrdered, &ready())
+                            .unwrap();
+                        ready_sent += 1;
                     }
                     Some(Message::Spawn(spawn)) if spawn.is_local_player => {
                         assert_eq!(ready_sent, players.len() + 1);

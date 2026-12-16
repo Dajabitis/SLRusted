@@ -45,13 +45,54 @@ fn commands_resume_only_after_ready_in_the_new_scene() {
     s.on_data(1, &batch(&[Message::Ready.encode(), command()]), 1.1);
     assert_eq!(count_commands(&mut s), 0);
     s.finish_scene_reload(1.2);
-    s.on_data(1, &batch(&[command()]), 1.3);
-    assert_eq!(count_commands(&mut s), 0);
-    assert_eq!(s.poll_disconnect(), None);
-
-    s.on_data(1, &batch(&[Message::Ready.encode(), command()]), 1.4);
+    assert!(
+        !s.is_ready(1),
+        "real readiness still waits for the owner callback"
+    );
     assert_eq!(s.poll_event(), Some(ServerEvent::Ready(1)));
+    assert_eq!(s.poll_event(), None, "no AddPlayer was received");
+    s.on_data(1, &batch(&[command()]), 1.3);
     assert_eq!(count_commands(&mut s), 1);
+    assert_eq!(s.poll_disconnect(), None);
+}
+
+#[test]
+fn round_reload_delivers_the_existing_peers_lifecycle_pair_once() {
+    let mut s = server(64);
+    let pair = [Message::Ready.encode(), Message::AddPlayer.encode()];
+    s.begin_scene_reload(1.0);
+    s.on_data(1, &batch(&pair), 1.1);
+    s.on_data(1, &batch(&pair), 1.2);
+    assert!(!s.is_ready(1));
+    assert_eq!(s.poll_event(), None);
+    s.finish_scene_reload(1.3);
+    assert_eq!(s.poll_event(), Some(ServerEvent::Ready(1)));
+    assert_eq!(s.poll_event(), Some(ServerEvent::AddPlayer(1)));
+    assert_eq!(s.poll_event(), None);
+
+    s.begin_scene_reload(2.0);
+    s.finish_scene_reload(2.1);
+    assert!(!s.is_ready(1));
+    assert_eq!(s.poll_event(), None, "the next reload inherits nothing");
+}
+
+#[test]
+fn round_reload_never_promotes_a_new_peer_or_replays_into_a_reused_id() {
+    let mut s = server(64);
+    let pair = [Message::Ready.encode(), Message::AddPlayer.encode()];
+    s.begin_scene_reload(1.0);
+    s.on_connected(2, 1.1);
+    assert_eq!(s.poll_event(), Some(ServerEvent::Connected(2)));
+    s.on_data(1, &batch(&pair), 1.2);
+    s.on_data(2, &batch(&pair), 1.2);
+    s.finish_scene_reload(1.3);
+    s.on_disconnected(1);
+    s.on_connected(1, 1.4);
+    assert_eq!(s.poll_event(), Some(ServerEvent::Disconnected(1)));
+    assert_eq!(s.poll_event(), Some(ServerEvent::Connected(1)));
+    assert_eq!(s.poll_event(), None);
+    assert!(!s.is_ready(1));
+    assert!(!s.is_ready(2));
 }
 
 fn count_commands(s: &mut MirrorServer) -> usize {
