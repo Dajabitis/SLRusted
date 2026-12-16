@@ -101,3 +101,23 @@ Data-free case: pb1_httpinfo_routes_console_only_and_reports_loaded_http_config.
 Focused checks: pb1_random_gift_and_alias_are_remote_admin_only (no fixtures);
 pb1_gift_alias_uses_the_authorized_seasonal_gameplay_path (matching local PB1
 schema, identities, mapgen, roles and seasonal JSON; no sockets or host process).
+
+## Named and numeric PB1 room teleport
+
+PB1 roomtp (rtp / ridtp) accepts the loaded RoomName enum. The previous
+Rust list could parse numeric 46 but did not know the name SzGateB, and
+its normal room registry omitted the nested identifier entirely. Round
+construction now supplies transformed nested RoomIdentifier anchors to
+roomtp only. Existing top-level targets (including their door placement)
+take precedence; nested targets use their own anchor plus one metre up,
+without guessing at the parent prefab's doors. Existing in-game
+PlayersManagement, useful legacy names such as Outside, and numeric
+parsing are preserved. No change to room detection, zones, collisions,
+network objects, or selection among multiple top-level matches.
+
+The exact acceptance case in ra_commands_more uses seed 424242 and
+extracted PB1 data via SLRUSTED_TEST_DATA. It checks the generated nested
+SzGateB position by name and number through the normal RA registry and
+dispatcher, tests the old exterior name and canonical PB1 name, and
+confirms the command cannot move an unauthorized player. It does not open
+a socket or run the stock client.

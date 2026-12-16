@@ -2902,14 +2902,19 @@ pub(crate) mod room_name {
 }
 
 /// `Enum.TryParse<RoomName>`: a name (ignoring case) or a number.
-fn parse_room_name(text: &str) -> Option<i32> {
+fn parse_room_name(schema: &sl_proto::Schema, text: &str) -> Option<i32> {
     if let Ok(value) = text.parse::<i32>() {
         return Some(value);
     }
-    ROOM_NAMES
-        .iter()
-        .position(|name| name.eq_ignore_ascii_case(text))
-        .map(|i| i as i32)
+    schema
+        .enum_value("MapGeneration.RoomName", text)
+        .and_then(|value| i32::try_from(value).ok())
+        .or_else(|| {
+            ROOM_NAMES
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(text))
+                .map(|i| i as i32)
+        })
 }
 
 /// `RoomTPCommand`: teleports the sender to a room, at its door when it has one.
@@ -2923,7 +2928,7 @@ fn room_tp(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if args.is_empty() {
         return not_enough("roomtp", 1);
     }
-    let Some(name) = parse_room_name(args[0]).filter(|name| *name != 0) else {
+    let Some(name) = parse_room_name(ctx.schema, args[0]).filter(|name| *name != 0) else {
         return (false, "Room not defined.".to_owned());
     };
     let doors = ctx.doors.ra_doors(ctx.world);
@@ -2952,7 +2957,14 @@ fn room_tp(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             None => positions.push([position[0], position[1] + 1.0, position[2]]),
         }
     }
-    let Some(&position) = positions.first() else {
+    let position = positions.first().copied().or_else(|| {
+        // A nested identifier has no independently indexed door association.
+        // Use its own transformed origin, not one of its parent prefab's doors.
+        ctx.session
+            .nested_room_tp_anchor(name)
+            .map(|[x, y, z]| [x, y + 1.0, z])
+    });
+    let Some(position) = position else {
         return (false, "Room couldn't be found.".to_owned());
     };
     if !ctx.session.teleport(*conn, position, ctx.server, ctx.now) {
@@ -3166,11 +3178,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn room_names_parse_like_the_enum() {
-        assert_eq!(parse_room_name("hczwarhead"), Some(16));
-        assert_eq!(parse_room_name("LCZ914"), Some(10));
-        assert_eq!(parse_room_name("42"), Some(42));
-        assert_eq!(parse_room_name("nope"), None);
+    fn pb1_roomtp_parser_uses_schema_names_and_keeps_legacy_tokens() {
+        let schema = serde_json::from_value(serde_json::json!({
+            "messages": [],
+            "behaviours": [],
+            "writers": {},
+            "generated_writers": {},
+            "enums": [{
+                "name": "MapGeneration.RoomName",
+                "values": [
+                    {"name":"SzExterior","value":35},
+                    {"name":"LczCheckpointC","value":42},
+                    {"name":"SzGateB","value":46}
+                ]
+            }]
+        }))
+        .unwrap();
+        assert_eq!(parse_room_name(&schema, "sZgAtEb"), Some(46));
+        assert_eq!(parse_room_name(&schema, "46"), Some(46));
+        assert_eq!(parse_room_name(&schema, "SzExterior"), Some(35));
+        assert_eq!(parse_room_name(&schema, "Outside"), Some(35));
+        assert_eq!(parse_room_name(&schema, "hczwarhead"), Some(16));
+        assert_eq!(parse_room_name(&schema, "LCZ914"), Some(10));
+        assert_eq!(parse_room_name(&schema, "42"), Some(42));
+        assert_eq!(parse_room_name(&schema, "nope"), None);
     }
 
     #[test]

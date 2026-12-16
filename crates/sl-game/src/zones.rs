@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use sl_mapgen::Facility;
+use sl_mapgen::{Facility, MapGenData};
 use sl_net::ConnectionId;
 use sl_physics::PhysicsWorld;
 
@@ -55,6 +55,8 @@ pub struct Rooms {
     /// The mapgen room key (`SpawnedRoom::room`): the key of the room's collider prefab.
     room_keys: Vec<String>,
     bounds: Vec<Option<Bounds>>,
+    /// First generated nested anchor per name, only for the roomtp command.
+    nested_room_tp_anchors: HashMap<i32, Vec3>,
     /// `CurrentRoomPlayerCache.TryGetLastValid`: the zone of the last room each player was in.
     last_known: HashMap<ConnectionId, i32>,
     last_known_room: HashMap<ConnectionId, usize>,
@@ -97,9 +99,28 @@ impl Rooms {
                 .iter()
                 .map(|r| r.world_bounds.map(|[min, max]| Bounds { min, max }))
                 .collect(),
+            nested_room_tp_anchors: HashMap::new(),
             last_known: HashMap::new(),
             last_known_room: HashMap::new(),
         }
+    }
+
+    /// Capture expanded child anchors without inserting them into physical room indices,
+    /// grid/zone ownership, or network prefab spawn lists.
+    pub fn with_nested_room_tp_anchors(mut self, facility: &Facility, mapgen: &MapGenData) -> Self {
+        self.nested_room_tp_anchors.clear();
+        for room in facility.room_identifiers(mapgen) {
+            if room.nested && room.name != 0 {
+                self.nested_room_tp_anchors
+                    .entry(room.name)
+                    .or_insert(room.position);
+            }
+        }
+        self
+    }
+
+    pub(crate) fn nested_room_tp_anchor(&self, name: i32) -> Option<Vec3> {
+        self.nested_room_tp_anchors.get(&name).copied()
     }
 
     /// `RoomIdentifier.Name` of the room at `index`.
