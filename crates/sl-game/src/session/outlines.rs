@@ -840,6 +840,18 @@ mod tests {
         game.pending_pack.clear();
         game.send_teammate_outlines(3, &world, &mut server, 2.0);
         assert_eq!(collect(&mut server, 2.0), vec![3]);
+        // A ready living human observes the same source but is not an allowed
+        // recipient. The role-finalize replay grants access when this same slot
+        // becomes an SCP and stops targeting it when it returns to Class D.
+        game.send_teammate_outlines(4, &world, &mut server, 2.1);
+        assert!(collect(&mut server, 2.1).is_empty());
+        game.roles.get_mut(&4).unwrap().role = role::SCP_049;
+        game.send_teammate_outlines(4, &world, &mut server, 2.2);
+        assert_eq!(collect(&mut server, 2.2), vec![4]);
+        game.roles.get_mut(&4).unwrap().role = role::CLASS_D;
+        game.send_teammate_outlines(4, &world, &mut server, 2.3);
+        assert!(collect(&mut server, 2.3).is_empty());
+
         game.finalize_teammate_outline(target, net_id, role::CLASS_D, &world, &mut server, 3.0);
         game.send_teammate_outlines(3, &world, &mut server, 3.0);
         assert!(collect(&mut server, 3.0).is_empty());
