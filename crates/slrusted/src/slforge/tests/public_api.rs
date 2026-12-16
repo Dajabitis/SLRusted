@@ -37,6 +37,7 @@ mod nvd_ads_fixture;
 mod outcome_event_fixture;
 mod player_view_fixture;
 mod scene_fixture;
+mod scp914_outcome_fixture;
 
 impl Harness {
     fn new() -> Self {
