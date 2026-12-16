@@ -15,12 +15,14 @@ use crate::elevators::group;
 use crate::players::Players;
 use crate::zones::{Rooms, zone};
 
-/// `DecontaminationController.GroupsToLock`.
-const GROUPS_TO_LOCK: [i32; 4] = [
+/// PB1 `DecontaminationController.GroupsToLock`, including Checkpoint C.
+const GROUPS_TO_LOCK: [i32; 6] = [
     group::LCZ_A01,
     group::LCZ_A02,
     group::LCZ_B01,
     group::LCZ_B02,
+    group::LCZ_C01,
+    group::LCZ_C02,
 ];
 /// `DisableElevators` sends every locked chamber to this level.
 const EVACUATION_LEVEL: usize = 1;
@@ -391,6 +393,145 @@ mod tests {
         }
         received.sort_unstable_by_key(|&(conn, _)| conn);
         received
+    }
+
+    #[test]
+    fn pb1_decon_routes_all_six_checkpoint_elevators_to_level_one() {
+        use mirror_proto::component::{ComponentState, SyncVars};
+        use rand::rngs::mock::StepRng;
+        use sl_proto::templates::ElevatorDoorData;
+
+        use crate::elevators::{ElevatorData, Elevators};
+        use crate::objects::instantiate;
+
+        let schema: Arc<Schema> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "game_version": "15.0.0",
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let mut controller = identity("Decontamination", &[crate::decontamination::COMPONENT]);
+        controller.behaviours[0]
+            .decontamination
+            .push(DecontaminationPhase {
+                time_trigger: 0.02,
+                function: crate::decontamination::function::FINAL,
+                announcement: false,
+            });
+        let script = "Interactables.Interobjects.StandardElevatorChamber";
+        let chamber = identity("Chamber", &[script]);
+        let templates = Templates {
+            prefabs: [(chamber.asset_id, chamber)].into(),
+            ..Default::default()
+        };
+        let data: ElevatorData = serde_json::from_value(serde_json::json!({
+            "default": {
+                "asset_id": 1, "object": "Chamber", "chamber_kind": script,
+                "door_panels": [], "bounds_center": [0.0, 0.0, 0.0],
+                "bounds_size": 2.0, "bounds_height": 2.0, "door_open_time": 1.0,
+                "door_close_time": 1.0, "animation_time": 1.0,
+                "rotation_time": 0.0, "lag_compensation": 0.0
+            },
+            "custom": []
+        }))
+        .unwrap();
+        let mut elevators = Elevators::new(data);
+        let mut elevator_door = identity(
+            "Elevator Door",
+            &["Interactables.Interobjects.ElevatorDoor"],
+        );
+        let behaviour = &mut elevator_door.behaviours[0];
+        behaviour.state = ComponentState::new(SyncVars::new(vec![1], vec![vec![0, 0]]), 0);
+        behaviour.sync_vars = vec![("ActiveLocks".into(), "ushort".into())];
+        behaviour.door = Some(
+            serde_json::from_value(serde_json::json!({
+                "permissions": 0, "require_all": false, "cooldown": 0.0
+            }))
+            .unwrap(),
+        );
+
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        let mut doors = Doors::new(schema.clone());
+        let control = group::NUKE_01;
+        let groups = [
+            group::LCZ_A01,
+            group::LCZ_A02,
+            group::LCZ_B01,
+            group::LCZ_B02,
+            group::LCZ_C01,
+            group::LCZ_C02,
+            control,
+        ];
+        for (index, group) in groups.into_iter().enumerate() {
+            elevator_door.behaviours[0].elevator = Some(ElevatorDoorData {
+                group,
+                target_position: [0.0; 3],
+                top_position: [0.0; 3],
+                bottom_position: [0.0; 3],
+            });
+            for height in [-10.0, 10.0] {
+                let position = [20.0 * index as f32, height, 0.0];
+                let rotation = elevator_door.local_rotation;
+                let id = world.spawn(&mut server, instantiate(&elevator_door), None, 0.0);
+                elevators.add_door(id, &elevator_door, position, rotation);
+                doors.add(id, &elevator_door, position, rotation);
+                doors.change_lock(&mut world, id, lock::ADMIN_COMMAND, true);
+            }
+        }
+        elevators.spawn_chambers(
+            &schema,
+            &templates,
+            &mut world,
+            &mut server,
+            &mut StepRng::new(0, 0),
+            0.0,
+        );
+
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            RoleSpawnpoints::new(&[], &Default::default(), &mut StepRng::new(0, 0)),
+            Waypoints::default(),
+            None,
+            20,
+        );
+        session.set_elevators(elevators);
+        let id = world.spawn(&mut server, instantiate(&controller), None, 0.0);
+        assert!(session.set_decontamination(id, &controller));
+        session.start_decontamination(&mut world, 1.0);
+
+        let assert_groups = |session: &Session, world: &World, doors: &Doors, finished, locked| {
+            for group in groups {
+                let target = usize::from(finished && group != control);
+                assert_eq!(
+                    session.elevators().destination(group),
+                    Some(target),
+                    "group {group} destination"
+                );
+                let leaves = session.elevators().group_doors(group);
+                assert_eq!(leaves.len(), 2, "group {group} door fixture");
+                let expected = lock::ADMIN_COMMAND
+                    | if locked && group != control {
+                        lock::DECONT_LOCKDOWN
+                    } else {
+                        0
+                    };
+                for (id, _) in leaves {
+                    assert_eq!(doors.locks(world, id), expected, "group {group} door {id}");
+                }
+            }
+        };
+        session.update_decontamination_map(&mut world, &mut doors, 1.5, Some(0.5));
+        assert_groups(&session, &world, &doors, false, false);
+        session.update_decontamination_map(&mut world, &mut doors, 2.5, Some(1.0));
+        assert!(session.decontamination().unwrap().killing());
+        assert_groups(&session, &world, &doors, true, true);
+
+        // Reset clears only the decontamination lock, without retargeting the chambers.
+        assert!(session.set_decontamination_status(Status::None, &mut world, &mut doors));
+        assert_groups(&session, &world, &doors, true, false);
     }
 
     #[test]
