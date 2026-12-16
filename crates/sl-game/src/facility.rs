@@ -203,16 +203,17 @@ impl FacilityObjects {
         now: f64,
         world: &World,
         server: &mut MirrorServer,
-    ) {
+    ) -> bool {
         let Some(log) = self.audio_logs.get_mut(&id) else {
-            return;
+            return false;
         };
         // Dedicated IsPlaying uses NetworkTime, including its initial 3 s cooldown.
         if !now.is_finite() || now < log.ends_at + AUDIO_LOG_COOLDOWN || world.get(id).is_none() {
-            return;
+            return false;
         }
         log.send(id, log.skip, world, server, now);
         log.ends_at = now + f64::from(log.duration);
+        true
     }
 
     pub(crate) fn sync_playing_audio_logs(

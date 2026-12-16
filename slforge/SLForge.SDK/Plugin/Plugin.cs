@@ -71,6 +71,7 @@ public abstract partial class Plugin
     readonly Action<Exception> playerEscapedError;
     readonly Action<Exception> playerTeleportedError;
     readonly Action<Exception> adminToyInteractedError;
+    readonly Action<Exception> audioLogPlaybackError;
     readonly Action<Exception> landlineUsedError;
     readonly Action<Exception> pocketDimensionCapturedError;
     readonly Action<Exception> pocketDimensionEscapedError;
@@ -153,6 +154,7 @@ public abstract partial class Plugin
         playerEscapedError = error => Log.Error($"PlayerEscaped handler failed: {error}");
         playerTeleportedError = error => Log.Error($"PlayerTeleported handler failed: {error}");
         adminToyInteractedError = error => Log.Error($"AdminToyInteracted handler failed: {error}");
+        audioLogPlaybackError = error => Log.Error($"AudioLogPlaybackStarted handler failed: {error}");
         landlineUsedError = error => Log.Error($"LandlineUsed handler failed: {error}");
         pocketDimensionCapturedError = error => Log.Error($"PocketDimensionCaptured handler failed: {error}");
         pocketDimensionEscapedError = error => Log.Error($"PocketDimensionEscaped handler failed: {error}");
@@ -237,6 +239,7 @@ public abstract partial class Plugin
     internal bool HasPlayerEscapedSubscribers => subscriptions.HasPlayerEscapedSubscribers;
     internal bool HasPlayerTeleportedSubscribers => subscriptions.HasPlayerTeleportedSubscribers;
     internal bool HasAdminToyInteractedSubscribers => subscriptions.HasAdminToyInteractedSubscribers;
+    internal bool HasAudioLogPlaybackStartedSubscribers => subscriptions.HasAudioLogPlaybackStartedSubscribers;
     internal bool HasLandlineUsedSubscribers => subscriptions.HasLandlineUsedSubscribers;
     internal bool HasPocketDimensionCapturedSubscribers => subscriptions.HasPocketDimensionCapturedSubscribers;
     internal bool HasPocketDimensionEscapedSubscribers => subscriptions.HasPocketDimensionEscapedSubscribers;
@@ -382,6 +385,9 @@ public abstract partial class Plugin
         subscriptions.DispatchPlayerTeleported(value, playerTeleportedError);
     internal void DispatchAdminToyInteractedTyped(AdminToyInteractedEvent value) =>
         subscriptions.DispatchAdminToyInteracted(value, adminToyInteractedError);
+    internal void DispatchAudioLogPlaybackStartedTyped(AudioLogPlaybackStartedEvent value) =>
+        subscriptions.DispatchAudioLogPlaybackStarted(value, audioLogPlaybackError);
+
     internal void DispatchLandlineUsedTyped(LandlineUsedEvent value) =>
         subscriptions.DispatchLandlineUsed(value, landlineUsedError);
     internal void DispatchPocketDimensionCapturedTyped(PocketDimensionCapturedEvent value) =>

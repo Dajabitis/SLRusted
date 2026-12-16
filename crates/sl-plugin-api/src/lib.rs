@@ -1498,6 +1498,14 @@ impl EventKind {
     }
 }
 
+/// A stock facility audio log began a new playback (after-only).
+/// This does not fire for late-join playback synchronization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioLogPlaybackStarted {
+    /// The audio log's network ID is scoped to the current facility.
+    pub audio_log_net_id: u32,
+}
+
 /// Lists plugin command names for help rendering. Subscribers fill `names`.
 #[derive(Clone, Debug, Default)]
 pub struct PluginCommandListRequest {

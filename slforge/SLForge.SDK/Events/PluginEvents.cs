@@ -137,6 +137,10 @@ public interface IPluginEvents
     IDisposable PlayerTeleported(Action<PlayerTeleportedEvent> handler, int priority = 0);
     /// <summary>Subscribes to AdminToyInteracted events. Informational only.</summary>
     IDisposable AdminToyInteracted(Action<AdminToyInteractedEvent> handler, int priority = 0);
+    /// <summary>Subscribes after a stock audio log begins a new playback. Does not report join replay.</summary>
+    IDisposable AudioLogPlaybackStarted(Action<AudioLogPlaybackStartedEvent> handler, int priority = 0) =>
+        throw new NotSupportedException("This event provider does not support audio log playback notifications");
+
     /// <summary>Subscribes to LandlineUsed events. Informational only.</summary>
     IDisposable LandlineUsed(Action<LandlineUsedEvent> handler, int priority = 0);
     /// <summary>Subscribes to PocketDimensionCaptured events. Informational only.</summary>
@@ -459,6 +463,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<PlayerEscapedEvent> playerEscapedHandlers;
     readonly EventChannel<PlayerTeleportedEvent> playerTeleportedHandlers;
     readonly EventChannel<AdminToyInteractedEvent> adminToyInteractedHandlers;
+    readonly EventChannel<AudioLogPlaybackStartedEvent> audioLogPlaybackHandlers = new();
     readonly EventChannel<LandlineUsedEvent> landlineUsedHandlers;
     readonly EventChannel<PocketDimensionCapturedEvent> pocketDimensionCapturedHandlers;
     readonly EventChannel<PocketDimensionEscapedEvent> pocketDimensionEscapedHandlers;
@@ -699,6 +704,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable AdminToyInteracted(Action<AdminToyInteractedEvent> handler, int priority = 0) =>
         adminToyInteractedHandlers.Subscribe(handler, priority);
 
+    public IDisposable AudioLogPlaybackStarted(Action<AudioLogPlaybackStartedEvent> handler, int priority = 0) =>
+        audioLogPlaybackHandlers.Subscribe(handler, priority);
+
     public IDisposable LandlineUsed(Action<LandlineUsedEvent> handler, int priority = 0) =>
         landlineUsedHandlers.Subscribe(handler, priority);
 
@@ -853,6 +861,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasPlayerEscapedSubscribers => playerEscapedHandlers.HasSubscribers;
     internal bool HasPlayerTeleportedSubscribers => playerTeleportedHandlers.HasSubscribers;
     internal bool HasAdminToyInteractedSubscribers => adminToyInteractedHandlers.HasSubscribers;
+    internal bool HasAudioLogPlaybackStartedSubscribers => audioLogPlaybackHandlers.HasSubscribers;
     internal bool HasLandlineUsedSubscribers => landlineUsedHandlers.HasSubscribers;
     internal bool HasPocketDimensionCapturedSubscribers => pocketDimensionCapturedHandlers.HasSubscribers;
     internal bool HasPocketDimensionEscapedSubscribers => pocketDimensionEscapedHandlers.HasSubscribers;
@@ -1032,6 +1041,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         playerTeleportedHandlers.Dispatch(value, onError);
     internal void DispatchAdminToyInteracted(AdminToyInteractedEvent value, Action<Exception> onError) =>
         adminToyInteractedHandlers.Dispatch(value, onError);
+    internal void DispatchAudioLogPlaybackStarted(AudioLogPlaybackStartedEvent value, Action<Exception> onError) =>
+        audioLogPlaybackHandlers.Dispatch(value, onError);
+
     internal void DispatchLandlineUsed(LandlineUsedEvent value, Action<Exception> onError) =>
         landlineUsedHandlers.Dispatch(value, onError);
     internal void DispatchPocketDimensionCaptured(PocketDimensionCapturedEvent value, Action<Exception> onError) =>
@@ -1160,6 +1172,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         playerEscapedHandlers.Clear();
         playerTeleportedHandlers.Clear();
         adminToyInteractedHandlers.Clear();
+        audioLogPlaybackHandlers.Clear();
         landlineUsedHandlers.Clear();
         pocketDimensionCapturedHandlers.Clear();
         pocketDimensionEscapedHandlers.Clear();

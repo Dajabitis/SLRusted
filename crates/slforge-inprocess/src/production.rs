@@ -6,11 +6,12 @@ use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
 use sl_plugin_api::{
-    AbilityUsed, AdminToyInteracted, AttachmentChanged, BeforeCustomEffectApplied, BeforeDamage,
-    BeforeRoleChange, Cancellable, CassieAnnouncementQueued, ConnectionClosed, ConnectionOpened,
-    ConnectionOpening, CustomEffectApplied, CustomEffectRemoved, CustomEffectTicked,
-    DecontaminationPhaseChanged, DoorInteracted, DryFired, EffectStateChanged, ElevatorUsed,
-    EventBus, GeneratorActivationStopped, GeneratorDoorToggled, GeneratorEngaged, GeneratorStarted,
+    AbilityUsed, AdminToyInteracted, AttachmentChanged, AudioLogPlaybackStarted,
+    BeforeCustomEffectApplied, BeforeDamage, BeforeRoleChange, Cancellable,
+    CassieAnnouncementQueued, ConnectionClosed, ConnectionOpened, ConnectionOpening,
+    CustomEffectApplied, CustomEffectRemoved, CustomEffectTicked, DecontaminationPhaseChanged,
+    DoorInteracted, DryFired, EffectStateChanged, ElevatorUsed, EventBus,
+    GeneratorActivationStopped, GeneratorDoorToggled, GeneratorEngaged, GeneratorStarted,
     GeneratorUnlocked, GrenadeExploded, IntercomUsageEnded, IntercomUsageStarted, ItemDropped,
     ItemPickedUp, ItemRemoved, ItemSelected, ItemUseActivated, ItemUseCancelled, ItemUseCompleted,
     ItemUseStarted, JailbirdAttacked, JailbirdExploded, LandlineUsed, LockerToggled,
@@ -838,6 +839,7 @@ pub struct Host {
     player_teleported: Option<ManagedFunction<ManagedPlayerTeleported>>,
     admin_toy_interacted: Option<ManagedFunction<ManagedWorldEvent>>,
     landline_used: Option<ManagedFunction<ManagedWorldEvent>>,
+    audio_log_playback_started: Option<ManagedFunction<ManagedWorldEvent>>,
     pocket_dimension_captured: Option<ManagedFunction<ManagedPocketDimension>>,
     pocket_dimension_escaped: Option<ManagedFunction<ManagedPocketDimension>>,
     pocket_dimension_failed: Option<ManagedFunction<ManagedPocketDimension>>,
@@ -1172,6 +1174,12 @@ impl Host {
                 pdcstr!("HostLandlineUsed"),
             )
             .map_err(|e| e.to_string())?;
+        let audio_log_playback_started = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWorldEvent>(
+                name,
+                pdcstr!("HostAudioLogPlaybackStartedV1"),
+            )
+            .ok();
         let pocket_dimension_captured = loader
             .get_function_with_unmanaged_callers_only::<ManagedPocketDimension>(
                 name,
@@ -1669,6 +1677,7 @@ impl Host {
             player_teleported: Some(player_teleported),
             admin_toy_interacted: Some(admin_toy_interacted),
             landline_used: Some(landline_used),
+            audio_log_playback_started,
             pocket_dimension_captured: Some(pocket_dimension_captured),
             scp049_resurrection_v1,
             pocket_dimension_escaped: Some(pocket_dimension_escaped),
@@ -2883,6 +2892,30 @@ impl Host {
             i32::from(event.permitted),
             "admin-toy-interacted",
         )
+    }
+
+    fn audio_log_playback_started(&self, event: &AudioLogPlaybackStarted) -> Result<(), String> {
+        let Some(callback) = &self.audio_log_playback_started else {
+            return Ok(());
+        };
+        let value = NativeWorldEvent {
+            connection_id: -1,
+            net_id: 0,
+            player_id: 0,
+            incarnation: 0,
+            target_net_id: event.audio_log_net_id,
+            collider_id: -1,
+            chamber: 0,
+            opened: 0,
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: this is the existing NativeWorldEvent layout, holding copied scalars
+        // for the duration of this synchronous call.
+        let status = unsafe { (callback)(&value) };
+        if status != 0 {
+            return Err(format!("managed audio-log playback event failed: {status}"));
+        }
+        Ok(())
     }
 
     fn landline_used(&self, event: &LandlineUsed) -> Result<(), String> {
@@ -4295,6 +4328,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
         subscribe!(
             AdminToyInteracted,
             |h: &Host, e: &mut AdminToyInteracted| h.admin_toy_interacted(e)
+        );
+    }
+    if host.audio_log_playback_started.is_some() {
+        subscribe!(
+            AudioLogPlaybackStarted,
+            |h: &Host, e: &mut AudioLogPlaybackStarted| h.audio_log_playback_started(e)
         );
     }
     if host.landline_used.is_some() {

@@ -1287,6 +1287,21 @@ public static unsafe partial class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int HostAudioLogPlaybackStartedV1(NativeWorldEvent* value)
+    {
+        try
+        {
+            if (value == null || value->TargetNetId == 0 || value->ConnectionId != -1
+                || value->NetId != 0 || value->PlayerId != 0 || value->Incarnation != 0
+                || value->ColliderId != -1 || value->Chamber != 0 || value->Opened != 0) return 1;
+            (manager ?? throw new InvalidOperationException("Host is not started"))
+                .AudioLogPlaybackStarted(value->TargetNetId);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostLandlineUsed(NativeWorldEvent* value)
     {
         try

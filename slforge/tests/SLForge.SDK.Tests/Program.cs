@@ -48,6 +48,12 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_AUDIO_LOG_PLAYBACK_ONLY") == "1")
+            {
+                AudioLogPlaybackTests();
+                Console.WriteLine($"PASS: {assertions} audio log playback assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_PLAYER_VIEW_CAPABILITY_ONLY") == "1")
             {
                 PlayerViewCapabilityTests();
@@ -90,6 +96,7 @@ internal static unsafe partial class Program
             WrongThread();
             GenerationReuse();
             PluginTests();
+            AudioLogPlaybackTests();
             OwnerScheduleTests();
             PrivatePointLightCapabilityTests();
             SlForgeGame.Reset();

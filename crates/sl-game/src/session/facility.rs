@@ -81,7 +81,14 @@ impl Session {
         }
         self.effects
             .disable(conn, crate::effects::Effect::Invisible, players, world);
-        self.facility.play_audio_log(id, now, world, server);
+        if self.facility.play_audio_log(id, now, world, server) {
+            let events = server.plugin_events();
+            if events.has_handlers::<sl_plugin_api::AudioLogPlaybackStarted>() {
+                events.dispatch(&mut sl_plugin_api::AudioLogPlaybackStarted {
+                    audio_log_net_id: id,
+                });
+            }
+        }
     }
 
     /// AudioLog subscribes to ReferenceHub.OnPlayerAdded. Run after AddPlayer
@@ -609,6 +616,13 @@ mod audio_log_tests {
         let mut game = session(schema.clone());
         let mut world = World::new();
         let mut server = MirrorServer::new(Default::default());
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let received = Arc::clone(&events);
+        server.plugin_events().subscribe(
+            move |event: &mut sl_plugin_api::AudioLogPlaybackStarted| {
+                received.lock().unwrap().push(event.audio_log_net_id);
+            },
+        );
         let missing = add_log(&mut game, &mut world, &mut server, &template, 0.0);
         assert!(
             !game.audio_log_handles(missing),
@@ -634,6 +648,7 @@ mod audio_log_tests {
 
         interact(&mut game, &mut world, &mut server, id, 2.9);
         assert!(receive(&mut server, id, 2.9).is_empty());
+        assert!(events.lock().unwrap().is_empty());
         interact(&mut game, &mut world, &mut server, id, 3.0);
         assert_eq!(
             receive(&mut server, id, 3.0),
@@ -641,6 +656,7 @@ mod audio_log_tests {
         );
         interact(&mut game, &mut world, &mut server, id, 5.0);
         assert!(receive(&mut server, id, 5.0).is_empty());
+        assert_eq!(*events.lock().unwrap(), [id]);
 
         // Playback was triggered at 3.0. The joining hub observes a 4.0 s offset,
         // not 4.0 + the initial skip. The stock ClientRpc also reaches old observers.
@@ -657,6 +673,7 @@ mod audio_log_tests {
         server.on_connected(3, 12.0);
         add_hub(&mut game, &mut world, &mut server, 3, 12.0);
         assert_eq!(receive(&mut server, id, 12.0), vec![(3, Delivery::Spawn)]);
+        assert_eq!(*events.lock().unwrap(), [id], "no event on join replay");
         interact(&mut game, &mut world, &mut server, id, 14.9);
         assert!(receive(&mut server, id, 14.9).is_empty());
         interact(&mut game, &mut world, &mut server, id, 15.0);
@@ -688,5 +705,6 @@ mod audio_log_tests {
             receive(&mut server, new_id, 16.5),
             vec![(1, Delivery::Play(1.5))]
         );
+        assert_eq!(*events.lock().unwrap(), [id, id, new_id]);
     }
 }
