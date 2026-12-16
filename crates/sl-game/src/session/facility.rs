@@ -157,6 +157,10 @@ impl Session {
         self.rooms.room_position(room)
     }
 
+    pub(crate) fn nested_room_tp_anchor(&self, name: i32) -> Option<[f32; 3]> {
+        self.rooms.nested_room_tp_anchor(name)
+    }
+
     pub fn room_count(&self) -> usize {
         self.rooms.room_count()
     }

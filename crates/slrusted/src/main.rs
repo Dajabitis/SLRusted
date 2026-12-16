@@ -1910,7 +1910,9 @@ fn build_round(
         session.set_round_summary(id, template.clone(), now);
     }
     session.set_elevators(elevators);
-    session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    session.set_rooms(
+        sl_game::zones::Rooms::new(&facility).with_nested_room_tp_anchors(&facility, mapgen),
+    );
     // The connector transforms the SCP-106 pocket exit finder (and SCP-330's black candy) use.
     session.set_connectors(&facility);
     // The holiday NetworkBehaviours (SCP-956 pinata, SCP-559 cake): only when the server owner

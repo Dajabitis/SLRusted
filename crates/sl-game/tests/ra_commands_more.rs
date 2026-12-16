@@ -4253,6 +4253,74 @@ fn pb1_ridlist_uses_room_enum_names_for_the_live_roster() {
 }
 
 #[test]
+fn pb1_roomtp_aliases_reach_the_generated_nested_gate_b_with_the_same_permission() {
+    let mut f = fixture().expect("required PB1 command fixtures");
+    let mapgen = MapGenData::load(scp_fixtures::root().join("world/mapgen.json")).unwrap();
+    let facility = MapGenerator::new(&mapgen).unwrap().generate(424242);
+    assert_eq!(
+        f.schema.enum_value("MapGeneration.RoomName", "SzGateB"),
+        Some(46)
+    );
+    let ids = facility.room_identifiers(&mapgen);
+    let mut matching = ids.iter().filter(|room| room.name == 46);
+    let gate_b = matching.next().expect("one PB1 SzGateB identifier");
+    assert!(gate_b.nested);
+    assert!(matching.next().is_none());
+    let exterior = facility
+        .rooms
+        .iter()
+        .find(|room| room.name == 35)
+        .expect("generated exterior");
+
+    let above = |[x, y, z]: [f32; 3]| [x, y + 1.0, z];
+    let gate_destination = above(gate_b.position);
+    let exterior_destination = above(exterior.position);
+    assert_ne!(gate_destination, exterior_destination);
+    f.session.set_rooms(
+        sl_game::zones::Rooms::new(&facility).with_nested_room_tp_anchors(&facility, &mapgen),
+    );
+    assert_eq!(f.session.room_count(), facility.rooms.len());
+    assert!(f.session.rooms_named(46).is_empty()); // no fabricated physical index
+    assert!(f.handlers.game_console.get("roomtp").is_none());
+    assert!(f.handlers.client.get("roomtp").is_none());
+
+    let before_denial = f.session.role(2).unwrap().position;
+    let denial = f.run(&Sender::Player(2), "roomtp SzGateB", 1.0).unwrap();
+    assert!(
+        denial.contains("Required permission: PlayersManagement"),
+        "{denial}"
+    );
+    assert_eq!(f.session.role(2).unwrap().position, before_denial);
+
+    let original = f.session.role(1).unwrap().position;
+    for (index, (command, destination)) in [
+        ("roomtp SzGateB", gate_destination),
+        ("rtp sZgAtEb", gate_destination),
+        ("ridtp 46", gate_destination),
+        ("roomtp SzExterior", exterior_destination),
+        ("ridtp Outside", exterior_destination),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = 2.0 + index as f64;
+        assert!(f.session.teleport(1, original, &mut f.server, now));
+        assert_ne!(original, destination);
+        assert_eq!(
+            f.run(&Sender::Player(1), command, now + 0.1).as_deref(),
+            Some("You have been teleported."),
+            "{command}"
+        );
+        assert_eq!(
+            f.session.role(1).unwrap().position,
+            destination,
+            "{command}"
+        );
+    }
+    println!("PB1_ROOMTP_GENERATED_GATE_B_AND_PERMISSION_OK");
+}
+
+#[test]
 fn buffer_reports_the_standard_output_console() {
     let Some(mut f) = fixture() else { return };
     assert_eq!(
