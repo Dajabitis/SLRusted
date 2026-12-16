@@ -27,6 +27,12 @@ use sl_physics::query_batch::{
 
 pub(super) const FALL_DAMAGE_MESSAGE: &str =
     "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFallDamageMessage";
+/// The authored `Hazards.BarbedWireHazard` box on the PB1 Surface, not wire decoration
+/// or other triggers on the same physics layer. This path is already present in colliders.json.
+pub(super) const PB1_BARBED_WIRE_PATH: &str =
+    "SurfaceZone_ArtPass/SZ_Offset/SZ_EXTERIOR/SZ_Exterior_Colliders/Barbed Wire";
+/// `BarbedWireHazard.EffectDuration`.
+const BARBED_WIRE_DURATION: f32 = 0.05;
 /// `StaminaStat`'s index among the synced stats.
 const STAMINA_SYNC_ID: u8 = 2;
 /// `FpcNoclip.RecentTimeThreshold`.
@@ -818,6 +824,59 @@ impl Session {
             RELIABLE,
             now,
         );
+    }
+
+    /// `BarbedWireHazard.OnTriggerStay`: renew, even for a stationary player, from the
+    /// authoritative capsule. Called before expiry/ticks, just like the physics stays which
+    /// precede effect Update on Dedicated; after leaving the 50 ms refresh naturally expires.
+    pub(super) fn refresh_barbed_wire(&mut self, players: &Players, world: &mut World) {
+        if self.barbed_wire_triggers.is_empty() {
+            return;
+        }
+        let Some(physics) = &self.physics else {
+            return;
+        };
+        let Some(player_layer) = physics.layers().index("Player") else {
+            return;
+        };
+        let layers = physics.layers().colliding_with(player_layer);
+        for &conn in &self.order {
+            let Some(role) = self.roles.get(&conn).filter(|role| role.is_alive()) else {
+                continue;
+            };
+            let (Some(motor), Some(stats)) = (
+                self.motors.get(&conn),
+                self.spawnpoints.stats(i32::from(role.role)),
+            ) else {
+                continue;
+            };
+            let scale = self.scale(conn);
+            let radius = stats.radius * scale[0].max(scale[2]);
+            let (height, center) = motor
+                .crouch
+                .capsule(stats.height, stats.height * stats.crouch_height_ratio);
+            let mut position = role.position;
+            position[1] -= center * scale[1];
+            let touches_wire = self.barbed_wire_triggers.iter().any(|&index| {
+                physics.capsule_touches_trigger(index, position, radius, height * scale[1], layers)
+            });
+            if !touches_wire {
+                continue;
+            }
+            let scp096_charging = role.role == crate::roles::role::SCP_096
+                && self.scp096.get(&conn).is_some_and(|scp| scp.is_charging());
+            if scp096_charging || self.jailbird_movement_override(conn) {
+                continue;
+            }
+            self.effects.enable(
+                conn,
+                Status::BarbedWire,
+                BARBED_WIRE_DURATION,
+                self.simulation_now,
+                players,
+                world,
+            );
+        }
     }
 
     /// `FirstPersonMovementModule.UpdateMovement` on the server for every player, once per

@@ -2080,6 +2080,50 @@ impl PhysicsWorld {
         }
     }
 
+    /// Whether an upright CharacterController capsule touches a preselected enabled authored
+    /// trigger. Other colliders cannot mask this overlap.
+    pub fn capsule_touches_trigger(
+        &self,
+        index: usize,
+        center: Vec3,
+        radius: f32,
+        height: f32,
+        layers: u32,
+    ) -> bool {
+        let Some(instance) = self.instance(index) else {
+            return false;
+        };
+        if !instance.trigger
+            || !self.active(index, instance, layers.into())
+            || !center.iter().all(|coordinate| coordinate.is_finite())
+            || !radius.is_finite()
+            || radius <= 0.0
+            || !height.is_finite()
+            || height <= 0.0
+        {
+            return false;
+        }
+        // A capsule is a sphere swept along its axis, including initial overlap.
+        let half_axis = (height * 0.5 - radius).max(0.0);
+        let extent = [radius, half_axis + radius, radius];
+        let query = Aabb {
+            min: sub(center, extent),
+            max: add(center, extent),
+        };
+        instance.bounds.overlaps(&query)
+            && self
+                .sphere_instance(
+                    instance,
+                    sub(center, [0.0, half_axis, 0.0]),
+                    radius,
+                    [0.0, 1.0, 0.0],
+                    half_axis * 2.0,
+                    true,
+                    |_| true,
+                )
+                .is_some()
+    }
+
     /// Enabled `PitKiller` volumes touched by an upright CharacterController capsule.
     pub fn pit_killer_contacts(
         &self,
