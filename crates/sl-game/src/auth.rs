@@ -193,6 +193,32 @@ impl Authentication {
         );
     }
 
+    /// PB1 PlayerAuthenticationManager.Start / RefreshSyncedId for an offline remote hub.
+    /// This is replicated state only: never admit an online player or assign any privileges.
+    pub fn sync_offline_identity(
+        &self,
+        players: &Players,
+        world: &mut World,
+        net_id: u32,
+        now: DateTime<Utc>,
+    ) -> Result<(), crate::player::PlayerError> {
+        if self.settings.online_mode {
+            return Ok(());
+        }
+        let Some(object) = world.get_mut(net_id) else {
+            return Ok(());
+        };
+        let raw_id = format!("ID_Offline_{net_id}_{}", now.timestamp());
+        let synced: String = Sha512::digest(raw_id.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        players
+            .factory
+            .set(object, AUTH_MANAGER, "SyncedUserId", json!(synced))?;
+        Ok(())
+    }
+
     /// A dummy is already identified and has no transport authentication exchange.
     pub fn on_dummy_added(&mut self, conn: ConnectionId) {
         self.players.insert(

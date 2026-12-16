@@ -66,6 +66,8 @@ mod tick_runtime;
 mod tps;
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
+const SERVER_SCENE_MESSAGE: &str =
+    "NetworkSceneManagement.ServerSceneProgressSynchronizer+ServerSceneMessage";
 /// `SeedSynchronizer.GenerationDisabledSeed`: clients skip facility generation entirely
 /// (`GenerateLevel(false)`), so a custom world is built only from scene objects and toys.
 const GENERATION_DISABLED_SEED: i32 = -1;
@@ -219,6 +221,43 @@ fn config_limits(config: &Config) -> sl_game::inventory::ConfigLimits {
         .ammo
         .insert(item::AMMO_12GAUGE, inv.limit_ammo12gauge);
     limits
+}
+
+/// PB1 uses one byte: 0..=254 is in progress, 255 is complete. Rust's background collision
+/// build only reports its completion, so do not make up intermediate percentages.
+#[derive(Default)]
+struct SceneLoadProgress {
+    last_broadcast: Option<(u8, f64)>,
+}
+
+impl SceneLoadProgress {
+    fn packet(loaded: bool) -> Vec<u8> {
+        pack(
+            message_id(SERVER_SCENE_MESSAGE),
+            &[if loaded { u8::MAX } else { 0 }],
+        )
+    }
+
+    fn send_current(server: &mut MirrorServer, conn: ConnectionId, loaded: bool, now: f64) {
+        server.send_packed(conn, &Self::packet(loaded), RELIABLE, now);
+    }
+
+    fn update(&mut self, server: &mut MirrorServer, loaded: bool, now: f64) {
+        let value = if loaded { u8::MAX } else { 0 };
+        if self
+            .last_broadcast
+            .is_some_and(|(previous, sent)| previous == value || now - sent < f64::from(0.1_f32))
+        {
+            return;
+        }
+        let packet = Self::packet(loaded);
+        let connections: Vec<_> = server.connections().collect();
+        for conn in connections {
+            // Like Mirror SendToAll without sendToReadyOnly: clients still loading need it.
+            server.send_packed(conn, &packet, RELIABLE, now);
+        }
+        self.last_broadcast = Some((value, now));
+    }
 }
 
 fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64) {
@@ -2656,6 +2695,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
     }
     let mut physics_settled = false;
+    let mut scene_load_progress = SceneLoadProgress::default();
     let mut collision_build_started = Instant::now();
     let monotonic_now = Instant::now();
     let mut idle = IdleMode::new(
@@ -3357,8 +3397,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                             fast_reload: false,
                         },
                     );
+                    // Mirror sends Scene before CustomNetworkManager.ServerOnClientConnected,
+                    // then SeedSynchronizer.OnNewPlayerConnected sends the layout seed.
+                    SceneLoadProgress::send_current(
+                        &mut driver.mirror,
+                        conn,
+                        physics_settled && restart_at.is_none(),
+                        now,
+                    );
                     if restart_at.is_none() {
-                        // SeedSynchronizer.OnNewPlayerConnected, after the scene message.
                         send_seed(&mut driver.mirror, conn, seed, now);
                     }
                 }
@@ -3394,7 +3441,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 },
                             );
                             if !config.network.online {
-                                // PlayerAuthenticationManager.Start: offline players are ready clients.
+                                // The stock client derives ReadyClient from the replicated offline
+                                // identity, not from the server's own ready bookkeeping.
+                                auth.sync_offline_identity(
+                                    &players,
+                                    &mut world,
+                                    handle.net_id,
+                                    Utc::now(),
+                                )?;
                                 if let Some(l) = session.on_ready_client(
                                     conn,
                                     &players,
@@ -4515,6 +4569,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                 physics_settled = true;
             }
         }
+        scene_load_progress.update(
+            &mut driver.mirror,
+            physics_settled && restart_at.is_none(),
+            now,
+        );
         if let Some(simulation_dt) = take_gameplay_delta(
             &mut last_gameplay_simulation_time,
             simulation_now,

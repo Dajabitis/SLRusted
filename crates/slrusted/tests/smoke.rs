@@ -442,6 +442,124 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
     assert!(server.0.wait().unwrap().success());
 }
 
+/// Stock PB1 finishes scene loading only after it has a local hub in ReadyClient mode.
+/// Unlike a synthetic bot join, this also checks the PB1 progress and synced identity bytes.
+#[test]
+fn pb1_loopback_scene_progress_and_offline_local_identity() {
+    let _guard = server_test_guard();
+    let data = smoke_data();
+    for file in [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/colliders.json",
+    ] {
+        assert!(
+            data.join(file).is_file(),
+            "missing required PB1 input: {file}"
+        );
+    }
+    let started = chrono::Utc::now().timestamp();
+    let (mut server, mut client, peer, _) = connect(
+        &data,
+        "[network]\nonline = false\n[central_server]\nlisting = false\nrefresh_keys = false\n[metrics]\nenabled = false\n[slforge]\nenabled = false\n",
+    );
+    let progress_id =
+        message_id("NetworkSceneManagement.ServerSceneProgressSynchronizer+ServerSceneMessage");
+    let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
+    let (mut scene, mut progress, mut seed, mut sent_ready) = (false, None, false, false);
+    let mut snapshot_finished = false;
+    let mut local_net_id = None;
+    let mut identity_synced = false;
+    let has_offline_id = |net_id, payload: &[u8]| {
+        (started..=chrono::Utc::now().timestamp()).any(|second| {
+            let raw = format!("ID_Offline_{net_id}_{second}");
+            let digest: String = sl_crypto::password::sha512(raw.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect();
+            let mut field = NetworkWriter::new();
+            field.write_string(Some(&digest));
+            let field = field.as_bytes();
+            payload.windows(field.len()).any(|window| window == field)
+        })
+    };
+    client
+        .run_until(
+            Duration::from_secs(20),
+            Duration::from_millis(5),
+            |client, event| {
+                let Event::Receive { data, .. } = event else {
+                    return None;
+                };
+                for raw in unbatch(&data).unwrap().1 {
+                    let (id, payload) = unpack(raw).unwrap();
+                    if id == progress_id {
+                        assert!(scene, "progress must follow the Mirror scene announcement");
+                        assert_eq!(payload.len(), 1);
+                        assert!(matches!(payload[0], 0 | 255));
+                        assert_ne!((progress, payload[0]), (Some(255), 0));
+                        progress = Some(payload[0]);
+                    } else if id == seed_id {
+                        assert!(scene);
+                        assert_eq!(payload, 12345_i32.to_le_bytes());
+                        seed = true;
+                    } else {
+                        match Message::decode(raw).unwrap() {
+                            Some(Message::Scene { scene_name, .. }) => {
+                                assert_eq!(
+                                    scene_name.as_deref(),
+                                    Some("Assets/_Scenes/Facility.unity")
+                                );
+                                scene = true;
+                            }
+                            Some(Message::ObjectSpawnFinished) => snapshot_finished = true,
+                            Some(Message::Spawn(spawn)) if spawn.is_local_player => {
+                                assert!(sent_ready && snapshot_finished);
+                                local_net_id = Some(spawn.net_id);
+                                identity_synced |= spawn
+                                    .payload
+                                    .as_ref()
+                                    .is_some_and(|p| has_offline_id(spawn.net_id, p));
+                            }
+                            Some(Message::EntityState { net_id, payload })
+                                if local_net_id == Some(net_id) =>
+                            {
+                                identity_synced |= has_offline_id(net_id, &payload);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                // Clients send Ready and AddPlayer after loading locally, independently of
+                // server progress, which only selects the loading-screen phase.
+                if scene && seed && !sent_ready {
+                    send_reliable(
+                        client,
+                        peer,
+                        &[Message::Ready.encode(), Message::AddPlayer.encode()],
+                    );
+                    sent_ready = true;
+                }
+                (progress == Some(255) && identity_synced).then_some(())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        progress,
+        Some(255),
+        "PB1 server load progress never completed"
+    );
+    assert!(
+        identity_synced,
+        "local hub did not receive the vanilla offline identity"
+    );
+    use std::io::Write;
+    let stdin = server.0.stdin.as_mut().unwrap();
+    writeln!(stdin, "quit").unwrap();
+    stdin.flush().unwrap();
+    assert!(server.0.wait().unwrap().success());
+}
+
 #[test]
 fn client_joins_the_server_binary() {
     let _guard = server_test_guard();
