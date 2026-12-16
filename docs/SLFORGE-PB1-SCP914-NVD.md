@@ -53,7 +53,7 @@ port. The pilot changes no weapons, damage, effects or visuals.
 | `0a1acc6b` | Rust ADS layout test and five managed SDK assertions passed. |
 | `9c9573e7` | In-process Rust/CoreCLR pilot passed committed ADS edges, exact item/life, and role/reload/unload. No stock client. |
 | `a96d390d` | Seven managed SDK assertions and real Rust/CoreCLR fixture passed 0/1/many copied values, ordering and generation retirement. Mixed fixture uses explicit outcomes, not the station. |
-| `ba98d5ae` | Revised native station cadence fixture: **PENDING verification**. Earlier station tests failed before outcome assertions. Mixed proof does not cover this. |
+| `ba98d5ae` | Three normal station scenarios passed after fixing only fixture cadence: zero/one/many and unchanged neighboring or locked item, inventory plus overflow, and reserve rounds plus world ammo. Separate native layout/ABI gates: seven checks passed. Earlier fixture attempts failed before reaching outcome assertions. |
 
 **Original PB1 client: NOT RUN** on these slices. Short local checklist:
 
@@ -63,6 +63,4 @@ port. The pilot changes no weapons, damage, effects or visuals.
 2. Switch or drop the enrolled item, change role, and reload the plugin.
    Check `not enrolled`, then re-enroll and check the next real edge. Unload the
    plugin: the command disappears, while regular ADS still works.
-3. With an outcome observer installed, test SCP‑2176 Rough (zero), one ordinary
-   output, and SCP‑2176 1:1 (multiple). Compare each report with the actual
-   world or inventory results, not just the station animation or sound.
+3. With an outcome observer installed, check a consumed item (zero), a one-output recipe, and the SCP-1344 Very Fine recipe (multiple outputs). Compare each report with the actual world or inventory results, not just the station animation or sound.
