@@ -836,6 +836,8 @@ impl Effects {
 }
 
 #[cfg(test)]
+mod pickup_pose_tests;
+#[cfg(test)]
 mod room_lighting_tests;
 
 /// Scene-bound world value. No net id is exposed as a durable identity.
@@ -994,16 +996,50 @@ impl Game<'_> {
             .collect()
     }
 
+    /// Spawn an unlocked, upright world pickup.
     pub fn spawn_pickup(&mut self, kind: ItemType, position: [f32; 3]) -> Result<Pickup> {
         if !position.into_iter().all(f32::is_finite) {
             return Err(Error::Invalid);
         }
+        self.spawn_pickup_at(kind, position, [0.0, 0.0, 0.0, 1.0])
+    }
+
+    /// Spawn an unlocked world pickup with a world-space quaternion ([x, y, z, w]).
+    ///
+    /// Like C# Map.SpawnPickup with an explicit rotation: coordinates must be finite
+    /// and in +/-100,000 metres, and the quaternion's squared length must be within
+    /// 0.001 of one. No normalization is performed. This sets the initial pose, not
+    /// a static display state; the normal pickup lifecycle and physics still apply.
+    pub fn spawn_pickup_with_rotation(
+        &mut self,
+        kind: ItemType,
+        position: [f32; 3],
+        rotation: [f32; 4],
+    ) -> Result<Pickup> {
+        if kind.0 < 0
+            || !position
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 100_000.0)
+            || !rotation.iter().all(|v| v.is_finite())
+            || (rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() > 0.001
+        {
+            return Err(Error::Invalid);
+        }
+        self.spawn_pickup_at(kind, position, rotation)
+    }
+
+    fn spawn_pickup_at(
+        &mut self,
+        kind: ItemType,
+        position: [f32; 3],
+        rotation: [f32; 4],
+    ) -> Result<Pickup> {
         let net = self
             .session
             .plugin_spawn_pickup(
                 kind.0,
                 position,
-                [0.0, 0.0, 0.0, 1.0],
+                rotation,
                 self.world,
                 self.server,
                 self.now,
