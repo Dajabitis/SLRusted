@@ -1,5 +1,7 @@
 //! Release workspace preflight: fail closed when strict fixtures are requested.
 
+mod release_artifact;
+
 use std::path::{Path, PathBuf};
 
 const WORLD_JSON: &[&str] = &[
@@ -110,6 +112,8 @@ fn strict_release_workspace_fixtures() {
     let managed = std::env::var_os("SL_MANAGED")
         .map(PathBuf::from)
         .expect("SL_MANAGED must point to the 15.0 Managed directory");
+    // The replay harness reads this checkout-local recording, not an arbitrary
+    // recording from a different branch in CARGO_TARGET_DIR.
     let replay = root.join("target/sl-bot-reports/local-session.json");
     check(&root, &data, &managed, &replay)
         .unwrap_or_else(|e| panic!("required release fixture missing or invalid: {e}"));
@@ -145,12 +149,7 @@ fn strict_release_workspace_fixtures() {
         std::env::var_os("SLFORGE_TEST_LOG").is_some(),
         "SLFORGE_TEST_LOG must be configured for release checks"
     );
-    required_file(
-        &root
-            .join("target/release")
-            .join(format!("slrusted{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .expect("the release server must be built before running workspace tests");
+    release_artifact::verify(&root);
 }
 
 #[test]
