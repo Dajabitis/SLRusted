@@ -71,6 +71,56 @@ internal static unsafe partial class Program
         PrivateDestroy = &WPrivateDestroy,
     };
 
+    static void ForcedFogReadTests(Player player)
+    {
+        byte previousIntensity = effectValue;
+        bool wasPresent = playerPresent;
+        try
+        {
+            effectValue = 0;
+            Check(WorldEnvironment.TryReadForcedFog(player, out var mode) && mode is null &&
+                !WorldEnvironment.TryGetFog(player, out var legacy) && legacy == FogType.None,
+                "a readable clear override is distinct from an unavailable player");
+
+            effectValue = 1;
+            Check(WorldEnvironment.TryReadForcedFog(player, out mode) && mode == FogType.None &&
+                WorldEnvironment.TryGetFog(player, out legacy) && legacy == FogType.None,
+                "explicit None is a non-null override and legacy fog still reports it");
+
+            effectValue = (byte)((byte)FogType.PocketDimension + 1);
+            Check(WorldEnvironment.TryReadForcedFog(player, out mode) && mode == FogType.PocketDimension &&
+                effectValue == (byte)FogType.PocketDimension + 1,
+                "highest known FogControl intensity is read without changing the override");
+
+            effectValue = (byte)((byte)FogType.PocketDimension + 2);
+            Check(!WorldEnvironment.TryReadForcedFog(player, out mode) && mode is null &&
+                !WorldEnvironment.TryGetFog(player, out _),
+                "an unknown positive intensity is not a known or cleared override");
+
+            playerPresent = false;
+            effectValue = 1;
+            Check(!WorldEnvironment.TryReadForcedFog(player, out mode) && mode is null &&
+                !WorldEnvironment.TryGetFog(player, out _),
+                "a stale player does not read as cleared or explicitly forced");
+        }
+        finally
+        {
+            effectValue = previousIntensity;
+            playerPresent = wasPresent;
+        }
+
+        Exception? error = null;
+        var worker = new Thread(() =>
+        {
+            try { WorldEnvironment.TryReadForcedFog(player, out _); }
+            catch (Exception ex) { error = ex; }
+        });
+        worker.Start();
+        worker.Join();
+        Check(error is GameApiUnavailableException { Reason: GameApiUnavailableReason.WrongThread },
+            "forced fog read still requires the owner thread");
+    }
+
     static void PublicWorldTests()
     {
         Check(Server.TryBroadcast("shift", 3) && lastBroadcastText == "shift" && lastBroadcastDuration == 3,
@@ -126,6 +176,7 @@ internal static unsafe partial class Program
             "out-of-range fog rejected client-side");
         Check(WorldEnvironment.TryClearFog(player) && effectValue == 0 && !WorldEnvironment.TryGetFog(player, out _),
             "fog clear disables the effect");
+        ForcedFogReadTests(player);
         Check(Visuals.TryCreatePrimitive(player, PrimitiveShape.Cube, ObjectPose.At(new Vector3(1, 2, 3)), new Vector4(1, 0, 0, 1), out var visual)
             && visual.NetId == 501 && lastPrivPlayer == player.Handle,
             "private visual routes to the recipient");

@@ -53,6 +53,22 @@ public static class Environment
             throw new GameEntityUnavailableException($"Fog cannot be cleared on this player");
     }
 
+    /// <summary>
+    /// Reads the current owner-side fog override, not the client's rendered fog.
+    /// A successful null means no override; <see cref="FogType.None"/> is an
+    /// explicit override. False means the player or intensity could not be read
+    /// as a known state. Uses the usual owner-thread context.
+    /// </summary>
+    public static bool TryReadForcedFog(Player player, out FogType? overrideMode)
+    {
+        overrideMode = null;
+        if (!player.Effects.TryGetIntensity(EffectType.FogControl, out var intensity)) return false;
+        if (intensity == 0) return true;
+        if (intensity > (byte)FogType.PocketDimension + 1) return false;
+        overrideMode = (FogType)(intensity - 1);
+        return true;
+    }
+
     /// <summary>Reads the player's forced fog. False when no fog is forced
     /// (<paramref name="fog"/> is then <see cref="FogType.None"/>) or the player is gone.</summary>
     public static bool TryGetFog(Player player, out FogType fog)
