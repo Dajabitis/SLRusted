@@ -312,6 +312,44 @@ fn pb1_headset_global_cooldown_counts_level_time_after_transmitting() {
     assert!(session.effect_intensity(1, "Scp1576") > 0);
 }
 
+#[test]
+fn pb1_headset_cancel_stops_only_after_the_owner_commits_transmission() {
+    let Setup {
+        mut session,
+        players,
+        mut world,
+        mut server,
+    } = setup(false).expect("required PB1 SCP-1576 fixtures");
+    let inv = session.inventories_mut().unwrap();
+    let delay = inv.scp1576_use_time();
+    let serial = inv
+        .give(1, item::SCP1576, 1, &players, &mut world, &mut server, 0.0)
+        .expect("grant stock headset");
+    select(&mut session, serial, &players, &mut world);
+    let _ = sent(&mut server, 0.0);
+    assert!(session.on_usable(1, &request(serial, true), &mut server, 0.0));
+    assert_eq!(statuses(&sent(&mut server, 0.0), true), [serial]);
+
+    // A cancel can arrive after four wall seconds while the use is still the
+    // CurrentUsable: no owner update has run since the request.
+    let boundary = delay + 0.01;
+    assert!(session.on_usable(1, &request(serial, false), &mut server, boundary));
+    assert_eq!(session.effect_intensity(1, "Scp1576"), 0);
+    session.update(&players, &mut world, &mut server, &[], boundary);
+    let accepted_use = sent(&mut server, boundary);
+    assert!(statuses(&accepted_use, false).is_empty());
+    assert!(cooldowns(&accepted_use).is_empty());
+    assert!(session.effect_intensity(1, "Scp1576") > 0);
+
+    // The same command after completion stops transmission and starts cooldown.
+    let stop = boundary + 0.1;
+    assert!(session.on_usable(1, &request(serial, false), &mut server, stop));
+    session.update(&players, &mut world, &mut server, &[], stop);
+    let stopped = sent(&mut server, stop);
+    assert_eq!(statuses(&stopped, false), [serial]);
+    assert_eq!(cooldowns(&stopped), [(serial, 120.0)]);
+    assert_eq!(session.effect_intensity(1, "Scp1576"), 0);
+}
 /// `Scp1576SpectatorWarningHandler`: the start warning goes out in the last two seconds of
 /// the use, the stop warning on the following update, and only to `SpectatorRole` clients.
 #[test]

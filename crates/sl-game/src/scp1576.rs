@@ -191,7 +191,7 @@ impl Scp1576 {
             1 => {
                 if let Some(use_) = self.uses.get_mut(&conn)
                     && use_.serial == serial
-                    && now >= use_.start + self.use_time
+                    && use_.transmitting
                 {
                     use_.stopping = true;
                 }
