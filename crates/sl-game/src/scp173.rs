@@ -89,7 +89,7 @@ const RAYCAST_STABILITY_DISTANCE: f32 = 0.6;
 #[derive(Clone, Copy)]
 pub struct Collisions<'a> {
     pub world: &'a PhysicsWorld,
-    /// `VisionInformation.VisionLayerMask`.
+    /// PB1 `Scp173ObserversTracker.CheckLineOfSight` uses `VisionLayerMaskScp`.
     pub vision: u32,
     /// `Scp173MovementModule.TpMask`: what collides with players.
     pub teleport: u32,
@@ -107,7 +107,7 @@ impl<'a> Collisions<'a> {
             .map_or(l.mask(&["Default"]), |p| l.colliding_with(p));
         Self {
             world,
-            vision: l.mask(&["Door", "Default"]),
+            vision: l.mask(&["Door", "Default", "VisionBlocker"]),
             teleport,
             attack: l.mask(&["Default", "Door", "Glass"]),
             snap: l.mask(&["Default", "Glass", "Door"]),
@@ -1038,6 +1038,54 @@ mod tests {
         };
         s.update(&p, &ctx(&W, 9.0), &me, &[dead]);
         assert!(!s.is_observed());
+    }
+
+    #[test]
+    fn pb1_scp173_observation_honors_vision_blocker_without_blocking_glass() {
+        use sl_physics::{Affine, Layers, Shape};
+
+        let p = params();
+        let position = [0.0, 0.0, 10.0];
+        let facing = viewer(5, [0.0, 0.0, 0.0], 0.0);
+        let panel = Affine([
+            [4.0, 0.0, 0.0, 0.0],
+            [0.0, 4.0, 0.0, 1.0],
+            [0.0, 0.0, 0.2, 5.0],
+        ]);
+        for (layer, observed) in [
+            (None, true),
+            (Some(0), false), // Default
+            (Some(1), false), // Door
+            (Some(2), false), // VisionBlocker, as in the PB1 HCZ deep corner
+            (Some(3), true),  // Glass
+        ] {
+            let world = PhysicsWorld::new(
+                Layers {
+                    names: ["Default", "Door", "VisionBlocker", "Glass"]
+                        .map(str::to_owned)
+                        .into(),
+                    collision_matrix: vec![0b1111; 4],
+                },
+                vec![],
+                layer
+                    .into_iter()
+                    .map(|layer| (Shape::Box, panel, layer, false, 0, 0))
+                    .collect(),
+            );
+            let ctx = Context {
+                collisions: Some(Collisions::new(&world)),
+                ..ctx(&W, 1.0)
+            };
+            let mut s = Scp173::spawn(0.0);
+            s.update_observers(
+                &p,
+                &ctx,
+                position,
+                std::slice::from_ref(&facing),
+                &mut Vec::new(),
+            );
+            assert_eq!(s.is_observed(), observed, "collider layer {layer:?}");
+        }
     }
 
     #[test]
