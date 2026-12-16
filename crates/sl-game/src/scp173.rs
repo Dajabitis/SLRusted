@@ -1042,7 +1042,8 @@ mod tests {
 
     #[test]
     fn pb1_scp173_observation_honors_vision_blocker_without_blocking_glass() {
-        use sl_physics::{Affine, Layers, Shape};
+        use sl_physics::math::Affine;
+        use sl_physics::{Layers, Shape};
 
         let p = params();
         let position = [0.0, 0.0, 10.0];
