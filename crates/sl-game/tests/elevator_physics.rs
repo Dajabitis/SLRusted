@@ -1932,6 +1932,86 @@ fn nuke_chamber_inner_door_closes_for_travel_and_opens_at_the_stop() {
 }
 
 #[test]
+#[ignore = "requires PB1 world data with regenerated Nuke leaf phase_keys"]
+fn pb1_nuke_inner_leaves_follow_distinct_authored_collision_curves() {
+    // Verified PB1 Nuke_Elevator_Open streamed local-Z keys / authored 1.2 travel.
+    const OPEN_200_MS: [f32; 2] = [0.26181912, 0.31173304];
+    let mut f = Fixture::new_for_group(&[], group::NUKE_01).expect("exact PB1 fixture");
+    let dt: f64 = 1.0 / 60.0;
+    let toward = 1 - f.level();
+    let captured = |f: &Fixture| {
+        let phy = f.session.physics().unwrap();
+        let inverse = sl_game::geometry::conjugate(f.chamber_rotation());
+        let leaves = phy.group_panel_poses(f.chamber_net_id());
+        std::array::from_fn::<_, 2, _>(|i| {
+            let leaf = if i == 0 { "/Nuke_Door1" } else { "/Nuke_Door2" };
+            let mut found = leaves.iter().filter(|entry| entry.3.contains(leaf));
+            let position = found.next().expect("expected Nuke leaf collider").1;
+            assert!(found.next().is_none());
+            rotate(inverse, sub(position, f.chamber()))
+        })
+    };
+    let wait = |f: &mut Fixture, phase: Sequence| {
+        for _ in 0..2400 {
+            if f.sequence() == phase {
+                return;
+            }
+            f.passenger_step(dt, &[]);
+        }
+        panic!("did not reach {phase:?}");
+    };
+    f.passenger_step(dt, &[]);
+    assert_eq!(f.sequence(), Sequence::Ready);
+    let open = captured(&f);
+    f.session
+        .set_elevator_destination(group::NUKE_01, toward, false, &mut f.world);
+    wait(&mut f, Sequence::DoorClosing);
+    for _ in 0..20 {
+        f.passenger_step(dt, &[]);
+    }
+    assert_eq!(f.sequence(), Sequence::DoorClosing);
+    let close_333_ms = captured(&f);
+    wait(&mut f, Sequence::DoorOpening);
+    let closed = captured(&f);
+    for i in 0..2 {
+        assert!(length(sub(close_333_ms[i], closed[i])) < 0.003);
+    }
+    for _ in 0..12 {
+        f.passenger_step(dt, &[]);
+    }
+    assert_eq!(f.sequence(), Sequence::DoorOpening);
+    let at_200_ms = captured(&f);
+    for i in 0..2 {
+        let delta = sub(open[i], closed[i]);
+        let delta_sq = sl_game::geometry::dot(delta, delta);
+        assert!(delta_sq > 0.25);
+        let fraction = sl_game::geometry::dot(sub(at_200_ms[i], closed[i]), delta) / delta_sq;
+        assert!(
+            (fraction - OPEN_200_MS[i]).abs() < 0.005,
+            "leaf {i}: {fraction}"
+        );
+    }
+    let (query, rapier) = panel_samples(&f);
+    assert_eq!(query.len(), 2);
+    assert_eq!(rapier.len(), 2);
+    for position in query {
+        assert!(
+            rapier
+                .iter()
+                .any(|other| length(sub(position, *other)) < 0.003)
+        );
+    }
+    for _ in 0..8 {
+        f.passenger_step(dt, &[]);
+    }
+    assert_eq!(f.sequence(), Sequence::DoorOpening);
+    let at_333_ms = captured(&f);
+    for i in 0..2 {
+        assert!(length(sub(at_333_ms[i], open[i])) < 0.003);
+    }
+}
+
+#[test]
 fn nuke_chamber_squishes_only_while_arriving_at_level_zero() {
     let Some(mut f) = Fixture::new_for_group(&[], group::NUKE_01) else {
         return;

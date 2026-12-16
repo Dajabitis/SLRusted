@@ -120,6 +120,24 @@ pub(crate) fn exterior_panel_id(world_height: f32) -> u8 {
 pub struct ChamberPanel {
     pub path: String,
     pub delta: Vec3,
+    #[serde(default)]
+    phase_keys: Option<ChamberPanelKeys>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct ChamberPanelKeys {
+    open: Vec<[f32; 5]>,
+    close: Vec<[f32; 5]>,
+}
+
+fn chamber_panel_key_at(keys: &[[f32; 5]], elapsed: f32) -> Option<f32> {
+    let index = keys
+        .partition_point(|key| key[0] <= elapsed)
+        .checked_sub(1)?;
+    let [start, a, b, c, d] = keys[index];
+    let t = elapsed - start;
+    let value = ((a * t + b) * t + c) * t + d;
+    value.is_finite().then(|| value.clamp(0.0, 1.0))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1186,6 +1204,35 @@ impl Elevators {
         self.chambers
             .iter()
             .map(|c| (c.group, c.sequence, c.destination))
+            .collect()
+    }
+
+    /// Per-leaf PB1 motion for Nuke chambers during the authored opening/closing clips.
+    /// Absent curves and other chambers retain the original group-wide progress.
+    pub(crate) fn chamber_panel_progresses(&self, net_id: u32) -> Vec<(&str, f32)> {
+        let Some(chamber) = self.chambers.iter().find(|c| c.net_id == net_id) else {
+            return Vec::new();
+        };
+        if chamber.data.object != "ElevatorChamberNuke" {
+            return Vec::new();
+        }
+        let (opening, elapsed) = match chamber.sequence {
+            Sequence::DoorOpening => (true, chamber.door_progress * chamber.data.door_open_time),
+            Sequence::DoorClosing => (
+                false,
+                (1.0 - chamber.door_progress) * chamber.data.door_close_time,
+            ),
+            _ => return Vec::new(),
+        };
+        chamber
+            .data
+            .door_panels
+            .iter()
+            .filter_map(|panel| {
+                let keys = panel.phase_keys.as_ref()?;
+                let keys = if opening { &keys.open } else { &keys.close };
+                chamber_panel_key_at(keys, elapsed).map(|value| (panel.path.as_str(), value))
+            })
             .collect()
     }
 

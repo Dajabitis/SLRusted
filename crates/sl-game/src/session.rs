@@ -1630,7 +1630,12 @@ impl Session {
             if self.chamber_states.insert(net_id, progress) == Some(progress) {
                 continue;
             }
-            physics.set_group_progress(net_id, progress);
+            let per_leaf = self.elevators.chamber_panel_progresses(net_id);
+            if per_leaf.is_empty() {
+                physics.set_group_progress(net_id, progress);
+            } else {
+                physics.set_body_panel_progresses(net_id, progress, &per_leaf);
+            }
             if elevator_trace() {
                 for (index, position, rotation, path) in physics.group_panel_poses(net_id) {
                     eprintln!(

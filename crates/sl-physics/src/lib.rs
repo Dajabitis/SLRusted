@@ -92,7 +92,7 @@ impl TriangleMesh {
 pub enum Shape {
     /// A shared mesh (index into the world's meshes), placed by the instance's transform.
     Mesh(u32),
-    /// The unit cube [-0.5, 0.5]³ under the instance's transform.
+    /// The unit cube [-0.5, 0.5]Ві under the instance's transform.
     Box,
     Sphere {
         center: Vec3,
@@ -477,7 +477,7 @@ fn ray_capsule(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, radius: f32) -> Option
     best
 }
 
-/// The 12 outward triangles of the unit cube [-0.5, 0.5]³ (corners ordered by bit: x, y, z).
+/// The 12 outward triangles of the unit cube [-0.5, 0.5]Ві (corners ordered by bit: x, y, z).
 const BOX_TRIANGLES: [[usize; 3]; 12] = [
     [0, 2, 3],
     [0, 3, 1],
@@ -1133,7 +1133,7 @@ impl PhysicsWorld {
 
     /// Adds a body from full placements, preserving per-collider material and convex flags
     /// (the public form of the crate-private metadata path). Returns how many colliders
-    /// were actually placed (unplaceable ones — bad mesh index, singular transform — are
+    /// were actually placed (unplaceable ones вЂ” bad mesh index, singular transform вЂ” are
     /// dropped; zero means the body has no collision at all).
     pub fn add_body_placements(&mut self, id: u32, local: Vec<ColliderPlacement>) -> usize {
         self.add_body_with_metadata(id, local)
@@ -1465,6 +1465,27 @@ impl PhysicsWorld {
     /// space, so they follow the chamber as well as the animation. The rigid-body world's matching
     /// colliders take the same pose, so pickups collide with the leaf where it is now.
     pub fn set_group_progress(&mut self, group: u32, progress: f32) {
+        self.set_panel_progress(group, progress, &[]);
+    }
+
+    /// Moving chamber leaves can each follow an authored curve at the same group time.
+    /// Paths identify body-local animated ancestors; unmatched shapes follow group progress.
+    pub fn set_body_panel_progresses(
+        &mut self,
+        group: u32,
+        progress: f32,
+        per_leaf: &[(&str, f32)],
+    ) {
+        if self
+            .panels
+            .get(&group)
+            .is_some_and(|panel| panel.body.is_some())
+        {
+            self.set_panel_progress(group, progress, per_leaf);
+        }
+    }
+
+    fn set_panel_progress(&mut self, group: u32, progress: f32, per_leaf: &[(&str, f32)]) {
         let Some(panel) = self.panels.get_mut(&group) else {
             return;
         };
@@ -1477,7 +1498,28 @@ impl PhysicsWorld {
         let body_id = panel.body;
         let mut moved: Vec<(usize, Vec3, [f32; 4])> = Vec::new();
         for entry in &panel.entries {
-            let motion = panel_motion_affine(&entry.motions, entry.center_world, progress);
+            let leaf_progress = if per_leaf.is_empty() {
+                progress
+            } else {
+                body_id
+                    .and_then(|id| self.bodies.iter().find(|b| b.id == id))
+                    .and_then(|body| body.local.get(entry.index))
+                    .and_then(|local| {
+                        per_leaf
+                            .iter()
+                            .filter(|(path, value)| {
+                                value.is_finite()
+                                    && (local.path == *path
+                                        || local
+                                            .path
+                                            .strip_prefix(*path)
+                                            .is_some_and(|suffix| suffix.starts_with('/')))
+                            })
+                            .max_by_key(|(path, _)| path.len())
+                    })
+                    .map_or(progress, |(_, value)| value.clamp(0.0, 1.0))
+            };
+            let motion = panel_motion_affine(&entry.motions, entry.center_world, leaf_progress);
             let transform = motion.then(&entry.closed);
             let Some(inverse) = transform.inverse() else {
                 continue;
@@ -2393,7 +2435,7 @@ impl PhysicsWorld {
 
     /// A swept capsule cast along `dir`, sampled as sphere casts at centers interpolated
     /// from `from` to `to` (`samples` bounds the count; spacing follows the query batch).
-    /// This is the movement code's end-sphere approximation extended inward — **not** an
+    /// This is the movement code's end-sphere approximation extended inward вЂ” **not** an
     /// exact PhysX capsule sweep, so a thin collider between two sample centers can be
     /// missed; raise `samples` for thin geometry.
     #[allow(clippy::too_many_arguments)]
@@ -4167,7 +4209,7 @@ mod tests {
             .is_empty()
         );
         // A 45-degree roll reaches the floor with a corner the axis-aligned box misses.
-        let roll45 = [0.0, 0.0, 0.382_683_43, 0.923_879_5]; // sin/cos(22.5°) in xyzw order
+        let roll45 = [0.0, 0.0, 0.382_683_43, 0.923_879_5]; // sin/cos(22.5В°) in xyzw order
         let rotated = w.overlap_box([0.0, 0.8, 0.0], [0.6, 0.6, 0.5], roll45, mask);
         assert!(rotated.iter().any(|o| o.owner == 3));
         assert!(

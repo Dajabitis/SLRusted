@@ -9,6 +9,8 @@ floor doors are separate objects and are extracted with the identities.
 
 from __future__ import annotations
 
+from math import isclose
+
 from door_anim import door_animation
 
 SCRIPT_MANAGER = "Interactables.Interobjects.ElevatorManager"
@@ -32,6 +34,43 @@ def _curve(c) -> dict:
         "pre_infinity": c["m_PreInfinity"],
         "post_infinity": c["m_PostInfinity"],
     }
+
+
+def _nuke_linear_axis_profiles(animation: dict, panels: list[dict], duration: dict) -> None:
+    """Keep the two Nuke inner leaves' distinct authored cubic position keys.
+
+    The PB1 controller switches immediately between forward open/close clips at speed 1.
+    The leaves translate on local Z only; the existing delta already transforms that
+    axis into chamber space. Do not enable this profile for other motions.
+    """
+    for panel in panels:
+        relative_path = panel["path"].split("/", 1)[1]
+        phase_keys = {}
+        for phase, endpoints in (("open", (0, 1)), ("close", (1, 0))):
+            compiled = animation["compiled_curves"][phase]
+            time = compiled["clip_duration"]
+            if (compiled["speed"] != 1.0 or compiled["transition_duration"] != 0.0
+                    or not isclose(time, duration[phase], abs_tol=1e-5)):
+                break
+            bindings = [b for b in compiled["bindings"] if b["path"] == relative_path]
+            if len(bindings) != 1 or bindings[0]["attribute"] != 1:
+                break
+            x, y, z = bindings[0]["curves"]
+            if any(abs(value) > 1e-4 for axis in (x, y) for row in axis
+                   if 0 <= row[0] <= time + 1e-5 for value in row[1:]):
+                break
+            keys = [row for row in z if 0 <= row[0] <= time + 1e-5]
+            if len(keys) < 2 or keys[0][0] != 0 or not isclose(keys[-1][0], time, abs_tol=1e-5):
+                break
+            amplitude = keys[-1 if phase == "open" else 0][-1]
+            if not isclose(abs(amplitude), 1.2, abs_tol=1e-5):
+                break
+            if any(not isclose(keys[index][-1] / amplitude, value, abs_tol=1e-5)
+                   for index, value in zip((0, -1), endpoints)):
+                break
+            phase_keys[phase] = [[row[0], *[v / amplitude for v in row[1:]]] for row in keys]
+        if len(phase_keys) == 2:
+            panel["phase_keys"] = phase_keys
 
 
 def _chamber(ex, owner, ref) -> dict:
@@ -65,6 +104,10 @@ def _chamber(ex, owner, ref) -> dict:
         if animation is not None
         else []
     )
+    if go.m_Name == "ElevatorChamberNuke" and animation is not None:
+        _nuke_linear_axis_profiles(animation, panels, {
+            "open": tree["_doorOpenTime"], "close": tree["_doorCloseTime"],
+        })
     bounds = tree.get("_bounds") or {}
     # Unity Bounds serializes as center + extents (half-size).
     extent = bounds.get("m_Extent") or {}
