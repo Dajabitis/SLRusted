@@ -6,12 +6,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
-use sl_game::damage::{HITMARKER, Ragdolls};
+use sl_game::damage::{
+    Attacker, DamageHandler, HITMARKER, Hitbox, Kind, Outcome, Ragdolls, translation,
+};
 use sl_game::fpc::{SyncData, write_player_id};
+use sl_game::inventory::item;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::{ROLE_SYNC_INFO, role};
-use sl_game::scp173::Scp173Params;
+use sl_game::scp173::{Scp173Params, Sound};
+use sl_game::session::admin::admin_flag;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
@@ -76,6 +80,8 @@ struct Scp173Fixture {
     observers_index: u8,
     snap_index: u8,
     blink_index: u8,
+    audio_index: u8,
+    hit_sound_distance: f32,
 }
 
 /// Under `SLRUSTED_STRICT_FIXTURES=1` missing/invalid extracted data fails
@@ -96,6 +102,10 @@ fn require(f: Option<Scp173Fixture>) -> Option<Scp173Fixture> {
 /// missing (or `roles.json` predates the subroutine data).
 fn scp173_fixture(rng: &mut impl rand::Rng) -> Option<Scp173Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    scp173_fixture_at(&root, rng)
+}
+
+fn scp173_fixture_at(root: &Path, rng: &mut impl rand::Rng) -> Option<Scp173Fixture> {
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -137,6 +147,8 @@ fn scp173_fixture(rng: &mut impl rand::Rng) -> Option<Scp173Fixture> {
     let observers_index = params.observers;
     let snap_index = params.snap;
     let blink_index = params.blink;
+    let audio_index = params.audio;
+    let hit_sound_distance = params.sound_distances[Sound::Hit as usize];
     session.set_scp173(params);
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
     for conn in [1, 2] {
@@ -172,6 +184,8 @@ fn scp173_fixture(rng: &mut impl rand::Rng) -> Option<Scp173Fixture> {
         observers_index,
         snap_index,
         blink_index,
+        audio_index,
+        hit_sound_distance,
     })
 }
 
@@ -386,4 +400,174 @@ fn observer_cleared_on_role_change_and_disconnect() {
         blink_seen(&messages),
         "disconnect must re-send the blink timer"
     );
+}
+
+fn hit_sounds(f: &mut Scp173Fixture, now: f64, expected_position: [f32; 3]) -> Vec<ConnectionId> {
+    let id = message_id(SUBROUTINE_MESSAGE);
+    let owner_id = f.players.get(1).unwrap().player_id;
+    f.server.flush(now);
+    let mut out = Vec::new();
+    while let Some(tx) = f.server.poll_transmit() {
+        for bytes in unbatch(&tx.data).unwrap().1 {
+            let (kind, payload) = unpack(bytes).unwrap();
+            if kind != id {
+                continue;
+            }
+            let msg = SubroutineMessage::read(&mut NetworkReader::new(payload)).unwrap();
+            if msg.index != f.audio_index || msg.role != role::SCP_173 {
+                continue;
+            }
+            assert_eq!(msg.target, owner_id);
+            assert_eq!(tx.channel, sl_net::server::RELIABLE);
+            let mut r = NetworkReader::new(&msg.payload);
+            assert_eq!(r.read_u8().unwrap(), Sound::Hit as u8);
+            let position = RelativePosition::read(&mut r).unwrap();
+            assert_eq!(f.session.waypoints.world(&position), expected_position);
+            assert_eq!(r.remaining(), 0);
+            out.push(tx.conn);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+#[test]
+#[ignore = "requires the sealed PB1 QA data directory in SLRUSTED_TEST_DATA"]
+fn pb1_accepted_firearm_damage_plays_one_scp173_hit_cue() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("SLRUSTED_TEST_DATA").expect("set the staged PB1 data directory"),
+    );
+    let mut rng = rand::thread_rng();
+    let mut f = scp173_fixture_at(&root, &mut rng).expect("real PB1 SCP-173 data");
+    assert_eq!(f.hit_sound_distance, 55.0, "PB1 authored Hit distance");
+
+    for (conn, player_role) in [(3, role::CLASS_D), (4, role::SPECTATOR)] {
+        f.server.on_connected(conn, 0.6);
+        f.players
+            .on_add_player(&mut f.world, &mut f.server, conn, 0.6)
+            .unwrap()
+            .expect("observer hub");
+        f.session.on_player_added(conn);
+        f.session.set_role(
+            conn,
+            player_role,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.6,
+            &mut rng,
+        );
+    }
+    let pos = [0.0, 0.0, 6.0];
+    for (conn, point) in [
+        (1, pos),
+        (2, [f.hit_sound_distance, 0.0, pos[2]]),
+        (3, [f.hit_sound_distance + 1.0, 0.0, pos[2]]),
+    ] {
+        assert!(f.session.teleport(conn, point, &mut f.server, 0.7));
+    }
+    assert_eq!(f.session.role(1).unwrap().role, role::SCP_173);
+    assert_eq!(f.session.role(4).unwrap().role, role::SPECTATOR);
+    assert!(hit_sounds(&mut f, 0.7, pos).is_empty());
+
+    let peer = f.players.get(2).unwrap();
+    let ordinary = DamageHandler {
+        attacker: Some(Attacker {
+            net_id: peer.net_id,
+            player_id: peer.player_id,
+            nickname: "fixture".into(),
+            role: role::CLASS_D,
+            unit_name_id: 0,
+        }),
+        damage: 5.0,
+        kind: Kind::Firearm {
+            weapon: item::GUN_COM15,
+            ammo: item::AMMO_9,
+            hitbox: Hitbox::Body,
+            direction: [0, 0],
+            penetration: 0.0,
+            use_hitbox_multipliers: true,
+        },
+    };
+    let custom = DamageHandler {
+        kind: Kind::CustomReasonFirearm {
+            translation: translation::SCP127_BULLETS,
+            weapon: item::GUN_SCP127,
+            ammo: item::AMMO_9,
+            hitbox: Hitbox::Body,
+            direction: [0, 0],
+            penetration: 0.0,
+            use_hitbox_multipliers: true,
+        },
+        ..ordinary.clone()
+    };
+
+    // PB1's type check includes the subclass. Exactly one cue to the owner,
+    // the body at the radius boundary, and the spectator; the far body gets none.
+    for (handler, now) in [(ordinary.clone(), 1.0), (custom, 1.2)] {
+        let (outcome, _) = f.session.deal_damage(
+            1,
+            handler,
+            Some(2),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            now,
+        );
+        assert!(matches!(outcome, Outcome::Damaged { .. }));
+        assert_eq!(hit_sounds(&mut f, now, pos), [1, 2, 4]);
+    }
+
+    let (outcome, _) = f.session.deal_damage(
+        1,
+        DamageHandler::universal(5.0, translation::UNKNOWN),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.4,
+    );
+    assert!(matches!(outcome, Outcome::Damaged { .. }));
+    assert!(
+        hit_sounds(&mut f, 1.4, pos).is_empty(),
+        "accepted non-firearm"
+    );
+
+    let mut no_damage = ordinary.clone();
+    no_damage.damage = 0.0;
+    let (outcome, _) = f.session.deal_damage(
+        1,
+        no_damage,
+        Some(2),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.6,
+    );
+    assert_eq!(outcome, Outcome::Nothing);
+    assert!(
+        hit_sounds(&mut f, 1.6, pos).is_empty(),
+        "handler output Nothing"
+    );
+
+    f.session.set_admin_flag(
+        1,
+        admin_flag::GOD_MODE,
+        true,
+        &f.players,
+        &mut f.server,
+        1.7,
+    );
+    let (outcome, _) = f.session.deal_damage(
+        1,
+        ordinary,
+        Some(2),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.8,
+    );
+    assert_eq!(outcome, Outcome::Nothing);
+    assert!(hit_sounds(&mut f, 1.8, pos).is_empty(), "rejected damage");
+    println!("PB1_SCP173_FIREARM_HIT_CUE_VERIFIED=1");
 }

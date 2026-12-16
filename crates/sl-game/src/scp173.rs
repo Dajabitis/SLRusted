@@ -450,6 +450,18 @@ impl Scp173 {
         }
     }
 
+    /// Stock SCP-173's damage callback plays the authored stone impact.
+    pub(crate) fn firearm_hit_sound(
+        &self,
+        p: &Scp173Params,
+        position: Vec3,
+        waypoints: &Waypoints,
+    ) -> Option<Action> {
+        let distance = p.sound_distances[Sound::Hit as usize];
+        (distance.is_finite() && distance > 0.0)
+            .then(|| self.sound(p, Sound::Hit, position, waypoints))
+    }
+
     /// `Scp173BlinkTimer.OnObserversChanged`.
     fn on_observers_changed(
         &mut self,

@@ -10103,6 +10103,20 @@ impl Session {
         );
         if outcome != Outcome::Nothing {
             self.mimicry_on_damage(victim, attacker, &handler, now);
+            // PB1 Scp173Role.OnDamaged runs for an accepted FirearmDamageHandler
+            // (including its custom-reason subclass), before any lethal role teardown.
+            if role == role::SCP_173
+                && matches!(
+                    handler.kind,
+                    Kind::Firearm { .. } | Kind::CustomReasonFirearm { .. }
+                )
+                && let (Some(state), Some(params)) =
+                    (self.scp173.get(&victim), self.scp173_params.as_ref())
+                && let Some(Action::Rpc { index, payload, to }) =
+                    state.firearm_hit_sound(params, self.position_of(victim), &self.waypoints)
+            {
+                self.send_subroutine(victim, index, payload, &to, players, server, now);
+            }
         }
         match outcome {
             Outcome::Nothing => {}
