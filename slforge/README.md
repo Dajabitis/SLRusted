@@ -118,6 +118,10 @@ with expiry: use the captured `Intensity`, not live `State`. Manual removal
 or a role change invalidates pending ticks. No custom client ID or asset is
 created.
 
+The standalone [Owned scene prop](examples/OwnedScenePropPlugin) sample places
+one noncolliding primitive on the owner thread and cleans it up on scene
+replacement or plugin reload.
+
 ## Write the same behavior in Rust
 
 [All six Rust examples](../crates/sl-game/tests/slforge_sdk/plugins.rs) implement
