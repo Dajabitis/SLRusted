@@ -17,7 +17,10 @@ use sl_net::{MirrorServer, ServerConfig};
 
 #[test]
 fn late_join_disconnect_reconnect_and_summary_restart_follow_the_session_path() {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let data = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        std::path::PathBuf::from,
+    );
     let files = [
         "schema/schema.json",
         "world/identities.json",
@@ -77,8 +80,15 @@ fn late_join_disconnect_reconnect_and_summary_restart_follow_the_session_path() 
     session.on_player_added(1);
     let mut ready = vec![(1, "ID_Offline_1".to_owned())];
     session.update(&players, &mut world, &mut server, &ready, 0.0);
+    assert_eq!(session.round_length(0.0), None);
     assert!(session.force_start(&mut world, 0.0));
+    assert_eq!(session.round_length(0.5), Some(0.5));
+    assert!(
+        !session.round_started(),
+        "the display clock must not assign roles"
+    );
     session.update(&players, &mut world, &mut server, &ready, 1.0);
+    assert_eq!(session.round_length(1.0), Some(1.0));
     assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
 
     // A LateJoin role contributes to classlistStart. The player then disconnects and
@@ -149,7 +159,7 @@ fn late_join_disconnect_reconnect_and_summary_restart_follow_the_session_path() 
     assert_eq!(reader.read_i32().unwrap(), 0); // escaped Scientists
     assert_eq!(reader.read_i32().unwrap(), 0); // SCP kills
     assert_eq!(reader.read_i32().unwrap(), 10); // default restart countdown
-    assert_eq!(reader.read_i32().unwrap(), 20); // round duration at summary time
+    assert_eq!(reader.read_i32().unwrap(), 21); // from Timer=-1, not role assignment
     assert_eq!(reader.remaining(), 0);
 
     session.update(&players, &mut world, &mut server, &ready, 30.5);

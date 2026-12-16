@@ -1023,9 +1023,9 @@ impl Session {
         }
     }
 
-    /// `RoundStart.RoundLength`: seconds since the round started, `None` in the lobby.
+    /// `RoundStart.RoundLength`: seconds since Timer=-1, before role assignment.
     pub fn round_length(&self, now: f64) -> Option<f64> {
-        self.started_at.map(|t| (now - t).max(0.0))
+        self.round_clock_started_at.map(|t| (now - t).max(0.0))
     }
 
     /// `RoundSummary.RoundLock`.

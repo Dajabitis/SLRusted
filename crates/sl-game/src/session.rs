@@ -613,7 +613,11 @@ pub struct Session {
     pub(crate) order: Vec<ConnectionId>,
     /// Players whose `Start` has not sent them the role pack yet.
     pending_pack: Vec<ConnectionId>,
+    /// Applying roles and other gameplay startup on the next lobby tick.
     started_at: Option<f64>,
+    /// `RoundStart.RoundStartTimestamp`: the display clock starts at Timer=-1,
+    /// before the lobby coroutine wakes up and starts gameplay.
+    round_clock_started_at: Option<f64>,
     /// `ReserveAmmoSync.ServerLastSent`: the last (ammo type, reserve) told per owner.
     reserve_last_sent: HashMap<ConnectionId, (i32, u16)>,
     /// `ScpSpawnPreferences.Preferences`, by connection.
@@ -984,6 +988,7 @@ impl Session {
             order: vec![HOST_CONNECTION],
             pending_pack: Vec::new(),
             started_at: None,
+            round_clock_started_at: None,
             reserve_last_sent: HashMap::new(),
             preferences: HashMap::new(),
             dialogs: HashMap::new(),
@@ -6068,6 +6073,9 @@ impl Session {
     }
 
     fn set_timer(&mut self, world: &mut World, value: i16, now: f64) {
+        if value == -1 {
+            self.round_clock_started_at = Some(now);
+        }
         let Some((net_id, template)) = &self.round_start else {
             return;
         };
@@ -6810,11 +6818,12 @@ impl Session {
                 }
             }
             let connections = self.order.len() - 1; // the host is not a player
-            if let Some(started_at) = self.started_at
+            if self.started_at.is_some()
+                && let Some(round_clock_started_at) = self.round_clock_started_at
                 && (self.config.end_round_on_one_player || connections >= 2)
                 && let Some(winner) = summary.end.try_finish(
                     finish,
-                    started_at,
+                    round_clock_started_at,
                     self.config.auto_round_restart_time,
                     now,
                 )
