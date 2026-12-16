@@ -826,3 +826,70 @@ fn scp127_disconnect_clears_owner_records_from_every_instance() {
     fa.set_scp127_owner(13, &staying);
     assert_eq!(fa.hume_provider(13).unwrap().max_shield, 35.0);
 }
+
+/// Uses the extracted PB1 weapon prefab; no client or listener is needed.
+#[test]
+#[ignore = "requires the pinned PB1 world items fixture"]
+fn pb1_scp127_tier_progress_rpc_encodes_normalized_display_progress() {
+    let path = std::env::var_os("SLRUSTED_PB1_ITEMS")
+        .map(std::path::PathBuf::from)
+        .expect("set SLRUSTED_PB1_ITEMS to the staged PB1 world/items.json");
+    let text = std::fs::read_to_string(path).expect("read pinned PB1 items");
+    let templates = FirearmTemplates::parse(&text).expect("parse pinned PB1 item templates");
+    let items: serde_json::Value = serde_json::from_str(&text).expect("parse PB1 JSON");
+    let gun = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["item_type"].as_i64() == Some(i64::from(item::GUN_SCP127)))
+        .expect("PB1 SCP-127");
+    let sync_id = gun["firearm"]["subcomponents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| {
+            row["script"]
+                .as_str()
+                .is_some_and(|script| script.ends_with(".Scp127TierManagerModule"))
+        })
+        .expect("PB1 SCP-127 tier observer") as u8;
+    let mut firearms = Firearms::new(templates);
+    let mut bank = Bank(HashMap::new());
+    let serial = 13u16;
+    let context = owner(42, 7);
+    firearms.on_added(
+        serial,
+        item::GUN_SCP127,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    firearms.set_scp127_owner(serial, &context);
+    firearms.on_equipped(serial, 0.0);
+
+    for (time, increment, tier, progress) in [
+        (1.0, 100.0, 0, 25),  // 100 / 1000 of tier 1
+        (2.0, 900.0, 1, 0),   // first XP at tier 2
+        (3.0, 750.0, 1, 127), // 750 / 1500 of tier 2
+        (4.0, 750.0, 2, 0),   // tier 3 has no next threshold
+    ] {
+        let wire =
+            firearms.on_target_damaged(serial, &context, role::CLASS_D, increment, 0.0, time);
+        let outgoing: Vec<_> = wire
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Rpc {
+                    to: To::All,
+                    payload,
+                } if payload.starts_with(&[sync_id, 0]) => Some(payload.as_slice()),
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![sync_id, 0];
+        expected.extend(serial.to_le_bytes());
+        expected.extend(context.net_id.to_le_bytes());
+        expected.extend([tier, progress]);
+        assert_eq!(outgoing, [expected.as_slice()], "awarded {increment} XP");
+    }
+    println!("PB1_SCP127_TIER_DISPLAY_PROGRESS_VERIFIED=1");
+}

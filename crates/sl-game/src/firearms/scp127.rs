@@ -600,7 +600,12 @@ impl State {
         stats.tier = new_tier;
         let progress = (tmpl.progress(new_tier, stats.exp) * 255.0).floor() as u8;
         if leveled || progress != old_progress {
-            out.push(tmpl.stats_rpc(serial, self.owner, new_tier, stats.exp));
+            out.push(tmpl.stats_rpc(
+                serial,
+                self.owner,
+                new_tier,
+                tmpl.progress(new_tier, stats.exp),
+            ));
         }
         if leveled {
             self.grant_ammo(tmpl, tmpl.rank_up_bonus_ammo, out);
