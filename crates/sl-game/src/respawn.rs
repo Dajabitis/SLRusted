@@ -641,7 +641,11 @@ impl Waves {
             // `MiniWaveBase.OnAnyWaveSpawned` calls `Unlock` (token = 1) before
             // `RespawnTokensManager.OnWaveSpawned` spends it, so a forced spawn of a locked
             // miniwave still ends at zero rather than going negative.
-            self.clocks[wave as usize].tokens = 0;
+            let clock = &mut self.clocks[wave as usize];
+            clock.tokens = 0;
+            // MiniWaveBase skips the pre-spawn reset, but still invokes
+            // TimeBasedWave.OnAnyWaveSpawned to extend its current interval.
+            clock.interval += count as f64 * SECONDS_PER_PLAYER;
         } else {
             self.clocks[wave as usize].tokens -= 1;
         }
@@ -992,6 +996,48 @@ mod tests {
         waves.reward(Wave::NtfMini, 50.0, 40.0);
         assert_eq!(waves.clocks[Wave::NtfMini as usize].elapsed, mini_elapsed);
         assert_eq!(waves.clocks[Wave::Ntf as usize].elapsed, primary_elapsed);
+    }
+
+    #[test]
+    fn pb1_mini_spawn_extends_only_its_current_interval_in_the_spawn_update() {
+        for wave in [Wave::NtfMini, Wave::ChaosMini] {
+            let mut waves = Waves::default();
+            waves.begin(0.0);
+            waves.set_tokens(wave, 1);
+            // A detonation with 50 seconds left shortens this timer to 60.
+            waves.set_timer(wave, 100.0);
+            waves.on_warhead_detonated();
+            assert_eq!(waves.interval(wave), 60.0);
+            waves.set_timer(wave, 63.0);
+
+            waves.complete_spawn(wave, 3);
+
+            // The miniwave's inherited TimeBasedWave callback adds 10 s for
+            // each actual spawn without resetting that miniwave's elapsed time.
+            assert_eq!(waves.interval(wave), 90.0);
+            assert_eq!(waves.elapsed(wave), 63.0);
+            assert_eq!(waves.interval(Wave::Ntf), 330.0);
+            assert_eq!(waves.interval(Wave::Chaos), 330.0);
+            let other = if wave == Wave::NtfMini {
+                Wave::ChaosMini
+            } else {
+                Wave::NtfMini
+            };
+            assert_eq!(waves.interval(other), 150.0);
+
+            let [packet, _] = waves.packets(wave, Some(Event::Spawn(wave)), 0.0);
+            let (id, payload) = mirror_proto::unpack(&packet).unwrap();
+            assert_eq!(id, message_id(WAVE_UPDATE));
+            let mut reader = mirror_proto::NetworkReader::new(payload);
+            assert_eq!(reader.read_i32().unwrap(), wave as i32);
+            assert_eq!(reader.read_u8().unwrap(), SPAWN | TIMER | TOKENS | PAUSE);
+            assert_eq!(reader.read_i32().unwrap(), 0, "spawn spent the token");
+            assert_eq!(reader.read_f32().unwrap(), 90.0, "new interval");
+            assert_eq!(reader.read_f32().unwrap(), 63.0, "elapsed time retained");
+            assert_eq!(reader.read_f32().unwrap(), 0.0, "pause time left");
+            assert!(!reader.read_bool().unwrap(), "not force-paused");
+            assert_eq!(reader.remaining(), 0);
+        }
     }
 
     #[test]
