@@ -368,7 +368,7 @@ fn pb1_itemlist_uses_only_loaded_item_types_for_the_active_holiday() {
     ];
     for (active_holiday, excluded) in cases {
         let inventories = f.session.inventories_mut().unwrap();
-        inventories.set_item_list_catalog(&catalog, active_holiday);
+        inventories.set_item_list_catalog(catalog.available(active_holiday).into_keys().collect());
         assert_eq!(inventories.item_types(), all);
 
         let logs = f.console("itemlist");

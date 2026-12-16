@@ -1225,14 +1225,10 @@ impl Inventories {
         types
     }
 
-    /// Install the `InventoryItemLoader.AvailableItems` keys reported by `itemlist`,
-    /// without filtering the templates used for gameplay.
-    pub fn set_item_list_catalog(
-        &mut self,
-        database: &sl_world::ItemDatabase,
-        active_holiday: i32,
-    ) {
-        self.item_list_catalog = Some(database.available(active_holiday).into_keys().collect());
+    /// Install the sorted `InventoryItemLoader.AvailableItems` keys reported
+    /// by `itemlist`, without filtering the templates used for gameplay.
+    pub fn set_item_list_catalog(&mut self, sorted_item_types: Vec<i32>) {
+        self.item_list_catalog = Some(sorted_item_types);
     }
 
     pub(crate) fn listed_item_types(&self) -> Vec<i32> {

@@ -2065,7 +2065,13 @@ fn build_round(
         item_data.firearms.len()
     ));
     let mut inventories = Inventories::new(item_data);
-    inventories.set_item_list_catalog(&assets.database, config.gameplay.active_holiday);
+    inventories.set_item_list_catalog(
+        assets
+            .database
+            .available(config.gameplay.active_holiday)
+            .into_keys()
+            .collect(),
+    );
     inventories.set_config_limits(config_limits(config));
     session.set_scp914_recipes(sl_game::scp914::Recipes::from_items_value(&assets.recipes)?);
     let available = assets.database.available(0);
