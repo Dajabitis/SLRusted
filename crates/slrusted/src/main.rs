@@ -3446,6 +3446,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                             let info = connection_info.get(&conn).cloned().unwrap_or_default();
                             auth.on_player_added(conn, info);
                             session.on_player_added(conn);
+                            session.sync_audio_logs_on_player_added(
+                                &world,
+                                &mut driver.mirror,
+                                now,
+                            );
                             session.set_scp079_ids(conn, handle.player_id, handle.net_id);
                             roles.on_player_added(conn);
                             join_order.push(conn);
@@ -3988,6 +3993,18 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 now,
                             );
                             log(format!("connection {conn}: generator {result:?}"));
+                            continue;
+                        }
+                        if session.audio_log_handles(target) {
+                            session.interact_audio_log(
+                                conn,
+                                target,
+                                call.payload[4],
+                                &players,
+                                &mut world,
+                                &mut driver.mirror,
+                                now,
+                            );
                             continue;
                         }
                         if session.coffee_handles(target) {

@@ -1,10 +1,11 @@
-//! Room lights and coffee interactions (`RoomLightController`, `Coffee`).
+//! Room lights, coffee, and audio-log interactions (`RoomLightController`, `Coffee`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use mirror_proto::{RemoteCall, function_hash};
 use serde_json::json;
 use sl_mapgen::data::AnimationCurveData;
-use sl_net::{ConnectionId, world::World};
+use sl_net::{ConnectionId, MirrorServer, server::RELIABLE, world::World};
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::zones::Rooms;
@@ -13,6 +14,76 @@ use crate::{
     geometry::{Vec3, add, rotate, sqr_distance},
     objects::set_sync_var,
 };
+
+pub(crate) const AUDIO_LOG: &str = "MapGeneration.Spawnables.AudioLog";
+const PLAY_AUDIO_LOG: &str =
+    "System.Void MapGeneration.Spawnables.AudioLog::RpcPlayLog(System.Single)";
+const AUDIO_LOG_COOLDOWN: f64 = 3.0;
+
+struct AudioLog {
+    component: u8,
+    skip: f32,
+    duration: f32,
+    ends_at: f64,
+    colliders: Vec<(u8, Vec3)>,
+}
+
+impl AudioLog {
+    fn new(
+        template: &ObjectTemplate,
+        component: usize,
+        position: Vec3,
+        rotation: [f32; 4],
+    ) -> Option<Self> {
+        let behaviour = template.behaviours.get(component)?;
+        let skip = behaviour.settings.get("_clipSkipSeconds")?.as_f64()? as f32;
+        // The serialized duration is a Double, but ClipDuration is a Single.
+        let duration = behaviour.settings.get("_audioDuration")?.as_f64()? as f32 - skip;
+        if !skip.is_finite() || skip < 0.0 || !duration.is_finite() || duration <= 0.0 {
+            return None;
+        }
+        let colliders: Vec<_> = template
+            .colliders
+            .iter()
+            .filter(|c| {
+                c.target
+                    .as_ref()
+                    .is_some_and(|t| t.script == AUDIO_LOG && t.object == template.object)
+            })
+            .map(|c| (c.collider_id, add(position, rotate(rotation, c.point))))
+            .collect();
+        if colliders.is_empty()
+            || !colliders
+                .iter()
+                .flat_map(|(_, point)| point)
+                .all(|x| x.is_finite())
+        {
+            return None;
+        }
+        Some(Self {
+            component: component.try_into().ok()?,
+            skip,
+            duration,
+            ends_at: 0.0,
+            colliders,
+        })
+    }
+
+    fn send(&self, id: u32, at: f32, world: &World, server: &mut MirrorServer, now: f64) {
+        world.send_rpc(
+            server,
+            RemoteCall {
+                net_id: id,
+                component_index: self.component,
+                function_hash: function_hash(PLAY_AUDIO_LOG),
+                payload: at.to_le_bytes().to_vec(),
+            },
+            true,
+            RELIABLE,
+            now,
+        );
+    }
+}
 
 pub struct Object {
     pub template: ObjectTemplate,
@@ -26,6 +97,8 @@ pub struct FacilityObjects {
     pub objects: HashMap<u32, Object>,
     blacklisted_coffee: HashSet<ConnectionId>,
     flicker: HashMap<u32, f32>,
+    // Registration in map spawn order mirrors the native OnPlayerAdded subscriptions.
+    audio_logs: BTreeMap<u32, AudioLog>,
 }
 
 impl FacilityObjects {
@@ -51,6 +124,21 @@ impl FacilityObjects {
                 "LightsEnabled",
                 json!(true),
             );
+        }
+        self.audio_logs.remove(&id);
+        if !template.server_only
+            && let Some(component) = template
+                .behaviours
+                .iter()
+                .position(|b| b.script == AUDIO_LOG && b.enabled && b.path == template.object)
+        {
+            if let Some(log) = AudioLog::new(template, component, position, rotation) {
+                self.audio_logs.insert(id, log);
+            } else {
+                eprintln!(
+                    "AudioLog {id} disabled: missing or invalid clip timing/collider; regenerate PB1 identities.json"
+                );
+            }
         }
         self.objects.insert(
             id,
@@ -93,6 +181,54 @@ impl FacilityObjects {
             })
             .map(|(&id, _)| id)
             .min()
+    }
+
+    pub(crate) fn audio_log_handles(&self, id: u32) -> bool {
+        self.audio_logs.contains_key(&id)
+    }
+
+    pub(crate) fn audio_log_in_reach(&self, id: u32, collider: u8, position: Vec3) -> bool {
+        position.iter().all(|coordinate| coordinate.is_finite())
+            && self.audio_logs.get(&id).is_some_and(|log| {
+                log.colliders.iter().any(|&(index, point)| {
+                    index == collider
+                        && sqr_distance(point, position) <= crate::doors::MAX_DISTANCE.powi(2)
+                })
+            })
+    }
+
+    pub(crate) fn play_audio_log(
+        &mut self,
+        id: u32,
+        now: f64,
+        world: &World,
+        server: &mut MirrorServer,
+    ) {
+        let Some(log) = self.audio_logs.get_mut(&id) else {
+            return;
+        };
+        // Dedicated IsPlaying uses NetworkTime, including its initial 3 s cooldown.
+        if !now.is_finite() || now < log.ends_at + AUDIO_LOG_COOLDOWN || world.get(id).is_none() {
+            return;
+        }
+        log.send(id, log.skip, world, server, now);
+        log.ends_at = now + f64::from(log.duration);
+    }
+
+    pub(crate) fn sync_playing_audio_logs(
+        &self,
+        now: f64,
+        world: &World,
+        server: &mut MirrorServer,
+    ) {
+        for (&id, log) in &self.audio_logs {
+            // AudioLog.ServerSyncClip sends elapsed play time, not the initial clip skip.
+            // It is the same observer-scoped ClientRpc as first playback, not a TargetRpc.
+            let elapsed = (now - (log.ends_at - f64::from(log.duration))) as f32;
+            if elapsed >= 0.0 && elapsed < log.duration {
+                log.send(id, elapsed, world, server, now);
+            }
+        }
     }
 
     pub fn coffee_handles(&self, id: u32) -> bool {

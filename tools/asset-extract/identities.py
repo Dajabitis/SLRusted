@@ -114,6 +114,8 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                 entry["sync_interval"] = tree.get("syncInterval", 0.0)
                 entry["sync_vars"] = {n: _jsonable(tree.get(n)) for n in info.sync_var_names(script)}
                 keys = {
+                    # The stock client owns the clip; the server only needs its two timings.
+                    "MapGeneration.Spawnables.AudioLog": ("_clipSkipSeconds", "_audioDuration"),
                     "MapGeneration.Distributors.Scp079Generator": (
                         "_requiredPermission", "_deniedCooldownTime", "_doorToggleCooldownTime",
                         "_unlockCooldownTime", "_leverDelay"),

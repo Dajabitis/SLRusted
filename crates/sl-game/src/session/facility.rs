@@ -51,6 +51,50 @@ impl Session {
         }
     }
 
+    pub fn audio_log_handles(&self, id: u32) -> bool {
+        self.facility.audio_log_handles(id)
+    }
+
+    /// The stock FPC command reaches the AudioLog after StandardDistanceVerification.
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact_audio_log(
+        &mut self,
+        conn: ConnectionId,
+        id: u32,
+        collider: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if !self.can_interact(conn) {
+            return;
+        }
+        let Some(role) = self.roles.get(&conn) else {
+            return;
+        };
+        if !self
+            .facility
+            .audio_log_in_reach(id, collider, role.position)
+        {
+            return;
+        }
+        self.effects
+            .disable(conn, crate::effects::Effect::Invisible, players, world);
+        self.facility.play_audio_log(id, now, world, server);
+    }
+
+    /// AudioLog subscribes to ReferenceHub.OnPlayerAdded. Run after AddPlayer
+    /// queued scene and player spawns, not for repeated Mirror Ready messages.
+    pub fn sync_audio_logs_on_player_added(
+        &self,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.facility.sync_playing_audio_logs(now, world, server);
+    }
+
     pub fn coffee_handles(&self, id: u32) -> bool {
         self.facility.coffee_handles(id)
     }
@@ -395,5 +439,254 @@ impl Session {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_log_tests {
+    use std::sync::Arc;
+
+    use mirror_proto::{Message, unbatch};
+    use serde_json::json;
+    use sl_net::world::NetObject;
+    use sl_proto::{Schema, Templates, templates::BehaviourTemplate};
+
+    use super::*;
+    use crate::facility::AUDIO_LOG;
+    use crate::objects::instantiate;
+    use crate::player::PlayerFactory;
+    use crate::roles::role;
+    use crate::spawnpoints::RoleSpawnpoints;
+    use crate::waypoints::Waypoints;
+
+    fn identity(object: &str, scripts: &[&str]) -> ObjectTemplate {
+        ObjectTemplate {
+            scene_id: 0,
+            asset_id: 1,
+            server_only: false,
+            object: object.into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: scripts
+                .iter()
+                .map(|&script| BehaviourTemplate {
+                    script: script.into(),
+                    path: object.into(),
+                    enabled: true,
+                    state: Default::default(),
+                    custom_serialize: None,
+                    unset: Vec::new(),
+                    sync_vars: Vec::new(),
+                    effects: Vec::new(),
+                    settings: Default::default(),
+                    door: None,
+                    blast: None,
+                    elevator: None,
+                    airlock: None,
+                    decontamination: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn session(schema: Arc<Schema>) -> Session {
+        Session::new(
+            Default::default(),
+            schema,
+            RoleSpawnpoints::new(&[], &Default::default(), &mut rand::thread_rng()),
+            Waypoints::default(),
+            None,
+            20,
+        )
+    }
+
+    fn add_log(
+        game: &mut Session,
+        world: &mut World,
+        server: &mut MirrorServer,
+        template: &ObjectTemplate,
+        now: f64,
+    ) -> u32 {
+        let id = world.spawn(server, instantiate(template), None, now);
+        game.register_facility_object(
+            id,
+            template,
+            [0.0; 3],
+            template.local_rotation,
+            Some(0),
+            world,
+        );
+        id
+    }
+
+    fn add_hub(
+        game: &mut Session,
+        world: &mut World,
+        server: &mut MirrorServer,
+        conn: ConnectionId,
+        now: f64,
+    ) {
+        world
+            .add_player(server, conn, NetObject::new(0, 100, vec![]), now)
+            .unwrap();
+        game.on_player_added(conn);
+        game.sync_audio_logs_on_player_added(world, server, now);
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Delivery {
+        Spawn,
+        Play(f32),
+    }
+
+    fn receive(server: &mut MirrorServer, id: u32, now: f64) -> Vec<(ConnectionId, Delivery)> {
+        server.flush(now);
+        let mut deliveries = Vec::new();
+        while let Some(tx) = server.poll_transmit() {
+            for packet in unbatch(&tx.data).unwrap().1 {
+                match Message::decode(packet).unwrap() {
+                    Some(Message::Spawn(spawn)) if spawn.net_id == id => {
+                        deliveries.push((tx.conn, Delivery::Spawn));
+                    }
+                    Some(Message::Rpc(call)) if call.net_id == id => {
+                        // PB1 Weaver hash 1831593247, truncated by Mirror to u16.
+                        assert_eq!(call.function_hash, 58_655);
+                        assert_eq!(call.component_index, 0);
+                        assert_eq!(tx.channel, RELIABLE);
+                        deliveries.push((
+                            tx.conn,
+                            Delivery::Play(f32::from_le_bytes(call.payload.try_into().unwrap())),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Stable sort preserves spawn-before-RPC order on each connection.
+        deliveries.sort_by_key(|(conn, _)| *conn);
+        deliveries
+    }
+
+    #[test]
+    fn pb1_audio_log_plays_and_replays_for_observers_with_round_scoped_cooldown() {
+        let schema = Arc::new(
+            serde_json::from_value::<Schema>(json!({
+                "game_version": "15.0.0",
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let player = identity(
+            "Player",
+            &[
+                "ReferenceHub",
+                "PlayerEffectsController",
+                "InventorySystem.Inventory",
+                "CharacterClassManager",
+                "NicknameSync",
+                "CentralAuth.PlayerAuthenticationManager",
+                "EncryptedChannelManager",
+                "ServerTime",
+            ],
+        );
+        let templates = Templates {
+            prefabs: [(player.asset_id, player)].into(),
+            ..Default::default()
+        };
+        let players = Players::new(
+            PlayerFactory::new(schema.clone(), &templates, Default::default(), 0).unwrap(),
+            "audio-log-test".into(),
+        );
+        let mut template = identity("Audio Log", &[AUDIO_LOG]);
+        template.colliders = serde_json::from_value(json!([{
+            "collider_id": 0, "point": [0.0, 0.0, 0.0],
+            "target": {"script": AUDIO_LOG, "object": "Audio Log"}
+        }]))
+        .unwrap();
+        let mut game = session(schema.clone());
+        let mut world = World::new();
+        let mut server = MirrorServer::new(Default::default());
+        let missing = add_log(&mut game, &mut world, &mut server, &template, 0.0);
+        assert!(
+            !game.audio_log_handles(missing),
+            "old data has no clip timing"
+        );
+        template.behaviours[0].settings = [
+            ("_clipSkipSeconds".into(), json!(1.5)),
+            ("_audioDuration".into(), json!(10.5)),
+        ]
+        .into();
+        let id = add_log(&mut game, &mut world, &mut server, &template, 0.0);
+        assert!(game.audio_log_handles(id));
+        server.on_connected(1, 0.0);
+        add_hub(&mut game, &mut world, &mut server, 1, 0.0);
+        server.on_connected(9, 0.0); // Connected, but has no scene/player observer.
+        assert_eq!(receive(&mut server, id, 0.0), vec![(1, Delivery::Spawn)]);
+        game.roles.get_mut(&1).unwrap().role = role::CLASS_D;
+        game.fpc.insert(1, Default::default());
+        let interact =
+            |game: &mut Session, world: &mut World, server: &mut MirrorServer, id, at| {
+                game.interact_audio_log(1, id, 0, &players, world, server, at);
+            };
+
+        interact(&mut game, &mut world, &mut server, id, 2.9);
+        assert!(receive(&mut server, id, 2.9).is_empty());
+        interact(&mut game, &mut world, &mut server, id, 3.0);
+        assert_eq!(
+            receive(&mut server, id, 3.0),
+            vec![(1, Delivery::Play(1.5))]
+        );
+        interact(&mut game, &mut world, &mut server, id, 5.0);
+        assert!(receive(&mut server, id, 5.0).is_empty());
+
+        // Playback was triggered at 3.0. The joining hub observes a 4.0 s offset,
+        // not 4.0 + the initial skip. The stock ClientRpc also reaches old observers.
+        server.on_connected(2, 7.0);
+        add_hub(&mut game, &mut world, &mut server, 2, 7.0);
+        assert_eq!(
+            receive(&mut server, id, 7.0),
+            vec![
+                (1, Delivery::Play(4.0)),
+                (2, Delivery::Spawn),
+                (2, Delivery::Play(4.0))
+            ]
+        );
+        server.on_connected(3, 12.0);
+        add_hub(&mut game, &mut world, &mut server, 3, 12.0);
+        assert_eq!(receive(&mut server, id, 12.0), vec![(3, Delivery::Spawn)]);
+        interact(&mut game, &mut world, &mut server, id, 14.9);
+        assert!(receive(&mut server, id, 14.9).is_empty());
+        interact(&mut game, &mut world, &mut server, id, 15.0);
+        assert_eq!(
+            receive(&mut server, id, 15.0),
+            vec![
+                (1, Delivery::Play(1.5)),
+                (2, Delivery::Play(1.5)),
+                (3, Delivery::Play(1.5))
+            ]
+        );
+
+        world.begin_scene_reload(&mut server, 16.0);
+        world.clear_scene();
+        let mut next = session(schema);
+        next.carry_resource_lifecycle(&game);
+        let new_id = add_log(&mut next, &mut world, &mut server, &template, 16.0);
+        assert_ne!(id, new_id);
+        server.finish_scene_reload(16.0);
+        add_hub(&mut next, &mut world, &mut server, 1, 16.0);
+        assert_eq!(
+            receive(&mut server, new_id, 16.0),
+            vec![(1, Delivery::Spawn)]
+        );
+        next.roles.get_mut(&1).unwrap().role = role::CLASS_D;
+        next.fpc.insert(1, Default::default());
+        interact(&mut next, &mut world, &mut server, new_id, 16.5);
+        assert_eq!(
+            receive(&mut server, new_id, 16.5),
+            vec![(1, Delivery::Play(1.5))]
+        );
     }
 }
