@@ -1409,27 +1409,8 @@ impl Doors {
         if let Some(&peer) = self.mirrors.get(&key) {
             self.mark_repaired(world, peer, max_health);
         }
-        let enabled: Vec<bool> = self
-            .airlocks
-            .iter()
-            .map(|airlock| {
-                !airlock.doors.iter().flatten().any(|door| {
-                    self.get_var(world, door.0, door.1, "_destroyed")
-                        .is_some_and(|v| v.first() == Some(&1))
-                })
-            })
-            .collect();
-        let peer = self.mirrors.get(&key).copied();
-        for (airlock, enabled) in self.airlocks.iter_mut().zip(enabled) {
-            if airlock
-                .doors
-                .iter()
-                .flatten()
-                .any(|&door| door == key || Some(door) == peer)
-            {
-                airlock.disabled = !enabled;
-            }
-        }
+        // AirlockController.AirlockDisabled belongs to the scene and survives
+        // BreakableDoor.ServerRepair, even when both leaves are healthy again.
         true
     }
 

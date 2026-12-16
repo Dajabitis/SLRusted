@@ -363,6 +363,77 @@ fn broken_airlock_keeps_the_surviving_leaf_independent() {
 }
 
 #[test]
+fn pb1_airlock_controller_stays_disabled_after_leaf_repair_until_new_scene() {
+    let Some(AirlockFixture {
+        mut doors,
+        mut world,
+        mut server,
+        parent_id,
+        leaves,
+    }) = airlock_fixture(None)
+    else {
+        return;
+    };
+
+    doors.update(&mut world, 4.0);
+    let component = doors
+        .ra_doors(&world)
+        .into_iter()
+        .find(|d| d.net_id == leaves[0] && d.damageable)
+        .expect("first airlock leaf")
+        .component;
+    assert_eq!(
+        doors.damage_by_net_id(
+            &mut world,
+            leaves[0],
+            f32::MAX,
+            sl_game::doors::damage_type::SERVER_COMMAND,
+        ),
+        sl_game::doors::DoorDamageResult::Destroyed
+    );
+    assert!(doors.repair(&mut world, leaves[0], component));
+    assert!(!doors.repair(&mut world, leaves[0], component));
+    doors.update(&mut world, 2.0);
+
+    // Repair restores the leaf; it does not reset AirlockDisabled.
+    let (_, collider, position) = doors
+        .interaction_points(0)
+        .into_iter()
+        .find(|p| p.0 == leaves[1])
+        .unwrap();
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(leaves[1], collider),
+            Interactor {
+                position,
+                alive: true,
+                permissions: 0,
+                bypass: false,
+            },
+            6.0,
+        ),
+        Interaction::Opened(leaves[1])
+    );
+    assert_eq!(doors.target_states(&world, leaves[0]), vec![true]);
+    assert_eq!(doors.target_states(&world, leaves[1]), vec![true]);
+    assert_eq!(doors.target_states(&world, parent_id), vec![true, true]);
+    assert_eq!(
+        doors.trigger_airlock_lockdown(&mut world, &mut server, parent_id, 6.1),
+        Interaction::Ignored
+    );
+
+    let mut next = airlock_fixture(None).expect("same stock fixture for the next scene");
+    next.doors.update(&mut next.world, 4.0);
+    assert_eq!(
+        next.doors
+            .trigger_airlock_lockdown(&mut next.world, &mut next.server, next.parent_id, 4.0),
+        Interaction::AirlockAlarm(next.parent_id)
+    );
+}
+
+#[test]
 fn doors_open_close_and_deny() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
