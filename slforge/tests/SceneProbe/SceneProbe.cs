@@ -1,4 +1,5 @@
 using System.Numerics;
+using SlForge.Examples.FireLight;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Items;
 using SLForge.SDK.Plugin;
@@ -10,6 +11,7 @@ public sealed class SceneProbe : Plugin
 {
     static readonly List<string> Trace = [];
     SceneTransform? retained;
+    SceneTransform? retainedEmber;
     string LogPath => Path.Combine(DataDirectory!, "scene.log");
 
     static void Require(bool ok, string why)
@@ -103,12 +105,28 @@ public sealed class SceneProbe : Plugin
         });
     }
 
+    void CheckStickyEmber(Vector3 anchor)
+    {
+        Require(AdminToys.List.Count == 0, "Existing toy would make the ember fixture ambiguous");
+        var ember = StationaryStickyEmber.Place(anchor);
+        var toy = AdminToys.List.Single();
+        Require(toy.Position == anchor && toy.Scale == new Vector3(0.2f), "Incorrect initial ember pose");
+        SceneObject.Advance(5f, 1);
+        var half = toy.Refresh();
+        Require(half.Position == anchor && half.Scale == new Vector3(0.125f), "Incorrect ember midpoint");
+        SceneObject.Advance(5f, 1);
+        Require(!toy.Exists, "The owning scene did not retire the ember after ten seconds");
+        Reject(() => _ = ember.ActiveSelf, "stale_scene_handle");
+        File.AppendAllText(Path.Combine(DataDirectory!, "sticky-ember.log"), "expired\n");
+    }
+
     void Run()
     {
         Directory.CreateDirectory(DataDirectory!);
         bool first = !File.Exists(LogPath);
         SceneObject.Advance(0.125f, 1); // No objects yet.
         var original = Map.Pickups.Single();
+        CheckStickyEmber(original.Position + 2f * Vector3.UnitY);
         var root = SceneObject.Create("Entrance");
         var child = SceneObject.Create("MedicalStation");
         var anchor = original.Position;
@@ -160,6 +178,7 @@ public sealed class SceneProbe : Plugin
         root.AddComponent<Sentinel>();
         if (first) root.AddComponent<Supply>(); // Leave a live resource for reload.
         retained = root.Transform;
+        if (first) retainedEmber = StationaryStickyEmber.Place(anchor + 2f * Vector3.UnitY).Transform;
         File.AppendAllText(LogPath, "verified\n");
     }
 
@@ -174,6 +193,7 @@ public sealed class SceneProbe : Plugin
     public override void OnDisabled()
     {
         Reject(() => _ = retained!.Position, "stale_epoch");
+        if (retainedEmber is SceneTransform oldEmber) Reject(() => _ = oldEmber.Position, "stale_epoch");
         Require(Trace.Count(s => s == "retired") == 1, "Unload cleanup missing or duplicated");
         Require(Trace.Count(s => s == "destroy") == Trace.Count(s => s == "awake"), "Pickup release missing");
         File.AppendAllText(LogPath, "retired\n");

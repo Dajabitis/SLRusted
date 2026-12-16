@@ -4,5 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
+    <Compile Include="../../examples/FireLightPlugin/StationaryStickyEmber.cs" Link="StationaryStickyEmber.cs" />
+  </ItemGroup>
 </Project>

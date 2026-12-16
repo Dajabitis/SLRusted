@@ -65,7 +65,7 @@ try {
     } else {
         $entries = [ordered]@{'scene-probe'='SceneProbe'; 'scene-observer'='SceneObserver'}
         $test = 'slforge::tests::public_api::scene_fixture::scene_owner_round_trip'
-        $proof = '^SLFORGE_SCENE_REAL_OWNER_VERIFIED=1$'
+        $proof = 'SLFORGE_STICKY_EMBER_PILOT_VERIFIED=1$'
     }
     foreach ($id in $entries.Keys) {
         $plugin = Join-Path $env:SLFORGE_PUBLIC_API_FIXTURE "plugins/$id"

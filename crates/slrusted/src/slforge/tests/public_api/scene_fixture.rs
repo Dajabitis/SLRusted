@@ -6,7 +6,7 @@ use sl_plugin_api::damage_patch::DamageArguments;
 #[ignore = "run slforge/tests/run-scene.ps1 with the .NET 8 nethost"]
 fn scene_owner_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let (mut f, original) = Harness::with_map();
+    let (mut f, original) = Harness::with_map_options(true);
     {
         let ctx = f.runtime.service_ctx.as_ref().unwrap().borrow();
         assert!(
@@ -44,6 +44,31 @@ fn scene_owner_round_trip() {
     f.drain();
     let log = |f: &Harness| f.read("scene-probe/scene.log");
     assert_eq!(log(&f), "verified\n");
+    let ember_log = |f: &Harness| f.read("scene-probe/sticky-ember.log");
+    assert_eq!(ember_log(&f), "expired\n");
+    let retained_ids = f.session.admin_toy_ids();
+    let [retained_ember] = retained_ids.as_slice() else {
+        panic!("one new ember must be present for early retirement");
+    };
+    let retained_ember = *retained_ember;
+    let (position, _, scale) = f
+        .session
+        .admin_toy_world_pose(retained_ember, &f.world)
+        .unwrap();
+    assert_eq!(scale, [0.2; 3]);
+    assert!(
+        f.session
+            .physics()
+            .unwrap()
+            .raycast(
+                [position[0] - 1.0, position[1], position[2]],
+                [1.0, 0.0, 0.0],
+                2.0,
+                1,
+            )
+            .is_none(),
+        "visible-only pilot must not acquire a collider"
+    );
     let pickups = f.session.pickup_views(&f.world);
     assert_eq!(
         pickups.len(),
@@ -73,6 +98,15 @@ fn scene_owner_round_trip() {
     f.host("slforge reload scene-probe");
     f.drain();
     assert_eq!(log(&f), "verified\nretired\nverified\n");
+    assert_eq!(ember_log(&f), "expired\nexpired\n");
+    assert!(
+        f.world.get(retained_ember).is_none(),
+        "reload retained the old ember"
+    );
+    assert!(
+        f.session.admin_toy_ids().is_empty(),
+        "old scene recreated an ember"
+    );
     observer_is_live(&mut f); // The same old handle resolves after another owner reloads.
     patch_is_live_once(&mut f); // The same patch ID now belongs only to the new generation.
     assert_eq!(f.read(timer), "delivered\n", "a retired timer fired");
@@ -108,4 +142,5 @@ fn scene_owner_round_trip() {
     assert!(f.runtime.shutdown);
     println!("SLFORGE_SCENE_REAL_OWNER_VERIFIED=1");
     println!("SLFORGE_LINKED_DAMAGE_SCENE_VERIFIED=1");
+    println!("SLFORGE_STICKY_EMBER_PILOT_VERIFIED=1");
 }
