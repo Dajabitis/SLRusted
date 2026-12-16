@@ -163,8 +163,12 @@ impl Fixture {
     }
 
     fn step(&mut self, count: usize) {
+        self.step_with_dt(count, DT);
+    }
+
+    fn step_with_dt(&mut self, count: usize, dt: f64) {
         for _ in 0..count {
-            self.now += DT;
+            self.now += dt;
             self.session.update_with_simulation(
                 &self.players,
                 &mut self.world,
@@ -172,7 +176,7 @@ impl Fixture {
                 &[],
                 self.now,
                 self.now,
-                DT,
+                dt,
             );
         }
     }
@@ -365,7 +369,10 @@ fn authored_barbed_wire_respects_both_stock_charge_exemptions() {
     );
     f.shy(f.params.rage_cycle);
     assert_eq!(f.session.scp096_state(SHY), Some(("Distressed", "None")));
-    f.step(840);
+    // The existing rage update is gated by this session's 20 Hz position dispatch, and
+    // receives the most recent frame's delta. Advance it at that cadence for setup only;
+    // contact assertions still use the 120 Hz simulation frames.
+    f.step_with_dt(120, 0.06);
     assert_eq!(f.session.scp096_state(SHY), Some(("Enraged", "None")));
     f.shy(f.params.charge);
     assert_eq!(f.session.scp096_state(SHY), Some(("Enraged", "Charging")));
