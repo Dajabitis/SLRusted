@@ -281,15 +281,6 @@ impl TeslaGates {
                 continue;
             }
             let idle_player = players.iter().find(|p| p.alive && is_idle_range(gate, p));
-            let should_idle = idle_player.is_some();
-            if should_idle != gate.idle {
-                gate.idle = should_idle;
-                events.push(if should_idle {
-                    Event::IdleStarted { gate: *id }
-                } else {
-                    Event::IdleStopped { gate: *id }
-                });
-            }
             let trigger = (!gate.in_progress)
                 .then(|| {
                     players.iter().find(|p| {
@@ -309,6 +300,16 @@ impl TeslaGates {
                 events.push(Event::Triggered {
                     gate: *id,
                     player: player.connection,
+                });
+            }
+            // FixedUpdate calls ServerSideCode (warmup RPC) before ServerSideIdle.
+            let should_idle = idle_player.is_some();
+            if should_idle != gate.idle {
+                gate.idle = should_idle;
+                events.push(if should_idle {
+                    Event::IdleStarted { gate: *id }
+                } else {
+                    Event::IdleStopped { gate: *id }
                 });
             }
             if gate.in_progress {
@@ -439,15 +440,15 @@ mod tests {
         }
     }
     #[test]
-    fn trigger_windup_burst_and_cooldown_are_distinct_events() {
+    fn pb1_tesla_warmup_precedes_idle_and_preserves_burst_timing() {
         let mut gates = TeslaGates::default();
         gates.add(1, [0.0; 3], gate_config()).unwrap();
         let p = player(1, [1.0, 0.0, 0.0]);
         assert_eq!(
             gates.update(&[p], 0.1),
             vec![
-                Event::IdleStarted { gate: 1 },
-                Event::Triggered { gate: 1, player: 1 }
+                Event::Triggered { gate: 1, player: 1 },
+                Event::IdleStarted { gate: 1 }
             ]
         );
         assert_eq!(
