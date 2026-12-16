@@ -7,8 +7,9 @@
 use std::collections::{HashMap, HashSet};
 
 use mirror_proto::{NetworkWriter, message_id, pack, stable_hash};
+use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
-use sl_net::{ConnectionId, MirrorServer, RELIABLE};
+use sl_net::{ConnectionId, MirrorServer};
 
 use super::Session;
 use crate::roles::{role, team};
