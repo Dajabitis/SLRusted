@@ -847,6 +847,7 @@ fn shotgun_rejects_duplicate_reload_without_stopping_active_reload() {
 #[derive(Debug, PartialEq, Eq)]
 enum ShotgunReloadEffect {
     Start,
+    Unload,
     Stop,
     ClearAnimation,
     Phase(i32, bool),
@@ -868,6 +869,7 @@ fn shotgun_reload_effects(reloader: u8, effects: &[Effect]) -> Vec<ShotgunReload
                 // AnimatorReloaderModuleBase.ReloaderMessageHeader and
                 // AnimationToggleableReloaderModule.RpcType.StopAnimations.
                 [id, 0] if *id == reloader => Some(ShotgunReloadEffect::Start),
+                [id, 1] if *id == reloader => Some(ShotgunReloadEffect::Unload),
                 [id, 2] if *id == reloader => Some(ShotgunReloadEffect::Stop),
                 [id, 4, 1] if *id == reloader => Some(ShotgunReloadEffect::ClearAnimation),
                 _ => None,
@@ -998,6 +1000,71 @@ fn shotgun_cancel_and_holster_leave_no_late_stop_for_the_next_idle_period() {
     let gun = fa.get(serial).unwrap();
     assert_eq!((gun.magazine_ammo(), gun.chambered()), (12, 2));
     assert_eq!(bank.ammo(item::AMMO_12GAUGE), 20);
+}
+
+#[test]
+fn shotgun_unload_refunds_authoritative_ammo_and_finishes() {
+    use ShotgunReloadEffect::{Phase, Stop, Unload};
+
+    let (mut fa, mut bank, serial, reloader) = equipped_shotgun_for_reload();
+    let unload = fa
+        .on_command(serial, &[reloader, 1], &mut bank, 2.5)
+        .unwrap();
+    assert_eq!(
+        shotgun_reload_effects(reloader, &unload),
+        [Unload, Phase(0, true)]
+    );
+    let first = run(&mut fa, serial, &mut bank, 2.5, 3.2);
+    // PB1 starts the loop at the controller exit (~0.346s), then Pump fires at
+    // 0.16s in the loop. It has not waited for the 0.72s start clip to finish.
+    let gun = fa.get(serial).unwrap();
+    assert!(gun.busy());
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (10, 2));
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 22);
+    assert_eq!(
+        first
+            .iter()
+            .filter(|e| matches!(e, Effect::AmmoChanged))
+            .count(),
+        1
+    );
+
+    let finish = run(&mut fa, serial, &mut bank, 3.2, 12.0);
+    assert_eq!(
+        shotgun_reload_effects(reloader, &finish),
+        [Phase(1, true), Stop]
+    );
+    let gun = fa.get(serial).unwrap();
+    assert!(!gun.busy());
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (0, 0));
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 34);
+    let subsequent = run(&mut fa, serial, &mut bank, 12.0, 13.0);
+    assert!(shotgun_reload_effects(reloader, &subsequent).is_empty());
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 34);
+}
+
+#[test]
+fn shotgun_stop_during_unload_keeps_refunded_ammo() {
+    use ShotgunReloadEffect::{ClearAnimation, Phase, Stop};
+
+    let (mut fa, mut bank, serial, reloader) = equipped_shotgun_for_reload();
+    fa.on_command(serial, &[reloader, 1], &mut bank, 2.5)
+        .unwrap();
+    run(&mut fa, serial, &mut bank, 2.5, 3.2);
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 22);
+    let cancel = fa
+        .on_command(serial, &[reloader, 2], &mut bank, 3.2)
+        .unwrap();
+    assert_eq!(
+        shotgun_reload_effects(reloader, &cancel),
+        [Phase(2, true), ClearAnimation]
+    );
+    let finish = run(&mut fa, serial, &mut bank, 3.2, 5.0);
+    assert_eq!(shotgun_reload_effects(reloader, &finish), [Stop]);
+    let gun = fa.get(serial).unwrap();
+    assert!(!gun.busy());
+    assert_eq!((gun.magazine_ammo(), gun.chambered()), (10, 2));
+    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 22);
 }
 
 #[test]

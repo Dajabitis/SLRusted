@@ -82,7 +82,9 @@ pub struct Template {
     load_two_full_exit: f32,
     reload_end: Sequence,
     unload_start: Sequence,
+    unload_start_exit: f32,
     unload_loop: Sequence,
+    unload_empty_exit: f32,
     unload_end: Sequence,
     audio: Option<AudioTemplate>,
     /// Registered gunshot indices by remaining chamber count (`_shotClipPerBarrelIndex`).
@@ -179,6 +181,29 @@ impl Template {
                 })
                 .map(|transition| transition.exit_time)
         })?;
+        let unload_exit = |from: &str, to: &str, require_empty: bool| {
+            raw.animator.as_ref()?.layers.iter().find_map(|layer| {
+                let from = layer.states.iter().find(|state| state.name == from)?;
+                let to = layer.states.iter().find(|state| state.name == to)?;
+                from.transitions
+                    .iter()
+                    .find(|transition| {
+                        transition.destination_state == Some(to.index)
+                            && transition.has_exit_time
+                            && (0.0..=1.0).contains(&transition.exit_time)
+                            && if require_empty {
+                                transition.conditions.iter().any(|condition| {
+                                    condition.param == "ChamberedAmmo"
+                                        && condition.matches(0.0)
+                                        && !condition.matches(1.0)
+                                })
+                            } else {
+                                transition.conditions.is_empty()
+                            }
+                    })
+                    .map(|transition| transition.exit_time)
+            })
+        };
         Some(Self {
             action: action as u8,
             reloader: reloader as u8,
@@ -205,7 +230,9 @@ impl Template {
             load_two_full_exit,
             reload_end: by_name("DBB_reloadEnd")?,
             unload_start: by_name("DBB_unload_start")?,
+            unload_start_exit: unload_exit("DBB_unload_start", "DBB_unload_loop", false)?,
             unload_loop: by_name("DBB_unload_loop")?,
+            unload_empty_exit: unload_exit("DBB_unload_loop", "DBB_unload_end", true)?,
             unload_end: by_name("DBB_unload_end")?,
             audio,
             shot_clips,
@@ -691,8 +718,11 @@ impl State {
         serial: u16,
         bank: &mut dyn AmmoBank,
         out: &mut Vec<Effect>,
+        unload_event: bool,
     ) {
-        if self.reload.is_some() {
+        // PB1 only suppresses Pump during the reloader on the client prediction
+        // path. The server must process the Pump event from DBB_unload_loop.
+        if self.reload.is_some() && !unload_event {
             return;
         }
         if self.chambered > 0 {
@@ -702,8 +732,15 @@ impl State {
         self.cocked = tmpl.barrels;
         self.chambered = self.magazine_ammo().min(tmpl.barrels);
         self.set_magazine_ammo(self.magazine_ammo() - self.chambered);
-        out.push(tmpl.magazine_sync(serial, self.magazine));
-        out.push(tmpl.resync_rpc(self.chambered, self.cocked));
+        let magazine = tmpl.magazine_sync(serial, self.magazine);
+        let chambers = tmpl.resync_rpc(self.chambered, self.cocked);
+        if unload_event {
+            // Dedicated Pump resyncs its own module before ServerModifyAmmo
+            // publishes the concurrent magazine update.
+            out.extend([chambers, magazine]);
+        } else {
+            out.extend([magazine, chambers]);
+        }
     }
 
     /// `PullTrigger(clientside: false)`: fire up to `ShotsPerTriggerPull` cocked barrels.
@@ -909,7 +946,7 @@ impl State {
                 self.pump_job = None;
             }
             for _ in 0..pumps {
-                self.pump(tmpl, serial, bank, out);
+                self.pump(tmpl, serial, bank, out, false);
             }
         }
         self.update_reload(tmpl, table, serial, code, bank, ctx, now, out);
@@ -991,9 +1028,14 @@ impl State {
                 }
             }
             let looped = job.stage == Stage::Loop && job.sequence.loop_clip;
-            let finished = elapsed >= job.sequence.length;
             let stage = job.stage;
             let unloading = job.unloading;
+            let exit_time = if unloading && stage == Stage::Start {
+                job.sequence.length * tmpl.unload_start_exit
+            } else {
+                job.sequence.length
+            };
+            let finished = elapsed >= exit_time;
             let was_cancelled = job.cancelled;
             let loops = job.loops;
             let chambered = self.chambered;
@@ -1015,7 +1057,7 @@ impl State {
                 }
             }
             for _ in 0..pumps {
-                self.pump(tmpl, serial, bank, out);
+                self.pump(tmpl, serial, bank, out, unloading && stage == Stage::Loop);
             }
             let chambered = if pumps > 0 { self.chambered } else { chambered };
             let tube = if pumps > 0 {
@@ -1053,6 +1095,19 @@ impl State {
                     self.pump_remaining = tmpl.pickup.length;
                 }
                 return;
+            }
+            // The unload loop's empty-chamber transition fires before the clip
+            // ends. Check it after this iteration's authoritative Pump event.
+            if looped
+                && unloading
+                && chambered == 0
+                && elapsed >= job.sequence.length * tmpl.unload_empty_exit
+            {
+                job.stage = Stage::End;
+                job.sequence = tmpl.unload_end.clone();
+                job.next = 0;
+                job.started = now;
+                continue;
             }
             // DBB_loadTwo -> DBB_reloadEnd when LoadableAmmo == 0; the Animator's
             // exit time is extracted from the controller, not inferred from clip length.
