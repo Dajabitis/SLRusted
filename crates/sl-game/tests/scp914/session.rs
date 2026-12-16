@@ -268,7 +268,20 @@ impl Fixture {
 
     fn complete_and_read_outcomes(&mut self, setting: u8, mode: u8) -> Vec<Scp914ItemOutcome> {
         let (mut plugins, recorder) = self.observe_item_outcomes();
-        self.cycle(setting, mode);
+        let config = Config {
+            mode,
+            ..self.config
+        };
+        let controller = &mut self.session.scp914.as_mut().unwrap().controller;
+        *controller = crate::scp914::Controller::new(config, setting, true).unwrap();
+        assert_eq!(
+            controller.interact(interact::ACTIVATE, None),
+            Some(crate::scp914::Event::BeginCycle)
+        );
+        // Each update checks the phases before it decrements the countdown.
+        // Advance regular frames, including a frame strictly past zero.
+        self.run_cycle(config.total_sequence_time + 0.2);
+        assert!(!self.station().controller.upgrading());
         assert!(recorder.0.lock().unwrap().is_empty());
         assert!(
             !plugins.has_pending(),
