@@ -286,7 +286,11 @@ fn pb1_authored_explosion_alarm_uses_native_state_and_independent_additive_time(
             if let Some(Message::Spawn(spawn)) = Message::decode(packet).unwrap()
                 && ids.contains(&spawn.net_id)
             {
-                recovery.push((spawn.net_id, wire_state(&spawn.payload, true)));
+                let payload = spawn
+                    .payload
+                    .as_deref()
+                    .expect("alarm spawn has initial state");
+                recovery.push((spawn.net_id, wire_state(payload, true)));
             }
         }
     }
