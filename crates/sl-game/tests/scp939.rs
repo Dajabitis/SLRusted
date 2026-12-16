@@ -1082,6 +1082,107 @@ fn focus_enables_and_disables_soundtrack_mute() {
 }
 
 #[test]
+#[ignore = "requires extracted PB1 roles, schema and hazard prefab via SLRUSTED_TEST_DATA"]
+fn cloud_placement_cue_is_a_single_hazard_rpc_to_ready_observers() {
+    use sl_game::scp939::cloud_state;
+
+    // From the PB1 Mirror schema; do not generate the expected value from the
+    // implementation's method literal.
+    const PB1_CREATE_HASH: u16 = 18800;
+    let cue = |f: &mut Fixture, now: f64| {
+        let mut calls = Vec::new();
+        f.server.broadcast(now, |_| Vec::new());
+        while let Some(t) = f.server.poll_transmit() {
+            for packet in unbatch(&t.data).unwrap().1 {
+                if let Ok(Some(mirror_proto::Message::Rpc(call))) =
+                    mirror_proto::Message::decode(packet)
+                    && call.function_hash == PB1_CREATE_HASH
+                {
+                    assert_eq!(t.channel, sl_net::server::RELIABLE);
+                    assert!(call.payload.is_empty());
+                    calls.push((t.conn, call.net_id, call.component_index));
+                }
+            }
+        }
+        calls.sort_unstable();
+        calls
+    };
+    let mut f = fixture().expect("strict PB1 SCP-939 fixture");
+    let asset = f
+        .session
+        .scp939_cloud_asset_for_test()
+        .expect("PB1 hazard prefab");
+    assert!(f.server.is_ready(1) && f.server.is_ready(2));
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.0);
+    assert!(cue(&mut f, 1.0).is_empty());
+
+    // A tap creates a transient hazard but does not deploy it or play the create cue.
+    let index = f.params.cloud;
+    f.command(1, index, &[1], 1.1);
+    f.command(1, index, &[0], 1.11);
+    f.update(1.2);
+    assert_eq!(cloud_sync_vars(&f).unwrap().1, cloud_state::DESTROYED);
+    assert!(cue(&mut f, 1.2).is_empty());
+
+    let start = 1.3 + f.params.cloud_failed_cooldown;
+    f.command(1, index, &[1], start);
+    let (net_id, cloud) = f
+        .world
+        .objects()
+        .find(|(_, object)| {
+            object.asset_id == asset
+                && object.components[0].state().sync_vars.get(1) == [cloud_state::SPAWNING]
+        })
+        .expect("fresh cloud hazard");
+    let owner = f.players.get(1).unwrap().net_id;
+    assert_eq!(
+        cloud.components[0].state().sync_vars.get(2),
+        owner.to_le_bytes()
+    );
+    assert!(cue(&mut f, start).is_empty());
+
+    // A connection made ready after this spawn, with no hazard observer, must not
+    // get the effect just because it is ready.
+    f.server.on_connected(3, start + 0.01);
+    f.server.set_ready(3);
+    let min = f64::from(f.params.cloud_min_hold);
+    let max = f64::from(f.params.cloud_max_hold);
+    assert!(0.0 < min && min < max);
+    let charged = start + (min + max) / 2.0;
+    f.update(charged);
+    let hold_byte = f.world.get(net_id).unwrap().components[0]
+        .state()
+        .sync_vars
+        .get(0)[0];
+    assert!((1..255).contains(&hold_byte));
+    assert!(cue(&mut f, charged).is_empty());
+    f.command(1, index, &[0], charged + 0.01);
+    assert!(cue(&mut f, charged + 0.01).is_empty());
+
+    f.update(charged + 0.02);
+    assert_eq!(
+        f.world.get(net_id).unwrap().components[0]
+            .state()
+            .sync_vars
+            .get(1),
+        [cloud_state::CREATED],
+    );
+    assert_eq!(
+        cue(&mut f, charged + 0.02),
+        vec![(1, net_id, 0), (2, net_id, 0)],
+        "one empty placement RPC on the hazard to the owner and existing observer",
+    );
+    f.update(charged + 0.03);
+    assert!(
+        cue(&mut f, charged + 0.03).is_empty(),
+        "no replay on later ticks"
+    );
+    println!("PB1_SCP939_CLOUD_PLACEMENT_CUE_VERIFIED=1");
+}
+
+#[test]
 fn cloud_amnesias_a_player_inside() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);

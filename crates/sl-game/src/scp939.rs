@@ -305,6 +305,8 @@ pub enum Action {
         /// `_syncHoldTime` at creation: always 0 (the instance syncs it as the key is held).
         hold_byte: u8,
     },
+    /// The successfully placed hazard announces its audio/model cue once.
+    PlayCloudCreateSound,
     DestroyCloud,
     RetireCloud(Box<Cloud>),
 }
@@ -909,6 +911,7 @@ impl Scp939 {
         // ClientProcessRpc shifts the placed cooldown's initial time by the duration.
         self.cloud_cooldown.initial_time += f64::from(duration);
         out.push(self.cloud_rpc(p));
+        out.push(Action::PlayCloudCreateSound);
         true
     }
 
