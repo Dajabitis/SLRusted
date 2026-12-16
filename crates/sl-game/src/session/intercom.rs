@@ -144,9 +144,11 @@ impl IntercomRuntime {
             })
             .map(|p| p.conn)
             .collect();
+        let previous_state = self.machine.state;
         let transition = self.machine.update(now, &eligible, false);
         match transition {
-            Transition::None if self.initialized => return,
+            // PB1 Intercom.Update also replicates Cooldown -> Ready without a clip.
+            Transition::None if self.initialized && self.machine.state == previous_state => return,
             Transition::None => {}
             Transition::StartClip | Transition::EndClip => {
                 self.play_clip(transition == Transition::StartClip, world, server, now);
@@ -344,5 +346,146 @@ impl super::Session {
         if let Some(intercom) = &mut self.intercom {
             intercom.remove_override(conn);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mirror_proto::{
+        Message,
+        component::{ComponentState, SyncVars},
+        unbatch,
+    };
+    use sl_net::world::NetObject;
+    use sl_proto::templates::BehaviourTemplate;
+
+    fn clips(server: &mut MirrorServer, intercom_id: u32, at: f64) -> Vec<u8> {
+        server.flush(at);
+        let mut clips = Vec::new();
+        while let Some(tx) = server.poll_transmit() {
+            for frame in unbatch(&tx.data).unwrap().1 {
+                if let Some(Message::Rpc(call)) = Message::decode(frame).unwrap()
+                    && call.net_id == intercom_id
+                    && call.function_hash == function_hash(PLAY_CLIP)
+                {
+                    assert_eq!(tx.channel, RELIABLE);
+                    assert_eq!(call.payload.len(), 1);
+                    clips.push(call.payload[0]);
+                }
+            }
+        }
+        clips
+    }
+
+    #[test]
+    fn pb1_cooldown_republishes_ready_without_an_extra_intercom_clip() {
+        let schema = serde_json::from_value::<Schema>(json!({
+            "messages": [], "behaviours": [], "generated_writers": {},
+            "writers": {
+                "System.Byte": "Mirror.NetworkWriterExtensions::WriteByte",
+                "System.Double": "Mirror.NetworkWriterExtensions::WriteDouble"
+            }
+        }))
+        .unwrap();
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 1,
+            server_only: false,
+            object: "Intercom".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![BehaviourTemplate {
+                script: SCRIPT.into(),
+                path: "Intercom".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![2], vec![vec![0], vec![0; 8]]), 0),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: vec![
+                    ("_state".into(), "System.Byte".into()),
+                    ("_nextTime".into(), "System.Double".into()),
+                ],
+                effects: Vec::new(),
+                settings: [
+                    ("range".into(), json!(5.3)),
+                    ("wakeup_time".into(), json!(1.5)),
+                    ("sustain_time".into(), json!(0.8)),
+                ]
+                .into(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+        let mut server = MirrorServer::new(Default::default());
+        let mut world = World::new();
+        let intercom_id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        server.on_connected(1, 0.0);
+        world
+            .add_player(&mut server, 1, NetObject::new(0, 2, vec![]), 0.0)
+            .unwrap();
+        let mut intercom =
+            IntercomRuntime::new(intercom_id, &template, [0.0; 3], 5.0, 10.0).unwrap();
+        let mut voices = Voice::default();
+        let candidates = [Candidate {
+            conn: 1,
+            human: true,
+            muted: false,
+            position: [1.0, 0.0, 0.0],
+        }];
+        let vars = |world: &World| {
+            world.get(intercom_id).unwrap().components[0]
+                .state()
+                .sync_vars
+                .clone()
+        };
+
+        assert!(voices.check_rate_limit(1, 1.0));
+        intercom.update(&schema, &mut world, &mut server, &voices, &candidates, 1.0);
+        assert_eq!(vars(&world).get(0), [State::Starting as u8]);
+        assert_eq!(clips(&mut server, intercom_id, 1.0), [1]);
+
+        intercom.update(&schema, &mut world, &mut server, &voices, &candidates, 2.5);
+        assert_eq!(vars(&world).get(0), [State::InUse as u8]);
+        assert!(clips(&mut server, intercom_id, 2.5).is_empty());
+
+        intercom.update(&schema, &mut world, &mut server, &voices, &candidates, 3.5);
+        assert_eq!(vars(&world).get(0), [State::Cooldown as u8]);
+        assert_eq!(vars(&world).get(1), 13.5_f64.to_le_bytes());
+        assert_eq!(clips(&mut server, intercom_id, 3.5), [0]);
+        world.get_mut(intercom_id).unwrap().components[0]
+            .state_mut()
+            .sync_vars
+            .clear_dirty();
+
+        intercom.update(
+            &schema,
+            &mut world,
+            &mut server,
+            &voices,
+            &candidates,
+            13.25,
+        );
+        assert_eq!(vars(&world).get(0), [State::Cooldown as u8]);
+        assert_eq!(vars(&world).dirty_bits(), 0);
+
+        intercom.update(&schema, &mut world, &mut server, &voices, &candidates, 13.5);
+        assert_eq!(intercom.state(), State::Ready);
+        let ready = vars(&world);
+        assert_eq!(ready.get(0), [State::Ready as u8]);
+        assert_eq!(ready.get(1), 13.5_f64.to_le_bytes());
+        assert_eq!(ready.dirty_bits(), 1, "only _state needs replication");
+        assert!(clips(&mut server, intercom_id, 13.5).is_empty());
     }
 }
