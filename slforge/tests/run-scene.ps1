@@ -3,11 +3,13 @@ param(
     [Parameter(Mandatory = $true)][string]$Data,
     [switch]$CosmeticProbe,
     [switch]$PlayerViewProbe,
-    [switch]$Scp049OutcomeProbe
+    [switch]$Scp049OutcomeProbe,
+    [switch]$WaitingForPlayersProbe
 )
 # Isolated embedded Session, not a server. No sockets or real client.
 $ErrorActionPreference = 'Stop'
-if (($CosmeticProbe -and $PlayerViewProbe) -or ($Scp049OutcomeProbe -and ($CosmeticProbe -or $PlayerViewProbe))) {
+$requestedProbes = @($CosmeticProbe, $PlayerViewProbe, $Scp049OutcomeProbe, $WaitingForPlayersProbe)
+if (@($requestedProbes | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one embedded fixture'
 }
 Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../..'))
@@ -58,6 +60,10 @@ try {
         $entries = [ordered]@{'scp049-outcome-probe'='Scp049OutcomeProbe'}
         $test = 'slforge::tests::public_api::outcome_event_fixture::scp049_outcome_event_reaches_coreclr_and_retires'
         $proof = 'SLFORGE_MIXED_OUTCOME_CONTRACT_VERIFIED=1$'
+    } elseif ($WaitingForPlayersProbe) {
+        $entries = [ordered]@{'waiting-for-players-probe'='WaitingForPlayersProbe'}
+        $test = 'slforge::tests::public_api::waiting_for_players_fixture::waiting_for_players_entered_reaches_coreclr_once_and_retires'
+        $proof = '^SLFORGE_WAITING_FOR_PLAYERS_CORECLR_RUST_LIFETIME_OK=1$'
     } elseif ($CosmeticProbe) {
         $entries = [ordered]@{'cosmetic-probe'='CosmeticProbe'; 'cosmetic-control'='CosmeticControl'}
         $test = 'slforge::tests::public_api::cosmetic_fixture::cosmetic_delivery_round_trip'

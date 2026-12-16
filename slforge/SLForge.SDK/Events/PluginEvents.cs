@@ -110,6 +110,9 @@ public interface IPluginEvents
 
     /// <summary>Subscribes when a round starts (after assignment). Informational only.</summary>
     IDisposable RoundStarted(Action<RoundStartedEvent> handler, int priority = 0);
+    /// <summary>Observes the first lobby entry for a committed live scene. No replay or cancellation.</summary>
+    IDisposable WaitingForPlayersEntered(Action<WaitingForPlayersEnteredEvent> handler, int priority = 0) =>
+        throw new NotSupportedException("This event provider does not support lobby-entry notifications");
 
     /// <summary>Subscribes when a round finishes. Informational only.</summary>
     IDisposable RoundEnded(Action<RoundEndedEvent> handler, int priority = 0);
@@ -477,6 +480,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<ElevatorUsedEvent> elevatorUsedHandlers;
     readonly EventChannel<LockerToggledEvent> lockerToggledHandlers;
     readonly EventChannel<RoundStartedEvent> roundStartedHandlers;
+    readonly EventChannel<WaitingForPlayersEnteredEvent> lobbyEntryHandlers = new();
     readonly EventChannel<RoundEndedEvent> roundEndedHandlers;
     readonly EventChannel<WaveSpawnedEvent> waveSpawnedHandlers;
     readonly EventChannel<WarheadStartedEvent> warheadStartedHandlers;
@@ -694,6 +698,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public IDisposable RoundStarted(Action<RoundStartedEvent> handler, int priority = 0) =>
         roundStartedHandlers.Subscribe(handler, priority);
 
+    public IDisposable WaitingForPlayersEntered(Action<WaitingForPlayersEnteredEvent> handler, int priority = 0) =>
+        lobbyEntryHandlers.Subscribe(handler, priority);
+
     public IDisposable RoundEnded(Action<RoundEndedEvent> handler, int priority = 0) =>
         roundEndedHandlers.Subscribe(handler, priority);
 
@@ -873,6 +880,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasElevatorUsedSubscribers => elevatorUsedHandlers.HasSubscribers;
     internal bool HasLockerToggledSubscribers => lockerToggledHandlers.HasSubscribers;
     internal bool HasRoundStartedSubscribers => roundStartedHandlers.HasSubscribers;
+    internal bool HasWaitingForPlayersEnteredSubscribers => lobbyEntryHandlers.HasSubscribers;
     internal bool HasRoundEndedSubscribers => roundEndedHandlers.HasSubscribers;
     internal bool HasWaveSpawnedSubscribers => waveSpawnedHandlers.HasSubscribers;
     internal bool HasWarheadSubscribers =>
@@ -1033,6 +1041,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
 
     internal void DispatchRoundStarted(RoundStartedEvent value, Action<Exception> onError) =>
         roundStartedHandlers.Dispatch(value, onError);
+    internal void DispatchWaitingForPlayersEntered(WaitingForPlayersEnteredEvent value, Action<Exception> onError) =>
+        lobbyEntryHandlers.Dispatch(value, onError);
 
     internal void DispatchRoundEnded(RoundEndedEvent value, Action<Exception> onError) =>
         roundEndedHandlers.Dispatch(value, onError);
@@ -1186,6 +1196,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         elevatorUsedHandlers.Clear();
         lockerToggledHandlers.Clear();
         roundStartedHandlers.Clear();
+        lobbyEntryHandlers.Clear();
         roundEndedHandlers.Clear();
         waveSpawnedHandlers.Clear();
         warheadStartedHandlers.Clear();

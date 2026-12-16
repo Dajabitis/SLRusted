@@ -646,7 +646,7 @@ pub struct LockerToggled {
     pub opened: bool,
 }
 
-/// One live scene entered the lobby (after-only, Rust bus only).
+/// One live scene entered the lobby (after-only).
 /// This does not represent a player joining or the round starting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WaitingForPlayersEntered {

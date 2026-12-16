@@ -22,8 +22,8 @@ use sl_plugin_api::{
     ReloadCancelled, ReloadCompleted, ReloadStarted, RoleChangeCompleted, RoundEnded,
     RoundRestartRequested, RoundRestarted, RoundStarted, Scp914Activated, Scp914CycleCompleted,
     Scp914KnobChanged, ShotFired, SpectatingTargetChanged, TeslaShocked, ThrowableThrown,
-    VoiceChannelChanged, VoiceStartedTransmitting, WarheadCancelled, WarheadDetonated,
-    WarheadLeverToggled, WarheadPanelUnlocked, WarheadStarted, WaveSpawned,
+    VoiceChannelChanged, VoiceStartedTransmitting, WaitingForPlayersEntered, WarheadCancelled,
+    WarheadDetonated, WarheadLeverToggled, WarheadPanelUnlocked, WarheadStarted, WaveSpawned,
 };
 
 mod damage_patch;
@@ -373,6 +373,7 @@ type ManagedCustomEffectBefore = unsafe extern "system" fn(*mut NativeCustomEffe
 type ManagedCustomEffect = unsafe extern "system" fn(*const NativeCustomEffect) -> i32;
 type ManagedAbilityUsed = unsafe extern "system" fn(*const NativeAbilityUsed) -> i32;
 type ManagedRoundEvent = unsafe extern "system" fn(*const NativeRoundEvent) -> i32;
+type ManagedWaitingForPlayersEntered = unsafe extern "system" fn(scene_id: u64) -> i32;
 type ManagedWorldEvent = unsafe extern "system" fn(*const NativeWorldEvent) -> i32;
 type ManagedShotFired = unsafe extern "system" fn(*const NativeShotFired) -> i32;
 type ManagedAttachmentChanged = unsafe extern "system" fn(*const NativeAttachmentChanged) -> i32;
@@ -829,6 +830,7 @@ pub struct Host {
     door_interacted: Option<ManagedFunction<ManagedWorldEvent>>,
     elevator_used: Option<ManagedFunction<ManagedWorldEvent>>,
     locker_toggled: Option<ManagedFunction<ManagedWorldEvent>>,
+    waiting_for_players_entered: Option<ManagedFunction<ManagedWaitingForPlayersEntered>>,
     round_started: Option<ManagedFunction<ManagedRoundEvent>>,
     round_ended: Option<ManagedFunction<ManagedRoundEvent>>,
     wave_spawned: Option<ManagedFunction<ManagedRoundEvent>>,
@@ -1094,6 +1096,12 @@ impl Host {
                 pdcstr!("HostLockerToggled"),
             )
             .map_err(|e| e.to_string())?;
+        let waiting_for_players_entered = loader
+            .get_function_with_unmanaged_callers_only::<ManagedWaitingForPlayersEntered>(
+                name,
+                pdcstr!("HostWaitingForPlayersEnteredV1"),
+            )
+            .ok();
         let round_started = loader
             .get_function_with_unmanaged_callers_only::<ManagedRoundEvent>(
                 name,
@@ -1679,6 +1687,7 @@ impl Host {
             door_interacted: Some(door_interacted),
             elevator_used: Some(elevator_used),
             locker_toggled: Some(locker_toggled),
+            waiting_for_players_entered,
             round_started: Some(round_started),
             round_ended: Some(round_ended),
             wave_spawned: Some(wave_spawned),
@@ -2605,6 +2614,19 @@ impl Host {
         let status = unsafe { (callback)(&value) };
         if status != 0 {
             return Err(format!("managed {label} event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn waiting_for_players_entered(&self, event: &WaitingForPlayersEntered) -> Result<(), String> {
+        let Some(callback) = &self.waiting_for_players_entered else {
+            return Ok(());
+        };
+        let _guard = self.enter_callback()?;
+        // SAFETY: the optional V1 managed entry takes exactly one copied u64.
+        let status = unsafe { (callback)(event.scene_id) };
+        if status != 0 {
+            return Err(format!("managed lobby-entry event failed: {status}"));
         }
         Ok(())
     }
@@ -4292,6 +4314,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
     if host.locker_toggled.is_some() {
         subscribe!(LockerToggled, |h: &Host, e: &mut LockerToggled| h
             .locker_toggled(e));
+    }
+    if host.waiting_for_players_entered.is_some() {
+        subscribe!(
+            WaitingForPlayersEntered,
+            |h: &Host, e: &mut WaitingForPlayersEntered| h.waiting_for_players_entered(e)
+        );
     }
     if host.round_started.is_some() {
         subscribe!(RoundStarted, |h: &Host, e: &mut RoundStarted| h

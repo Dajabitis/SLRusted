@@ -10,6 +10,19 @@ public enum RoundWinner
     Draw = 4,
 }
 
+/// <summary>The first lobby entry of a committed live scene (after-only, not a player join).</summary>
+public sealed class WaitingForPlayersEnteredEvent
+{
+    internal WaitingForPlayersEnteredEvent(ulong sceneId)
+    {
+        if (sceneId == 0) throw new ArgumentOutOfRangeException(nameof(sceneId));
+        SceneId = sceneId;
+    }
+
+    /// <summary>Process-local scene identity, not a live game object or player handle.</summary>
+    public ulong SceneId { get; }
+}
+
 /// <summary>A round started and its initial roles were assigned (after-only).</summary>
 public sealed class RoundStartedEvent
 {

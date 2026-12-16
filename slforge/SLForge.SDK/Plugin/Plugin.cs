@@ -59,6 +59,7 @@ public abstract partial class Plugin
     readonly Action<Exception> elevatorUsedError;
     readonly Action<Exception> lockerToggledError;
     readonly Action<Exception> roundStartedError;
+    readonly Action<Exception> waitingForPlayersEnteredError;
     readonly Action<Exception> roundEndedError;
     readonly Action<Exception> waveSpawnedError;
     readonly Action<Exception> warheadStartedError;
@@ -142,6 +143,7 @@ public abstract partial class Plugin
         elevatorUsedError = error => Log.Error($"ElevatorUsed handler failed: {error}");
         lockerToggledError = error => Log.Error($"LockerToggled handler failed: {error}");
         roundStartedError = error => Log.Error($"RoundStarted handler failed: {error}");
+        waitingForPlayersEnteredError = error => Log.Error($"WaitingForPlayersEntered handler failed: {error}");
         roundEndedError = error => Log.Error($"RoundEnded handler failed: {error}");
         waveSpawnedError = error => Log.Error($"WaveSpawned handler failed: {error}");
         warheadStartedError = error => Log.Error($"WarheadStarted handler failed: {error}");
@@ -226,6 +228,7 @@ public abstract partial class Plugin
     internal bool HasElevatorUsedSubscribers => subscriptions.HasElevatorUsedSubscribers;
     internal bool HasLockerToggledSubscribers => subscriptions.HasLockerToggledSubscribers;
     internal bool HasRoundStartedSubscribers => subscriptions.HasRoundStartedSubscribers;
+    internal bool HasWaitingForPlayersEnteredSubscribers => subscriptions.HasWaitingForPlayersEnteredSubscribers;
     internal bool HasRoundEndedSubscribers => subscriptions.HasRoundEndedSubscribers;
     internal bool HasWaveSpawnedSubscribers => subscriptions.HasWaveSpawnedSubscribers;
     internal bool HasWarheadSubscribers => subscriptions.HasWarheadSubscribers;
@@ -351,6 +354,8 @@ public abstract partial class Plugin
 
     internal void DispatchRoundStartedTyped(RoundStartedEvent value) =>
         subscriptions.DispatchRoundStarted(value, roundStartedError);
+    internal void DispatchWaitingForPlayersEnteredTyped(WaitingForPlayersEnteredEvent value) =>
+        subscriptions.DispatchWaitingForPlayersEntered(value, waitingForPlayersEnteredError);
 
     internal void DispatchRoundEndedTyped(RoundEndedEvent value) =>
         subscriptions.DispatchRoundEnded(value, roundEndedError);

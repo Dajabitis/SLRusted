@@ -141,7 +141,7 @@ Use [C# example](../slforge/tests/FixturePlugin/AdminCommands.cs) and [Rust exam
 | EV InteractingDoorEventArgs, PickingUpItemEventArgs; map events | L PlayerPickingUpItemEventArgs; N DoorVariant | bus item, world, round and ability notices | `ItemPickedUp/DoorInteracted/RoundStarted/AbilityUsed` | PARTIAL 2/4 | Post notifications cannot veto. No broad pre-interaction or map generation hook demonstrated. |
 | Event traffic with no subscribers | SLForge dispatch, not a 15.0 wrapper | `has_handlers` guard | existing managed interest path | UNVERIFIED 1/2 | R command absent before load/after shutdown; M unknown after unload. No independent zero-subscriber interop counter measured. |
 
-### Rust lobby-entry notification
+### Rust and C# lobby-entry notification
 
 Register `Registration::on_waiting_for_players_entered` before the scene
 starts to reset per-scene effect state or prepare a role-play lobby.
@@ -157,7 +157,17 @@ does not repeat when the lobby timer resets. The Rust opt-in host runs
 handlers on its regular `Plugins::drain`. There is no replay for late
 subscribers, and a delayed callback is skipped if its scene was replaced.
 Check `game.round()` if the callback also requires the round not to have
-started at delivery. This does not add a C# event or change ABI22.
+started at delivery.
+
+Managed plugins can subscribe with Events.WaitingForPlayersEntered to receive
+the same committed event's UInt64 SceneId. It is an observation, not a Unity
+object handle or a veto. On the managed path the callback observes the commit
+synchronously; post subsequent owner work if needed and check the target scene
+before applying it. Disposing the subscription or unloading its plugin stops
+delivery. There is no replay on load or reload. The scalar callback is optional:
+older hosts still load without it. It adds no struct or table slot to ABI22.
+Use the isolated run-scene.ps1 -WaitingForPlayersProbe fixture to verify both
+language consumers and managed generation retirement without a client.
 
 ### Rust door animation snapshots
 
