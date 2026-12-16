@@ -1,10 +1,10 @@
-//! Automatic PB1 teammate contours for the verified base character models.
+//! PB1 teammate contours and the ordinary Corroding status contour.
 //!
 //! ServerRoleSetFinalize distributes OutlineAdd after the client creates its role model.
 //! The client owns the distance fade, POV selection and model teardown; a Distance modifier
-//! has no synchronized editable values. This is not the admin/dynamic outline subsystem.
+//! has no synchronized editable values. No generic/admin outline API is exposed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use mirror_proto::{NetworkWriter, message_id, pack, stable_hash};
 use sl_net::server::RELIABLE;
@@ -12,14 +12,21 @@ use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
 use super::Session;
+use crate::effects::Effect;
+use crate::players::Players;
 use crate::roles::{role, team};
 
 const ADD: &str = "Effects.Outlines.OutlineAddMessage";
+const REMOVE: &str = "Effects.Outlines.OutlineRemoveMessage";
 const TEAM_EFFECT: &str = "Effects.Outlines.TeamBasedOutlineEffect";
+const ROLE_EFFECT: &str = "Effects.Outlines.RoleBasedOutlineEffect";
 const DISTANCE_MODIFIER: &str = "Effects.Outlines.OutlineModifiers.DistanceBasedOutlineModifier";
 
 #[derive(Clone, Copy)]
 struct Profile {
+    only_role: Option<i8>,
+    priority: i32,
+    see_through_walls: bool,
     team: u8,
     excluded: Option<i8>,
     color: [f32; 4],
@@ -30,10 +37,28 @@ struct Profile {
 impl Profile {
     // PB1's Scp953 role field and the classic SCP model prefabs have the same values.
     const SCP: Self = Self {
+        only_role: None,
+        priority: 100,
+        see_through_walls: true,
         team: team::SCPS,
         excluded: None,
         color: [1.0; 4],
         distance: [5.0, 5.0, 75.0, 15.0],
+    };
+
+    // Dedicated PB1 Corroding component: role-limited and occluded by walls.
+    const CORRODING: Self = Self {
+        only_role: Some(role::SCP_106),
+        priority: 0,
+        see_through_walls: false,
+        color: [
+            f32::from_bits(0x3ea9_cb28),
+            f32::from_bits(0x3e60_3d3e),
+            f32::from_bits(0x3eb2_b78c),
+            1.0,
+        ],
+        distance: [0.5, 1.0, 25.0, 10.0],
+        ..Self::SCP
     };
 
     fn for_role(role: i8) -> Option<Self> {
@@ -52,6 +77,7 @@ impl Profile {
                 excluded: Some(role::SCP_079),
                 color: [1.0, 0.0, f32::from_bits(0x3f54_6480), 1.0],
                 distance: [0.5, 2.0, 60.0, 40.0],
+                ..Self::SCP
             }),
             role::ZOMBIE_FLAMINGO => Some(Self {
                 excluded: Some(role::SCP_079),
@@ -66,7 +92,10 @@ impl Profile {
         // OutlineEffect.CanBeSentTo: real SpectatorRole subclasses receive the effect so
         // their client can evaluate the selected POV later, independent of the current POV.
         matches!(recipient_role, role::SPECTATOR | role::OVERWATCH)
-            || (recipient_team == i32::from(self.team) && self.excluded != Some(recipient_role))
+            || self.only_role.map_or_else(
+                || recipient_team == i32::from(self.team) && self.excluded != Some(recipient_role),
+                |role| role == recipient_role,
+            )
     }
 }
 
@@ -81,50 +110,73 @@ impl Active {
     fn packed(self) -> Vec<u8> {
         let p = self.profile;
         let mut w = NetworkWriter::new();
-        w.write_i32(stable_hash(TEAM_EFFECT))
+        let kind = if p.only_role.is_some() {
+            ROLE_EFFECT
+        } else {
+            TEAM_EFFECT
+        };
+        w.write_i32(stable_hash(kind))
             .write_i32(self.id)
             .write_u32(self.net_id)
-            .write_i32(100);
+            .write_i32(p.priority);
         for channel in p.color {
             w.write_f32(channel);
         }
         w.write_f32(10.0)
             .write_f32(0.0)
-            .write_bool(true)
+            .write_bool(p.see_through_walls)
             .write_bool(false)
             .write_i32(1)
             .write_i32(stable_hash(DISTANCE_MODIFIER));
         for distance in p.distance {
             w.write_f32(distance);
         }
-        w.write_u8(p.team)
-            .write_i32(i32::from(p.excluded.is_some()));
-        if let Some(role) = p.excluded {
-            w.write_i8(role);
+        if let Some(role) = p.only_role {
+            w.write_i32(1).write_i8(role);
+        } else {
+            w.write_u8(p.team)
+                .write_i32(i32::from(p.excluded.is_some()));
+            if let Some(role) = p.excluded {
+                w.write_i8(role);
+            }
         }
         pack(message_id(ADD), w.as_bytes())
+    }
+
+    fn remove_packed(self) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u32(self.net_id).write_i32(self.id);
+        pack(message_id(REMOVE), w.as_bytes())
     }
 }
 
 pub(super) struct Outlines {
     enabled: bool,
+    corroding_enabled: bool,
     next_id: i32,
     current: HashMap<ConnectionId, Active>,
+    corroding: HashMap<ConnectionId, Active>,
+    pending_corroding: BTreeSet<ConnectionId>,
     ready_clients: HashSet<ConnectionId>,
 }
 
 impl Outlines {
     pub(super) fn new(schema: &sl_proto::Schema) -> Self {
+        // Older schemas and synthetic fixtures do not receive unknown messages.
+        let has = |name| {
+            schema
+                .messages
+                .iter()
+                .any(|m| m.name == name && m.id == message_id(name))
+        };
+        let enabled = schema.game_version.as_deref() == Some("15.0.0") && has(ADD);
         Self {
-            // PB1 profile constants are specific to the 15.0 asset data. Older schemas
-            // and synthetic schema fixtures do not receive unknown gameplay messages.
-            enabled: schema.game_version.as_deref() == Some("15.0.0")
-                && schema
-                    .messages
-                    .iter()
-                    .any(|m| m.name == ADD && m.id == message_id(ADD)),
+            enabled,
+            corroding_enabled: enabled && has(REMOVE),
             next_id: 0,
             current: HashMap::new(),
+            corroding: HashMap::new(),
+            pending_corroding: BTreeSet::new(),
             ready_clients: HashSet::new(),
         }
     }
@@ -143,6 +195,14 @@ impl Outlines {
     pub(super) fn retire_model(&mut self, conn: ConnectionId) {
         // Returning a CharacterModel destroys its outline controller without Remove.
         self.current.remove(&conn);
+        self.corroding.remove(&conn);
+        self.pending_corroding.remove(&conn);
+    }
+
+    pub(super) fn note_corroding(&mut self, conn: ConnectionId) {
+        if self.corroding_enabled && conn != HOST_CONNECTION {
+            self.pending_corroding.insert(conn);
+        }
     }
 
     fn replace(&mut self, conn: ConnectionId, net_id: u32, role: i8) {
@@ -153,19 +213,40 @@ impl Outlines {
     }
 
     fn add(&mut self, conn: ConnectionId, net_id: u32, profile: Profile) {
-        if !self.enabled || conn == HOST_CONNECTION {
-            return;
+        if self.enabled
+            && conn != HOST_CONNECTION
+            && let Some(visual) = self.allocate(net_id, profile)
+        {
+            self.current.insert(conn, visual);
         }
-        if let Some(next) = self.next_id.checked_add(1) {
-            self.current.insert(
-                conn,
-                Active {
-                    net_id,
-                    id: self.next_id,
-                    profile,
-                },
-            );
-            self.next_id = next;
+    }
+
+    fn allocate(&mut self, net_id: u32, profile: Profile) -> Option<Active> {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1)?;
+        Some(Active {
+            net_id,
+            id,
+            profile,
+        })
+    }
+
+    fn set_corroding(
+        &mut self,
+        owner: ConnectionId,
+        net_id: u32,
+        enabled: bool,
+    ) -> Option<(Active, Vec<u8>)> {
+        if enabled {
+            if self.corroding.contains_key(&owner) || !self.corroding_enabled {
+                return None;
+            }
+            let visual = self.allocate(net_id, Profile::CORRODING)?;
+            self.corroding.insert(owner, visual);
+            Some((visual, visual.packed()))
+        } else {
+            let visual = self.corroding.remove(&owner)?;
+            Some((visual, visual.remove_packed()))
         }
     }
 
@@ -246,21 +327,62 @@ impl Session {
         now: f64,
     ) {
         if let Some(&visual) = self.teammate_outlines.current.get(&owner) {
-            let packet = visual.packed();
-            for &receiver in &self.order {
-                // Initial RoleSyncInfoPack has not created the peers' models at this client.
-                if !self.pending_pack.contains(&receiver)
-                    && self.teammate_outlines.can_address(
-                        owner,
-                        visual,
-                        receiver,
-                        self.outline_audience(receiver),
-                        world,
-                        server,
-                    )
-                {
-                    server.send_packed(receiver, &packet, RELIABLE, now);
-                }
+            self.broadcast_outline(owner, visual, &visual.packed(), world, server, now);
+        }
+    }
+
+    fn broadcast_outline(
+        &self,
+        owner: ConnectionId,
+        visual: Active,
+        packet: &[u8],
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        for &receiver in &self.order {
+            // Initial RoleSyncInfoPack has not created the peers' models at this client.
+            if !self.pending_pack.contains(&receiver)
+                && self.teammate_outlines.can_address(
+                    owner,
+                    visual,
+                    receiver,
+                    self.outline_audience(receiver),
+                    world,
+                    server,
+                )
+            {
+                server.send_packed(receiver, packet, RELIABLE, now);
+            }
+        }
+    }
+
+    pub(super) fn sync_corroding_outlines(
+        &mut self,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        for owner in std::mem::take(&mut self.teammate_outlines.pending_corroding) {
+            let Some(handle) = players.get(owner) else {
+                continue;
+            };
+            // Only ordinary FPC model lifetimes here. SCP-953 can replace its
+            // model without a role change; don't synthesize a mark on that path.
+            if !self.role(owner).is_some_and(|r| {
+                r.is_alive() && crate::roles::is_fpc(r.role) && r.role != role::SCP_953
+            }) {
+                continue;
+            }
+            let enabled = self
+                .effects
+                .active(owner, Effect::Corroding, self.simulation_now);
+            if let Some((visual, packet)) =
+                self.teammate_outlines
+                    .set_corroding(owner, handle.net_id, enabled)
+            {
+                self.broadcast_outline(owner, visual, &packet, world, server, now);
             }
         }
     }
@@ -277,12 +399,18 @@ impl Session {
         }
         let audience = self.outline_audience(receiver);
         for &target in &self.order {
-            if let Some(&visual) = self.teammate_outlines.current.get(&target)
-                && self
+            let teammate = self.teammate_outlines.current.get(&target);
+            let corroding = self.teammate_outlines.corroding.get(&target).filter(|_| {
+                self.effects
+                    .active(target, Effect::Corroding, self.simulation_now)
+            });
+            for &visual in teammate.into_iter().chain(corroding) {
+                if self
                     .teammate_outlines
                     .can_address(target, visual, receiver, audience, world, server)
-            {
-                server.send_packed(receiver, &visual.packed(), RELIABLE, now);
+                {
+                    server.send_packed(receiver, &visual.packed(), RELIABLE, now);
+                }
             }
         }
     }
@@ -327,6 +455,48 @@ mod tests {
                 0, 1, 0, 0, 0, 0x75, 0x85, 0x32, 0xc9, 0, 0, 160, 64, 0, 0, 160, 64, 0, 0, 150, 66,
                 0, 0, 112, 65, 0, 0, 0, 0, 0,
             ]
+        );
+    }
+
+    #[test]
+    fn pb1_corroding_add_and_remove_match_the_native_role_based_codec() {
+        let contour = Active {
+            net_id: 0x0102_0304,
+            id: 4,
+            profile: Profile::CORRODING,
+        };
+        assert_eq!(
+            contour.packed(),
+            [
+                174, 164, 176, 219, 179, 32, 4, 0, 0, 0, 4, 3, 2, 1, 0, 0, 0, 0, 40, 203, 169, 62,
+                62, 61, 96, 62, 140, 183, 178, 62, 0, 0, 128, 63, 0, 0, 32, 65, 0, 0, 0, 0, 0, 0,
+                1, 0, 0, 0, 117, 133, 50, 201, 0, 0, 0, 63, 0, 0, 128, 63, 0, 0, 200, 65, 0, 0, 32,
+                65, 1, 0, 0, 0, 3
+            ]
+        );
+        assert_eq!(
+            contour.remove_packed(),
+            [0x5b, 0xc9, 4, 3, 2, 1, 4, 0, 0, 0]
+        );
+        assert!(
+            contour
+                .profile
+                .can_send(role::SCP_106, i32::from(team::SCPS))
+        );
+        assert!(
+            contour
+                .profile
+                .can_send(role::SPECTATOR, i32::from(team::DEAD))
+        );
+        assert!(
+            !contour
+                .profile
+                .can_send(role::SCP_049, i32::from(team::SCPS))
+        );
+        assert!(
+            !contour
+                .profile
+                .can_send(role::CLASS_D, i32::from(team::CLASS_D))
         );
     }
 

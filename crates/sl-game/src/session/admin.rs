@@ -1337,6 +1337,13 @@ impl Session {
         self.drain_item_events(server, players);
         self.drain_world_events(server, players);
         let pending = std::mem::take(&mut self.effects.pending_changes);
+        // Keep the visual lifecycle on the real status changes, even when no
+        // plugin subscribes. At the owner update, resolve only the final state.
+        for &(conn, effect, _) in &pending {
+            if effect == crate::effects::Effect::Corroding {
+                self.teammate_outlines.note_corroding(conn);
+            }
+        }
         if pending.is_empty()
             || !server
                 .plugin_events()

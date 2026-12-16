@@ -225,6 +225,104 @@ impl Fixture {
     }
 }
 
+#[test]
+fn pb1_corroding_outline_is_targeted_replayed_and_removed_on_expiry() {
+    let Some(mut f) = fixture() else { return };
+    let victim = f.players.get(2).unwrap().net_id;
+    let add = message_id("Effects.Outlines.OutlineAddMessage");
+    let remove = message_id("Effects.Outlines.OutlineRemoveMessage");
+    let pack_id = message_id(sl_game::roles::ROLE_SYNC_INFO_PACK);
+
+    let collect = |f: &mut Fixture, now| {
+        f.server.flush(now);
+        f.messages(now)
+    };
+    let contours = |msgs: &[(ConnectionId, Vec<u8>)]| {
+        let mut out = Vec::new();
+        for (conn, msg) in msgs {
+            let (kind, body) = unpack(msg).unwrap();
+            let mut reader = NetworkReader::new(body);
+            if kind == add {
+                if reader.read_i32() != Ok(0x20b3_dbb0) {
+                    continue;
+                }
+                let id = reader.read_i32().unwrap();
+                if reader.read_u32() == Ok(victim) {
+                    out.push((*conn, kind, id));
+                }
+            } else if kind == remove && reader.read_u32() == Ok(victim) {
+                out.push((*conn, kind, reader.read_i32().unwrap()));
+            }
+        }
+        out.sort_unstable();
+        out
+    };
+    let add_peer = |f: &mut Fixture, conn, role, now| {
+        f.server.on_connected(conn, now);
+        f.players
+            .on_add_player(&mut f.world, &mut f.server, conn, now)
+            .unwrap()
+            .unwrap();
+        f.session.on_player_added(conn);
+        f.session.set_role(
+            conn,
+            role,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            now,
+            &mut f.rng,
+        );
+        f.session
+            .on_ready_client(conn, &f.players, &mut f.world, &mut f.server, now);
+        f.ready.push((conn, format!("ID_Offline_{conn}")));
+    };
+    for conn in [1, 2] {
+        f.session
+            .on_ready_client(conn, &f.players, &mut f.world, &mut f.server, 0.6);
+    }
+    add_peer(&mut f, 3, role::SCP_049, 0.6);
+    f.update(0.75);
+    let no_corrosion = collect(&mut f, 0.75);
+    assert!(contours(&no_corrosion).is_empty());
+
+    assert!(
+        f.session
+            .enable_effect(2, "Corroding", 0.75, &f.players, &mut f.world)
+    );
+    f.update(1.0);
+    let initial = contours(&collect(&mut f, 1.0));
+    // The target and even another SCP role never receive this role-based mark.
+    assert_eq!(initial.len(), 1, "{initial:?}");
+    let (recipient, kind, id) = initial[0];
+    assert_eq!((recipient, kind), (1, add));
+
+    add_peer(&mut f, 4, role::SPECTATOR, 1.1);
+    let before_pack = collect(&mut f, 1.1);
+    assert!(contours(&before_pack).is_empty());
+    f.update(1.25);
+    let after_pack = collect(&mut f, 1.25);
+    assert_eq!(contours(&after_pack), vec![(4, add, id)]);
+    let viewer_ids: Vec<_> = after_pack
+        .iter()
+        .filter(|(conn, _)| *conn == 4)
+        .map(|(_, msg)| unpack(msg).unwrap().0)
+        .collect();
+    assert!(
+        viewer_ids.iter().position(|&n| n == pack_id).unwrap()
+            < viewer_ids.iter().position(|&n| n == add).unwrap()
+    );
+
+    f.update(1.5);
+    assert_eq!(f.session.effect_intensity(2, "Corroding"), 0);
+    assert_eq!(
+        contours(&collect(&mut f, 1.5)),
+        vec![(1, remove, id), (4, remove, id)]
+    );
+    f.update(1.75);
+    assert!(contours(&collect(&mut f, 1.75)).is_empty());
+}
+
 /// The attack command: target id, claimed target position, owner camera rotation, claimed owner
 /// position.
 fn attack_payload(target_id: i32, target_z: f32) -> Vec<u8> {

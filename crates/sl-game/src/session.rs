@@ -7418,6 +7418,7 @@ impl Session {
         logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
         logs.extend(self.update_cassie(players, world, server, ready_clients, now));
         self.drain_effect_changes(server, players);
+        self.sync_corroding_outlines(players, world, server, now);
         logs
     }
 
