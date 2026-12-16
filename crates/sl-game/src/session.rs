@@ -642,6 +642,8 @@ pub struct Session {
     voice_last_accepted: std::collections::HashMap<ConnectionId, f64>,
     /// Server-only custom effect types/instances (see `crate::custom_effects`).
     pub(crate) custom_effects: crate::custom_effects::CustomEffects,
+    /// WaitingForPlayersEntered already published for this scene.
+    waiting_for_players_entered: bool,
     /// RoundRestartRequested already queued/dispatched for this session (dedup guard).
     restart_request_queued: bool,
     /// RoundEnded already dispatched for this round (re-armed by start_round).
@@ -1002,6 +1004,7 @@ impl Session {
             scp914_activator: None,
             voice_last_accepted: std::collections::HashMap::new(),
             custom_effects: crate::custom_effects::CustomEffects::default(),
+            waiting_for_players_entered: false,
             restart_request_queued: false,
             round_ended_dispatched: false,
             fpc: HashMap::new(),
@@ -7131,6 +7134,7 @@ impl Session {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY);
         self.simulation_now = simulation_now;
+        self.observe_waiting_for_players(players, world, server);
         self.runtime.physics_events.clear();
         let fixed_step = self
             .physics
@@ -7436,6 +7440,32 @@ impl Session {
         self.drain_effect_changes(server, players);
         self.sync_status_outlines(players, world, server, now);
         logs
+    }
+
+    /// The stock dedicated host calls WaitingForPlayers in CharacterClassManager.Start,
+    /// before the lobby coroutine. Here the post-commit equivalent is the first owner
+    /// gameplay tick with installed collisions and a started, live local host.
+    fn observe_waiting_for_players(
+        &mut self,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+    ) {
+        if self.waiting_for_players_entered
+            || self.physics.is_none()
+            || self.round.started()
+            || !players.has_started_host(world)
+        {
+            return;
+        }
+        // Mark before dispatch. A late subscription does not replay a scene's transition.
+        self.waiting_for_players_entered = true;
+        let bus = server.plugin_events();
+        if bus.has_handlers::<sl_plugin_api::WaitingForPlayersEntered>() {
+            bus.dispatch(&mut sl_plugin_api::WaitingForPlayersEntered {
+                scene_id: self.world_id,
+            });
+        }
     }
 
     /// `FpcServerPositionDistributor.LateUpdate`: every verified player gets the movement of

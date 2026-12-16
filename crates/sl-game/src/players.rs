@@ -75,6 +75,14 @@ impl Players {
         self.get(HOST_CONNECTION)
     }
 
+    /// The local host completed its component Start phase in this scene.
+    pub(crate) fn has_started_host(&self, world: &World) -> bool {
+        self.host_started.is_some()
+            && self
+                .host()
+                .is_some_and(|host| world.get(host.net_id).is_some())
+    }
+
     pub fn is_dummy(&self, conn: ConnectionId) -> bool {
         self.dummies.contains(&conn)
     }

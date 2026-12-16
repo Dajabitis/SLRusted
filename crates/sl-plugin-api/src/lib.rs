@@ -646,6 +646,14 @@ pub struct LockerToggled {
     pub opened: bool,
 }
 
+/// One live scene entered the lobby (after-only, Rust bus only).
+/// This does not represent a player joining or the round starting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WaitingForPlayersEntered {
+    /// Process-local identity of the committed scene, not a live handle.
+    pub scene_id: u64,
+}
+
 /// A round started and its initial roles were assigned (after-only).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundStarted {

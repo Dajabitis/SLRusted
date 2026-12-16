@@ -141,6 +141,24 @@ Use [C# example](../slforge/tests/FixturePlugin/AdminCommands.cs) and [Rust exam
 | EV InteractingDoorEventArgs, PickingUpItemEventArgs; map events | L PlayerPickingUpItemEventArgs; N DoorVariant | bus item, world, round and ability notices | `ItemPickedUp/DoorInteracted/RoundStarted/AbilityUsed` | PARTIAL 2/4 | Post notifications cannot veto. No broad pre-interaction or map generation hook demonstrated. |
 | Event traffic with no subscribers | SLForge dispatch, not a 15.0 wrapper | `has_handlers` guard | existing managed interest path | UNVERIFIED 1/2 | R command absent before load/after shutdown; M unknown after unload. No independent zero-subscriber interop counter measured. |
 
+### Rust lobby-entry notification
+
+Register `Registration::on_waiting_for_players_entered` before the scene
+starts to reset per-scene effect state or prepare a role-play lobby.
+`WaitingForPlayersEntered` carries only the process-local scene ID. The
+first owner gameplay tick publishes it once the local host has completed
+startup and the collision world is installed. The stock PB1 dedicated server
+raises its analogous event during the local `CharacterClassManager.Start`
+before starting the lobby coroutine; the Rust hook does not promise Unity
+frame timing.
+
+This is not a login, player Ready, countdown change, or `RoundStarted`. It
+does not repeat when the lobby timer resets. The Rust opt-in host runs
+handlers on its regular `Plugins::drain`. There is no replay for late
+subscribers, and a delayed callback is skipped if its scene was replaced.
+Check `game.round()` if the callback also requires the round not to have
+started at delivery. This does not add a C# event or change ABI22.
+
 ### Rust door animation snapshots
 
 `door.animation(game)?` reads the same server-side component state as C#

@@ -29,7 +29,7 @@ use crate::session::Session;
 
 pub use sl_plugin_api::{
     FirearmAdsChanged, ResurrectionPlayer, Scp049ResurrectionCompleted, Scp914ItemOutcome,
-    Scp914ItemOutput, Scp914ItemSetting, Scp914ItemSource,
+    Scp914ItemOutput, Scp914ItemSetting, Scp914ItemSource, WaitingForPlayersEntered,
 };
 
 pub use sl_plugin_api::damage_patch::{
@@ -48,6 +48,8 @@ mod physics;
 pub use physics::RaycastHit;
 mod private_point_light;
 pub use private_point_light::{PointLightSpec, PrivatePointLight};
+#[cfg(test)]
+mod lobby_tests;
 mod scp_abilities;
 pub use scp_abilities::{
     Scp079AuxPower, Scp096AbilityPhase, Scp096RagePhase, Scp096RagePhaseChanged, Scp096State,
@@ -1939,6 +1941,29 @@ impl Registration<'_> {
             {
                 outbox.failures.fetch_add(1, Ordering::Relaxed);
             }
+        })
+    }
+
+    /// Observe the lobby entering a live scene, once on its first owner gameplay tick.
+    ///
+    /// The host has completed startup and installed world collisions. This is not a
+    /// player readiness or round start event. No replay for late subscribers, and
+    /// delayed callbacks cannot run against a replacement scene. Use the usual
+    /// [Plugins::drain] owner queue to run observers, not a synchronous handler.
+    pub fn on_waiting_for_players_entered(
+        &mut self,
+        handler: impl Fn(&mut Game<'_>, WaitingForPlayersEntered) -> Result + Send + Sync + 'static,
+    ) -> Result {
+        let handler = Arc::new(handler);
+        self.after(move |event: &WaitingForPlayersEntered| {
+            let event = *event;
+            let handler = handler.clone();
+            Some(Callback::Command(Box::new(move |game| {
+                if game.session.world_id() == event.scene_id {
+                    handler(game, event)?;
+                }
+                Ok(())
+            })))
         })
     }
 
