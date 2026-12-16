@@ -5911,6 +5911,7 @@ impl Session {
             | admin::PendingWorldEvent::MicroHidExploded { conn: c, .. }
             | admin::PendingWorldEvent::MicroHidWindDown { conn: c, .. } => *c != conn,
             admin::PendingWorldEvent::GeneratorEngaged { .. }
+            | admin::PendingWorldEvent::Scp914ItemOutcome(..)
             | admin::PendingWorldEvent::Scp914CycleCompleted { .. }
             | admin::PendingWorldEvent::RoundRestartRequested { .. }
             | admin::PendingWorldEvent::RoundRestarted

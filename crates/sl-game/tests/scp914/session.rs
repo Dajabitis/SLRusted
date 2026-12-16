@@ -229,6 +229,334 @@ impl Fixture {
     }
 }
 
+struct OutcomeRecorder(Arc<std::sync::Mutex<Vec<Scp914ItemOutcome>>>);
+
+impl crate::slforge_sdk::Plugin for OutcomeRecorder {
+    const ID: &'static str = "fixture.scp914.outcomes";
+
+    fn register(
+        &self,
+        cx: &mut crate::slforge_sdk::Registration<'_>,
+    ) -> crate::slforge_sdk::Result {
+        let outcomes = self.0.clone();
+        cx.on_scp914_item_outcome(move |_, outcome| {
+            outcomes.lock().unwrap().push(outcome);
+            Ok(())
+        })
+    }
+}
+
+impl Fixture {
+    fn sdk_game(&mut self, now: f64) -> crate::slforge_sdk::Game<'_> {
+        crate::slforge_sdk::Game::new(
+            &mut self.session,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+        )
+    }
+
+    fn observe_item_outcomes(&mut self) -> (crate::slforge_sdk::Plugins, OutcomeRecorder) {
+        let recorder = OutcomeRecorder(Arc::default());
+        let mut plugins = crate::slforge_sdk::Plugins::default();
+        plugins
+            .load(&mut self.sdk_game(0.0), OutcomeRecorder(recorder.0.clone()))
+            .unwrap();
+        (plugins, recorder)
+    }
+
+    fn complete_and_read_outcomes(&mut self, setting: u8, mode: u8) -> Vec<Scp914ItemOutcome> {
+        let (mut plugins, recorder) = self.observe_item_outcomes();
+        self.cycle(setting, mode);
+        assert!(recorder.0.lock().unwrap().is_empty());
+        assert!(
+            !plugins.has_pending(),
+            "production still owes the world-event drain"
+        );
+        let pending: Vec<_> = self
+            .session
+            .pending_world_events
+            .iter()
+            .filter_map(|entry| match entry {
+                PendingWorldEvent::Scp914ItemOutcome(_) => Some(false),
+                PendingWorldEvent::Scp914CycleCompleted { .. } => Some(true),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pending.last(),
+            Some(&true),
+            "item outcomes precede cycle-completed"
+        );
+        assert!(pending[..pending.len() - 1].iter().all(|&cycle| !cycle));
+
+        self.session
+            .drain_world_events(&mut self.server, &self.players);
+        let now = self.config.total_sequence_time;
+        let mut game = self.sdk_game(now);
+        assert_eq!(plugins.drain(&mut game).unwrap(), pending.len() - 1);
+        assert_eq!(
+            plugins.drain(&mut game).unwrap(),
+            0,
+            "observations aren't replayed"
+        );
+        let recorded = std::mem::take(&mut *recorder.0.lock().unwrap());
+        recorded
+    }
+}
+
+#[test]
+fn scp914_rust_outcomes_commit_zero_one_many_and_skip_locked() {
+    // One ordinary cycle retains a flashlight, converts SCP-2176 to twelve
+    // real pickups of the same kind, and leaves a locked neighbor untouched.
+    let mut f = Fixture::new(false).expect("required PB1 SCP-914 fixtures");
+    let intake = f.station().intake_position;
+    let retained_pos = add(intake, [0.0625, 0.0, 0.0]);
+    assert!(f.station().contains(retained_pos));
+    let retained = f.pickup(item::FLASHLIGHT, retained_pos, false);
+    let retains_serial = f.session.searches.pickup_serial(retained).unwrap();
+    let source = f.pickup(item::SCP2176, intake, false);
+    let source_serial = f.session.searches.pickup_serial(source).unwrap();
+    let locked = f.pickup(item::FLASHLIGHT, intake, true);
+    let locked_serial = f.session.searches.pickup_serial(locked).unwrap();
+
+    let outcomes = f.complete_and_read_outcomes(knob::ONE_TO_ONE, mode::DROPPED);
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes.iter().all(|outcome| {
+        outcome.scene() == f.session.world_id() && outcome.setting() == Scp914ItemSetting::OneToOne
+    }));
+    let retained_outcome = outcomes
+        .iter()
+        .find(|outcome| {
+            outcome.source()
+                == Scp914ItemSource::WorldPickup {
+                    net_id: retained,
+                    item_type: item::FLASHLIGHT,
+                    serial: retains_serial,
+                }
+        })
+        .unwrap();
+    let output_pos = f.station().move_to_output(retained_pos);
+    assert_eq!(
+        retained_outcome.outputs(),
+        [Scp914ItemOutput::WorldPickup {
+            net_id: retained,
+            item_type: item::FLASHLIGHT,
+            serial: retains_serial,
+            position: Some(output_pos),
+            ammo_rounds: None,
+        }]
+    );
+    assert_eq!(f.world.get(retained).unwrap().position, output_pos);
+    assert_eq!(f.world.get(locked).unwrap().position, intake);
+    assert_eq!(
+        f.session.searches.pickup_serial(locked),
+        Some(locked_serial)
+    );
+    let many = outcomes
+        .iter()
+        .find(|outcome| {
+            outcome.source()
+                == Scp914ItemSource::WorldPickup {
+                    net_id: source,
+                    item_type: item::SCP2176,
+                    serial: source_serial,
+                }
+        })
+        .unwrap();
+    assert!(f.world.get(source).is_none());
+    assert_eq!(many.outputs().len(), 12);
+    let mut serials = std::collections::BTreeSet::new();
+    for &output in many.outputs() {
+        let Scp914ItemOutput::WorldPickup {
+            item_type: item::COIN,
+            net_id,
+            serial,
+            position: Some(position),
+            ammo_rounds: None,
+        } = output
+        else {
+            panic!("expected an actual coin pickup: {output:?}");
+        };
+        assert_eq!(f.session.searches.pickup_serial(net_id), Some(serial));
+        assert_eq!(f.world.get(net_id).unwrap().position, position);
+        assert!(
+            serials.insert(serial),
+            "equal item kinds aren't duplicate outcomes"
+        );
+    }
+
+    let mut f = Fixture::new(false).expect("required PB1 SCP-914 fixtures");
+    let intake = f.station().intake_position;
+    let jar = f.give(item::SCP244A);
+    assert!(f.session.teleport(OWNER, intake, &mut f.server, 0.0));
+    let outcomes = f.complete_and_read_outcomes(knob::ROUGH, mode::DROPPED_AND_INVENTORY);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].setting(), Scp914ItemSetting::Rough);
+    assert_eq!(
+        outcomes[0].source(),
+        Scp914ItemSource::InventoryItem {
+            item_type: item::SCP244A,
+            serial: jar,
+            was_held: false
+        }
+    );
+    assert!(
+        outcomes[0].outputs().is_empty(),
+        "only actually consumed items report zero"
+    );
+    assert!(!f.session.inventories().unwrap().contains_serial(jar));
+}
+
+#[test]
+fn scp914_rust_outcome_reports_actual_inventory_item_and_overflow_pickup() {
+    let mut f = Fixture::new(false).expect("required PB1 SCP-914 fixtures");
+    let intake = f.station().intake_position;
+    assert!(f.session.teleport(OWNER, intake, &mut f.server, 0.0));
+    let source = f.give(item::SCP1344);
+    while f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            OWNER,
+            item::COIN,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.0,
+        )
+        .is_some()
+    {}
+
+    let outcomes = f.complete_and_read_outcomes(knob::ONE_TO_ONE, mode::DROPPED_AND_INVENTORY);
+    assert_eq!(
+        outcomes.len(),
+        1,
+        "unchanged carried coins are not separate completions"
+    );
+    assert_eq!(
+        outcomes[0].source(),
+        Scp914ItemSource::InventoryItem {
+            item_type: item::SCP1344,
+            serial: source,
+            was_held: false
+        }
+    );
+    let [
+        Scp914ItemOutput::InventoryItem {
+            item_type: item::GRENADE_FLASH,
+            serial,
+        },
+        Scp914ItemOutput::WorldPickup {
+            item_type: item::ADRENALINE,
+            serial: overflow_serial,
+            net_id,
+            position: Some(position),
+            ammo_rounds: None,
+        },
+    ] = outcomes[0].outputs()
+    else {
+        panic!(
+            "expected a carried result followed by a world result: {:?}",
+            outcomes[0]
+        );
+    };
+    let inventory = f.session.inventories().unwrap();
+    assert!(!inventory.contains_serial(source));
+    assert!(
+        inventory
+            .items(OWNER)
+            .contains(&(*serial, item::GRENADE_FLASH))
+    );
+    assert_eq!(
+        f.session.searches.pickup_serial(*net_id),
+        Some(*overflow_serial)
+    );
+    assert_eq!(f.world.get(*net_id).unwrap().position, *position);
+    assert_output_position(*position, f.station().output_position);
+}
+
+#[test]
+fn scp914_rust_outcome_distinguishes_reserve_rounds_from_a_world_ammo_stack() {
+    let mut f = Fixture::new(false).expect("required PB1 SCP-914 fixtures");
+    let intake = f.station().intake_position;
+    assert!(f.session.teleport(OWNER, intake, &mut f.server, 0.0));
+    let original = f.give(item::GUN_FSP9);
+    let inv = f.session.inventories_mut().unwrap();
+    let (ammo, amount) = inv.firearms.scp914_ammo(original).unwrap();
+    assert_eq!(ammo, item::AMMO_9);
+    assert!(amount > 1, "exercise both reserve and world delivery");
+    let limit = inv.ammo_limit(OWNER, ammo);
+    assert!(limit > 1);
+    inv.give(
+        OWNER,
+        ammo,
+        limit - 1,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(
+        f.session.on_select_item(
+            OWNER,
+            &original.to_le_bytes(),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.1,
+        ),
+        Some((original, item::GUN_FSP9))
+    );
+
+    let outcomes = f.complete_and_read_outcomes(knob::FINE, mode::DROPPED_AND_HELD);
+    let [outcome] = outcomes.as_slice() else {
+        panic!("expected one held input: {outcomes:?}")
+    };
+    assert_eq!(
+        outcome.source(),
+        Scp914ItemSource::InventoryItem {
+            item_type: item::GUN_FSP9,
+            serial: original,
+            was_held: true,
+        }
+    );
+    let [
+        Scp914ItemOutput::ReserveAmmo {
+            item_type: item::AMMO_9,
+            rounds: 1,
+        },
+        Scp914ItemOutput::WorldPickup {
+            item_type: item::AMMO_9,
+            serial,
+            net_id,
+            ammo_rounds: Some(dropped),
+            ..
+        },
+        Scp914ItemOutput::InventoryItem {
+            item_type: item::GUN_CROSSVEC,
+            serial: gun,
+        },
+    ] = outcome.outputs()
+    else {
+        panic!("expected committed reserve, spilled stack, then weapon: {outcome:?}");
+    };
+    assert_eq!(*dropped, amount - 1);
+    assert_eq!(
+        f.session.searches.saved_ammo(&f.world, *net_id),
+        Some(*dropped)
+    );
+    assert_eq!(f.session.searches.pickup_serial(*net_id), Some(*serial));
+    let inv = f.session.inventories().unwrap();
+    assert_eq!(inv.reserve_ammo(OWNER, ammo), limit);
+    assert!(inv.items(OWNER).contains(&(*gun, item::GUN_CROSSVEC)));
+    assert!(!inv.contains_serial(original));
+}
+
 // --- Network cycle tests: the signals the unmodified client animates from -----------------
 
 use mirror_proto::{Message, NetworkReader, unbatch};

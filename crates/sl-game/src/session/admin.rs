@@ -226,6 +226,7 @@ pub(crate) enum PendingWorldEvent {
         conn: ConnectionId,
         serial: u16,
     },
+    Scp914ItemOutcome(sl_plugin_api::Scp914ItemOutcome),
     Scp914CycleCompleted {
         activator: Option<ConnectionId>,
         setting: i32,
@@ -2449,6 +2450,9 @@ impl Session {
                                 serial: u32::from(serial),
                             });
                     }
+                }
+                PendingWorldEvent::Scp914ItemOutcome(mut outcome) => {
+                    server.plugin_events().dispatch(&mut outcome);
                 }
                 PendingWorldEvent::Scp914CycleCompleted {
                     activator,

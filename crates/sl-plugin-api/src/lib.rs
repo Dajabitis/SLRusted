@@ -10,6 +10,11 @@
 pub mod damage_patch;
 pub mod medkit_activation;
 pub mod medkit_start_admission;
+mod scp914_item_outcome;
+
+pub use scp914_item_outcome::{
+    Scp914ItemOutcome, Scp914ItemOutput, Scp914ItemSetting, Scp914ItemSource,
+};
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;

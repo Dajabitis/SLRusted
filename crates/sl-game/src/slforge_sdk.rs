@@ -27,7 +27,10 @@ use crate::players::Players;
 use crate::roles;
 use crate::session::Session;
 
-pub use sl_plugin_api::{FirearmAdsChanged, ResurrectionPlayer, Scp049ResurrectionCompleted};
+pub use sl_plugin_api::{
+    FirearmAdsChanged, ResurrectionPlayer, Scp049ResurrectionCompleted, Scp914ItemOutcome,
+    Scp914ItemOutput, Scp914ItemSetting, Scp914ItemSource,
+};
 
 pub use sl_plugin_api::damage_patch::{
     DamageArguments, DamagePatch, DamagePatchError, DamagePrefix,
@@ -1984,6 +1987,23 @@ impl Registration<'_> {
         self.after(move |event: &FirearmAdsChanged| {
             let copied = *event;
             let handler = handler.clone();
+            Some(Callback::Command(Box::new(move |game| {
+                handler(game, copied)
+            })))
+        })
+    }
+
+    /// Observe one committed SCP-914 input and its actual ordered outputs.
+    /// The callback receives owned data on the plugin's owner queue, never
+    /// control of the recipe or handles to an inventory or pickup.
+    pub fn on_scp914_item_outcome(
+        &mut self,
+        handler: impl Fn(&mut Game<'_>, Scp914ItemOutcome) -> Result + Send + Sync + 'static,
+    ) -> Result {
+        let handler = Arc::new(handler);
+        self.after(move |event: &Scp914ItemOutcome| {
+            let handler = handler.clone();
+            let copied = event.clone();
             Some(Callback::Command(Box::new(move |game| {
                 handler(game, copied)
             })))

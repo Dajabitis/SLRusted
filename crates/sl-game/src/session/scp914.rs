@@ -4,8 +4,10 @@ use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
 use serde_json::json;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE};
+use sl_plugin_api::{Scp914ItemOutcome, Scp914ItemOutput, Scp914ItemSetting, Scp914ItemSource};
 use sl_proto::ObjectTemplate;
 
+use super::admin::PendingWorldEvent;
 use super::{Log, PickupSpawnState, Session};
 use crate::doors::{Doors, MAX_DISTANCE};
 use crate::firearms::AddReason;
@@ -20,6 +22,38 @@ const RPC_PLAY_SOUND: &str = "System.Void Scp914.Scp914Controller::RpcPlaySound(
 const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 impl Session {
+    fn scp914_queue_item_outcome(
+        &mut self,
+        setting: u8,
+        source: Scp914ItemSource,
+        outputs: Vec<Scp914ItemOutput>,
+    ) {
+        let Ok(setting) = Scp914ItemSetting::try_from(setting) else {
+            return;
+        };
+        let outcome = Scp914ItemOutcome::new(self.world_id(), setting, source, outputs);
+        self.pending_world_events
+            .push(PendingWorldEvent::Scp914ItemOutcome(outcome));
+    }
+
+    fn scp914_world_output(&self, world: &World, id: u32) -> Option<Scp914ItemOutput> {
+        let object = world.get(id)?;
+        if world.private_visual_recipient(id).is_some() {
+            return None;
+        }
+        let position = object.position;
+        Some(Scp914ItemOutput::WorldPickup {
+            item_type: self.searches.pickup_item(id)?,
+            serial: self.searches.pickup_serial(id)?,
+            net_id: id,
+            position: position
+                .iter()
+                .all(|coord| coord.is_finite())
+                .then_some(position),
+            ammo_rounds: self.searches.saved_ammo(world, id),
+        })
+    }
+
     pub fn set_scp914_recipes(&mut self, recipes: crate::scp914::Recipes) {
         self.scp914_recipes = recipes;
     }
@@ -294,6 +328,7 @@ impl Session {
         let Some(inventory) = self.inventories.as_ref() else {
             return;
         };
+        let observe = server.plugin_events().has_handlers::<Scp914ItemOutcome>();
         let held = inventory.current(conn).map(|(serial, _)| serial);
         let items = inventory.items(conn);
         let Some(position) = self.roles.get(&conn).map(|role| role.position) else {
@@ -303,6 +338,12 @@ impl Session {
             if held_only && Some(serial) != held {
                 continue;
             }
+            let source = Scp914ItemSource::InventoryItem {
+                item_type,
+                serial,
+                was_held: Some(serial) == held,
+            };
+            let retained = Scp914ItemOutput::InventoryItem { item_type, serial };
             let state = ItemState {
                 microhid_broken: self
                     .inventories
@@ -329,9 +370,14 @@ impl Session {
                 // its model and produces no pickup to return to the inventory.
                 SpecialAction::SetScp244Destroyed => Vec::new(),
                 SpecialAction::PreserveAndCharge => {
+                    let mut processed = false;
                     if let Some(inv) = self.inventories.as_mut() {
                         let effects = inv.firearms.on_scp914_recharge(serial);
+                        processed = !effects.is_empty();
                         inv.push_effects(conn, serial, item_type, effects);
+                    }
+                    if observe && processed {
+                        self.scp914_queue_item_outcome(setting, source, vec![retained]);
                     }
                     continue;
                 }
@@ -339,19 +385,32 @@ impl Session {
                     if let Some(inv) = self.inventories.as_mut() {
                         let effects = inv.microhids.set_scp914_state(serial, broken, energy);
                         inv.push_effects(conn, serial, item_type, effects);
+                        if observe {
+                            self.scp914_queue_item_outcome(setting, source, vec![retained]);
+                        }
                     }
                     continue;
                 }
                 SpecialAction::SetJailbird { coarse } => {
+                    let mut processed = false;
                     if let Some(inv) = self.inventories.as_mut() {
+                        processed = observe
+                            && inv.jailbirds.template.is_some()
+                            && inv.jailbirds.get(serial).is_some();
                         let effects = inv.jailbirds.on_scp914_upgraded(serial, coarse);
                         inv.push_effects(conn, serial, item_type, effects);
+                    }
+                    if processed {
+                        self.scp914_queue_item_outcome(setting, source, vec![retained]);
                     }
                     continue;
                 }
                 SpecialAction::RechargeRadio => {
                     if let Some(inv) = self.inventories.as_mut() {
                         inv.on_scp914_upgraded_radio(serial);
+                        if observe && inv.radio_state(serial).is_some() {
+                            self.scp914_queue_item_outcome(setting, source, vec![retained]);
+                        }
                     }
                     continue;
                 }
@@ -375,13 +434,21 @@ impl Session {
                     {
                         inv.destroy_item_state(serial);
                         self.scp914_shatter_scp2176(position, world, server, now);
+                        if observe {
+                            self.scp914_queue_item_outcome(setting, source, Vec::new());
+                        }
                     }
                     continue;
                 }
                 _ => continue,
             };
             if outputs.as_slice() == [item_type] {
-                self.scp914_reroll_attachments(conn, serial, item_type);
+                let rerolled = self
+                    .scp914_reroll_attachments(conn, serial, item_type)
+                    .is_some();
+                if observe && rerolled {
+                    self.scp914_queue_item_outcome(setting, source, vec![retained]);
+                }
                 continue;
             }
             let outputs = self.scp914_outputs(item_type, serial, &outputs);
@@ -406,10 +473,22 @@ impl Session {
                 continue;
             }
             inv.destroy_item_state(serial);
+            let mut observed = observe.then(Vec::new);
             for (target, ammo) in outputs {
                 self.scp914_deliver_result(
-                    conn, target, ammo, position, players, world, server, now,
+                    conn,
+                    target,
+                    ammo,
+                    position,
+                    players,
+                    world,
+                    server,
+                    now,
+                    &mut observed,
                 );
+            }
+            if let Some(outputs) = observed {
+                self.scp914_queue_item_outcome(setting, source, outputs);
             }
         }
     }
@@ -425,14 +504,28 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        observed: &mut Option<Vec<Scp914ItemOutput>>,
     ) {
         let Some(inv) = self.inventories.as_mut() else {
+            *observed = None;
             return;
         };
         if inv.is_ammo(target) {
             let amount = ammo.unwrap_or_else(|| inv.ammo_drop_amount(target));
-            let remaining =
-                amount - inv.collect_ammo(conn, target, amount, players, world, server, now);
+            let collected = inv.collect_ammo(conn, target, amount, players, world, server, now);
+            let remaining = amount - collected;
+            if amount == 0 {
+                // A zero-size delivery is not a recipe that consumes its input.
+                *observed = None;
+            }
+            if collected > 0
+                && let Some(outputs) = observed.as_mut()
+            {
+                outputs.push(Scp914ItemOutput::ReserveAmmo {
+                    item_type: target,
+                    rounds: collected,
+                });
+            }
             if remaining == 0 {
                 return;
             }
@@ -441,11 +534,17 @@ impl Session {
             let serial = inv.next_serial();
             inv.initialize_pickup(serial, target, AddReason::Scp914);
             if inv.collect_scp914_result(conn, serial, target, players, world, server, now) {
+                if let Some(outputs) = observed.as_mut() {
+                    outputs.push(Scp914ItemOutput::InventoryItem {
+                        item_type: target,
+                        serial,
+                    });
+                }
                 return;
             }
             inv.destroy_item_state(serial);
         }
-        if let Err(error) = self.scp914_spawn_result(
+        match self.scp914_spawn_result(
             target,
             ammo,
             position,
@@ -454,7 +553,22 @@ impl Session {
             server,
             now,
         ) {
-            eprintln!("Could not place SCP-914 inventory result {target}: {error}");
+            Ok(id) if observed.is_some() => {
+                if let Some(output) = self.scp914_world_output(world, id) {
+                    if let Some(outputs) = observed.as_mut() {
+                        outputs.push(output);
+                    }
+                } else {
+                    *observed = None;
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                // Delivery is not transactional on the inventory path. Preserve
+                // gameplay and omit incomplete results, even if some items landed.
+                *observed = None;
+                eprintln!("Could not place SCP-914 inventory result {target}: {error}");
+            }
         }
     }
 
@@ -497,8 +611,9 @@ impl Session {
                     .unwrap_or_else(|| station.contains(object.position))
             })
             .collect();
+        let observe = server.plugin_events().has_handlers::<Scp914ItemOutcome>();
         for id in ids {
-            self.scp914_process_pickup(world, server, now, id, setting, station);
+            self.scp914_process_pickup(world, server, now, id, setting, station, observe);
         }
         Vec::new()
     }
@@ -512,6 +627,7 @@ impl Session {
         id: u32,
         setting: u8,
         station: &crate::scp914::Instance,
+        observe: bool,
     ) {
         let Some(item_type) = self.searches.pickup_item(id) else {
             return;
@@ -547,14 +663,17 @@ impl Session {
             .scp914_recipes
             .action_with_state(item_type, setting, random, state);
         let output_pos = station.move_to_output(position);
-        match action {
-            Some(crate::scp914::SpecialAction::Preserve) => {}
+        // Only ordinary pickups belong in the public observation.
+        let observe = observe && world.private_visual_recipient(id).is_none();
+        let observed_ids = match action {
+            Some(crate::scp914::SpecialAction::Preserve) => None,
             Some(crate::scp914::SpecialAction::PreserveAndCharge) => {
                 if let Some(inv) = self.inventories.as_mut() {
                     let effects = inv.firearms.on_scp914_recharge(serial);
                     inv.push_effects(sl_net::world::HOST_CONNECTION, serial, item_type, effects);
                 }
                 self.scp914_move_pickup(id, output_pos, rotation, world);
+                observe.then(|| vec![id])
             }
             Some(crate::scp914::SpecialAction::SetMicroHid { broken, energy }) => {
                 if let Some(inv) = self.inventories.as_mut() {
@@ -562,6 +681,7 @@ impl Session {
                     inv.push_effects(sl_net::world::HOST_CONNECTION, serial, item_type, effects);
                 }
                 self.scp914_move_pickup(id, output_pos, rotation, world);
+                observe.then(|| vec![id])
             }
             Some(crate::scp914::SpecialAction::SetJailbird { coarse }) => {
                 if let Some(inv) = self.inventories.as_mut() {
@@ -583,6 +703,7 @@ impl Session {
                     );
                 }
                 self.scp914_move_pickup(id, output_pos, rotation, world);
+                observe.then(|| vec![id])
             }
             Some(crate::scp914::SpecialAction::RechargeRadio) => {
                 if let Some(inv) = self.inventories.as_mut() {
@@ -592,18 +713,22 @@ impl Session {
                 // change the networked SavedEnabled/SavedRange; only the server-side battery is
                 // refilled, then the same pickup is moved to the output.
                 self.scp914_move_pickup(id, output_pos, rotation, world);
+                observe.then(|| vec![id])
             }
             Some(crate::scp914::SpecialAction::ShatterProjectile) => {
                 self.scp914_shatter_scp2176(position, world, server, now);
                 self.scp914_destroy_pickup(id, serial, world, server, now);
+                observe.then(Vec::new)
             }
             Some(crate::scp914::SpecialAction::SetScp244Destroyed) => {
-                if self.searches.scp244_state(id).is_some() {
+                let consumed = if self.searches.scp244_state(id).is_some() {
                     self.searches
-                        .hide_jar(id, crate::scp244::State::Destroyed, world);
+                        .hide_jar(id, crate::scp244::State::Destroyed, world)
                 } else {
                     self.scp914_destroy_pickup(id, serial, world, server, now);
-                }
+                    true
+                };
+                (observe && consumed).then(Vec::new)
             }
             Some(crate::scp914::SpecialAction::SetScp244PickedUp) => {
                 let outputs = self
@@ -612,8 +737,9 @@ impl Session {
                     .map(|r| r.item_types)
                     .unwrap_or_default();
                 self.scp914_handle_item_outputs(
-                    world, server, now, item_type, serial, id, rotation, output_pos, &outputs, true,
-                );
+                    world, server, now, item_type, serial, id, rotation, output_pos, &outputs,
+                    true, observe,
+                )
             }
             Some(crate::scp914::SpecialAction::Items(outputs)) => {
                 if matches!(
@@ -623,18 +749,35 @@ impl Session {
                     if let [target] = outputs.as_slice() {
                         self.scp914_exchange_pickup(
                             world, server, now, item_type, *target, serial, id, rotation,
-                            output_pos,
-                        );
+                            output_pos, observe,
+                        )
+                    } else {
+                        None
                     }
                 } else {
                     self.scp914_handle_item_outputs(
                         world, server, now, item_type, serial, id, rotation, output_pos, &outputs,
-                        false,
-                    );
+                        false, observe,
+                    )
                 }
             }
-            Some(crate::scp914::SpecialAction::Unsupported(_)) => {}
-            None => {}
+            Some(crate::scp914::SpecialAction::Unsupported(_)) | None => None,
+        };
+        if let Some(ids) = observed_ids
+            && let Some(outputs) = ids
+                .into_iter()
+                .map(|id| self.scp914_world_output(world, id))
+                .collect()
+        {
+            self.scp914_queue_item_outcome(
+                setting,
+                Scp914ItemSource::WorldPickup {
+                    item_type,
+                    serial,
+                    net_id: id,
+                },
+                outputs,
+            );
         }
     }
 
@@ -746,7 +889,8 @@ impl Session {
         output_pos: [f32; 3],
         outputs: &[i32],
         hide_active_jar: bool,
-    ) {
+        observe: bool,
+    ) -> Option<Vec<u32>> {
         let preserve_rotation = matches!(
             self.scp914_recipes.processor(item_type),
             Some(Processor::Firearm(_) | Processor::Scp1344(_) | Processor::Scp2176(_))
@@ -775,14 +919,15 @@ impl Session {
                         }
                     }
                     eprintln!("Could not place SCP-914 pickup result {target}: {error}");
-                    return;
+                    return None;
                 }
             }
         }
         if hide_active_jar {
-            self.searches
+            let consumed = self
+                .searches
                 .hide_jar(id, crate::scp244::State::PickedUp, world);
-            return;
+            return (observe && consumed).then_some(spawned);
         }
         if outputs.contains(&item_type) && !outputs.contains(&NONE) {
             self.scp914_move_pickup(id, output_pos, rotation, world);
@@ -798,9 +943,13 @@ impl Session {
                         .and_then(sl_physics::PhysicsWorld::dynamics_mut),
                 );
             }
+            if observe {
+                spawned.push(id);
+            }
         } else {
             self.scp914_destroy_pickup(id, serial, world, server, now);
         }
+        observe.then_some(spawned)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -877,13 +1026,10 @@ impl Session {
         id: u32,
         rotation: [f32; 4],
         output_pos: [f32; 3],
-    ) {
-        let Some(inv) = self.inventories.as_ref() else {
-            return;
-        };
-        let Some(saved_ammo) = self.searches.saved_ammo(world, id) else {
-            return;
-        };
+        observe: bool,
+    ) -> Option<Vec<u32>> {
+        let inv = self.inventories.as_ref()?;
+        let saved_ammo = self.searches.saved_ammo(world, id)?;
         let (exchanged, change) = if inv.is_ammo(target) {
             Self::exchange_ammo(
                 saved_ammo,
@@ -893,8 +1039,9 @@ impl Session {
         } else {
             (0, saved_ammo)
         };
-        if exchanged > 0
-            && let Err(error) = self.scp914_spawn_result(
+        let mut observed_ids = Vec::new();
+        if exchanged > 0 {
+            match self.scp914_spawn_result(
                 target,
                 Some(exchanged),
                 output_pos,
@@ -902,17 +1049,28 @@ impl Session {
                 world,
                 server,
                 now,
-            )
-        {
-            eprintln!("Could not place SCP-914 ammo result {target}: {error}");
-            return;
+            ) {
+                Ok(new_id) if observe => observed_ids.push(new_id),
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("Could not place SCP-914 ammo result {target}: {error}");
+                    return None;
+                }
+            }
         }
         if change == 0 {
             self.scp914_destroy_pickup(id, serial, world, server, now);
         } else {
-            self.searches.set_saved_ammo(world, id, change);
+            let saved = self.searches.set_saved_ammo(world, id, change);
             self.scp914_move_pickup(id, output_pos, rotation, world);
+            if !saved {
+                return None;
+            }
+            if observe {
+                observed_ids.push(id);
+            }
         }
+        observe.then_some(observed_ids)
     }
 
     /// `AmmoItemProcessor.ExchangeAmmo` pays for whole rounds and leaves the rest of the source.

@@ -122,6 +122,25 @@ either optional capability, and verify load, delivery and reload in the real
 CoreCLR fixture. No polling, legacy event-mask changes, or ABI22 game-table
 slots are needed.
 
+## SCP-914 item outcomes
+
+`Registration::on_scp914_item_outcome` observes one successfully processed
+source before the cycle-completed marker in the same world-event FIFO.
+It reports the setting at processing time, a scene stamp, a copied input,
+and actual outputs in commit order. Equal item types remain distinct results.
+An unchanged or skipped input emits no event. A retained input keeps its
+serial and, for world pickups, its net ID and committed output position.
+Only observed and successfully delivered results are named; declared recipe targets or temporary never-spawned pickups are not results.
+
+Zero outputs means completed consumption (including an SCP-244 pickup whose
+fog object continues after the item is removed). An inventory overflow can
+produce world and carried results in one observation. Ammo deposited into a
+reserve is represented by its actual rounds with no serial or net ID; a
+remaining world stack has its own identity and actual saved rounds. Failed
+or partial inventory delivery and rolled-back world outputs are not reported
+as completions. No player, custom-item generation or actionable pickup
+handles are included; all identifiers and positions are historical copies.
+
 ## Verification
 
 With the shared Cargo target selected and the build slot reserved, run
