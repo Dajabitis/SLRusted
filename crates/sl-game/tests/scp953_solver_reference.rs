@@ -1,4 +1,7 @@
 //! Free-running rig check. Only pre-spawn player transforms seed the solver.
+
+mod fixture_guard;
+
 use serde::Deserialize;
 use sl_game::geometry::{length, sub, yaw_rotation};
 use sl_game::scp953::physics::{BodyState, GrapplePrefab, Simulator};
@@ -33,13 +36,14 @@ fn spawn_all_bodies_and_measure_free_running_error() {
         std::env::var_os("SCP953_SCENE"),
         std::env::var_os("SCP953_RIG"),
     ) else {
-        eprintln!("Skipping: local native data not configured");
+        fixture_guard::missing("set SCP953_NATIVE_TRACE, SCP953_SCENE and SCP953_RIG");
         return;
     };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world");
     let map = dir.join("mapgen.json");
     let shapes = dir.join("colliders.json");
-    if !map.exists() || !shapes.exists() {
+    if let Some(path) = [&map, &shapes].into_iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let scene: Scene = serde_json::from_slice(&std::fs::read(scene).unwrap()).unwrap();

@@ -1,5 +1,7 @@
 //! SCP-330 and SCP-244 with the extracted item, pickup, player, and bowl templates.
 
+mod fixture_guard;
+
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::{NetworkWriter, function_hash, message_id};
@@ -48,7 +50,11 @@ fn setup_with_holiday_and_waypoints(active_holiday: i32, waypoints: Waypoints) -
         "world/roles.json",
     ]
     .map(|p| data.join(p));
-    if !schema.exists() || !identities.exists() || !items.exists() || !roles.exists() {
+    if let Some(path) = [&schema, &identities, &items, &roles]
+        .into_iter()
+        .find(|p| !p.exists())
+    {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&schema).unwrap());
@@ -661,6 +667,7 @@ fn scp244b_can_spawn_deployed_in_an_eligible_hcz_room() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let map_path = root.join("world/mapgen.json");
     if !map_path.exists() {
+        fixture_guard::missing(map_path.display());
         return;
     }
     let Some(mut s) = setup() else { return };

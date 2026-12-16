@@ -1,3 +1,5 @@
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,8 +25,8 @@ fn late_join_disconnect_reconnect_and_summary_restart_follow_the_session_path() 
         "world/roles.json",
     ];
     let paths: Vec<_> = files.iter().map(|file| data.join(file)).collect();
-    if paths.iter().any(|path| !path.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());

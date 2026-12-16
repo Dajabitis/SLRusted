@@ -3,6 +3,8 @@
 //! the roulette spin; the shotgun's staged shell loading, pump cycle, reload cancel and
 //! per-barrel shots. Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -29,7 +31,7 @@ impl AmmoBank for Bank {
 fn templates() -> Option<FirearmTemplates> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !path.exists() {
-        eprintln!("skipped: extracted items.json missing");
+        fixture_guard::missing(path.display());
         return None;
     }
     Some(FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap())

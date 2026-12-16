@@ -2,6 +2,8 @@
 //! evacuation opens its checkpoints, the end locks the zone and its elevators and melts whoever
 //! stayed inside; turning it off lifts all of that. Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -304,8 +306,8 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         "world/roles.json",
     ]
     .map(|p| root.join(p));
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());

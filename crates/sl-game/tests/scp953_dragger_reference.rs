@@ -1,5 +1,7 @@
 //! Compare the dragger calculation with a local, untracked 15.0 native capture.
 
+mod fixture_guard;
+
 use serde::Deserialize;
 use sl_game::geometry::{length, sub};
 use sl_game::scp953::physics::{DraggerInput, DraggerSettings, Translation, dragger_step};
@@ -37,13 +39,13 @@ fn native_active_grapple_dragger_force_and_torque() {
         std::env::var_os("SCP953_NATIVE_TRACE"),
         std::env::var_os("SCP953_RIG"),
     ) else {
-        eprintln!("Skipping: set SCP953_NATIVE_TRACE and SCP953_RIG to local extracted data");
+        fixture_guard::missing("set SCP953_NATIVE_TRACE and SCP953_RIG");
         return;
     };
     let trace = std::path::Path::new(&trace);
     let rig = std::path::Path::new(&rig);
-    if !trace.exists() || !rig.exists() {
-        eprintln!("Skipping: native trace or extracted rig is missing");
+    if let Some(path) = [trace, rig].into_iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return;
     }
     let rig: Rig =

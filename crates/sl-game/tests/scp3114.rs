@@ -3,6 +3,8 @@
 //! the slap and strangle deal their damage, the bones conversion marks the ragdoll used,
 //! and reveal / role change / death clean up. Needs the extracted data (skipped otherwise).
 
+mod fixture_guard;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -101,8 +103,8 @@ fn fixture() -> Option<Fixture> {
         root.join("world/roles.json"),
         root.join("world/items.json"),
     ];
-    if paths.iter().any(|p| !p.exists()) {
-        eprintln!("skipped: extracted data missing");
+    if let Some(path) = paths.iter().find(|p| !p.exists()) {
+        fixture_guard::missing(path.display());
         return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
@@ -112,7 +114,13 @@ fn fixture() -> Option<Fixture> {
         .generate(12345);
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
-    let params = Scp3114Params::from_roles(&roles)?;
+    let Some(params) = Scp3114Params::from_roles(&roles) else {
+        fixture_guard::missing(format_args!(
+            "SCP-3114 role parameters in {}",
+            paths[3].display()
+        ));
+        return None;
+    };
     let mut rng = rand::thread_rng();
     let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rng);
     let waypoints = Waypoints::from_net_ids(vec![(100, [0.0, 0.0, 0.0]), (101, [40.0, 0.0, 0.0])]);
