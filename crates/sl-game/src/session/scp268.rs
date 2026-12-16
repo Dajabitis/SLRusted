@@ -12,13 +12,7 @@ use crate::players::Players;
 impl Session {
     /// `Scp268.ServerOnUsingCompleted`: `SetState(true)` enables `Invisible` and
     /// `ServerSetPersonalCooldown(120)`.
-    fn on_scp268_worn(
-        &mut self,
-        conn: ConnectionId,
-        now: f64,
-        players: &Players,
-        world: &mut World,
-    ) {
+    fn on_scp268_worn(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
         self.effects.set_state(
             conn,
             Effect::Invisible,
@@ -28,7 +22,7 @@ impl Session {
             players,
             world,
         );
-        self.scp268.start_cooldown(conn, now);
+        self.scp268.start_cooldown(conn, self.simulation_now);
         // `Scp268.IsWorn = true` enables `WearableElements.Scp268Hat` on the server.
         if let Some(inv) = &mut self.inventories {
             inv.set_scp268_wearable(conn, true);
@@ -69,10 +63,13 @@ impl Session {
             .filter_map(|&c| Some((c, self.inventories.as_ref()?.current(c)?)))
             .collect();
         let invisible = self.effects.owners(Effect::Invisible, now);
-        for event in self.scp268.advance(&held, &invisible, now) {
+        for event in
+            self.scp268
+                .advance_with_level_time(&held, &invisible, now, self.simulation_now)
+        {
             match event {
                 crate::scp268::Event::Worn(conn, _) => {
-                    self.on_scp268_worn(conn, now, players, world);
+                    self.on_scp268_worn(conn, players, world);
                     if let Some((serial, item_type)) =
                         self.inventories.as_ref().and_then(|inv| inv.current(conn))
                     {

@@ -52,7 +52,7 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Use {
     serial: u16,
-    start: f64,
+    started_at_level_time: f64,
 }
 
 /// The `IsWorn` flag together with the `_stopwatch` of the invisibility.
@@ -87,15 +87,16 @@ impl Scp268 {
     }
 
     /// `UsableItemsController.GetCooldown`: the remaining personal cooldown, in seconds.
-    pub fn cooldown(&self, conn: ConnectionId, now: f64) -> f64 {
+    pub fn cooldown(&self, conn: ConnectionId, level_now: f64) -> f64 {
         self.cooldowns
             .get(&conn)
-            .map_or(0.0, |until| (until - now).max(0.0))
+            .map_or(0.0, |until| (until - level_now).max(0.0))
     }
 
-    /// `ServerSetPersonalCooldown`.
-    pub fn start_cooldown(&mut self, conn: ConnectionId, now: f64) {
-        self.cooldowns.insert(conn, now + f64::from(COOLDOWN_TIME));
+    /// `ServerSetPersonalCooldown` adds the duration to `Time.timeSinceLevelLoad`.
+    pub fn start_cooldown(&mut self, conn: ConnectionId, level_now: f64) {
+        self.cooldowns
+            .insert(conn, level_now + f64::from(COOLDOWN_TIME));
     }
 
     /// `UsableItemsController.ServerReceivedStatus` for a held hat.
@@ -104,7 +105,7 @@ impl Scp268 {
         conn: ConnectionId,
         payload: &[u8],
         held: Option<(u16, i32)>,
-        now: f64,
+        level_now: f64,
     ) -> Result<Option<Request>, ReadError> {
         let mut r = NetworkReader::new(payload);
         let status = r.read_u8()?;
@@ -121,16 +122,25 @@ impl Scp268 {
                 if self.uses.contains_key(&conn) {
                     return Ok(None);
                 }
-                let remaining = self.cooldown(conn, now);
+                let remaining = self.cooldown(conn, level_now);
                 if remaining > 0.0 {
                     return Ok(Some(Request::Cooldown(serial, remaining as f32)));
                 }
-                self.uses.insert(conn, Use { serial, start: now });
+                self.uses.insert(
+                    conn,
+                    Use {
+                        serial,
+                        started_at_level_time: level_now,
+                    },
+                );
                 Ok(Some(Request::Start(serial)))
             }
             // `MaxCancellableTime` bounds the cancel window.
             1 => match self.uses.get(&conn) {
-                Some(use_) if use_.serial == serial && now < use_.start + self.cancel_time => {
+                Some(use_)
+                    if use_.serial == serial
+                        && level_now < use_.started_at_level_time + self.cancel_time =>
+                {
                     self.uses.remove(&conn);
                     Ok(Some(Request::Cancel(serial)))
                 }
@@ -140,13 +150,24 @@ impl Scp268 {
         }
     }
 
-    /// `Scp268.EquipUpdate` and `OnHolstered`: the use completes into the invisibility, which
-    /// ends after `InvisibilityTime`, when the hat leaves the hands or when the effect is off.
+    /// Advance with one shared clock, when simulation time and wall time coincide.
     pub fn advance(
         &mut self,
         held: &HashMap<ConnectionId, (u16, i32)>,
         invisible: &[ConnectionId],
         now: f64,
+    ) -> Vec<Event> {
+        self.advance_with_level_time(held, invisible, now, now)
+    }
+
+    /// The usable controller completes the use in level time. Only the worn
+    /// item's own stopwatch (`Scp268.EquipUpdate`) measures wall time.
+    pub(crate) fn advance_with_level_time(
+        &mut self,
+        held: &HashMap<ConnectionId, (u16, i32)>,
+        invisible: &[ConnectionId],
+        now: f64,
+        level_now: f64,
     ) -> Vec<Event> {
         let mut out = Vec::new();
         for (&conn, worn) in &self.worn {
@@ -166,7 +187,7 @@ impl Scp268 {
                 out.push(Event::Cancelled(conn, use_.serial));
                 continue;
             }
-            if now >= use_.start + self.use_time {
+            if level_now >= use_.started_at_level_time + self.use_time {
                 self.worn.insert(
                     conn,
                     Worn {

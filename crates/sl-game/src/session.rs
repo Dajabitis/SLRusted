@@ -4991,7 +4991,7 @@ impl Session {
             };
         }
         if held.is_some_and(|(_, item)| item == crate::inventory::item::SCP268) {
-            return match self.scp268.request(conn, payload, held, now) {
+            return match self.scp268.request(conn, payload, held, simulation_now) {
                 Ok(None) => true,
                 Ok(Some(crate::scp268::Request::Start(serial))) => {
                     self.dispatch_item_use_started(conn, serial, crate::inventory::item::SCP268);

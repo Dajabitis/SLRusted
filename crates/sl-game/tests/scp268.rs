@@ -38,7 +38,10 @@ fn setup() -> Option<Setup> {
 }
 
 fn setup_with_holiday(active_holiday: i32) -> Option<Setup> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        std::path::PathBuf::from,
+    );
     if !root.join("world/items.json").exists() {
         return None;
     }
@@ -98,6 +101,10 @@ impl Setup {
 
     /// Gives `item_type`, selects it and starts its use.
     fn use_item(&mut self, item_type: i32, now: f64) -> bool {
+        self.use_item_with_level_time(item_type, now, now)
+    }
+
+    fn use_item_with_level_time(&mut self, item_type: i32, now: f64, level_now: f64) -> bool {
         self.session.inventories_mut().unwrap().give(
             1,
             item_type,
@@ -127,8 +134,13 @@ impl Setup {
                 .is_some(),
             "the item is selected"
         );
-        self.session
-            .on_usable(1, &request(serial, true), &mut self.server, now)
+        self.session.on_usable_with_simulation(
+            1,
+            &request(serial, true),
+            &mut self.server,
+            now,
+            level_now,
+        )
     }
 
     /// `CustomPlayerEffects.<name>`'s intensity on connection 1.
@@ -202,6 +214,77 @@ fn scp268_turns_the_owner_invisible_and_holsters_the_hat() {
     assert!(s.use_item(item::SCP268, 137.0));
     s.step(138.5);
     assert_eq!(s.intensity("CustomPlayerEffects.Invisible"), 1);
+}
+
+#[test]
+fn scp268_use_and_cooldown_follow_level_time_but_wear_uses_stopwatch() {
+    let mut s = setup().expect("required PB1 SCP-268 fixtures");
+    let step = |s: &mut Setup, real, level, dt| {
+        s.session.update_with_simulation(
+            &s.players,
+            &mut s.world,
+            &mut s.server,
+            &[],
+            real,
+            level,
+            dt,
+        );
+    };
+    let invisible = |s: &Setup| s.intensity("CustomPlayerEffects.Invisible");
+    assert!(s.use_item_with_level_time(item::SCP268, 0.0, 0.0));
+    let serial = s.session.inventories().unwrap().current(1).unwrap().0;
+    step(&mut s, 3.0, 0.2, 0.2);
+    assert_eq!(
+        invisible(&s),
+        0,
+        "wall time alone cannot finish using the hat"
+    );
+    assert!(s.session.on_usable_with_simulation(
+        1,
+        &request(serial, false),
+        &mut s.server,
+        3.0,
+        0.2,
+    ));
+    step(&mut s, 4.0, 1.4, 1.2);
+    assert_eq!(invisible(&s), 0, "cancel was inside the level-time window");
+
+    assert!(s.session.on_usable_with_simulation(
+        1,
+        &request(serial, true),
+        &mut s.server,
+        4.0,
+        1.4,
+    ));
+    step(&mut s, 5.0, 2.8, 1.4);
+    assert_eq!(invisible(&s), 1, "using completes in level time");
+    step(&mut s, 20.1, 3.0, 0.2);
+    assert_eq!(invisible(&s), 0, "the worn Stopwatch still uses wall time");
+    assert_eq!(s.session.inventories().unwrap().current(1), None);
+
+    assert!(s.use_item_with_level_time(item::SCP268, 150.0, 3.0));
+    step(&mut s, 152.0, 4.5, 1.5);
+    assert_eq!(
+        invisible(&s),
+        0,
+        "even elapsed wall time of over 120 seconds cannot clear level cooldown"
+    );
+
+    let serial = s.session.inventories().unwrap().current(1).unwrap().0;
+    step(&mut s, 270.0, 123.0, 118.5);
+    assert!(s.session.on_usable_with_simulation(
+        1,
+        &request(serial, true),
+        &mut s.server,
+        270.0,
+        123.0,
+    ));
+    step(&mut s, 272.0, 124.5, 1.5);
+    assert_eq!(
+        invisible(&s),
+        1,
+        "the hat becomes usable after 120 level seconds"
+    );
 }
 
 /// `Scp268.IsWorn` calls `EnableWearables(WearableElements.Scp268Hat)` on the server, so the
