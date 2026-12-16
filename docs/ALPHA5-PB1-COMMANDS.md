@@ -23,6 +23,25 @@ preserves the existing random reward selection and application. A supplied
 gift name is explicitly rejected; it is not silently treated as random and
 does not bypass reward conditions. It does not open a world gift box.
 
+## Named gift follow-up: not implemented
+
+PB1 requires the same Remote Admin GivingItems permission for both branches.
+The named branch matches the first name fragment in the urgency-ordered
+gift roster, then calls the gift's grant method even when its ordinary
+eligibility check says no. It does not go through random reward selection.
+An unknown name in PB1 falls back to random; SLRusted deliberately continues to
+reject supplied names rather than give a different reward.
+
+The current Rust reward path is not a complete implementation of the native
+named grant. For example, PB1 Emergency grants its full two-item list; the
+current Rust table represents it as a weighted one-item reward. Native
+BuddyInABox uses first-person role and spawn-position logic; the Rust roster
+currently treats it as an Adrenaline reward. Native TargetFinder schedules its
+own work while the Rust grant checks ordinary target eligibility during grant.
+A named lookup alone would expose inconsistent results, not finish parity.
+Close those per-gift differences and verify the inventory, role and cooldown
+lifecycles before revisiting the administrative override.
+
 ## Follow-up diagnostic parity
 
 | Command | PB1 delta | What is not implied |
@@ -30,12 +49,18 @@ does not bypass reward conditions. It does not open a world gift box.
 | buildinfo / v / ver / version (RA and console) | Remove stale 14.2.9 build facts. Read loaded schema version and active holiday; identify the Rust process independently from the PB1 Dedicated reference and its timestamp. Preserve the existing alias routes. | No claim that SLRusted is the official executable, has a Unity GUID, or accepts a different protocol version. |
 | elevator / lift / elev / el / lt (RA) | Restore the second native help argument and the parent description. The five subcommands and their aliases were checked against this DLL and are unchanged. | No change to elevator actions, permissions, or behavior. |
 | rolelist (console only) | Include the PB1 SCP-953 and DrivableChaosCar entries and read Class_Names by role ID via the existing loaded translations, with enum fallback and the Filmmaker custom label. | No changes to role assignment, visibility on the wire, or permissions. The stable numeric Rust order is not a claim about Unity's prefab insertion order. |
+| tps; elevator list detailed (RA) | Match midpoint-to-even rounding for the reported current TPS and signed level heights. | No change to how the Rust server measures TPS, elevator motion or permissions. |
 
 Version reference: local Northwood.Versioning.dll SHA-256
 BFFC970CCDBE8108CE568BA632549A8FE7CCBB2FEF324A0AA4F7BB839DA1D7FD,
 GameCore.Version and the BuildInfoCommand timestamp in Northwood.SCPSL.dll.
 Focused data-free cases: pb1_build_info_distinguishes_runtime_from_dedicated_reference
-and pb1_elevator_help_includes_the_native_target_argument.
+and pb1_elevator_help_includes_the_native_target_argument. For rounding, run
+pb1_tps_uses_nearest_even_for_midpoints and
+pb1_elevator_levels_use_nearest_even_for_signed_midpoints. The PB1
+UnityEngine.CoreModule.dll (SHA-256
+2A208074A2131E4C376DECA069ECDD7CD16387658BD3CDD0B04BF9021786FB10)
+confirms Mathf.Round delegates to Math.Round.
 
 The rolelist evidence is the pinned DLL's Console.RoleListCommand,
 RoleTranslations, and the SCP-953, ChaosCar and Destroyed role classes, plus

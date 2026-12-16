@@ -1890,6 +1890,11 @@ fn elevator_list(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, out)
 }
 
+// PB1's Mathf.Round delegates to Math.Round (nearest even at the midpoint).
+fn elevator_level_text(level: usize, height: f32) -> String {
+    format!("\n-   Level {level} at height {}", height.round_ties_even())
+}
+
 /// `ElevatorListCommand.AppendElevatorData`.
 fn elevator_description(ctx: &Ctx, group: i32, detailed: bool) -> String {
     use crate::elevators::group_name;
@@ -1938,10 +1943,7 @@ fn elevator_description(ctx: &Ctx, group: i32, detailed: bool) -> String {
         return out;
     }
     for (level, &(net_id, position)) in doors.iter().enumerate() {
-        out.push_str(&format!(
-            "\n-   Level {level} at height {}",
-            position[1].round()
-        ));
+        out.push_str(&elevator_level_text(level, position[1]));
         if let Some(room) = ctx.doors.room(net_id)
             && let Some(name) = ctx.session.room_name(room)
         {
@@ -2931,6 +2933,13 @@ mod tests {
             room: None,
             damageable: true,
         }
+    }
+
+    #[test]
+    fn pb1_elevator_levels_use_nearest_even_for_signed_midpoints() {
+        assert_eq!(elevator_level_text(0, -12.5), "\n-   Level 0 at height -12");
+        assert_eq!(elevator_level_text(1, 12.5), "\n-   Level 1 at height 12");
+        assert_eq!(elevator_level_text(2, 13.5), "\n-   Level 2 at height 14");
     }
 
     #[test]

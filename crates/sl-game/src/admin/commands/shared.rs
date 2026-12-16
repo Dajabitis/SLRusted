@@ -919,10 +919,12 @@ fn uptime(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
 
 /// `TpsCommand`.
 fn tps(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
-    (
-        true,
-        format!("TPS: {}/{}", ctx.info.tps.round(), ctx.info.tickrate),
-    )
+    (true, tps_text(ctx.info.tps, ctx.info.tickrate))
+}
+
+fn tps_text(current: f64, tickrate: u32) -> String {
+    // Match Math.Round's midpoint rule, without changing how the server measures TPS.
+    format!("TPS: {}/{tickrate}", current.round_ties_even())
 }
 
 /// `LiteNetLib4MirrorServer.Peers[id].Ping * 2`: the round trip time in whole milliseconds.
@@ -2032,6 +2034,13 @@ mod tests {
         assert!(handlers.game_console.get("rolelist").is_some());
         assert!(handlers.remote_admin.get("rolelist").is_none());
         assert!(handlers.client.get("rolelist").is_none());
+    }
+
+    #[test]
+    fn pb1_tps_uses_nearest_even_for_midpoints() {
+        assert_eq!(tps_text(58.5, 120), "TPS: 58/120");
+        assert_eq!(tps_text(59.5, 120), "TPS: 60/120");
+        assert_eq!(tps_text(58.500_001, 120), "TPS: 59/120");
     }
 
     #[test]
