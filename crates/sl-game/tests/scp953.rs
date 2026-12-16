@@ -357,7 +357,7 @@ fn pb1_scp953_outline_and_disguise_follow_roles_for_peers_and_late_join() {
         f.session
             .on_ready_client(conn, &f.players, &mut f.world, &mut f.server, 0.2);
     }
-    assert!(f.session.set_role(
+    f.session.set_role(
         2,
         role::SCP_049,
         &f.players,
@@ -365,9 +365,10 @@ fn pb1_scp953_outline_and_disguise_follow_roles_for_peers_and_late_join() {
         &mut f.server,
         0.3,
         &mut f.rng,
-    ));
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::SCP_049);
     let _ = collect(&mut f, 0.3);
-    assert!(f.session.set_role(
+    f.session.set_role(
         1,
         role::SCP_953,
         &f.players,
@@ -375,7 +376,8 @@ fn pb1_scp953_outline_and_disguise_follow_roles_for_peers_and_late_join() {
         &mut f.server,
         0.5,
         &mut f.rng,
-    ));
+    );
+    assert_eq!(f.session.role(1).unwrap().role, role::SCP_953);
     let first = collect(&mut f, 0.5);
     assert_eq!(relevant(&first, 2), vec![role_sync, outline, disguise]);
     assert!(!relevant(&first, 1).contains(&outline));
@@ -387,7 +389,7 @@ fn pb1_scp953_outline_and_disguise_follow_roles_for_peers_and_late_join() {
         .unwrap()
         .unwrap();
     f.session.on_player_added(3);
-    assert!(f.session.set_role(
+    f.session.set_role(
         3,
         role::SPECTATOR,
         &f.players,
@@ -395,7 +397,8 @@ fn pb1_scp953_outline_and_disguise_follow_roles_for_peers_and_late_join() {
         &mut f.server,
         0.8,
         &mut f.rng,
-    ));
+    );
+    assert_eq!(f.session.role(3).unwrap().role, role::SPECTATOR);
     f.session
         .on_ready_client(3, &f.players, &mut f.world, &mut f.server, 0.8);
     let before = collect(&mut f, 0.8);
