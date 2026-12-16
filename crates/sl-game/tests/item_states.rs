@@ -399,7 +399,7 @@ fn pb1_map_radio_preserves_state_and_disables_dropped_pickup_at_zero_battery() {
     world.get_mut(dropped).unwrap().components[i]
         .state_mut()
         .sync_vars
-        .set_dirty_bits(0);
+        .clear_dirty();
     session.update(&players, &mut world, &mut server, &[], 62.0);
     let vars = &world.get(dropped).unwrap().components[i].state().sync_vars;
     assert_eq!(vars.get(enabled), [0]);
@@ -422,7 +422,15 @@ fn pb1_map_radio_preserves_state_and_disables_dropped_pickup_at_zero_battery() {
     world.get_mut(dropped).unwrap().components[i]
         .state_mut()
         .sync_vars
-        .set_dirty_bits(0);
+        .clear_dirty();
+    assert_eq!(
+        world.get(dropped).unwrap().components[i]
+            .state()
+            .sync_vars
+            .dirty_bits(),
+        0,
+        "the repeat-tick control must start after the previous delta was cleared"
+    );
     session.update(&players, &mut world, &mut server, &[], 62.1);
     let vars = &world.get(dropped).unwrap().components[i].state().sync_vars;
     assert_eq!(vars.get(enabled), [0]);
