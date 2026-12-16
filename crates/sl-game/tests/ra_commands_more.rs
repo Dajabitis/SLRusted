@@ -4450,6 +4450,46 @@ fn pb1_decontamination_settime_assigns_elapsed_and_sends_only_to_ready_peers() {
 }
 
 #[test]
+fn pb1_setgravity_uses_exact_components_after_quoted_player_targets() {
+    let mut f = fixture().expect("required PB1 Remote Admin fixtures");
+    f.session.set_nickname(1, "Quoted Player".to_owned());
+    let sender = Sender::Player(1);
+    let original_other = f.session.gravity(2);
+    let response = f
+        .run(&sender, r#"setgravity @"Quoted Player". 1 -7.5 2"#, 1.0)
+        .unwrap();
+    assert!(
+        response.starts_with("Set gravity of 1 player to "),
+        "{response}"
+    );
+    assert_eq!(f.session.gravity(1), [1.0, -7.5, 2.0]);
+    assert_eq!(f.session.gravity(2), original_other);
+
+    let id = f.players.get(1).unwrap().player_id;
+    for command in [
+        format!("setgravity {id} 0 -8 0 extra"),
+        format!("setgravity {id} 0 NaN 0"),
+        format!("setgravity {id} 0 -8 Infinity"),
+    ] {
+        let response = f.run(&sender, &command, 1.1).unwrap();
+        assert!(
+            response.starts_with("To execute this command")
+                || response.starts_with("Unable to parse"),
+            "{command}: {response}"
+        );
+        assert_eq!(f.session.gravity(1), [1.0, -7.5, 2.0]);
+    }
+    let response = f
+        .run(&sender, &format!("setgravity {id} 0 -4.9 0"), 1.2)
+        .unwrap();
+    assert!(
+        response.starts_with("Set gravity of 1 player to "),
+        "{response}"
+    );
+    assert_eq!(f.session.gravity(1), [0.0, -4.9, 0.0]);
+}
+
+#[test]
 fn pb1_longergrapple_keeps_ra_permission_and_owner_timing_across_rounds() {
     let mut f = fixture().expect("required PB1 Remote Admin fixtures");
     let def = f.handlers.remote_admin.get("longergrapple").unwrap();

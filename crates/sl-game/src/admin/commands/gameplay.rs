@@ -709,23 +709,21 @@ Usage: setgravity %player% X Y Z";
         return (false, USAGE.to_owned());
     }
     let t = targets::process(ctx, args, 0, false);
-    if t.players.is_empty() {
+    let Some([x, y, z]) = t.rest.as_deref().filter(|_| !t.players.is_empty()) else {
         return (false, USAGE.to_owned());
-    }
+    };
     let mut gravity = [0.0f32; 3];
-    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
-        match args[i + 1].parse::<f32>() {
-            Ok(v) => gravity[i] = v,
-            Err(_) => {
-                return (
-                    false,
-                    format!(
-                        "Unable to parse {} to a decimal number for {axis} value",
-                        args[i + 1]
-                    ),
-                );
-            }
-        }
+    for (slot, (axis, argument)) in gravity
+        .iter_mut()
+        .zip(["X", "Y", "Z"].into_iter().zip([x, y, z]))
+    {
+        let Some(value) = parse_float(argument) else {
+            return (
+                false,
+                format!("Unable to parse {argument} to a decimal number for {axis} value"),
+            );
+        };
+        *slot = value;
     }
     let count = t.players.len();
     for target in t.players {
