@@ -4168,6 +4168,39 @@ fn game_console_id_reports_that_the_console_has_no_player() {
 }
 
 #[test]
+fn pb1_ridlist_uses_room_enum_names_for_the_live_roster() {
+    let mut f = fixture().expect("required PB1 diagnostic fixtures");
+    assert_eq!(f.console("ridlist"), vec!["There are no rooms!".to_owned()]);
+    let facility = sl_mapgen::Facility {
+        rooms: [44, 35, 0, 42, 44, 47, 77]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| sl_mapgen::SpawnedRoom {
+                room: format!("fixture_{index}"),
+                prefab: format!("fixture_{index}"),
+                name,
+                shape: 0,
+                zone: 0,
+                position: [index as f32 * 15.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                world_bounds: None,
+                cullable: false,
+                not_aligned_with_grid: false,
+                additional_preculling_points: Vec::new(),
+                duplicate_id: 0,
+                coords: None,
+                identities: Vec::new(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    f.session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    let report = "--- RID List ---\n- SzExterior (1)\n- LczCheckpointC (1)\n- LczGreenhouse2 (2)\n- SzCassie (1)\n- 77 (1)";
+    assert_eq!(f.console("ridlist"), [report]);
+    assert_eq!(f.console("rids"), [report]);
+}
+
+#[test]
 fn buffer_reports_the_standard_output_console() {
     let Some(mut f) = fixture() else { return };
     assert_eq!(
