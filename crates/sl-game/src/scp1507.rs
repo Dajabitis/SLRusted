@@ -376,6 +376,13 @@ impl Scp1507 {
         dt: f32,
     ) -> (Vec<Action>, f32) {
         let mut out = Vec::new();
+        // PB1 UpdateMultiplier runs before ServerUpdateFlock, so smoothing
+        // uses the flock size published on the previous update.
+        self.multiplier = crate::geometry::move_towards(
+            self.multiplier,
+            f32::from(self.flock_size),
+            SWARM_ADJUST_SPEED * dt,
+        );
         // ServerUpdateNearby + ServerUpdateFlock: two hops of same-team flamingos.
         let nearby: Vec<usize> = flamingos
             .iter()
@@ -402,12 +409,6 @@ impl Scp1507 {
             self.flock_size = size;
             out.push(self.rpc(p.swarm, vec![size]));
         }
-        // UpdateMultiplier: MoveTowards the flock size.
-        self.multiplier = crate::geometry::move_towards(
-            self.multiplier,
-            f32::from(self.flock_size),
-            SWARM_ADJUST_SPEED * dt,
-        );
         // ServerUpdateHealthRegen.
         let heal = if self.regen_cooldown >= SWARM_REGEN_COMBAT_COOLDOWN {
             self.regen_cooldown -= dt;
@@ -598,5 +599,71 @@ mod tests {
         assert!((s.speed_boost() - 0.6).abs() < 1e-6);
         s.flock_size = 10;
         assert!((s.speed_boost() - 1.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pb1_swarm_healing_smooths_the_previous_flock_size() {
+        let p = Scp1507Params {
+            attack: 4,
+            peck_audio: 5,
+            vocalize: 6,
+            swarm: 2,
+            peck_damage: 20.0,
+            alpha_peck_damage: 25.0,
+            detection_radius: 0.7,
+            detection_offset: 0.5,
+        };
+        let me = Me {
+            conn: 1,
+            player_id: 1,
+            net_id: 1,
+            nickname: "flamingo".into(),
+            role: role::FLAMINGO,
+            team: crate::roles::team::FLAMINGOS as i32,
+            position: [0.0; 3],
+            camera: crate::geometry::Camera {
+                position: [0.0, 1.0, 0.0],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        };
+        let nearby = [
+            (me.conn, me.team, me.position),
+            (2, me.team, [1.0, 0.0, 0.0]),
+        ];
+        let alone = &nearby[..1];
+        let mut state = Scp1507::spawn(false);
+
+        let assert_flock_rpc = |actions: &[Action], size| {
+            assert!(matches!(
+                actions,
+                [Action::Rpc { index, payload, .. }]
+                if *index == p.swarm && payload.as_slice() == [size]
+            ));
+        };
+        let (actions, heal) = state.update(&p, &me, &nearby, 0.5);
+        assert_flock_rpc(&actions, 1);
+        assert_eq!(state.flock_size, 1);
+        assert_eq!(state.multiplier, 0.0);
+        assert_eq!(heal, 0.0);
+
+        let (actions, heal) = state.update(&p, &me, &nearby, 0.5);
+        assert!(actions.is_empty());
+        assert!((state.multiplier - 0.3).abs() < 1e-6);
+        assert!((heal - 0.15).abs() < 1e-6);
+        state.update(&p, &me, &nearby, 2.0);
+        assert_eq!(state.multiplier, 1.0);
+
+        let (actions, heal) = state.update(&p, &me, alone, 0.5);
+        assert_flock_rpc(&actions, 0);
+        assert_eq!(state.flock_size, 0);
+        assert_eq!(state.multiplier, 1.0);
+        assert_eq!(heal, 0.5);
+
+        let (actions, heal) = state.update(&p, &me, alone, 0.5);
+        assert!(actions.is_empty());
+        assert!((state.multiplier - 0.7).abs() < 1e-6);
+        assert!((heal - 0.35).abs() < 1e-6);
+        println!("PB1_SCP1507_SWARM_PREVIOUS_FLOCK_VERIFIED=1");
     }
 }
