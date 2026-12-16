@@ -315,6 +315,100 @@ impl Fixture {
 }
 
 #[test]
+fn pb1_scp953_outline_and_disguise_follow_roles_for_peers_and_late_join() {
+    let Some(mut f) = require(fixture_bare(true)) else {
+        return;
+    };
+    let fox = f.players.get(1).unwrap();
+    let outline = message_id("Effects.Outlines.OutlineAddMessage");
+    let disguise = message_id(sl_game::subroutines::SUBROUTINE_MESSAGE);
+    let role_sync = message_id(sl_game::roles::ROLE_SYNC_INFO);
+    let pack_id = message_id(sl_game::roles::ROLE_SYNC_INFO_PACK);
+    let disguise_index = f.params.disguise_controller;
+    let collect = |f: &mut Fixture, now| {
+        f.server.flush(now);
+        f.messages(now)
+    };
+    let relevant = |packets: &[(ConnectionId, Vec<u8>)], conn| {
+        let mut out = Vec::new();
+        for (to, msg) in packets {
+            if *to != conn {
+                continue;
+            }
+            let (id, payload) = unpack(msg).unwrap();
+            let this_fox = |start: usize| {
+                payload.get(start..start + 4) == Some(fox.net_id.to_le_bytes().as_slice())
+            };
+            if (id == role_sync && this_fox(0)) || id == pack_id || (id == outline && this_fox(8)) {
+                out.push(id);
+            } else if id == disguise {
+                let rpc = SubroutineMessage::read(&mut NetworkReader::new(payload)).unwrap();
+                if rpc.role == role::SCP_953
+                    && rpc.target == fox.player_id
+                    && rpc.index == disguise_index
+                {
+                    out.push(id);
+                }
+            }
+        }
+        out
+    };
+    for conn in [1, 2] {
+        f.session
+            .on_ready_client(conn, &f.players, &mut f.world, &mut f.server, 0.2);
+    }
+    assert!(f.session.set_role(
+        2,
+        role::SCP_049,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.3,
+        &mut f.rng,
+    ));
+    let _ = collect(&mut f, 0.3);
+    assert!(f.session.set_role(
+        1,
+        role::SCP_953,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.5,
+        &mut f.rng,
+    ));
+    let first = collect(&mut f, 0.5);
+    assert_eq!(relevant(&first, 2), vec![role_sync, outline, disguise]);
+    assert!(!relevant(&first, 1).contains(&outline));
+
+    // The late observer is ready before the pending player-role pack gets sent.
+    f.server.on_connected(3, 0.8);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, 0.8)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(3);
+    assert!(f.session.set_role(
+        3,
+        role::SPECTATOR,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.8,
+        &mut f.rng,
+    ));
+    f.session
+        .on_ready_client(3, &f.players, &mut f.world, &mut f.server, 0.8);
+    let before = collect(&mut f, 0.8);
+    assert!(relevant(&before, 3).is_empty());
+    f.ready.push((3, "ID_Offline_3".to_owned()));
+    f.update(1.0);
+    let after = collect(&mut f, 1.0);
+    assert_eq!(relevant(&after, 3), vec![pack_id, outline, disguise]);
+    let tick = collect(&mut f, 1.1);
+    assert!(relevant(&tick, 3).is_empty());
+}
+
+#[test]
 fn spawn_disguised_slash_gated_until_reveal() {
     let Some(mut f) = require(fixture()) else {
         return;

@@ -468,6 +468,8 @@ pub enum Action {
         payload: Vec<u8>,
         to: Recipients,
     },
+    /// A new disguise replaces the model controller before its RPC is sent.
+    DisguiseRpc { index: u8, payload: Vec<u8> },
     /// `DealDamage(Scp953DamageHandler)` (or the zombie handler for a zombie disguise slash).
     Damage {
         target: ConnectionId,
@@ -1745,10 +1747,9 @@ impl Scp953 {
                 self.has_stolen_unit = true;
             }
         }
-        out.push(Action::Rpc {
+        out.push(Action::DisguiseRpc {
             index: p.disguise_controller,
             payload: self.disguise_rpc_payload(),
-            to: Recipients::All,
         });
         if !disguise_inventory_enabled(p, &disguise) {
             out.push(Action::DropSelfInventory);
@@ -2359,6 +2360,58 @@ mod tests {
         s.essence = 10.0;
         assert!(s.can_change_disguise(&p, 0, 2.0, true).is_ok());
         assert_eq!(disguise_error::ALREADY_ACTIVE, 5);
+    }
+
+    #[test]
+    fn pb1_scp953_disguise_model_updates_only_after_a_change() {
+        let p = params();
+        let mut state = Scp953::spawn(0.0, 0);
+        let mut events = Vec::new();
+        state.apply_disguise_resolved(
+            &p,
+            0,
+            disguise_request::NORMAL,
+            None,
+            true,
+            0.0,
+            &mut events,
+        );
+        assert_eq!(
+            events[0],
+            Action::DisguiseRpc {
+                index: p.disguise_controller,
+                payload: state.disguise_rpc_payload(),
+            }
+        );
+        events.clear();
+        state.apply_disguise_resolved(
+            &p,
+            0,
+            disguise_request::NORMAL,
+            None,
+            false,
+            1.0,
+            &mut events,
+        );
+        assert!(events.is_empty());
+        state.apply_disguise_resolved(
+            &p,
+            p.reveal_index,
+            disguise_request::NORMAL,
+            None,
+            false,
+            2.0,
+            &mut events,
+        );
+        assert_eq!(
+            events[0],
+            Action::DisguiseRpc {
+                index: p.disguise_controller,
+                payload: state.disguise_rpc_payload(),
+            }
+        );
+        // The native model swap arms its visual immediately, before the blend completes.
+        assert!(!state.fully_revealed(&p, 2.0));
     }
 
     #[test]

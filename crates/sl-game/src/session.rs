@@ -749,6 +749,7 @@ pub struct Session {
     scp953_serial_clock: u16,
     scp953_simulators: std::collections::BTreeMap<u16, crate::scp953::physics::Simulator>,
     scp953_snapshot_receivers: HashMap<ConnectionId, u32>,
+    deferred_scp953_disguises: HashSet<ConnectionId>,
     /// Moved, not copied: an attacker death and its role change cannot enqueue twice.
     scp953_pending_gone: VecDeque<scp953::DepartedGrapple>,
     detached_scp939_clouds: Vec<(u32, crate::scp939::Cloud)>,
@@ -1064,6 +1065,7 @@ impl Session {
             scp953_serial_clock: 0,
             scp953_simulators: Default::default(),
             scp953_snapshot_receivers: HashMap::new(),
+            deferred_scp953_disguises: HashSet::new(),
             scp953_pending_gone: VecDeque::new(),
             tantrum_template: None,
             tantrums: Vec::new(),
@@ -2882,6 +2884,7 @@ impl Session {
         // prevents prepared work from the previous owner being applied here.
         self.clear_custom_effects_on_disconnect(conn);
         self.teammate_outlines.forget(conn);
+        self.deferred_scp953_disguises.remove(&conn);
         self.player_meta.touch(conn);
         self.on_landline_player_added(conn);
         self.roles.insert(conn, PlayerRole::default());
@@ -5792,6 +5795,7 @@ impl Session {
             d.forget(conn);
         }
         self.scp953_snapshot_receivers.remove(&conn);
+        self.deferred_scp953_disguises.remove(&conn);
         self.lifecycle
             .record(crate::resources::LifecycleEvent::PlayerDisconnected);
         self.dummy_followers
@@ -7134,6 +7138,9 @@ impl Session {
             self.sync_deadman_to(conn, server, now);
             self.send_role_pack(conn, players, server, now);
             self.send_teammate_outlines(conn, world, server, now);
+            if self.deferred_scp953_disguises.remove(&conn) {
+                self.send_scp953_disguises(conn, players, server, now);
+            }
             self.send_mimic_points(conn, players, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
@@ -7800,6 +7807,7 @@ impl Session {
         // Role-specific side effects may run only after the final plugin decision.
         let keep_escaped_items = keep_escaped_items && r == requested;
         before_commit(self, r, world, server);
+        self.teammate_outlines.retire_model(conn);
         // `RoleSpawnpointManager.SetPosition` / `InventoryItemProvider.RoleChanged`:
         // each named bit gates exactly one effect, independently of the others.
         let use_spawnpoint = spawn_flags & crate::roles::spawn_flags::USE_SPAWNPOINT != 0;

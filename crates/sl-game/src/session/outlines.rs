@@ -28,15 +28,17 @@ struct Profile {
 }
 
 impl Profile {
+    // PB1's Scp953 role field and the classic SCP model prefabs have the same values.
+    const SCP: Self = Self {
+        team: team::SCPS,
+        excluded: None,
+        color: [1.0; 4],
+        distance: [5.0, 5.0, 75.0, 15.0],
+    };
+
     fn for_role(role: i8) -> Option<Self> {
         // PB1 TeammateOutlineSubcontroller on the base role's CharacterModel prefab.
-        // SCP-953 has a separate disguise-dependent path, not this subcontroller.
-        let scp = Self {
-            team: team::SCPS,
-            excluded: None,
-            color: [1.0; 4],
-            distance: [5.0, 5.0, 75.0, 15.0],
-        };
+        // SCP-953 applies its own role field when it installs a disguise model.
         match role {
             role::SCP_173
             | role::SCP_106
@@ -44,7 +46,7 @@ impl Profile {
             | role::SCP_096
             | role::SCP_049_2
             | role::SCP_939
-            | role::SCP_3114 => Some(scp),
+            | role::SCP_3114 => Some(Self::SCP),
             role::FLAMINGO | role::ALPHA_FLAMINGO => Some(Self {
                 team: team::FLAMINGOS,
                 excluded: Some(role::SCP_079),
@@ -54,7 +56,7 @@ impl Profile {
             role::ZOMBIE_FLAMINGO => Some(Self {
                 excluded: Some(role::SCP_079),
                 distance: [1.0, 3.0, 75.0, 0.0],
-                ..scp
+                ..Self::SCP
             }),
             _ => None,
         }
@@ -135,18 +137,26 @@ impl Outlines {
 
     pub(super) fn forget(&mut self, conn: ConnectionId) {
         self.ready_clients.remove(&conn);
+        self.retire_model(conn);
+    }
+
+    pub(super) fn retire_model(&mut self, conn: ConnectionId) {
+        // Returning a CharacterModel destroys its outline controller without Remove.
         self.current.remove(&conn);
     }
 
     fn replace(&mut self, conn: ConnectionId, net_id: u32, role: i8) {
-        // CharacterModel.ResetObject destroys its outline controller without a Remove
-        // message. RoleSyncInfo or despawn therefore retires the previous visual state.
-        self.current.remove(&conn);
+        self.retire_model(conn);
+        if let Some(profile) = Profile::for_role(role) {
+            self.add(conn, net_id, profile);
+        }
+    }
+
+    fn add(&mut self, conn: ConnectionId, net_id: u32, profile: Profile) {
         if !self.enabled || conn == HOST_CONNECTION {
             return;
         }
-        if let (Some(profile), Some(next)) = (Profile::for_role(role), self.next_id.checked_add(1))
-        {
+        if let Some(next) = self.next_id.checked_add(1) {
             self.current.insert(
                 conn,
                 Active {
@@ -156,6 +166,18 @@ impl Outlines {
                 },
             );
             self.next_id = next;
+        }
+    }
+
+    fn apply_953_model(&mut self, conn: ConnectionId, net_id: u32) {
+        // Scp953DisguiseBase.OnModelApplied reuses the role instance's outline object
+        // on the next controller. Reuse its ID across disguises, not across role lives.
+        if self
+            .current
+            .get(&conn)
+            .is_none_or(|active| active.net_id != net_id)
+        {
+            self.add(conn, net_id, Profile::SCP);
         }
     }
 
@@ -188,7 +210,41 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        self.teammate_outlines.replace(owner, net_id, role);
+        if role != role::SCP_953 {
+            self.teammate_outlines.replace(owner, net_id, role);
+            self.broadcast_teammate_outline(owner, world, server, now);
+        }
+        // The client's local role change clears its cached outlines. Recreate other
+        // controllers' eligible visuals only after its new role is sent.
+        if !self.pending_pack.contains(&owner) {
+            self.send_teammate_outlines(owner, world, server, now);
+        }
+    }
+
+    pub(super) fn apply_scp953_teammate_outline(
+        &mut self,
+        owner: ConnectionId,
+        net_id: u32,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if self
+            .role(owner)
+            .is_some_and(|state| state.role == role::SCP_953)
+        {
+            self.teammate_outlines.apply_953_model(owner, net_id);
+            self.broadcast_teammate_outline(owner, world, server, now);
+        }
+    }
+
+    fn broadcast_teammate_outline(
+        &self,
+        owner: ConnectionId,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
         if let Some(&visual) = self.teammate_outlines.current.get(&owner) {
             let packet = visual.packed();
             for &receiver in &self.order {
@@ -206,11 +262,6 @@ impl Session {
                     server.send_packed(receiver, &packet, RELIABLE, now);
                 }
             }
-        }
-        // The client's local role change clears its cached outlines. Recreate other
-        // controllers' eligible visuals only after its new role is sent.
-        if !self.pending_pack.contains(&owner) {
-            self.send_teammate_outlines(owner, world, server, now);
         }
     }
 
@@ -339,6 +390,33 @@ mod tests {
         assert!(!outlines.can_address(1, contour, 2, scp, &world, &server));
         world.destroy(&mut server, contour.net_id, 1.0);
         assert!(!outlines.can_address(1, contour, 3, spectator, &world, &server));
+    }
+
+    #[test]
+    fn pb1_scp953_outline_reuses_role_identity_only_across_its_disguise_models() {
+        let mut outlines = Outlines::new(&schema("15.0.0", 42158));
+        outlines.apply_953_model(1, 42);
+        let exposed = outlines.current[&1];
+        outlines.apply_953_model(1, 42);
+        let disguised = outlines.current[&1];
+        assert_eq!(disguised.id, exposed.id);
+        assert!(
+            disguised
+                .profile
+                .can_send(role::SCP_049, i32::from(team::SCPS))
+        );
+        assert!(
+            !disguised
+                .profile
+                .can_send(role::CLASS_D, i32::from(team::CLASS_D))
+        );
+        outlines.retire_model(1);
+        assert!(!outlines.current.contains_key(&1));
+        outlines.apply_953_model(1, 42);
+        assert_ne!(outlines.current[&1].id, exposed.id);
+        outlines.forget(1);
+        outlines.apply_953_model(1, 77);
+        assert_eq!(outlines.current[&1].net_id, 77);
     }
 
     #[test]
