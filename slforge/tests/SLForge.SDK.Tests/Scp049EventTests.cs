@@ -4,7 +4,7 @@ internal static unsafe partial class Program
 {
     static void Scp049EventTests()
     {
-        var scope = new PluginEventSubscriptions();
+        var scope = new PluginEventSubscriptions(static _ => throw new InvalidOperationException("This event fixture does not schedule player work."));
         IPluginEvents events = scope;
         var doctor = new PlayerIncarnationIdentity(1, 15, 3, 5);
         var revived = new PlayerIncarnationIdentity(2, 16, 8, 24);
