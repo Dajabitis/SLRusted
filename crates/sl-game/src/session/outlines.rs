@@ -1,0 +1,442 @@
+//! Automatic PB1 teammate contours for the verified base character models.
+//!
+//! ServerRoleSetFinalize distributes OutlineAdd after the client creates its role model.
+//! The client owns the distance fade, POV selection and model teardown; a Distance modifier
+//! has no synchronized editable values. This is not the admin/dynamic outline subsystem.
+
+use std::collections::{HashMap, HashSet};
+
+use mirror_proto::{NetworkWriter, message_id, pack, stable_hash};
+use sl_net::world::{HOST_CONNECTION, World};
+use sl_net::{ConnectionId, MirrorServer, RELIABLE};
+
+use super::Session;
+use crate::roles::{role, team};
+
+const ADD: &str = "Effects.Outlines.OutlineAddMessage";
+const TEAM_EFFECT: &str = "Effects.Outlines.TeamBasedOutlineEffect";
+const DISTANCE_MODIFIER: &str = "Effects.Outlines.OutlineModifiers.DistanceBasedOutlineModifier";
+
+#[derive(Clone, Copy)]
+struct Profile {
+    team: u8,
+    excluded: Option<i8>,
+    color: [f32; 4],
+    // The modifier sends SeeDistance before FadeStart (not in asset field order).
+    distance: [f32; 4],
+}
+
+impl Profile {
+    fn for_role(role: i8) -> Option<Self> {
+        // PB1 TeammateOutlineSubcontroller on the base role's CharacterModel prefab.
+        // SCP-953 has a separate disguise-dependent path, not this subcontroller.
+        let scp = Self {
+            team: team::SCPS,
+            excluded: None,
+            color: [1.0; 4],
+            distance: [5.0, 5.0, 75.0, 15.0],
+        };
+        match role {
+            role::SCP_173
+            | role::SCP_106
+            | role::SCP_049
+            | role::SCP_096
+            | role::SCP_049_2
+            | role::SCP_939
+            | role::SCP_3114 => Some(scp),
+            role::FLAMINGO | role::ALPHA_FLAMINGO => Some(Self {
+                team: team::FLAMINGOS,
+                excluded: Some(role::SCP_079),
+                color: [1.0, 0.0, f32::from_bits(0x3f54_6480), 1.0],
+                distance: [0.5, 2.0, 60.0, 40.0],
+            }),
+            role::ZOMBIE_FLAMINGO => Some(Self {
+                excluded: Some(role::SCP_079),
+                distance: [1.0, 3.0, 75.0, 0.0],
+                ..scp
+            }),
+            _ => None,
+        }
+    }
+
+    fn can_send(self, recipient_role: i8, recipient_team: i32) -> bool {
+        // OutlineEffect.CanBeSentTo: real SpectatorRole subclasses receive the effect so
+        // their client can evaluate the selected POV later, independent of the current POV.
+        matches!(recipient_role, role::SPECTATOR | role::OVERWATCH)
+            || (recipient_team == i32::from(self.team) && self.excluded != Some(recipient_role))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Active {
+    net_id: u32,
+    id: i32,
+    profile: Profile,
+}
+
+impl Active {
+    fn packed(self) -> Vec<u8> {
+        let p = self.profile;
+        let mut w = NetworkWriter::new();
+        w.write_i32(stable_hash(TEAM_EFFECT))
+            .write_i32(self.id)
+            .write_u32(self.net_id)
+            .write_i32(100);
+        for channel in p.color {
+            w.write_f32(channel);
+        }
+        w.write_f32(10.0)
+            .write_f32(0.0)
+            .write_bool(true)
+            .write_bool(false)
+            .write_i32(1)
+            .write_i32(stable_hash(DISTANCE_MODIFIER));
+        for distance in p.distance {
+            w.write_f32(distance);
+        }
+        w.write_u8(p.team)
+            .write_i32(i32::from(p.excluded.is_some()));
+        if let Some(role) = p.excluded {
+            w.write_i8(role);
+        }
+        pack(message_id(ADD), w.as_bytes())
+    }
+}
+
+pub(super) struct Outlines {
+    enabled: bool,
+    next_id: i32,
+    current: HashMap<ConnectionId, Active>,
+    ready_clients: HashSet<ConnectionId>,
+}
+
+impl Outlines {
+    pub(super) fn new(schema: &sl_proto::Schema) -> Self {
+        Self {
+            // PB1 profile constants are specific to the 15.0 asset data. Older schemas
+            // and synthetic schema fixtures do not receive unknown gameplay messages.
+            enabled: schema.game_version.as_deref() == Some("15.0.0")
+                && schema
+                    .messages
+                    .iter()
+                    .any(|m| m.name == ADD && m.id == message_id(ADD)),
+            next_id: 0,
+            current: HashMap::new(),
+            ready_clients: HashSet::new(),
+        }
+    }
+
+    pub(super) fn on_ready(&mut self, conn: ConnectionId) {
+        if self.enabled && conn > HOST_CONNECTION {
+            self.ready_clients.insert(conn);
+        }
+    }
+
+    pub(super) fn forget(&mut self, conn: ConnectionId) {
+        self.ready_clients.remove(&conn);
+        self.current.remove(&conn);
+    }
+
+    fn replace(&mut self, conn: ConnectionId, net_id: u32, role: i8) {
+        // CharacterModel.ResetObject destroys its outline controller without a Remove
+        // message. RoleSyncInfo or despawn therefore retires the previous visual state.
+        self.current.remove(&conn);
+        if !self.enabled || conn == HOST_CONNECTION {
+            return;
+        }
+        if let (Some(profile), Some(next)) = (Profile::for_role(role), self.next_id.checked_add(1))
+        {
+            self.current.insert(
+                conn,
+                Active {
+                    net_id,
+                    id: self.next_id,
+                    profile,
+                },
+            );
+            self.next_id = next;
+        }
+    }
+
+    fn can_address(
+        &self,
+        target: ConnectionId,
+        visual: Active,
+        receiver: ConnectionId,
+        audience: (i8, i32),
+        world: &World,
+        server: &MirrorServer,
+    ) -> bool {
+        target != receiver
+            && self.ready_clients.contains(&receiver)
+            && server.is_ready(receiver)
+            && visual.profile.can_send(audience.0, audience.1)
+            && world
+                .get(visual.net_id)
+                .is_some_and(|obj| obj.observers().any(|observer| observer == receiver))
+    }
+}
+
+impl Session {
+    pub(super) fn finalize_teammate_outline(
+        &mut self,
+        owner: ConnectionId,
+        net_id: u32,
+        role: i8,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.teammate_outlines.replace(owner, net_id, role);
+        if let Some(&visual) = self.teammate_outlines.current.get(&owner) {
+            let packet = visual.packed();
+            for &receiver in &self.order {
+                // Initial RoleSyncInfoPack has not created the peers' models at this client.
+                if !self.pending_pack.contains(&receiver)
+                    && self.teammate_outlines.can_address(
+                        owner,
+                        visual,
+                        receiver,
+                        self.outline_audience(receiver),
+                        world,
+                        server,
+                    )
+                {
+                    server.send_packed(receiver, &packet, RELIABLE, now);
+                }
+            }
+        }
+        // The client's local role change clears its cached outlines. Recreate other
+        // controllers' eligible visuals only after its new role is sent.
+        if !self.pending_pack.contains(&owner) {
+            self.send_teammate_outlines(owner, world, server, now);
+        }
+    }
+
+    pub(super) fn send_teammate_outlines(
+        &self,
+        receiver: ConnectionId,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if !self.teammate_outlines.ready_clients.contains(&receiver) || !server.is_ready(receiver) {
+            return;
+        }
+        let audience = self.outline_audience(receiver);
+        for &target in &self.order {
+            if let Some(&visual) = self.teammate_outlines.current.get(&target)
+                && self
+                    .teammate_outlines
+                    .can_address(target, visual, receiver, audience, world, server)
+            {
+                server.send_packed(receiver, &visual.packed(), RELIABLE, now);
+            }
+        }
+    }
+
+    fn outline_audience(&self, receiver: ConnectionId) -> (i8, i32) {
+        (
+            self.role(receiver).map_or(role::NONE, |r| r.role),
+            self.team_of(receiver),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sl_net::ServerConfig;
+    use sl_net::world::NetObject;
+
+    fn schema(version: &str, add_id: u16) -> sl_proto::Schema {
+        serde_json::from_value(serde_json::json!({
+            "game_version": version, "messages": [{ "name": ADD, "id": add_id }],
+            "behaviours": [], "writers": {}, "generated_writers": {}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pb1_scp_outline_matches_mirror_wire_fixture() {
+        let wire = Active {
+            net_id: 0x0102_0304,
+            id: 3,
+            profile: Profile::for_role(role::SCP_049).unwrap(),
+        }
+        .packed();
+        // PB1 schema ID, signed stable type hashes, Color as four binary32 channels,
+        // then the distances in the native write order (minimum, close, see, fade).
+        assert_eq!(
+            wire,
+            [
+                0xae, 0xa4, 0xd7, 0x91, 0x24, 0x29, 3, 0, 0, 0, 4, 3, 2, 1, 100, 0, 0, 0, 0, 0,
+                128, 63, 0, 0, 128, 63, 0, 0, 128, 63, 0, 0, 128, 63, 0, 0, 32, 65, 0, 0, 0, 0, 1,
+                0, 1, 0, 0, 0, 0x75, 0x85, 0x32, 0xc9, 0, 0, 160, 64, 0, 0, 160, 64, 0, 0, 150, 66,
+                0, 0, 112, 65, 0, 0, 0, 0, 0,
+            ]
+        );
+    }
+
+    #[test]
+    fn pb1_flamingo_profiles_keep_different_teams_and_excluded_role() {
+        let flock = Profile::for_role(role::FLAMINGO).unwrap();
+        let zombie = Profile::for_role(role::ZOMBIE_FLAMINGO).unwrap();
+        assert_eq!(flock.team, team::FLAMINGOS);
+        assert_eq!(flock.color[2].to_bits(), 0x3f54_6480);
+        assert_eq!(flock.distance, [0.5, 2.0, 60.0, 40.0]);
+        assert_eq!(zombie.team, team::SCPS);
+        assert!(!zombie.can_send(role::SCP_079, i32::from(team::SCPS)));
+        assert!(zombie.can_send(role::SCP_096, i32::from(team::SCPS)));
+        let packet = Active {
+            net_id: 2,
+            id: 0,
+            profile: zombie,
+        }
+        .packed();
+        assert_eq!(&packet[68..], &[0, 1, 0, 0, 0, 7]); // team, count, excluded role (079)
+        for unsupported in [
+            role::SCP_079,
+            role::SCP_953,
+            role::NTF_FLAMINGO,
+            role::CHAOS_FLAMINGO,
+            role::CLASS_D,
+        ] {
+            assert!(Profile::for_role(unsupported).is_none());
+        }
+    }
+
+    #[test]
+    fn pb1_outline_requires_ready_observation_and_permitted_audience() {
+        let mut world = World::new();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut outlines = Outlines::new(&schema("15.0.0", 42158));
+        let mut target_net_id = None;
+        for conn in 1..=4 {
+            server.on_connected(conn, 0.0);
+            let spawned = world
+                .add_player(&mut server, conn, NetObject::new(0, 1, vec![]), 0.0)
+                .unwrap();
+            if conn == 1 {
+                target_net_id = Some(spawned);
+            }
+        }
+        outlines.replace(1, target_net_id.unwrap(), role::SCP_173);
+        let contour = outlines.current[&1];
+        let scp = (role::SCP_049, i32::from(team::SCPS));
+        let spectator = (role::SPECTATOR, i32::from(team::DEAD));
+        let class_d = (role::CLASS_D, i32::from(team::CLASS_D));
+        assert!(!outlines.can_address(1, contour, 2, scp, &world, &server));
+        for conn in 1..=4 {
+            outlines.on_ready(conn);
+        }
+        assert!(!outlines.can_address(1, contour, 1, scp, &world, &server));
+        assert!(outlines.can_address(1, contour, 2, scp, &world, &server));
+        assert!(outlines.can_address(1, contour, 3, spectator, &world, &server));
+        assert!(!outlines.can_address(1, contour, 4, class_d, &world, &server));
+        server.set_not_ready(2, 1.0);
+        assert!(!outlines.can_address(1, contour, 2, scp, &world, &server));
+        world.destroy(&mut server, contour.net_id, 1.0);
+        assert!(!outlines.can_address(1, contour, 3, spectator, &world, &server));
+    }
+
+    #[test]
+    fn pb1_outline_retires_old_role_and_connection_instances() {
+        let mut outlines = Outlines::new(&schema("15.0.0", 42158));
+        outlines.on_ready(1);
+        outlines.replace(1, 42, role::SCP_049);
+        let old_id = outlines.current[&1].id;
+        outlines.replace(1, 42, role::SCP_049);
+        assert_ne!(outlines.current[&1].id, old_id);
+        outlines.replace(1, 42, role::CLASS_D);
+        assert!(!outlines.current.contains_key(&1));
+        outlines.replace(1, 42, role::SCP_106);
+        outlines.forget(1);
+        assert!(!outlines.current.contains_key(&1));
+        assert!(!outlines.ready_clients.contains(&1));
+        outlines.replace(1, 77, role::SCP_173);
+        assert_eq!(outlines.current[&1].net_id, 77);
+        assert_ne!(outlines.current[&1].id, old_id);
+
+        for unsupported in [schema("14.2.9", 42158), schema("15.0.0", 42159)] {
+            let mut off = Outlines::new(&unsupported);
+            off.on_ready(1);
+            off.replace(1, 42, role::SCP_049);
+            assert!(off.ready_clients.is_empty() && off.current.is_empty());
+        }
+    }
+
+    #[test]
+    fn pb1_outline_role_finalize_and_post_pack_use_reliable_targeted_delivery() {
+        let role_data: Vec<crate::spawnpoints::HumanRoleData> =
+            serde_json::from_value(serde_json::json!([
+                {"role": role::SCP_049, "team": team::SCPS, "object": "049", "active": true},
+                {"role": role::SCP_173, "team": team::SCPS, "object": "173", "active": true},
+                {"role": role::CLASS_D, "team": team::CLASS_D, "object": "D", "active": true}
+            ]))
+            .unwrap();
+        let mut game = Session::new(
+            Default::default(),
+            std::sync::Arc::new(schema("15.0.0", 42158)),
+            crate::spawnpoints::RoleSpawnpoints::new(
+                &role_data,
+                &Default::default(),
+                &mut rand::thread_rng(),
+            ),
+            Default::default(),
+            None,
+            10,
+        );
+        let mut world = World::new();
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let target = 1;
+        let mut net_id = 0;
+        for (conn, role) in [
+            (target, role::SCP_173),
+            (2, role::SCP_049),
+            (3, role::SPECTATOR),
+            (4, role::CLASS_D),
+        ] {
+            server.on_connected(conn, 0.0);
+            let spawned = world
+                .add_player(&mut server, conn, NetObject::new(0, 1, vec![]), 0.0)
+                .unwrap();
+            game.on_player_added(conn);
+            game.teammate_outlines.on_ready(conn);
+            game.roles.get_mut(&conn).unwrap().role = role;
+            if conn == target {
+                net_id = spawned;
+            }
+        }
+        let collect = |server: &mut MirrorServer, now| {
+            server.flush(now);
+            let mut receivers = Vec::new();
+            while let Some(tx) = server.poll_transmit() {
+                for packed in mirror_proto::unbatch(&tx.data).unwrap().1 {
+                    let (id, payload) = mirror_proto::unpack(packed).unwrap();
+                    if id == 42158 {
+                        assert_eq!(tx.channel, RELIABLE);
+                        assert_eq!(
+                            u32::from_le_bytes(payload[8..12].try_into().unwrap()),
+                            net_id
+                        );
+                        receivers.push(tx.conn);
+                    }
+                }
+            }
+            receivers.sort_unstable();
+            receivers
+        };
+        // A live teammate got its initial pack already. The new spectator must wait
+        // for its own pack even though its connection is ready and observes the source.
+        game.pending_pack.retain(|&conn| conn == 3);
+        game.finalize_teammate_outline(target, net_id, role::SCP_173, &world, &mut server, 1.0);
+        assert_eq!(collect(&mut server, 1.0), vec![2]);
+        game.pending_pack.clear();
+        game.send_teammate_outlines(3, &world, &mut server, 2.0);
+        assert_eq!(collect(&mut server, 2.0), vec![3]);
+        game.finalize_teammate_outline(target, net_id, role::CLASS_D, &world, &mut server, 3.0);
+        game.send_teammate_outlines(3, &world, &mut server, 3.0);
+        assert!(collect(&mut server, 3.0).is_empty());
+    }
+}

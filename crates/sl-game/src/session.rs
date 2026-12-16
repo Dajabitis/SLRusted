@@ -292,6 +292,7 @@ mod marshmallow;
 mod microhid;
 mod movement;
 mod objectives;
+mod outlines;
 mod pit_death;
 mod pocket_dimension;
 mod scp021_j;
@@ -581,6 +582,7 @@ pub struct Session {
     previous_wave: HashMap<ConnectionId, Wave>,
     scp_damage_steps: HashMap<ConnectionId, i32>,
     pub(crate) roles: HashMap<ConnectionId, PlayerRole>,
+    teammate_outlines: outlines::Outlines,
     /// `PlayerFollower` components on dummy players.
     dummy_followers: HashMap<ConnectionId, ConnectionId>,
     /// `DummyKeyEmulator` entries of each dummy's equipped items: (owner, serial, key).
@@ -965,6 +967,7 @@ impl Session {
             previous_wave: HashMap::new(),
             scp_damage_steps: HashMap::new(),
             roles,
+            teammate_outlines: outlines::Outlines::new(&schema),
             dummy_followers: HashMap::new(),
             dummy_keys: HashMap::new(),
             dummy_key_registrations: HashSet::new(),
@@ -2878,6 +2881,7 @@ impl Session {
         // Connection ids are reused by LiteNetLib's free list; a fresh incarnation
         // prevents prepared work from the previous owner being applied here.
         self.clear_custom_effects_on_disconnect(conn);
+        self.teammate_outlines.forget(conn);
         self.player_meta.touch(conn);
         self.on_landline_player_added(conn);
         self.roles.insert(conn, PlayerRole::default());
@@ -5781,6 +5785,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.teammate_outlines.forget(conn);
         self.custom_zones.forget_applied(conn);
         self.clear_custom_effects_on_disconnect(conn);
         if let Some(d) = &mut self.deployment {
@@ -6092,6 +6097,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<Log> {
+        self.teammate_outlines.on_ready(conn);
         self.send_locker_late_join(conn, server, now);
         self.send_landline_initial(conn, players, server, now);
         // A Ready between disconnect and the next simulation tick must see
@@ -6124,8 +6130,10 @@ impl Session {
         self.send_scp3114_identities(conn, players, server, now);
         // `FpcScaleController.OnPlayerAdded`: every FPC player's scale.
         self.send_scales(conn, players, server, now);
-        self.started_at?;
-        if self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
+        if self.started_at.is_none() || self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
+            if !self.pending_pack.contains(&conn) {
+                self.send_teammate_outlines(conn, world, server, now);
+            }
             return None;
         }
         let started = self.started_at?;
@@ -7125,6 +7133,7 @@ impl Session {
             }
             self.sync_deadman_to(conn, server, now);
             self.send_role_pack(conn, players, server, now);
+            self.send_teammate_outlines(conn, world, server, now);
             self.send_mimic_points(conn, players, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
@@ -8315,6 +8324,7 @@ impl Session {
                 player_incarnation: self.player_meta.incarnation(conn).unwrap_or(0),
                 change_reason: reason.to_owned(),
             });
+        self.finalize_teammate_outline(conn, target.net_id, state.role, world, server, now);
         true
     }
 
