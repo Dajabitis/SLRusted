@@ -503,6 +503,16 @@ impl Session {
         true
     }
 
+    /// Only the two live phase fields, not target sets or the movement state.
+    pub(crate) fn scp096_phase_bytes(&self, conn: ConnectionId) -> Option<(u8, u8)> {
+        let role = self.roles.get(&conn)?;
+        if role.role != crate::roles::role::SCP_096 || !role.is_alive() {
+            return None;
+        }
+        let state = self.scp096.get(&conn)?;
+        Some((state.rage(), state.ability()))
+    }
+
     /// `StateCommand` (`096state`): `RageState` and `AbilityState` by name.
     pub fn scp096_state(&self, conn: ConnectionId) -> Option<(&'static str, &'static str)> {
         self.scp096

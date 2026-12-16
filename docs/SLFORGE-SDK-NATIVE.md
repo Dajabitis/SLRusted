@@ -72,6 +72,24 @@ Custom item text uses a probe and a single copy, not the list retry protocol.
 A zero-length probe is valid for item state, but means no type identifier.
 A stale second call must not publish the first call's output.
 
+## Rust SCP ability reads
+
+In a Rust owner callback, `player.scp096_state(game)` returns a copy of the
+current SCP-096 rage and ability phases. For example, a cosmetic effect can run
+only during `Scp096RagePhase::Enraged`, or distinguish
+`Scp096AbilityPhase::Charging` from idle without interpreting a network byte.
+Keep the copy only as an observation; query again for current state. Resolve
+the player again after a role change. A stale life returns `Error::Stale`;
+a current non-SCP-096 role or absent runtime returns `Error::Unavailable`.
+
+This read does not modify abilities or expose targets, positions, door
+references, or visibility information. It adds no event, C# binding, or ABI22
+slot. Remaining Rust gaps include SCP-096 duration/cooldown reads and action
+or transition hooks, SCP-049 sense/call timing, SCP-079 auxiliary-power state,
+SCP-106 vigor and SCP-173 Breakneck/Tantrum timing. Check each mechanism's
+clock and ownership before exposing it; do not treat game internal fields as
+a stable public contract.
+
 ## Verification
 
 With the shared Cargo target selected and the build slot reserved, run

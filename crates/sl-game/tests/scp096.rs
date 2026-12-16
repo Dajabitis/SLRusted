@@ -14,6 +14,7 @@ use sl_game::players::Players;
 use sl_game::roles::role;
 use sl_game::scp096::Scp096Params;
 use sl_game::session::{Session, SessionConfig};
+use sl_game::slforge_sdk::{Error, Game, Scp096AbilityPhase, Scp096RagePhase};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
 use sl_game::waypoints::{RelativePosition, Waypoints};
@@ -159,6 +160,16 @@ fn fixture() -> Option<Fixture> {
 }
 
 impl Fixture {
+    fn sdk_game(&mut self, now: f64) -> Game<'_> {
+        Game::new(
+            &mut self.session,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+        )
+    }
+
     fn command(&mut self, conn: ConnectionId, index: u8, payload: &[u8], now: f64) {
         let msg = SubroutineMessage {
             index,
@@ -383,6 +394,59 @@ fn the_rage_cycle_and_the_slap_kill() {
     use sl_game::scp096::hit_result;
     assert_eq!(audio, [vec![hit_result::HUMAN], vec![hit_result::LETHAL]]);
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+}
+
+#[test]
+fn public_sdk_reads_live_scp096_phases_and_rejects_an_old_life() {
+    let mut f = fixture().expect("required PB1 SCP-096 fixtures");
+    let [scp_id, human_id] = [1, 2].map(|conn| f.players.get(conn).unwrap().player_id);
+    let [scp, human] = {
+        let game = f.sdk_game(0.5);
+        [scp_id, human_id].map(|id| game.player(id).unwrap())
+    };
+    let snapshot = |f: &mut Fixture, now| scp.scp096_state(&f.sdk_game(now)).unwrap();
+    let fresh = snapshot(&mut f, 0.5);
+    assert_eq!(fresh.rage, Scp096RagePhase::Docile);
+    assert_eq!(fresh.ability, Scp096AbilityPhase::Idle);
+    assert_eq!(
+        human.scp096_state(&f.sdk_game(0.5)),
+        Err(Error::Unavailable)
+    );
+
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 32768);
+    f.update(1.0);
+    f.command(1, f.params.rage_cycle, &[], 1.5);
+    assert_eq!(snapshot(&mut f, 1.5).rage, Scp096RagePhase::Distressed);
+
+    let mut now = 1.5;
+    for _ in 0..70 {
+        now += 0.1;
+        f.update(now);
+    }
+    let enraged = snapshot(&mut f, now);
+    assert_eq!(enraged.rage, Scp096RagePhase::Enraged);
+    assert_eq!(enraged.ability, Scp096AbilityPhase::Idle);
+    f.command(1, f.params.charge, &[], now + 0.1);
+    let charging = snapshot(&mut f, now + 0.1);
+    assert_eq!(charging.rage, Scp096RagePhase::Enraged);
+    assert_eq!(charging.ability, Scp096AbilityPhase::Charging);
+    // A snapshot is an owned value, not a mutable view or a borrowed handle.
+    assert_eq!(fresh.rage, Scp096RagePhase::Docile);
+
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        now + 0.2,
+        &mut f.rng,
+    );
+    let game = f.sdk_game(now + 0.2);
+    assert_eq!(scp.scp096_state(&game), Err(Error::Stale));
+    let current = game.player(scp_id).expect("same player, new life");
+    assert_eq!(current.scp096_state(&game), Err(Error::Unavailable));
 }
 
 #[test]

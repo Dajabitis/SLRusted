@@ -39,6 +39,8 @@ mod elevators;
 pub use elevators::ElevatorGroup;
 mod private_point_light;
 pub use private_point_light::{PointLightSpec, PrivatePointLight};
+mod scp_abilities;
+pub use scp_abilities::{Scp096AbilityPhase, Scp096RagePhase, Scp096State};
 
 pub type Result<T = ()> = std::result::Result<T, Error>;
 
