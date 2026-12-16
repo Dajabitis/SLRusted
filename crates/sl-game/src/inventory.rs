@@ -1019,6 +1019,9 @@ pub(crate) enum PendingItemEvent {
 
 pub struct Inventories {
     data: ItemData,
+    /// Diagnostic-only projection of the game's loaded item keys. Categories
+    /// retain every template for gameplay, independent of the console roster.
+    item_list_catalog: Option<Vec<i32>>,
     serial: u16,
     players: HashMap<ConnectionId, PlayerInventory>,
     pub firearms: Firearms,
@@ -1127,6 +1130,7 @@ impl Inventories {
         let scp1509s = Scp1509s::new(data.scp1509.clone());
         Self {
             data,
+            item_list_catalog: None,
             serial: 0,
             players: HashMap::new(),
             firearms,
@@ -1214,11 +1218,27 @@ impl Inventories {
             .max(1)
     }
 
-    /// `InventoryItemLoader.AvailableItems`: every item type with a template, ascending.
+    /// Every item type with a template, ascending, including inactive seasonal items.
     pub fn item_types(&self) -> Vec<i32> {
         let mut types: Vec<i32> = self.data.categories.keys().copied().collect();
         types.sort_unstable();
         types
+    }
+
+    /// Install the `InventoryItemLoader.AvailableItems` keys reported by `itemlist`,
+    /// without filtering the templates used for gameplay.
+    pub fn set_item_list_catalog(
+        &mut self,
+        database: &sl_world::ItemDatabase,
+        active_holiday: i32,
+    ) {
+        self.item_list_catalog = Some(database.available(active_holiday).into_keys().collect());
+    }
+
+    pub(crate) fn listed_item_types(&self) -> Vec<i32> {
+        self.item_list_catalog
+            .clone()
+            .unwrap_or_else(|| self.item_types())
     }
 
     /// Firearm effects since the last call.

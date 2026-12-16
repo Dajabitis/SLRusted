@@ -1671,13 +1671,13 @@ fn seed(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, format!("Map seed is: {}", ctx.info.seed))
 }
 
-/// `ItemListCommand`: every item with a template.
+/// `ItemListCommand`: the effective loaded template keys, not all known categories.
 fn item_list(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
     let mut out = "<size=25>Item List:</size>\n".to_owned();
     let types = ctx
         .session
         .inventories()
-        .map(|i| i.item_types())
+        .map(|i| i.listed_item_types())
         .unwrap_or_default();
     for t in types {
         let name = ctx

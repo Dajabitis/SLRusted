@@ -344,6 +344,58 @@ fn pb1_gift_alias_uses_the_authorized_seasonal_gameplay_path() {
     assert!(f.session.effect_intensity(2, effect) > 0);
 }
 
+#[test]
+fn pb1_itemlist_uses_only_loaded_item_types_for_the_active_holiday() {
+    use sl_game::inventory::{Inventories, ItemData};
+    use sl_game::seasonal::holiday;
+
+    let mut f = fixture().expect("required PB1 diagnostic fixtures");
+    let root = scp_fixtures::root();
+    let items = root.join("world/items.json");
+    let catalog = sl_world::ItemDatabase::load(&items, root.join("schema/schema.json"))
+        .expect("required PB1 item catalog");
+    let data = ItemData::parse(&std::fs::read_to_string(items).expect("PB1 item templates"))
+        .expect("decoded PB1 inventory data");
+    f.session.set_inventories(Inventories::new(data));
+
+    // The full prefab catalog must still be available to gameplay. The console
+    // uses the loader's filtered/sorted keys, not this category catalog.
+    let all: Vec<_> = (0..70).collect();
+    let cases: [(i32, &[i32]); 3] = [
+        (holiday::NONE, &[56, 57, 58, 59, 67, 69]),
+        (holiday::CHRISTMAS, &[]),
+        (holiday::HALLOWEEN, &[56, 57, 58, 59, 69]),
+    ];
+    for (active_holiday, excluded) in cases {
+        let inventories = f.session.inventories_mut().unwrap();
+        inventories.set_item_list_catalog(&catalog, active_holiday);
+        assert_eq!(inventories.item_types(), all);
+
+        let logs = f.console("itemlist");
+        assert_eq!(logs.len(), 1);
+        let mut lines = logs[0].lines();
+        assert_eq!(lines.next(), Some("<size=25>Item List:</size>"));
+        let listed: Vec<i32> = lines
+            .map(|line| {
+                let (id, name) = line
+                    .strip_prefix("ITEM#")
+                    .and_then(|entry| entry.split_once(" : "))
+                    .unwrap();
+                assert_eq!(id.len(), 3);
+                let id = id.parse().unwrap();
+                assert_eq!(f.schema.enum_name("ItemType", i64::from(id)), Some(name));
+                id
+            })
+            .collect();
+        let expected: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|id| !excluded.contains(id))
+            .collect();
+        assert_eq!(listed, expected, "holiday={active_holiday}");
+    }
+}
+
 /// Load the extracted item prefabs needed by inventory-dependent dummy tests.
 fn install_inventory_data(f: &mut Fixture) -> bool {
     use sl_game::inventory::{Inventories, ItemData};
