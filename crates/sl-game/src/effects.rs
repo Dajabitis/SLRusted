@@ -1119,6 +1119,7 @@ impl Effects {
             Effect::SugarRush,
             Effect::Metal,
             Effect::Hexed,
+            Effect::BarbedWire,
         ] {
             if self.active(conn, effect, now) {
                 let rainbow =
@@ -1145,10 +1146,10 @@ impl Effects {
     }
 
     /// `FpcJumpController.Jump`: multiplies the role's jump speed by every enabled
-    /// `IJumpModifierEffect` (`Lightweight`, `HeavyFooted`).
+    /// `IJumpModifierEffect` (Lightweight, HeavyFooted and BarbedWire).
     pub(crate) fn jump_multiplier(&self, conn: ConnectionId, now: f64) -> f32 {
         let mut multiplier = 1.0;
-        for effect in [Effect::Lightweight, Effect::HeavyFooted] {
+        for effect in [Effect::Lightweight, Effect::HeavyFooted, Effect::BarbedWire] {
             if self.active(conn, effect, now) {
                 multiplier *= effect.jump_multiplier(self.intensity(conn, effect));
             }
@@ -2146,6 +2147,32 @@ mod tests {
         assert!(mobility(Effect::Strangled).sprinting_disabled);
     }
 
+    #[test]
+    fn barbed_wire_fpc_modifiers_stack_and_clear_with_the_effect() {
+        let root = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+            std::path::PathBuf::from,
+        );
+        let (players, mut world, _) =
+            player_harness_from(&root, 0).expect("required PB1 effects fixture");
+        let mut effects = Effects::default();
+        effects.set_state(1, Effect::Lightweight, 20, 10.0, 0.0, &players, &mut world);
+        assert!((effects.jump_multiplier(1, 0.0) - 1.2).abs() < 1e-6);
+        effects.set_state(1, Effect::BarbedWire, 1, 1.0, 0.0, &players, &mut world);
+        let clipped = effects.mobility(1, 0.0, 1.0);
+        assert_eq!(clipped.movement_speed_multiplier, 0.5);
+        assert_eq!(clipped.movement_speed_limit, 1.0);
+        assert!(clipped.sprinting_disabled);
+        assert_eq!(clipped.stamina_regen_multiplier, 1.0);
+        assert_eq!(clipped.stamina_usage_multiplier, 1.0);
+        assert!((effects.jump_multiplier(1, 0.0) - 0.6).abs() < 1e-6);
+
+        effects.disable(1, Effect::BarbedWire, &players, &mut world);
+        let restored = effects.mobility(1, 0.1, 1.0);
+        assert_eq!(restored.movement_speed_multiplier, 1.0);
+        assert!(!restored.sprinting_disabled);
+        assert!((effects.jump_multiplier(1, 0.1) - 1.2).abs() < 1e-6);
+    }
     #[test]
     fn exhausted_queues_a_stamina_clamp_once_per_enable() {
         let Some((players, mut world, _)) = player_harness() else {
