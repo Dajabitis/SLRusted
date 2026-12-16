@@ -2,6 +2,18 @@
 
 Scope: `acc08413cff768385b987f96c43b4a89a75ab591` + SDK slice `5c1bf6ee3726c469ffce6fea7a7fcece28523cdb`. This is a migration map, not a binary-compatibility claim. No new ABI slots, event IDs, interest bits or binding files. Mandatory host ABI 22 (`fnv1a64:7e64d02e966f7de4`) is inherited, not freshly fingerprinted. No changes to the protocol, credentials, admin authorization or role enums.
 
+### Rust owner-thread elevator example
+
+```rust
+use sl_game::slforge_sdk::{ElevatorGroup, Game, Result};
+
+fn request_arrivals_floor(game: &mut Game<'_>) -> Result {
+    game.send_elevator(ElevatorGroup::GateA01, 1)
+}
+```
+
+As with C# `Elevator.TrySend(ElevatorGroup.GateA01, 1)`, level indices are zero-based and resolved against the current map. Success means accepted or queued, not arrived; these calls do not change lock reasons or raise the player-interaction event `ElevatorUsed`.
+
 ## First slice: one private reply, never to the next occupant
 
 A command like `rp-status` used to require posting an owner action and re-resolving the managed command context yourself. The Rust high-level command exposed arguments and a console flag, not a sender. Using a typed player ID supplied by the caller would change whose status was read. The new path needs no user-supplied ID, native calls or generation arithmetic.
@@ -94,7 +106,7 @@ Use [C# example](../slforge/tests/FixturePlugin/AdminCommands.cs) and [Rust exam
 | Source / operation | Meaning and 15.0 anchor | Rust | C# | Status / owner | Test, difference or blocker |
 |---|---|---|---|---|---|
 | E Room.cs:42 `List`, Doors/Door.cs:65 `List` | L Room, Door; N MapGeneration.RoomIdentifier | `Game::rooms/doors`, `Door::room`, `Room::doors` | `Map.Rooms/Doors`, `Door.TryGetRoom`, `Room.Doors` | EQUIVALENT 2/6 | R/M WorldInteraction verifies bidirectional membership for one real entrance. |
-| E Doors/Door.cs:125 `IsOpen`, Lift.cs:129 `Status` | N DoorVariant/ElevatorChamber | bus `DoorInteracted/ElevatorUsed` | `Door.SetOpen/SetLock`, `Elevator.TrySend/TrySetDynamicLock` | PARTIAL 2/6 | No equivalent Rust control surface. Door target is not physical closure; no interlock or pre-interaction veto implied. |
+| E Doors/Door.cs:125 `IsOpen`, Lift.cs:129 `Status` | N DoorVariant/ElevatorChamber | bus `DoorInteracted/ElevatorUsed`, `Game::send_elevator` | `Door.SetOpen/SetLock`, `Elevator.TrySend/TrySetDynamicLock` | PARTIAL 2/6 | Rust can set/queue the elevator destination; door controls and dynamic elevator locks remain managed-only. Door target is not physical closure; no interlock or pre-interaction veto implied. |
 | E Lockers/Locker.cs:219 `AddItem(ItemType)`, Generator.cs:99 `IsEngaged` | L Locker, Generator | bus `LockerToggled/GeneratorEngaged` | `Facility.TryEngageAllGenerators`, notices | PARTIAL 2/6 | Missing locker content and per-generator controls. |
 | E Pickups/Pickup.cs:569 `CreateAndSpawn` | L Pickup, N ItemPickupBase | `Game::spawn_pickup`, `Pickup::destroy` | `Map.SpawnPickup`, `Pickup.Destroy` | EQUIVALENT 2/6 | R/M own medkit spawn, discovery, destruction; original object retained. No full pickup option parity. |
 | E Ragdoll.cs:387 `CreateAndSpawn` | L Ragdoll; N RagdollManager | — | — | MISSING 2/6 | No validated public corpse lifecycle, serial binding or late-join replay. |

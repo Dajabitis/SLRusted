@@ -35,6 +35,8 @@ pub use sl_plugin_api::medkit_start_admission::{
     MedkitStartAdmission, MedkitStartDecision, MedkitStartPolicyError,
 };
 
+mod elevators;
+pub use elevators::ElevatorGroup;
 mod private_point_light;
 pub use private_point_light::{PointLightSpec, PrivatePointLight};
 
