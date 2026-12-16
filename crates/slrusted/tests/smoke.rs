@@ -327,12 +327,15 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
     }
     let (mut server, mut client, peer, _) = connect(
         &data,
-        "[gameplay]\nend_round_on_one_player = true\nauto_round_restart_time = 5\n",
+        "[gameplay]\nend_round_on_one_player = true\nauto_round_restart_time = 5\n[central_server]\nlisting = false\nrefresh_keys = false\n[metrics]\nenabled = false\n[slforge]\nenabled = false\n",
     );
     let deadline = Instant::now() + Duration::from_secs(120);
     let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
     let role_sync = message_id("PlayerRoles.RoleSyncInfo");
     let restart_id = message_id("RoundRestarting.RoundRestartMessage");
+    let progress_id =
+        message_id("NetworkSceneManagement.ServerSceneProgressSynchronizer+ServerSceneMessage");
+    let (mut current_progress, mut completed_scenes) = (None, 0);
     let mut scenes = 0;
     let mut seeds = 0;
     let mut ready_sent = 0;
@@ -347,7 +350,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
         batch.take_batch().unwrap()
     };
 
-    while Instant::now() < deadline && class_ds < 4 {
+    while Instant::now() < deadline && (class_ds < 4 || completed_scenes < 4) {
         client.poll().unwrap();
         while let Some(event) = client.host.poll_event() {
             let data = match event {
@@ -361,6 +364,31 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
             };
             for msg in unbatch(&data).unwrap().1 {
                 let (id, payload) = unpack(msg).unwrap();
+                if id == progress_id {
+                    assert!(scenes > 0);
+                    assert_eq!(payload.len(), 1);
+                    match payload[0] {
+                        0 => {
+                            assert_ne!(current_progress, Some(255));
+                            current_progress = Some(0);
+                        }
+                        255 => {
+                            if current_progress != Some(255) {
+                                if scenes > 1 {
+                                    assert_eq!(
+                                        current_progress,
+                                        Some(0),
+                                        "reload did not reset progress"
+                                    );
+                                }
+                                completed_scenes += 1;
+                            }
+                            current_progress = Some(255);
+                        }
+                        _ => panic!("server invented a fractional loading value"),
+                    }
+                    continue;
+                }
                 if id == seed_id {
                     seeds += 1;
                     assert_eq!(NetworkReader::new(payload).read_i32().unwrap(), 12345);
@@ -389,6 +417,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
                             reloads += 1;
                             (shown, dimmed, restart, not_ready) = (false, false, false, false);
                         }
+                        current_progress = None;
                         scenes += 1;
                     }
                     Some(Message::NotReady) => {
@@ -436,6 +465,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
     }
     assert_eq!((scenes, seeds, players.len(), class_ds), (4, 4, 4, 4));
     assert_eq!(reloads, 3);
+    assert_eq!(completed_scenes, 4, "every scene needs its own completion");
     let stdin = server.0.stdin.as_mut().unwrap();
     writeln!(stdin, "quit").unwrap();
     stdin.flush().unwrap();
@@ -530,9 +560,9 @@ fn pb1_loopback_scene_progress_and_offline_local_identity() {
                         }
                     }
                 }
-                // Clients send Ready and AddPlayer after loading locally, independently of
-                // server progress, which only selects the loading-screen phase.
-                if scene && seed && !sent_ready {
+                // Deliberately model a slower local scene load: the server must deliver
+                // the terminal progress to a peer that has not sent Ready yet.
+                if scene && seed && progress == Some(255) && !sent_ready {
                     send_reliable(
                         client,
                         peer,

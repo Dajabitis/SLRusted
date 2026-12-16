@@ -231,11 +231,12 @@ struct SceneLoadProgress {
 }
 
 impl SceneLoadProgress {
+    fn value(loaded: bool) -> u8 {
+        if loaded { u8::MAX } else { 0 }
+    }
+
     fn packet(loaded: bool) -> Vec<u8> {
-        pack(
-            message_id(SERVER_SCENE_MESSAGE),
-            &[if loaded { u8::MAX } else { 0 }],
-        )
+        pack(message_id(SERVER_SCENE_MESSAGE), &[Self::value(loaded)])
     }
 
     fn send_current(server: &mut MirrorServer, conn: ConnectionId, loaded: bool, now: f64) {
@@ -243,20 +244,24 @@ impl SceneLoadProgress {
     }
 
     fn update(&mut self, server: &mut MirrorServer, loaded: bool, now: f64) {
-        let value = if loaded { u8::MAX } else { 0 };
+        let value = Self::value(loaded);
         if self
             .last_broadcast
             .is_some_and(|(previous, sent)| previous == value || now - sent < f64::from(0.1_f32))
         {
             return;
         }
+        self.broadcast(server, loaded, now);
+    }
+
+    fn broadcast(&mut self, server: &mut MirrorServer, loaded: bool, now: f64) {
         let packet = Self::packet(loaded);
         let connections: Vec<_> = server.connections().collect();
         for conn in connections {
             // Like Mirror SendToAll without sendToReadyOnly: clients still loading need it.
             server.send_packed(conn, &packet, RELIABLE, now);
         }
-        self.last_broadcast = Some((value, now));
+        self.last_broadcast = Some((Self::value(loaded), now));
     }
 }
 
@@ -3399,13 +3404,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                     );
                     // Mirror sends Scene before CustomNetworkManager.ServerOnClientConnected,
                     // then SeedSynchronizer.OnNewPlayerConnected sends the layout seed.
-                    SceneLoadProgress::send_current(
-                        &mut driver.mirror,
-                        conn,
-                        physics_settled && restart_at.is_none(),
-                        now,
-                    );
                     if restart_at.is_none() {
+                        SceneLoadProgress::send_current(
+                            &mut driver.mirror,
+                            conn,
+                            physics_settled,
+                            now,
+                        );
                         send_seed(&mut driver.mirror, conn, seed, now);
                     }
                 }
@@ -4411,6 +4416,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 players.override_password_enabled = admin_data.permissions.override_enabled();
                 let now = driver.now();
                 driver.mirror.finish_scene_reload(now);
+                // Open a new progress cycle now, even if the new collision world is
+                // installed before the next network tick. Scene is already in the batch.
+                scene_load_progress.broadcast(&mut driver.mirror, false, now);
                 let connections: Vec<_> = driver.mirror.connections().collect();
                 for conn in connections {
                     send_seed(&mut driver.mirror, conn, seed, now);
