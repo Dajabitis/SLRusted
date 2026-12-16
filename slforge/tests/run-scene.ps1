@@ -57,7 +57,7 @@ try {
     } elseif ($Scp049OutcomeProbe) {
         $entries = [ordered]@{'scp049-outcome-probe'='Scp049OutcomeProbe'}
         $test = 'slforge::tests::public_api::outcome_event_fixture::scp049_outcome_event_reaches_coreclr_and_retires'
-        $proof = 'SLFORGE_SCP049_REAL_OUTCOME_VERIFIED=1$'
+        $proof = 'SLFORGE_MIXED_OUTCOME_CONTRACT_VERIFIED=1$'
     } elseif ($CosmeticProbe) {
         $entries = [ordered]@{'cosmetic-probe'='CosmeticProbe'; 'cosmetic-control'='CosmeticControl'}
         $test = 'slforge::tests::public_api::cosmetic_fixture::cosmetic_delivery_round_trip'
