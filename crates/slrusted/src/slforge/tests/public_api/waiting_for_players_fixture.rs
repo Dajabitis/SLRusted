@@ -10,8 +10,7 @@ impl Plugin for NativeLobbyProbe {
     fn register(&self, cx: &mut Registration<'_>) -> PluginResult {
         let captured = self.0.clone();
         cx.on_waiting_for_players_entered(move |game, event| {
-            assert_eq!(game.session.world_id(), event.scene_id);
-            assert!(game.session.physics().is_some() && !game.round().started);
+            assert!(!game.round().started);
             captured.lock().unwrap().push(event.scene_id);
             Ok(())
         })
@@ -26,6 +25,19 @@ fn game(f: &mut Harness) -> Game<'_> {
         &mut f.server,
         f.now,
     )
+}
+
+fn drain_native_lobby(
+    f: &mut Harness,
+    native: &mut Plugins,
+    captured: &Mutex<Vec<u64>>,
+    expected_scene: u64,
+) {
+    assert_eq!(f.session.world_id(), expected_scene);
+    assert!(f.session.physics().is_some());
+    let previous = captured.lock().unwrap().len();
+    assert_eq!(native.drain(&mut game(f)), Ok(1));
+    assert_eq!(&captured.lock().unwrap()[previous..], &[expected_scene]);
 }
 
 fn tick(f: &mut Harness) {
@@ -108,7 +120,7 @@ fn waiting_for_players_entered_reaches_coreclr_once_and_retires() {
         tick(&mut f);
     }
     assert!(native.has_pending() && f.runtime.has_pending_work() && !log.exists());
-    assert_eq!(native.drain(&mut game(&mut f)), Ok(1));
+    drain_native_lobby(&mut f, &mut native, &captured, initial);
     f.drain();
     assert_eq!(f.read(REPORT), rows(&[initial]));
 
@@ -120,7 +132,7 @@ fn waiting_for_players_entered_reaches_coreclr_once_and_retires() {
     tick(&mut f);
     assert!(native.has_pending() && f.runtime.has_pending_work());
     f.host("slforge reload waiting-for-players-probe");
-    assert_eq!(native.drain(&mut game(&mut f)), Ok(1));
+    drain_native_lobby(&mut f, &mut native, &captured, retiring);
     tick(&mut f);
     f.drain();
     assert_eq!(
@@ -135,7 +147,7 @@ fn waiting_for_players_entered_reaches_coreclr_once_and_retires() {
     start_host(&mut f);
     tick(&mut f);
     assert!(native.has_pending() && f.runtime.has_pending_work());
-    assert_eq!(native.drain(&mut game(&mut f)), Ok(1));
+    drain_native_lobby(&mut f, &mut native, &captured, reloaded);
     f.drain();
     let managed = rows(&[initial, reloaded]);
     assert_eq!(f.read(REPORT), managed);
@@ -150,7 +162,7 @@ fn waiting_for_players_entered_reaches_coreclr_once_and_retires() {
         !f.runtime.has_pending_work(),
         "unloaded C# scope received an event"
     );
-    assert_eq!(native.drain(&mut game(&mut f)), Ok(1));
+    drain_native_lobby(&mut f, &mut native, &captured, unloaded);
     f.drain();
     assert_eq!(f.read(REPORT), managed);
     assert_eq!(
