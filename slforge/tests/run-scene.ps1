@@ -2,11 +2,14 @@ param(
     [Parameter(Mandatory = $true)][string]$Nethost,
     [Parameter(Mandatory = $true)][string]$Data,
     [switch]$CosmeticProbe,
-    [switch]$PlayerViewProbe
+    [switch]$PlayerViewProbe,
+    [switch]$Scp049OutcomeProbe
 )
 # Isolated embedded Session, not a server. No sockets or real client.
 $ErrorActionPreference = 'Stop'
-if ($CosmeticProbe -and $PlayerViewProbe) { throw 'Choose one embedded fixture' }
+if (($CosmeticProbe -and $PlayerViewProbe) -or ($Scp049OutcomeProbe -and ($CosmeticProbe -or $PlayerViewProbe))) {
+    throw 'Choose one embedded fixture'
+}
 Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../..'))
 $previous = @{}
 foreach ($name in 'SLFORGE_NETHOST', 'SLFORGE_GAMEPLAY_HOST', 'SLFORGE_PUBLIC_API_FIXTURE',
@@ -51,6 +54,10 @@ try {
         $entries = [ordered]@{'player-view-probe'='PlayerViewProbe'}
         $test = 'slforge::tests::public_api::player_view_fixture::ready_preselected_view_position_round_trip'
         $proof = 'SLFORGE_READY_PLAYER_VIEW_VERIFIED=1$'
+    } elseif ($Scp049OutcomeProbe) {
+        $entries = [ordered]@{'scp049-outcome-probe'='Scp049OutcomeProbe'}
+        $test = 'slforge::tests::public_api::outcome_event_fixture::scp049_outcome_event_reaches_coreclr_and_retires'
+        $proof = 'SLFORGE_SCP049_REAL_OUTCOME_VERIFIED=1$'
     } elseif ($CosmeticProbe) {
         $entries = [ordered]@{'cosmetic-probe'='CosmeticProbe'; 'cosmetic-control'='CosmeticControl'}
         $test = 'slforge::tests::public_api::cosmetic_fixture::cosmetic_delivery_round_trip'
