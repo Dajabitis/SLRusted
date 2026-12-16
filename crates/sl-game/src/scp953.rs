@@ -1432,7 +1432,6 @@ impl Scp953 {
 
     /// The per-frame update (essence, fox hunt, pounce, bewitch, grapple, queue).
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         p: &Scp953Params,
@@ -1441,6 +1440,21 @@ impl Scp953 {
         targets: &[Target953],
         round_elapsed: f64,
         dt: f32,
+        out: &mut Vec<Action>,
+    ) {
+        self.update_with_essence_override(p, ctx, me, targets, round_elapsed, dt, false, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update_with_essence_override(
+        &mut self,
+        p: &Scp953Params,
+        ctx: &Context,
+        me: &Me,
+        targets: &[Target953],
+        round_elapsed: f64,
+        dt: f32,
+        infinite_essence: bool,
         out: &mut Vec<Action>,
     ) {
         let now = ctx.now;
@@ -1599,6 +1613,61 @@ impl Scp953 {
                 }
             }
         }
+        self.update_essence(
+            p,
+            me,
+            targets,
+            round_elapsed,
+            now,
+            dt,
+            infinite_essence,
+            out,
+        );
+        // Disguise expiration: at zero essence while revealed (and not last
+        // standing), take a disguise again without paying essence.
+        if self.essence <= 0.0
+            && !self.target_disguised(p)
+            && !self.last_standing
+            && self.queued.is_none()
+            && self.validate_disguise_change(p, true, now, out)
+        {
+            let chosen = self
+                .last_damaged_role
+                .and_then(|r| p.disguise_of_role(r))
+                .filter(|&i| {
+                    let d = &p.disguises[i];
+                    !d.unlockable || self.unlocked.get(i).copied().unwrap_or(false)
+                })
+                .or_else(|| self.prev_disguise.filter(|&i| i != p.reveal_index))
+                .or_else(|| p.default_disguises().into_iter().next());
+            if let Some(index) = chosen {
+                self.queue_disguise(index, disguise_request::NORMAL);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_essence(
+        &mut self,
+        p: &Scp953Params,
+        me: &Me,
+        targets: &[Target953],
+        round_elapsed: f64,
+        now: f64,
+        dt: f32,
+        infinite_essence: bool,
+        out: &mut Vec<Action>,
+    ) {
+        // Scp953EssenceController.Update sets CurValue directly and returns
+        // before range checks or decay; unrelated SCP-953 updates still run.
+        if infinite_essence {
+            self.essence = ESSENCE_MAX;
+            let dt = f64::from(dt);
+            if self.regen_check_at > now - dt {
+                self.regen_check_at += dt;
+            }
+            return;
+        }
         // Essence regen checks (1 s cadence) and regen/decay.
         if now >= self.regen_check_at {
             self.regen_check_at = now + REGEN_CHECK_INTERVAL;
@@ -1670,27 +1739,6 @@ impl Scp953 {
                     next = next.max(p.last_standing_decay_cap * ESSENCE_MAX);
                 }
                 self.essence = next.clamp(0.0, ESSENCE_MAX);
-            }
-        }
-        // Disguise expiration: at zero essence while revealed (and not last
-        // standing), take a disguise again without paying essence.
-        if self.essence <= 0.0
-            && !self.target_disguised(p)
-            && !self.last_standing
-            && self.queued.is_none()
-            && self.validate_disguise_change(p, true, now, out)
-        {
-            let chosen = self
-                .last_damaged_role
-                .and_then(|r| p.disguise_of_role(r))
-                .filter(|&i| {
-                    let d = &p.disguises[i];
-                    !d.unlockable || self.unlocked.get(i).copied().unwrap_or(false)
-                })
-                .or_else(|| self.prev_disguise.filter(|&i| i != p.reveal_index))
-                .or_else(|| p.default_disguises().into_iter().next());
-            if let Some(index) = chosen {
-                self.queue_disguise(index, disguise_request::NORMAL);
             }
         }
     }
@@ -2058,6 +2106,37 @@ mod tests {
             now,
             simulation_now: now,
         }
+    }
+
+    #[test]
+    fn pb1_infinite_essence_overrides_only_the_essence_controller() {
+        let p = params();
+        let mut s = Scp953::spawn(0.0, p.reveal_index);
+        s.init_unlocks(&p);
+        s.essence = 50.0;
+        s.last_gain_at = Some(0.0);
+        s.regen_check_at = 0.75;
+        s.hunt_progress = 0.0;
+        let mut out = Vec::new();
+
+        s.update_with_essence_override(&p, &ctx(0.5), &me(), &[], 0.0, 0.5, true, &mut out);
+        assert_eq!(s.essence, ESSENCE_MAX);
+        assert_eq!(
+            s.last_gain_at,
+            Some(0.0),
+            "does not count as a natural gain"
+        );
+        assert_eq!(
+            s.regen_check_at, 1.25,
+            "remaining range check time is paused"
+        );
+        assert_eq!(s.hunt_progress, 0.5, "unrelated abilities still advance");
+        s.essence = 14.0;
+        s.update_with_essence_override(&p, &ctx(1.0), &me(), &[], 0.0, 0.5, true, &mut out);
+        assert_eq!(s.essence, ESSENCE_MAX);
+
+        s.update(&p, &ctx(2.0), &me(), &[], 0.0, 1.0, &mut out);
+        assert_eq!(s.essence, ESSENCE_MAX - p.revealed_decay);
     }
 
     #[test]

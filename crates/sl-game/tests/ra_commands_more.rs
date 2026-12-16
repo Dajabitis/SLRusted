@@ -4321,6 +4321,41 @@ fn pb1_roomtp_aliases_reach_the_generated_nested_gate_b_with_the_same_permission
 }
 
 #[test]
+fn pb1_infiniteessence_toggles_only_for_ra_players_management_and_survives_rounds() {
+    let mut f = fixture().expect("required PB1 Remote Admin fixtures");
+    let def = f.handlers.remote_admin.get("infiniteessence").unwrap();
+    assert!(def.aliases.is_empty());
+    assert!(f.handlers.game_console.get("infiniteessence").is_none());
+    assert!(f.handlers.client.get("infiniteessence").is_none());
+    assert!(!f.session.scp953_admin_infinite_essence());
+    let denial = f.run(&Sender::Player(2), "infiniteessence", 1.0).unwrap();
+    assert!(
+        denial.contains("Required permission: PlayersManagement"),
+        "{denial}"
+    );
+    assert!(!f.session.scp953_admin_infinite_essence());
+
+    let admin = Sender::Player(1);
+    // Stock ignores extra arguments and toggles the same flag regardless.
+    assert_eq!(
+        f.run(&admin, "infiniteessence ignored", 1.0).as_deref(),
+        Some("Infinite essence enabled."),
+    );
+    assert!(f.session.scp953_admin_infinite_essence());
+
+    let mut next = fixture().expect("required second scene fixture");
+    assert!(!next.session.scp953_admin_infinite_essence());
+    next.session.carry_scp953_admin_timing(&f.session);
+    assert!(next.session.scp953_admin_infinite_essence());
+    assert_eq!(
+        next.run(&admin, "infiniteessence", 1.0).as_deref(),
+        Some("Infinite essence disabled."),
+    );
+    assert!(!next.session.scp953_admin_infinite_essence());
+    assert!(f.session.scp953_admin_infinite_essence());
+}
+
+#[test]
 fn pb1_longergrapple_keeps_ra_permission_and_owner_timing_across_rounds() {
     let mut f = fixture().expect("required PB1 Remote Admin fixtures");
     let def = f.handlers.remote_admin.get("longergrapple").unwrap();

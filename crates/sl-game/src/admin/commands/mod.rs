@@ -88,6 +88,7 @@ pub const REMOTE_ADMIN: &[&str] = &[
     "GodCommand",
     "GotoCommand",
     "HealCommand",
+    "InfiniteEssenceCommand",
     "AddCandyCommand",
     "PlayerInventoryCommand",
     "StripCommand",

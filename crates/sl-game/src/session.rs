@@ -751,6 +751,7 @@ pub struct Session {
     scp953_params: Option<crate::scp953::Scp953Params>,
     /// RA's process-lifetime override, independent of the reloadable setting.
     scp953_admin_grapple_extra_time: Option<f32>,
+    scp953_admin_infinite_essence: bool,
     chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
     scp953_prefab: Option<crate::scp953::physics::GrapplePrefab>,
@@ -1072,6 +1073,7 @@ impl Session {
             detached_scp939_clouds: Vec::new(),
             scp953_params: None,
             scp953_admin_grapple_extra_time: None,
+            scp953_admin_infinite_essence: false,
             chaoscar_params: None,
             scp953: HashMap::new(),
             scp953_prefab: None,
@@ -1452,10 +1454,21 @@ impl Session {
         self.refresh_scp953_grapple_extra_time();
     }
 
-    /// Stock LongerGrappleCommand keeps its override across scenes. Preserve
-    /// that owner state, not the old gameplay config or any active grapple.
+    /// Whether PB1 InfiniteEssenceCommand overrides this process's owner ticks.
+    pub fn scp953_admin_infinite_essence(&self) -> bool {
+        self.scp953_admin_infinite_essence
+    }
+
+    pub(crate) fn toggle_scp953_admin_infinite_essence(&mut self) -> bool {
+        self.scp953_admin_infinite_essence = !self.scp953_admin_infinite_essence;
+        self.scp953_admin_infinite_essence
+    }
+
+    /// Stock SCP-953 command overrides live across scenes; do not carry the
+    /// old gameplay config, characters, or ability state.
     pub fn carry_scp953_admin_timing(&mut self, previous: &Self) {
         self.scp953_admin_grapple_extra_time = previous.scp953_admin_grapple_extra_time;
+        self.scp953_admin_infinite_essence = previous.scp953_admin_infinite_essence;
         self.refresh_scp953_grapple_extra_time();
     }
 

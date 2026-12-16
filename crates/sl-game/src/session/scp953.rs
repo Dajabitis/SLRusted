@@ -381,13 +381,14 @@ impl Session {
             }
             s.pounce_prev_pos = me.position;
             let mut out = Vec::new();
-            s.update(
+            s.update_with_essence_override(
                 &p,
                 &self.scp953_context(now),
                 &me,
                 &targets,
                 round_elapsed,
                 dt,
+                self.scp953_admin_infinite_essence,
                 &mut out,
             );
             // Essence stat sync on integer change (`EssenceStat.CheckDirty`).

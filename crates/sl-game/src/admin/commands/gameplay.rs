@@ -48,6 +48,14 @@ pub fn commands() -> Vec<Entry> {
             .usage(&["Target amount of time (leave blank for toggle between default and infinite)"]),
         ),
         Entry::new(
+            "InfiniteEssenceCommand",
+            CommandDef::new(
+                "infiniteessence",
+                "Causes SCP-953 to regenerate essence extremely fast, regardless of conditions",
+                infinite_essence,
+            ),
+        ),
+        Entry::new(
             "GiveLoadoutCommand",
             CommandDef::new(
                 "giveloadout",
@@ -1069,6 +1077,28 @@ fn longer_grapple(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     );
     game_changing(ctx, &text);
     (true, response)
+}
+
+/// PB1 `InfiniteEssenceCommand`: process-lifetime debug override for the owner tick.
+fn infinite_essence(_args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    let active = ctx.session.toggle_scp953_admin_infinite_essence();
+    let text = format!(
+        "{} set InfiniteEssenceCommand override to {active}.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    (
+        true,
+        if active {
+            "Infinite essence enabled."
+        } else {
+            "Infinite essence disabled."
+        }
+        .to_owned(),
+    )
 }
 
 /// `GiftCommand`: keep the normal SCP-2536 selection and eligibility rules.
