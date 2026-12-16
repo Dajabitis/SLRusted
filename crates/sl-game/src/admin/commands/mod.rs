@@ -323,6 +323,21 @@ mod tests {
     }
 
     #[test]
+    fn pb1_elevator_help_includes_the_native_target_argument() {
+        let handlers = Handlers::new();
+        for entry in ["elevator", "LIFT", "elev", "el", "lt"] {
+            let elevator = handlers.remote_admin.get(entry).expect("PB1 RA elevator");
+            assert_eq!(elevator.name, "elevator");
+            assert_eq!(
+                elevator.display_usage(),
+                "[list/lock/send/teleport/unlock] [Elevator ID / \"all\"] "
+            );
+            assert!(handlers.game_console.get(entry).is_none());
+            assert!(handlers.client.get(entry).is_none());
+        }
+    }
+
+    #[test]
     fn pb1_random_gift_and_alias_are_remote_admin_only() {
         let handlers = Handlers::new();
         for name in ["gift", "ADDGIFT"] {

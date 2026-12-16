@@ -997,14 +997,46 @@ fn noop(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
     (true, String::new())
 }
 
-/// `BuildInfoCommand.BuildInfoString` with the 14.2.9 release values (`GameCore.Version`).
-fn build_info(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+/// `BuildInfoCommand`: separate the process from the PB1 Dedicated reference.
+fn build_info(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
     (
         true,
-        format!(
-            "Build info:\nGame version: {GAME_VERSION}\nPreauth version: {GAME_VERSION}\nBackward compatibility: False\nBuild timestamp: 2026-11-04 22:12:14Z\nBuild type: Release\nHoliday type: None\nAlways accept release builds: False\nBuild GUID: (none, SLRusted {})\nUnity version: 6000.0.43f1\n\nPrivate beta: False\nPublic beta: False\nRelease candidate: False\nStreaming allowed: True\nHeadless: True\nModded: True\nMod Description:\nSLRusted, a Rust port of the dedicated server",
-            env!("CARGO_PKG_VERSION")
+        build_info_text(
+            ctx.schema.game_version.as_deref(),
+            ctx.session.config.active_holiday,
         ),
+    )
+}
+
+fn build_info_text(data_version: Option<&str>, active_holiday: i32) -> String {
+    use crate::seasonal::holiday;
+
+    let holiday = match active_holiday {
+        holiday::NONE => "None",
+        holiday::CHRISTMAS => "Christmas",
+        holiday::HALLOWEEN => "Halloween",
+        holiday::APRIL_FOOLS => "AprilFools",
+        _ => "Unknown",
+    };
+    let loaded = data_version
+        .filter(|version| !version.trim().is_empty())
+        .unwrap_or("Unknown");
+    format!(
+        "Build info:\n\
+         Game version: {GAME_VERSION}\n\
+         Loaded data version: {loaded}\n\
+         Preauth version: {GAME_VERSION}\n\
+         SLRusted version: {}\n\
+         Holiday type: {holiday}\n\
+         Headless: True\n\
+         Modded: True\n\
+         Build GUID: (none, SLRusted)\n\
+         Unity version: Not applicable (Rust server)\n\n\
+         Dedicated reference version: 15.0.0-public-beta-1-0b66881b\n\
+         Reference build type: PublicBeta\n\
+         Reference build timestamp: 2026-12-13 23:31:04Z\n\
+         Reference public beta: True",
+        env!("CARGO_PKG_VERSION")
     )
 }
 
@@ -1927,6 +1959,33 @@ mod tests {
             command_list(&r, "Command list:"),
             "Command list:\na - A. - Aliases: x, y"
         );
+    }
+
+    #[test]
+    fn pb1_build_info_distinguishes_runtime_from_dedicated_reference() {
+        let output = build_info_text(Some("15.0.0"), crate::seasonal::holiday::CHRISTMAS);
+        for expected in [
+            "Game version: 15.0.0",
+            "Loaded data version: 15.0.0",
+            "Holiday type: Christmas",
+            "Build GUID: (none, SLRusted)",
+            "Unity version: Not applicable (Rust server)",
+            "Dedicated reference version: 15.0.0-public-beta-1-0b66881b",
+            "Reference build type: PublicBeta",
+            "Reference build timestamp: 2026-12-13 23:31:04Z",
+            "Reference public beta: True",
+        ] {
+            assert!(output.lines().any(|line| line == expected), "{expected}");
+        }
+        let missing = build_info_text(None, crate::seasonal::holiday::NONE);
+        assert!(missing.contains("Loaded data version: Unknown"));
+        assert!(!output.contains("2026-11-04"));
+        let handlers = crate::admin::Handlers::new();
+        for alias in ["buildinfo", "v", "ver", "version"] {
+            assert_eq!(handlers.remote_admin.get(alias).unwrap().name, "buildinfo");
+            assert_eq!(handlers.game_console.get(alias).unwrap().name, "buildinfo");
+            assert!(handlers.client.get(alias).is_none());
+        }
     }
 
     #[test]

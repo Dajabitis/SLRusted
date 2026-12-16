@@ -16,12 +16,27 @@ both a dedicated server and a Unity client.
 Native BuildInfoCommand has version as an alias; native CommandHandler tries
 aliases before primary names, so the duplicate RA VersionCommand registration
 does not warrant a second Rust command with that spelling. Buildinfo's
-metadata values and other command behavior are outside this narrow change.
+metadata is addressed below; the shadowed registration is intentionally not changed.
 
 Gift runs only with a living target and an active seasonal controller. It
 preserves the existing random reward selection and application. A supplied
 gift name is explicitly rejected; it is not silently treated as random and
 does not bypass reward conditions. It does not open a world gift box.
+
+## Follow-up diagnostic parity
+
+| Command | PB1 delta | What is not implied |
+| --- | --- | --- |
+| buildinfo / v / ver / version (RA and console) | Remove stale 14.2.9 build facts. Read loaded schema version and active holiday; identify the Rust process independently from the PB1 Dedicated reference and its timestamp. Preserve the existing alias routes. | No claim that SLRusted is the official executable, has a Unity GUID, or accepts a different protocol version. |
+| elevator / lift / elev / el / lt (RA) | Restore the second native help argument and the parent description. The five subcommands and their aliases were checked against this DLL and are unchanged. | No change to elevator actions, permissions, or behavior. |
+
+Version reference: local Northwood.Versioning.dll SHA-256
+BFFC970CCDBE8108CE568BA632549A8FE7CCBB2FEF324A0AA4F7BB839DA1D7FD,
+GameCore.Version and the BuildInfoCommand timestamp in Northwood.SCPSL.dll.
+Focused data-free cases: pb1_build_info_distinguishes_runtime_from_dedicated_reference
+and pb1_elevator_help_includes_the_native_target_argument.
+
+## Gift checks
 
 Focused checks: pb1_random_gift_and_alias_are_remote_admin_only (no fixtures);
 pb1_gift_alias_uses_the_authorized_seasonal_gameplay_path (matching local PB1

@@ -288,11 +288,11 @@ pub fn commands() -> Vec<Entry> {
             "ElevatorCommand",
             CommandDef::new(
                 "elevator",
-                "Parent command for elevator-related actions.",
+                "Allows to check status of all elevators and force an elevator to move to a specific floor.",
                 elevator,
             )
             .aliases(&["lift", "elev", "el", "lt"])
-            .usage(&["list/lock/send/teleport/unlock"])
+            .usage(&["list/lock/send/teleport/unlock", "Elevator ID / \"all\""])
             .subcommands(elevator_subcommands),
         ),
         Entry::new(
