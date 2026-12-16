@@ -1,7 +1,10 @@
 """Network-free regressions. No Cargo invocation, project build or fixture files needed."""
+import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 
@@ -31,6 +34,7 @@ class ProofTest(unittest.TestCase):
         self.exe.write_text("test")
         self.package = {"id": "path+file:///fixture", "name": "probe", "manifest_path": str(self.manifest)}
         self.pkgid = self.package["id"]
+        self.packages = {self.pkgid: self.package}
         self.events = []
         self.stderr = ""
         for name, kind, src, suffix, product in [
@@ -56,7 +60,7 @@ class ProofTest(unittest.TestCase):
 
     def units(self, prior=(), replay=False):
         stdout = "\n".join(json.dumps(obj) for obj in self.events)
-        return proof.units(stdout, self.stderr, {self.pkgid: self.package}, self.tracked,
+        return proof.units(stdout, self.stderr, self.packages, self.tracked,
                            "a" * 40, prior, replay)
 
     def test_exact_fresh_reuse_and_executable(self):
@@ -122,6 +126,102 @@ class ProofTest(unittest.TestCase):
         self.events.insert(0, dict(reason="build-script-executed", package_id=self.pkgid))
         with self.assertRaisesRegex(ValueError, "unverified build.rs"):
             self.units()
+
+    def test_fresh_parent_cannot_adopt_rebuilt_child_at_same_link_path(self):
+        self.events[1]["fresh"] = True
+        self.stderr = self.stderr.splitlines()[0]
+        self.rlib.write_text("changed child bytes")
+        with self.assertRaisesRegex(ValueError, "Fresh artifact local_edges dependency changed"):
+            self.units(self.verified)
+
+    def test_fresh_parent_reuse_allowed_only_if_recompiled_link_bytes_match(self):
+        self.events[1]["fresh"] = True
+        self.stderr = self.stderr.splitlines()[0]
+        self.assertEqual(self.units(self.verified), self.verified)
+
+    def test_transitive_a_to_b_to_a_cannot_hide_behind_unchanged_direct_library(self):
+        leaf = self.root / "shared_core.rs"
+        leaf.write_text("unchanged tracked shared core from A")
+        self.tracked[leaf] = proof.sha(leaf)
+        artifact = proof.TARGET / "libshared_core-cccc.rlib"
+        artifact.write_bytes(b"compiled A core")
+        leaf_dep = proof.TARGET / "shared_core-cccc.d"
+        leaf_dep.write_text(f"{leaf_dep}: {leaf}\n{artifact}: {leaf}\n")
+        leaf_manifest = self.root / "leaf.toml"
+        leaf_id = "path+file:///fixture/shared_core"
+        self.packages[leaf_id] = dict(id=leaf_id, name="shared_core", manifest_path=str(leaf_manifest))
+        event = dict(reason="compiler-artifact", package_id=leaf_id, manifest_path=str(leaf_manifest),
+                     target=dict(name="shared_core", kind=["lib"], src_path=str(leaf)), features=[],
+                     profile=dict(test=False), fresh=False, executable=None, filenames=[str(artifact)])
+        self.events.insert(0, event)
+        lines = self.stderr.splitlines()
+        leaf_rustc = (f" Running {chr(96)}set CARGO_MANIFEST_PATH={leaf_manifest}&& rustc.exe "
+                      f"--crate-name shared_core --edition=2024 {leaf} -C extra-filename=-cccc "
+                      f"--out-dir {proof.TARGET}{chr(96)}")
+        lines[0] = lines[0][:-1] + f" --extern shared_core={artifact}" + chr(96)
+        self.stderr = "\n".join([leaf_rustc, *lines])
+        a_receipt = self.units()
+        self.assertEqual(a_receipt[1]["rustc"]["local_edges"]["shared_core"]["sha256"], proof.sha(artifact))
+        # The harness is newly compiled against the same A gameplay bytes, but another tree
+        # put different core bytes through the very same path. A freshly built harness
+        # and a matching gameplay file cannot certify the unchanged-core assumption.
+        artifact.write_bytes(b"compiled B core")
+        self.events[1]["fresh"] = True
+        self.stderr = "\n".join([leaf_rustc, lines[1]])
+        with self.assertRaisesRegex(ValueError, "Fresh artifact local_edges dependency changed.*lib.rs"):
+            self.units(a_receipt)
+        artifact.write_bytes(b"compiled A core")
+        self.assertEqual(self.units(a_receipt), a_receipt)
+
+    def test_unknown_native_search_path(self):
+        line = self.stderr.splitlines()[0]
+        self.stderr = self.stderr.replace(line, line[:-1] + f" -L native={self.root}" + chr(96))
+        with self.assertRaisesRegex(ValueError, "unattributed native search path"):
+            self.units()
+
+    def test_native_registry_bytes_must_match_exact_lock_and_archive_member(self):
+        version = "0.52.6"
+        name = "windows_x86_64_msvc"
+        crate = f"{name}-{version}"
+        index = "index.crates.io-1949cf8c6b5b557f"
+        folder = self.root / "registry" / "src" / index / crate / "lib"
+        folder.mkdir(parents=True)
+        archive = self.root / "registry" / "cache" / index / (crate + ".crate")
+        archive.parent.mkdir(parents=True)
+        payload = b"sample import library"
+        lib = folder / "windows.0.52.0.lib"
+        lib.write_bytes(payload)
+        with tarfile.open(archive, "w:gz") as tgz:
+            member = tarfile.TarInfo(f"{crate}/lib/{lib.name}")
+            member.size = len(payload)
+            tgz.addfile(member, io.BytesIO(payload))
+        package = dict(name=name, version=version, source=proof.REGISTRY, checksum=proof.sha(archive))
+        self.assertEqual(proof.registry_package(f"{proof.REGISTRY}#{name}@{version}", [package]), package)
+        self.assertIsNone(proof.registry_package("registry+https://example.invalid#fake@0.52.6", [package]))
+        self.assertEqual(proof.registry_native(folder, package, self.root),
+                         {str(lib): hashlib.sha256(payload).hexdigest()})
+        lib.write_bytes(b"foreign")
+        with self.assertRaisesRegex(ValueError, "library differs"):
+            proof.registry_native(folder, package, self.root)
+        archive.write_bytes(b"not the locked archive")
+        with self.assertRaisesRegex(ValueError, "archive checksum"):
+            proof.registry_native(folder, package, self.root)
+
+    def test_known_prior_receipt_is_read_once(self):
+        value = dict(status="TEST_RUN_PROVEN", identity={"root": "synthetic"}, units=self.verified)
+        payload = json.dumps(value).encode()
+
+        class Receipt:
+            calls = 0
+
+            def read_bytes(self):
+                self.calls += 1
+                return payload if self.calls == 1 else b"altered receipt"
+
+        path = Receipt()
+        self.assertEqual(proof.load_prior(path, hashlib.sha256(payload).hexdigest(), value["identity"]),
+                         self.verified)
+        self.assertEqual(path.calls, 1)
 
     def test_false_greens(self):
         for stdout, run in [("test result: ok. 0 passed; 0 failed; 0 ignored;", self.run),

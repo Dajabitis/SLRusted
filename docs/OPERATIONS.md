@@ -23,9 +23,11 @@ a `Fresh` line or the test name alone is not proof.
 
 Use the native Windows x64 MSVC 1.99.1 toolchain and Python 3.11+ from the root of
 a clean **development** worktree. Hold the exclusive build lease for the entire
-command, including both phases (`tools/run-locked.ps1 -BuildJobs 2` uses the
-shared mutex). Do not run competing builders, change sources or replace binaries.
-Use a previously reviewed, offline exact selector. Example in PowerShell:
+command, including both phases. The wrapper below holds the shared cooperative
+mutex across preparation, compile, execute and postchecks. Do not run competing
+builders, change sources or replace binaries. Processes that ignore the lease
+are out of scope; before/after hashes are not a lock. Use a previously reviewed,
+offline exact selector. Example in PowerShell:
 
 ```powershell
 $env:CARGO_TARGET_DIR = 'D:\SLRusted-build-cache\target'
@@ -53,8 +55,18 @@ run server/client, network, managed or other integration fixtures.
 - `cargo test --no-run` records JSON artifacts and verbose rustc invocations. Check
   workspace path/HEAD, all tracked file bytes, recipe, toolchain, actual dep-info
   inputs, direct Rust extern paths and hashes. Reuse requires the exact pinned
-  receipt and matching current bytes including library and executable. Unexpected
-  workspace generators, foreign package roots or unsupported overrides are refused.
+  receipt and matching current bytes including library and executable. Each
+  cached local unit also has to match its recorded dependency path **and bytes**
+  at every direct link; the check covers all such units in the closure. A rebuilt
+  child at the same path cannot authenticate a cached ancestor. Old proof schema
+  versions are not reusable. Unexpected workspace generators, foreign package
+  roots or unsupported overrides are refused.
+- Native link-search directories must be declared by a locked registry package.
+  The Windows import libraries must match files from the exact Cargo.lock-pinned
+  cached archive, without extracting anything into the cache. Known ring native
+  build outputs are hashed in their reported target directory; this does not
+  independently rebuild or certify the registry build tools. Other native paths
+  are unsupported.
 - The second Cargo phase must run the same harness with the requested names,
   matching bytes, no rebuild and nonzero exact results. A visible skip marker
   invalidates the run. Only a successful exit **and** `TEST_RUN_PROVEN` in the

@@ -1,6 +1,7 @@
 """Gate selected Windows libtest runs against stale workspace artifacts. See docs/OPERATIONS.md."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,10 +9,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tomllib
 
 TARGET = Path(r"D:\SLRusted-build-cache\target")
 VERSION = "1.99.1"
-SCHEMA = 1
+SCHEMA = 2
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
 def require(condition, reason):
@@ -120,8 +124,10 @@ def load_prior(path, digest, identity):
     if not path:
         require(not digest, "missing --reuse")
         return []
-    require(digest and sha(path) == digest.lower(), "wrong or missing prior receipt SHA-256")
-    proof = json.loads(path.read_text(encoding="utf-8"))
+    encoded = path.read_bytes()
+    require(digest and hashlib.sha256(encoded).hexdigest() == digest.lower(),
+            "wrong or missing prior receipt SHA-256")
+    proof = json.loads(encoded)
     require(proof["identity"] == identity and proof["status"] == "TEST_RUN_PROVEN",
             "prior receipt not for this exact source/guard/toolchain")
     return proof["units"]
@@ -136,7 +142,65 @@ def commands(stderr):
                 yield Path(hit[1].strip('"')), line.rsplit("&& ", 1)[-1].rstrip(" \x60"), line
 
 
-def verify_invocation(unit, stderr, tracked, head):
+def registry_package(pkg_id, lock):
+    """Match Cargo's crates.io package ID to an exact checked-in Cargo.lock record."""
+    hit = re.fullmatch(r"registry\+https://github\.com/rust-lang/crates\.io-index#([\w-]+)@([\w.+-]+)",
+                       pkg_id)
+    if not hit:
+        return None
+    return next((p for p in lock if (p["name"], p["version"]) == hit.groups() and p.get("source") == REGISTRY
+                 and re.fullmatch(r"[a-f0-9]{64}", p.get("checksum", ""))), None)
+
+
+def registry_native(folder, package, cargo_home):
+    """Verify a Windows import library against immutable locked archive bytes, without extracting anything."""
+    require(package["name"] == "windows_x86_64_msvc", "unsupported registry native import crate")
+    crate = f"{package['name']}-{package['version']}"
+    require(folder.resolve() == folder and folder.name == "lib" and folder.parent.name == crate
+            and re.fullmatch(r"index\.crates\.io-[a-f0-9]{16}", folder.parent.parent.name)
+            and folder.parent.parent.parent == cargo_home / "registry" / "src",
+            "unrecognized registry native import path")
+    archive = cargo_home / "registry" / "cache" / folder.parent.parent.name / (crate + ".crate")
+    require(archive.resolve() == archive and archive.is_file(), "missing or indirect registry archive")
+    # Cargo.lock's SHA-256 binds both parsing and provenance to exactly the bytes read.
+    contents = archive.read_bytes()
+    require(hashlib.sha256(contents).hexdigest() == package["checksum"], "registry archive checksum mismatch")
+    expected = {}
+    prefix = f"{crate}/lib/"
+    with tarfile.open(fileobj=io.BytesIO(contents), mode="r:gz") as src:
+        for member in src:
+            if member.name.startswith(prefix):
+                name = member.name[len(prefix):]
+                require(member.isfile() and re.fullmatch(r"[\w.-]+\.lib", name) and name not in expected,
+                        "unexpected file in locked registry native lib directory")
+                expected[name] = hashlib.file_digest(src.extractfile(member), "sha256").hexdigest()
+    outputs = {}
+    require(folder.is_dir() and expected and {p.name for p in folder.iterdir()} == set(expected),
+            "registry native directory does not match archive")
+    for name, digest in expected.items():
+        path = folder / name
+        require(path.resolve() == path and path.is_file() and sha(path) == digest,
+                f"registry native library differs from archive: {path}")
+        outputs[str(path)] = digest
+    return outputs
+
+
+def native_files(folder, producer):
+    package, build_out = producer
+    if folder != build_out:
+        cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+        return registry_native(folder, package, cargo_home)
+    require(package["name"] == "ring" and folder.name == "out" and folder.resolve() == folder
+            and folder.parent.parent == TARGET / "debug" / "build"
+            and re.fullmatch(r"ring-[a-f0-9]+", folder.parent.name), "unverified native build output")
+    paths = [path for path in folder.iterdir() if path.suffix.lower() in (".a", ".lib", ".dll", ".obj", ".o")]
+    require(all(path.resolve() == path and path.is_file() for path in paths), "indirect native build output")
+    outputs = {path: sha(path) for path in paths}
+    require(any(p.suffix in (".lib", ".a") for p in outputs), "missing ring library")
+    return {str(p): h for p, h in outputs.items()}
+
+
+def verify_invocation(unit, stderr, tracked, head, native_producers):
     src = Path(unit["source"])
     for manifest, cmd, raw in commands(stderr):
         if manifest != Path(unit["manifest"]) or "--crate-name " not in cmd:
@@ -166,22 +230,18 @@ def verify_invocation(unit, stderr, tracked, head):
         require(len(links) == cmd.count("--extern "), "unrecognized --extern path or alias")
         require(not re.search(r" (?:-l |-[CZ] link-|--sysroot|--remap-path-prefix|@)", cmd),
                 "unsupported direct linker input")
-        native = {}
-        for folder in re.findall(r"-L native=(\S+)", cmd):
-            library_dir = Path(folder).resolve()
-            require(library_dir.is_relative_to(TARGET) and library_dir.is_dir(), "external native library path")
-            for lib in library_dir.iterdir():
-                if lib.suffix.lower() in (".a", ".lib", ".dll", ".obj", ".o"):
-                    require(lib.resolve().is_relative_to(TARGET), "indirect native library")
-                    native[str(lib)] = sha(lib)
-        require(not ("-L native=" in cmd and not native), "unresolved native libraries")
-        return dict(dep_info=str(dep), dep_sha256=sha(dep), input_count=len(inputs), native=native,
+        folders = re.findall(r'(?:^| )-L (?:native=(\S+)|"native=([^"]+)")', cmd)
+        require(len(folders) == cmd.count("native="), "unrecognized native search path")
+        for raw_folder in (plain or quoted for plain, quoted in folders):
+            require(Path(raw_folder) in native_producers, f"unattributed native search path: {raw_folder}")
+        return dict(dep_info=str(dep), dep_sha256=sha(dep), input_count=len(inputs),
+                    native_paths=[plain or quoted for plain, quoted in folders],
                     command_sha256=hashlib.sha256(cmd.encode()).hexdigest(), externs=dict(links))
     raise ValueError(f"no matching compiler invocation: {src}")
 
 
 def units(stdout, stderr, packages, tracked, head, prior, replay=False):
-    artifacts, finished, external = [], False, set()
+    artifacts, finished, external, native_events = [], False, set(), []
     for line in stdout.splitlines():
         if line.startswith('{"reason":'):
             obj = json.loads(line)
@@ -193,6 +253,8 @@ def units(stdout, stderr, packages, tracked, head, prior, replay=False):
                         not obj["linked_libs"] and not obj["linked_paths"] and
                         obj["env"] == [["SLRUSTED_GIT_COMMIT", head]] and
                         not any(Path(obj["out_dir"]).iterdir()), "unverified build.rs/OUT_DIR output")
+            if obj["reason"] == "build-script-executed" and obj["linked_paths"]:
+                native_events.append(obj)
             if obj["reason"] == "compiler-artifact":
                 if obj["package_id"].startswith("path+"):
                     require(obj["package_id"] in packages, "path package outside selected workspace")
@@ -200,7 +262,20 @@ def units(stdout, stderr, packages, tracked, head, prior, replay=False):
                 else:
                     external.update(Path(p) for p in obj["filenames"])
     require(finished and artifacts, "no completed workspace compilation")
-    result = []
+    producers = {}
+    if native_events:
+        lock_path = Path.cwd() / "Cargo.lock"
+        require(lock_path in tracked, "missing tracked Cargo.lock for native search paths")
+        lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))["package"]
+        for obj in native_events:
+            package = registry_package(obj["package_id"], lock)
+            require(package, "native search path from unlocked package")
+            for spec in obj["linked_paths"]:
+                require(spec.startswith("native="), "unrecognized build-script linked path")
+                path = Path(spec[len("native="):])
+                require(path not in producers, "ambiguous native search path")
+                producers[path] = (package, Path(obj["out_dir"]))
+    result, was_fresh = [], []
     for obj in artifacts:
         pkg = packages[obj["package_id"]]
         target = obj["target"]
@@ -217,29 +292,39 @@ def units(stdout, stderr, packages, tracked, head, prior, replay=False):
         if obj["fresh"]:
             match = next((p for p in prior if all(p[k] == v for k, v in unit.items())), None)
             require(match, f"unattested Fresh output: {target['src_path']}; rerun without --reuse")
-            trace = match["rustc"]
+            trace = match["rustc"].copy()
             require(sha(Path(trace["dep_info"])) == trace["dep_sha256"], "dep-info changed")
-            require(all(sha(Path(p)) == h for p, h in trace["native"].items()), "native output changed")
         else:
             require(not replay, "unexpected rebuild between compile and run")
-            trace = verify_invocation(unit, stderr, tracked, head)
+            trace = verify_invocation(unit, stderr, tracked, head, producers)
         unit["rustc"] = trace
         result.append(unit)
+        was_fresh.append(obj["fresh"])
     names = {p["name"].replace("-", "_") for p in packages.values()}
-    libs = {(u["name"], Path(f)) for u in result if not u["test"] for f in u["outputs"]}
-    third_party = {}
-    for unit in result:
-        linked = {}
-        for name, path in unit["rustc"]["externs"].items():
+    libs = {(u["name"], Path(f)): digest for u in result if not u["test"] for f, digest in u["outputs"].items()}
+    third_party, native_cache = {}, {}
+    for unit, fresh in zip(result, was_fresh, strict=True):
+        trace = unit["rustc"]
+        local, linked, native = {}, {}, {}
+        for name, path in trace["externs"].items():
             if name in names:
-                require((name, Path(path)) in libs, f"foreign workspace --extern: {path}")
+                key = (name, Path(path))
+                require(key in libs, f"foreign workspace --extern: {path}")
+                local[name] = dict(path=path, sha256=libs[key])
             else:
                 require(Path(path) in external and Path(path).resolve().is_relative_to(TARGET),
                         f"untracked extern: {path}")
                 if path not in third_party:
                     third_party[path] = sha(Path(path))
                 linked[path] = third_party[path]
-        require(unit["rustc"].setdefault("third_party", linked) == linked, "external dependency changed")
+        for folder in map(Path, trace["native_paths"]):
+            require(folder in producers, f"unattributed native search path: {folder}")
+            if folder not in native_cache:
+                native_cache[folder] = native_files(folder, producers[folder])
+            native.update(native_cache[folder])
+        for kind, current in (("local_edges", local), ("third_party", linked), ("native", native)):
+            require(not fresh or trace[kind] == current, f"Fresh artifact {kind} dependency changed: {unit['source']}")
+            trace[kind] = current
     if replay:
         require(len(result) == len(prior) and all(u in result for u in prior), "artifact set changed")
     return result
@@ -333,5 +418,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+    except (ValueError, KeyError, OSError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"NOT PROVEN: {error}")
