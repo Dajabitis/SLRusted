@@ -1106,6 +1106,58 @@ fn halloween_green_adds_two_hundred_max_health_and_decays_it_after_sugar_high() 
 }
 
 #[test]
+fn pb1_halloween_green_refreshes_sugar_high_without_reapplying_its_health_bonus() {
+    use sl_game::damage::{DamageHandler, translation};
+
+    let mut s = setup_with_holiday(sl_game::seasonal::holiday::HALLOWEEN)
+        .expect("required PB1 Halloween candy fixtures");
+    let base = s.session.health(1).unwrap().max_health;
+    let eat_green = |s: &mut Setup, finish: f64| {
+        let start = finish - 5.0;
+        let serial = s.grant(1, Candy::Green);
+        s.equip(1, serial);
+        assert!(s.select(1, serial, 1, start));
+        s.step(start);
+        s.step(finish);
+        let inventory = s.session.inventories().unwrap();
+        assert!(!inventory.items(1).contains(&(serial, item::SCP330)));
+    };
+
+    eat_green(&mut s, 6.6);
+    let health = s.session.health(1).unwrap();
+    assert_eq!(health.max_health, base + 200.0);
+    assert_eq!(health.health, base + 200.0);
+    assert_eq!(s.session.effect_intensity(1, "SugarHigh"), 1);
+
+    // Stay below the passive-heal threshold so a second instant heal is observable.
+    let damage = health.health - 80.0;
+    s.step(8.0);
+    s.session.deal_damage(
+        1,
+        DamageHandler::universal(damage, translation::UNKNOWN),
+        None,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        8.0,
+    );
+    assert_eq!(s.session.health(1).unwrap().health, 80.0);
+    eat_green(&mut s, 16.6);
+    let refreshed = s.session.health(1).unwrap();
+    assert_eq!(refreshed.max_health, base + 200.0);
+    assert_eq!(refreshed.health, 80.0);
+
+    s.step(27.0);
+    assert_eq!(s.session.effect_intensity(1, "SugarHigh"), 1, "refreshed");
+    s.step(36.5);
+    assert_eq!(s.session.effect_intensity(1, "SugarHigh"), 1);
+    s.step(36.7);
+    assert_eq!(s.session.effect_intensity(1, "SugarHigh"), 0);
+    s.step(47.0);
+    assert_eq!(s.session.health(1).unwrap().max_health, base);
+}
+
+#[test]
 fn halloween_purple_enables_slow_metabolism_with_the_extracted_ahp_process() {
     let Some(mut s) = setup_with_holiday(sl_game::seasonal::holiday::HALLOWEEN) else {
         return;

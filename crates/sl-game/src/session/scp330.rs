@@ -415,8 +415,10 @@ impl Session {
     ) -> bool {
         let simulation_now = self.simulation_now;
         match candy {
-            // `HauntedCandyGreen`: `SugarHigh` for 20 s, max health +200 and heal 200.
+            // `HauntedCandyGreen` resets the 20 s duration. Only `SugarHigh.Enabled`,
+            // the 0 -> 1 transition, raises the health cap and heals immediately.
             Candy::Green => {
+                let enabling = self.effects.intensity(conn, Effect::SugarHigh) == 0;
                 self.effects.set_state(
                     conn,
                     Effect::SugarHigh,
@@ -426,10 +428,12 @@ impl Session {
                     players,
                     world,
                 );
-                if self
-                    .roles
-                    .get(&conn)
-                    .is_some_and(|r| crate::roles::is_human(r.role))
+                if enabling
+                    && self.effects.intensity(conn, Effect::SugarHigh) > 0
+                    && self
+                        .roles
+                        .get(&conn)
+                        .is_some_and(|r| crate::roles::is_human(r.role))
                     && let Some(health) = self.health.get_mut(&conn)
                 {
                     self.sugar_high.insert(conn, health.max_health);
