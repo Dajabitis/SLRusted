@@ -423,6 +423,19 @@ impl Player {
         )
     }
 
+    /// Query the player's current room by authoritative position, using the
+    /// same native lookup as the managed SDK. A current player outside all
+    /// resolvable rooms returns `Ok(None)`; a retired life returns `Error::Stale`.
+    pub fn current_room(self, game: &Game<'_>) -> Result<Option<Room>> {
+        self.check(game)?;
+        let scene = game.session.world_id();
+        Ok(game
+            .session
+            .current_room(self.conn)
+            .filter(|&index| index < game.session.room_count())
+            .map(|index| Room { scene, index }))
+    }
+
     pub fn inventory(self) -> Inventory {
         Inventory(self)
     }

@@ -603,6 +603,38 @@ fn rust_role_assignment_preserves_native_flags_and_rejects_stale_players() {
 }
 
 #[test]
+fn rust_player_current_room_uses_authoritative_position_and_life() {
+    let Some(mut f) = fixture() else { return };
+    let mut a = f.facility.rooms[0].clone();
+    a.position = [0.0, 0.0, 0.0];
+    a.not_aligned_with_grid = false;
+    a.additional_preculling_points.clear();
+    let mut b = a.clone();
+    b.position = [30.0, 0.0, 0.0];
+    f.session
+        .set_rooms(sl_game::zones::Rooms::new(&sl_mapgen::Facility {
+            rooms: vec![a, b],
+            ..Default::default()
+        }));
+    let pid = f.players.get(1).unwrap().player_id;
+    let p = f.game().player(pid).unwrap();
+    let rooms = f.game().rooms().collect::<Vec<_>>();
+    for (pos, expected) in [
+        ([0.0, 0.0, 0.0], Some(rooms[0])),
+        ([30.0, 0.0, 0.0], Some(rooms[1])),
+        ([3000.0, 300.0, 3000.0], None),
+    ] {
+        p.teleport(&mut f.game(), pos).unwrap();
+        assert_eq!(p.current_room(&f.game()), Ok(expected));
+    }
+    f.set_scientist(1);
+    assert_eq!(p.current_room(&f.game()), Err(Error::Stale));
+    let fresh = f.game().player(pid).unwrap();
+    fresh.teleport(&mut f.game(), [30.0, 0.0, 0.0]).unwrap();
+    assert_eq!(fresh.current_room(&f.game()), Ok(Some(rooms[1])));
+}
+
+#[test]
 fn lifecycle_rejects_stale_handles_and_queued_work() {
     let Some(mut f) = fixture() else { return };
     f.step(0.0);
