@@ -78,7 +78,14 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} SCP-049 outcome assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_FIREARM_ADS_EVENT_ONLY") == "1")
+            {
+                FirearmAdsEventTests();
+                Console.WriteLine($"PASS: {assertions} firearm ADS outcome assertions");
+                return 0;
+            }
             Scp049EventTests();
+            FirearmAdsEventTests();
             Check(sizeof(EntityHandle) == 8, "handle ABI size");
             Check(sizeof(PlayerInfoNative) == 16, "player info ABI size");
             Check(sizeof(GameApiNative) == 7 * IntPtr.Size, "ABI 2 game table size");

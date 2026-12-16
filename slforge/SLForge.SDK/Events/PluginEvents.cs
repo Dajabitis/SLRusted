@@ -3,6 +3,9 @@ namespace SLForge.SDK.Events;
 /// <summary>Typed event subscriptions owned by one plugin instance/generation.</summary>
 public interface IPluginEvents
 {
+    /// <summary>Observe a committed aim-state edge. Older hosts do not emit this optional event.</summary>
+    IDisposable FirearmAdsChanged(Action<FirearmAdsChangedEvent> handler, int priority = 0) =>
+        throw new NotSupportedException("This event source does not support firearm ADS outcomes.");
     /// <summary>Observe a committed SCP-049 conversion. This is informational only.</summary>
     IDisposable Scp049ResurrectionCompleted(Action<Scp049ResurrectionCompletedEvent> handler, int priority = 0) =>
         throw new NotSupportedException("This event source does not support SCP-049 resurrection outcomes.");
@@ -413,6 +416,16 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
+    readonly EventChannel<FirearmAdsChangedEvent> firearmAds = new();
+
+    public IDisposable FirearmAdsChanged(Action<FirearmAdsChangedEvent> handler, int priority = 0) =>
+        firearmAds.Subscribe(handler, priority);
+
+    internal bool HasFirearmAdsSubscribers => firearmAds.HasSubscribers;
+
+    internal void DispatchFirearmAdsChanged(FirearmAdsChangedEvent value, Action<Exception> onError) =>
+        firearmAds.Dispatch(value, onError);
+
     readonly EventChannel<Scp049ResurrectionCompletedEvent> scp049Resurrection = new();
 
     public IDisposable Scp049ResurrectionCompleted(Action<Scp049ResurrectionCompletedEvent> handler, int priority = 0) =>
@@ -1209,6 +1222,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         customEffectAppliedHandlers.Clear();
         customEffectRemovedHandlers.Clear();
         customEffectTickedHandlers.Clear();
+        firearmAds.Clear();
         scp049Resurrection.Clear();
     }
 }

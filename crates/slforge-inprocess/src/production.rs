@@ -27,6 +27,7 @@ use sl_plugin_api::{
 };
 
 mod damage_patch;
+mod firearm_ads_event;
 mod medkit_activation;
 mod medkit_start_admission;
 mod player_view;
@@ -795,6 +796,7 @@ impl Drop for CallbackGuard<'_> {
 
 /// Direct managed callbacks. Calls from any thread other than the owner are rejected.
 pub struct Host {
+    firearm_ads_v1: Option<ManagedFunction<firearm_ads_event::Callback>>,
     scp049_resurrection_v1: Option<ManagedFunction<scp049_event::Callback>>,
     owner: ThreadId,
     active: AtomicBool,
@@ -1545,6 +1547,12 @@ impl Host {
                 pdcstr!("SetEventInterestSink"),
             )
             .ok();
+        let firearm_ads_v1 = loader
+            .get_function_with_unmanaged_callers_only::<firearm_ads_event::Callback>(
+                name,
+                pdcstr!("HostFirearmAdsChangedV1"),
+            )
+            .ok();
         let scp049_resurrection_v1 = loader
             .get_function_with_unmanaged_callers_only::<scp049_event::Callback>(
                 name,
@@ -1679,6 +1687,7 @@ impl Host {
             landline_used: Some(landline_used),
             audio_log_playback_started,
             pocket_dimension_captured: Some(pocket_dimension_captured),
+            firearm_ads_v1,
             scp049_resurrection_v1,
             pocket_dimension_escaped: Some(pocket_dimension_escaped),
             pocket_dimension_failed: Some(pocket_dimension_failed),
@@ -4339,6 +4348,12 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
     if host.landline_used.is_some() {
         subscribe!(LandlineUsed, |h: &Host, e: &mut LandlineUsed| h
             .landline_used(e));
+    }
+    if host.firearm_ads_v1.is_some() {
+        subscribe!(
+            sl_plugin_api::FirearmAdsChanged,
+            |h: &Host, e: &mut sl_plugin_api::FirearmAdsChanged| h.firearm_ads_changed(e)
+        );
     }
     if host.scp049_resurrection_v1.is_some() {
         subscribe!(
