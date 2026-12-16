@@ -81,6 +81,7 @@ pub struct Template {
     load_two: Sequence,
     load_two_full_exit: f32,
     reload_end: Sequence,
+    reload_pickup: Option<Sequence>,
     unload_start: Sequence,
     unload_start_exit: f32,
     unload_loop: Sequence,
@@ -158,6 +159,46 @@ impl Template {
             }
             Some(sequence)
         };
+        // Empty-chamber reload transitions into Reload/DBB_pickup, not the
+        // same-named Handling state used for initial equip.
+        let reload_pickup = raw.animator.as_ref()?.layers.iter().find_map(|layer| {
+            let end = layer
+                .states
+                .iter()
+                .find(|state| state.name == "DBB_reloadEnd")?;
+            let pickup = layer
+                .states
+                .iter()
+                .find(|state| state.name == "DBB_pickup")?;
+            let transition = end.transitions.iter().find(|transition| {
+                transition.destination_state == Some(pickup.index)
+                    && !transition.has_exit_time
+                    && transition.conditions.iter().any(|condition| {
+                        condition.param == "MagazineAmmo"
+                            && !condition.matches(0.0)
+                            && condition.matches(1.0)
+                    })
+                    && transition.conditions.iter().any(|condition| {
+                        condition.param == "ChamberedAmmo"
+                            && condition.matches(0.0)
+                            && !condition.matches(1.0)
+                    })
+            })?;
+            let mut sequence = by_name("DBB_pickup")?;
+            if !pickup.speed.is_finite()
+                || pickup.speed <= 0.0
+                || !(0.0..1.0).contains(&transition.offset)
+            {
+                return None;
+            }
+            let offset = sequence.length * transition.offset;
+            sequence.events.retain(|(time, _)| *time >= offset);
+            for (time, _) in &mut sequence.events {
+                *time = (*time - offset) / pickup.speed;
+            }
+            sequence.length = (sequence.length - offset) / pickup.speed;
+            Some(sequence)
+        });
         let load_two_full_exit = raw.animator.as_ref()?.layers.iter().find_map(|layer| {
             let load_two = layer
                 .states
@@ -229,6 +270,7 @@ impl Template {
             load_two: by_name("DBB_loadTwo")?,
             load_two_full_exit,
             reload_end: by_name("DBB_reloadEnd")?,
+            reload_pickup,
             unload_start: by_name("DBB_unload_start")?,
             unload_start_exit: unload_exit("DBB_unload_start", "DBB_unload_loop", false)?,
             unload_loop: by_name("DBB_unload_loop")?,
@@ -371,6 +413,7 @@ enum Stage {
     Start,
     Loop,
     End,
+    ReloadPickup,
 }
 
 impl State {
@@ -610,7 +653,7 @@ impl State {
                 reloader::STOP => {
                     // `AnimationToggleableReloaderModule`: the client cancels on Shoot/Zoom.
                     if let Some(job) = &mut self.reload {
-                        if job.stage != Stage::End {
+                        if !matches!(job.stage, Stage::End | Stage::ReloadPickup) {
                             job.cancelled = true;
                             out.push(Effect::ReloadPhase {
                                 phase: 2,
@@ -718,11 +761,11 @@ impl State {
         serial: u16,
         bank: &mut dyn AmmoBank,
         out: &mut Vec<Effect>,
-        unload_event: bool,
+        reload_event: bool,
     ) {
         // PB1 only suppresses Pump during the reloader on the client prediction
-        // path. The server must process the Pump event from DBB_unload_loop.
-        if self.reload.is_some() && !unload_event {
+        // path. The server must process Pump events from either reload-layer clip.
+        if self.reload.is_some() && !reload_event {
             return;
         }
         if self.chambered > 0 {
@@ -734,7 +777,7 @@ impl State {
         self.set_magazine_ammo(self.magazine_ammo() - self.chambered);
         let magazine = tmpl.magazine_sync(serial, self.magazine);
         let chambers = tmpl.resync_rpc(self.chambered, self.cocked);
-        if unload_event {
+        if reload_event {
             // Dedicated Pump resyncs its own module before ServerModifyAmmo
             // publishes the concurrent magazine update.
             out.extend([chambers, magazine]);
@@ -996,6 +1039,7 @@ impl State {
             .value_for_owner(code, param::RELOAD_SPEED_MULTIPLIER, ctx)
             .max(0.05);
         loop {
+            let tube_before_events = self.magazine_ammo();
             let Some(job) = &mut self.reload else {
                 return;
             };
@@ -1003,6 +1047,16 @@ impl State {
                 let elapsed = (now - job.started).max(0.0) as f32 * job.speed;
                 job.started = now - f64::from(elapsed) / f64::from(speed);
                 job.speed = speed;
+            }
+            if job.stage == Stage::End
+                && !job.unloading
+                && self.chambered == 0
+                && tube_before_events > 0
+                && let Some(sequence) = &tmpl.reload_pickup
+            {
+                job.stage = Stage::ReloadPickup;
+                job.sequence = sequence.clone();
+                job.next = 0;
             }
             let elapsed = (now - job.started).max(0.0) as f32 * job.speed;
             let mut insertions: Vec<i32> = Vec::new();
@@ -1057,7 +1111,13 @@ impl State {
                 }
             }
             for _ in 0..pumps {
-                self.pump(tmpl, serial, bank, out, unloading && stage == Stage::Loop);
+                self.pump(
+                    tmpl,
+                    serial,
+                    bank,
+                    out,
+                    (unloading && stage == Stage::Loop) || stage == Stage::ReloadPickup,
+                );
             }
             let chambered = if pumps > 0 { self.chambered } else { chambered };
             let tube = if pumps > 0 {
@@ -1164,7 +1224,7 @@ impl State {
                 job.started = now;
                 continue;
             }
-            if finished && stage == Stage::End {
+            if finished && matches!(stage, Stage::End | Stage::ReloadPickup) {
                 self.reload = None;
                 if !was_cancelled {
                     out.push(Effect::ReloadPhase {
