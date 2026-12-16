@@ -1657,21 +1657,37 @@ fn item_list(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, out)
 }
 
-/// `RoleListCommand`: every role prefab but the hidden `Destroyed`, as the `RoleTypeId` name
-/// and `PlayerRoleBase.RoleName`. The translated names (`RoleTranslations`) are not extracted,
-/// so the second is the enum name again unless the role has a custom one (the Filmmaker).
-fn role_list(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+/// `RoleListCommand`: list the PB1 role catalog and use the local Class_Names
+/// translations that supply `PlayerRoleBase.RoleName` in the Dedicated reference.
+fn role_list(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let translations = ctx.info.translations.as_deref();
+    (
+        true,
+        role_list_text(|id, fallback| {
+            translations.map_or_else(
+                || fallback.to_owned(),
+                |t| t.get("Class_Names", id, fallback),
+            )
+        }),
+    )
+}
+
+fn role_list_text(mut localize: impl FnMut(usize, &str) -> String) -> String {
     let mut out = "<size=25>List of role:</size>\n".to_owned();
-    let roles =
-        (0..=role::CHAOS_FLAMINGO).filter(|r| !matches!(*r, role::CUSTOM_ROLE | role::DESTROYED));
+    // The Rust catalog is in stable ID order. CustomRole has no PB1 prefab;
+    // DestroyedRole is hidden. ChaosCar obfuscates its network role, not this list.
+    let roles = (0..=role::DRIVABLE_CHAOS_CAR)
+        .filter(|r| !matches!(*r, role::CUSTOM_ROLE | role::DESTROYED));
     for r in roles {
         let name = role_name(r);
-        out.push_str(&format!(
-            "Role #{r:03} : {name} - \"{}\"\n",
-            role_display_name(r)
-        ));
+        let display = if r == role::FILMMAKER {
+            role_display_name(r).to_owned()
+        } else {
+            localize(r as usize, name)
+        };
+        out.push_str(&format!("Role #{r:03} : {name} - \"{display}\"\n"));
     }
-    (true, out)
+    out
 }
 
 /// `IdleCommand`.
@@ -1986,6 +2002,36 @@ mod tests {
             assert_eq!(handlers.game_console.get(alias).unwrap().name, "buildinfo");
             assert!(handlers.client.get(alias).is_none());
         }
+    }
+
+    #[test]
+    fn pb1_role_list_includes_visible_roles_and_uses_role_id_localization() {
+        let mut looked_up = Vec::new();
+        let text = role_list_text(|id, fallback| {
+            looked_up.push(id);
+            match id {
+                1 => "Class-D Personnel".to_owned(),
+                30 => "SCP-953".to_owned(),
+                _ => fallback.to_owned(),
+            }
+        });
+        for line in [
+            "Role #001 : ClassD - \"Class-D Personnel\"",
+            "Role #022 : Filmmaker - \"Film Maker\"",
+            "Role #030 : Scp953 - \"SCP-953\"",
+            "Role #031 : DrivableChaosCar - \"DrivableChaosCar\"",
+        ] {
+            assert!(text.lines().any(|entry| entry == line), "{line}");
+        }
+        assert!(!text.contains("Role #017") && !text.contains("Role #024"));
+        assert!(!looked_up.contains(&22), "custom names are not translated");
+        assert!(looked_up.contains(&30) && looked_up.contains(&31));
+        let fallback = role_list_text(|_, name| name.to_owned());
+        assert!(fallback.contains("Role #030 : Scp953 - \"Scp953\""));
+        let handlers = crate::admin::Handlers::new();
+        assert!(handlers.game_console.get("rolelist").is_some());
+        assert!(handlers.remote_admin.get("rolelist").is_none());
+        assert!(handlers.client.get("rolelist").is_none());
     }
 
     #[test]

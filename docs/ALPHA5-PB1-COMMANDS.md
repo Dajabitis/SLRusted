@@ -29,12 +29,20 @@ does not bypass reward conditions. It does not open a world gift box.
 | --- | --- | --- |
 | buildinfo / v / ver / version (RA and console) | Remove stale 14.2.9 build facts. Read loaded schema version and active holiday; identify the Rust process independently from the PB1 Dedicated reference and its timestamp. Preserve the existing alias routes. | No claim that SLRusted is the official executable, has a Unity GUID, or accepts a different protocol version. |
 | elevator / lift / elev / el / lt (RA) | Restore the second native help argument and the parent description. The five subcommands and their aliases were checked against this DLL and are unchanged. | No change to elevator actions, permissions, or behavior. |
+| rolelist (console only) | Include the PB1 SCP-953 and DrivableChaosCar entries and read Class_Names by role ID via the existing loaded translations, with enum fallback and the Filmmaker custom label. | No changes to role assignment, visibility on the wire, or permissions. The stable numeric Rust order is not a claim about Unity's prefab insertion order. |
 
 Version reference: local Northwood.Versioning.dll SHA-256
 BFFC970CCDBE8108CE568BA632549A8FE7CCBB2FEF324A0AA4F7BB839DA1D7FD,
 GameCore.Version and the BuildInfoCommand timestamp in Northwood.SCPSL.dll.
 Focused data-free cases: pb1_build_info_distinguishes_runtime_from_dedicated_reference
 and pb1_elevator_help_includes_the_native_target_argument.
+
+The rolelist evidence is the pinned DLL's Console.RoleListCommand,
+RoleTranslations, and the SCP-953, ChaosCar and Destroyed role classes, plus
+the matching local PB1 roles extraction. In the installed Class_Names table,
+ID 30 has a label and ID 31 has none, so the latter takes the enum fallback.
+No original translation files are included here. Exact data-free case:
+pb1_role_list_includes_visible_roles_and_uses_role_id_localization.
 
 ## Gift checks
 
