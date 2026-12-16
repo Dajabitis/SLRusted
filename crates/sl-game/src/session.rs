@@ -858,6 +858,8 @@ pub struct Session {
     pub(crate) ragdoll_records: HashMap<u32, crate::damage::RagdollRecord>,
     /// The facility's collisions, when colliders.json is available.
     pub(crate) physics: Option<PhysicsWorld>,
+    /// Static collider indices for the stock Surface barbed wire in the current physics world.
+    barbed_wire_triggers: Vec<usize>,
     /// Surface room identity with HelicopterSequenceAnimator.
     ntf_animator: Option<(u32, ObjectTemplate)>,
     ntf_return_at: Option<f64>,
@@ -1131,6 +1133,7 @@ impl Session {
             ragdolls_alive: Vec::new(),
             ragdoll_records: HashMap::new(),
             physics: None,
+            barbed_wire_triggers: Vec::new(),
             ntf_animator: None,
             ntf_return_at: None,
             deployment: None,
@@ -1497,6 +1500,15 @@ impl Session {
         if let Some(chopper) = self.chopper.as_mut() {
             chopper.attach(&physics);
         }
+        self.barbed_wire_triggers = physics
+            .instances()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, collider)| {
+                (collider.trigger && collider.path == movement::PB1_BARBED_WIRE_PATH)
+                    .then_some(index)
+            })
+            .collect();
         self.physics = Some(physics);
         self.pit_contacts.clear();
         self.pose_chambers();
@@ -7214,6 +7226,9 @@ impl Session {
         }
         for (conn, item_type) in self.searches.take_objective_pickups() {
             self.record_scp_pickup_objective(conn, item_type, server, now);
+        }
+        if simulation_dt > 0.0 {
+            self.refresh_barbed_wire(players, world);
         }
         // `StatusEffectBase.Update` first decrements `TimeLeft` and disables the effect when it
         // reaches zero, then calls `OnEffectUpdate`. An expired marshmallow therefore does not
