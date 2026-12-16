@@ -503,6 +503,20 @@ pub struct ItemInstance {
 }
 
 impl ItemInstance {
+    /// Retires this exact custom instance from inventory or the world without
+    /// dropping it. Consumption, unload, or prior retirement makes it stale.
+    pub fn destroy(self, game: &mut Game<'_>) -> Result {
+        self.state(game)?;
+        accepted(game.session.destroy_custom_item(
+            self.serial,
+            self.generation,
+            game.players,
+            game.world,
+            game.server,
+            game.now,
+        ))
+    }
+
     pub fn state<'a>(self, game: &'a Game<'_>) -> Result<&'a str> {
         game.session
             .inventories()

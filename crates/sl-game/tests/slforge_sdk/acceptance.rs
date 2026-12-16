@@ -190,6 +190,44 @@ fn rust_sdk_drops_only_the_requested_carried_serial() {
 }
 
 #[test]
+fn rust_sdk_retires_exact_custom_item_without_dropping_it() {
+    let Some(mut f) = fixture() else { return };
+    let pid = f.players.get(1).unwrap().player_id;
+    let mut plugins = Plugins::default();
+    plugins.load(&mut f.game(), MedicalInjector).unwrap();
+    let inv = f.game().player(pid).unwrap().inventory();
+    let before = inv.items_with_serials(&f.game()).unwrap();
+    let first = inv.add_custom::<MedicalInjector>(&mut f.game()).unwrap();
+    first.set_state(&mut f.game(), "first").unwrap();
+    let sibling = inv.add_custom::<MedicalInjector>(&mut f.game()).unwrap();
+    sibling.set_state(&mut f.game(), "sibling").unwrap();
+    let world_count = f.session.pickup_views(&f.world).len();
+    first.destroy(&mut f.game()).unwrap();
+    assert_eq!(first.destroy(&mut f.game()), Err(Error::Stale));
+    assert_eq!(sibling.state(&f.game()), Ok("sibling"));
+    assert_eq!(f.session.pickup_views(&f.world).len(), world_count);
+
+    let held = inv.items_with_serials(&f.game()).unwrap();
+    assert_eq!(held.len(), before.len() + 1);
+    let sibling_serial = held
+        .iter()
+        .find(|(serial, _)| before.iter().all(|(old, _)| old != serial))
+        .unwrap()
+        .0;
+    inv.drop_by_serial(&mut f.game(), sibling_serial).unwrap();
+    assert!(
+        f.session
+            .pickup_views(&f.world)
+            .iter()
+            .any(|item| item.serial == sibling_serial)
+    );
+    sibling.destroy(&mut f.game()).unwrap();
+    assert_eq!(sibling.destroy(&mut f.game()), Err(Error::Stale));
+    assert_eq!(f.session.pickup_views(&f.world).len(), world_count);
+    plugins.shutdown(&mut f.game());
+}
+
+#[test]
 fn spectator_join_gets_a_welcome_without_an_inventory_mutation() {
     let Some(mut f) = fixture() else { return };
     f.session.set_role(
