@@ -74,10 +74,12 @@ def _chamber(ex, owner, ref) -> dict:
         else _vec(bounds.get("m_Size", {"x": 0.0, "y": 0.0, "z": 0.0}))
     )
     spawnpoint_destination_level = None
+    reset_destination_level = None
     if "_spawnHandler" in tree:
         handler = ex.pptr(reader, tree["_spawnHandler"]).deref()
         settings = ex.typetree(handler, ex.script_name(handler))
         spawnpoint_destination_level = settings["<SpawnpointDestinationLevel>k__BackingField"]
+        reset_destination_level = settings.get("<ResetDestinationLevel>k__BackingField")
     return {
         "asset_id": asset_id,
         "object": go.m_Name,
@@ -100,6 +102,7 @@ def _chamber(ex, owner, ref) -> dict:
         "arrival_translation_curve": _curve(tree["_arrivalTranslationCurve"]) if "_arrivalTranslationCurve" in tree else None,
         "bounds_length_scale": tree.get("_boundsLengthScale"),
         "spawnpoint_destination_level": spawnpoint_destination_level,
+        "reset_destination_level": reset_destination_level,
     }
 
 

@@ -154,6 +154,8 @@ pub struct ChamberData {
     pub bounds_length_scale: Option<f32>,
     #[serde(default)]
     pub spawnpoint_destination_level: Option<usize>,
+    #[serde(default)]
+    pub reset_destination_level: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -576,7 +578,7 @@ impl Elevators {
 
     /// `ElevatorManager.SpawnAllChambers`: a chamber for every group with doors, in group order;
     /// each takes the next free waypoint id (`ElevatorWaypoint.ServerAssignId`, from 1) and
-    /// `Start` picks a random floor.
+    /// `Start` picks a random floor except for Miniwave spawn-sequence chambers.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_chambers(
         &mut self,
@@ -637,7 +639,22 @@ impl Elevators {
                 }
             }
             let net_id = world.spawn(server, object, None, now);
-            let destination = rng.gen_range(0..doors.len());
+            let destination = if chamber.chamber_kind == MINIWAVE {
+                // PB1's Miniwave prefab disables random initial destination. Its
+                // spawn sequence handler resets the chamber to its staging floor.
+                // All five PB1 handlers specify floor 0; older packs omit this field.
+                let reset = chamber.reset_destination_level.unwrap_or(0);
+                if reset >= doors.len() {
+                    warnings.push(format!(
+                        "Miniwave group {group} reset floor {reset} is absent; using floor 0"
+                    ));
+                    0
+                } else {
+                    reset
+                }
+            } else {
+                rng.gen_range(0..doors.len())
+            };
             let first = doors[destination];
             self.chambers.push(Chamber {
                 group,
