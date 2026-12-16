@@ -1,7 +1,8 @@
 //! `Session` integration for SCP-939: the claw (hitbox models, windows, doors), the focus and
 //! lunge, the amnestic cloud hazard and the damaged effect.
 
-use mirror_proto::ReadError;
+use mirror_proto::{ReadError, RemoteCall, function_hash};
+use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 
@@ -18,6 +19,10 @@ use crate::scp939::{self, Action, Collisions, Context, Destructible, Me, Target}
 use crate::scp939_mimicry::{MimicPoint, point_rpc};
 use crate::subroutines::SubroutineMessage;
 use crate::waypoints::RelativePosition;
+
+const CLOUD_INSTANCE: &str = "PlayerRoles.PlayableScps.Scp939.Scp939AmnesticCloudInstance";
+const RPC_PLAY_CLOUD_CREATE_SOUND: &str =
+    "System.Void PlayerRoles.PlayableScps.Scp939.Scp939AmnesticCloudInstance::RpcPlayCreateSound()";
 
 /// Server estimate of `Scp1507Model.LateUpdate` relocation.
 #[derive(Clone, Debug)]
@@ -496,6 +501,10 @@ impl Session {
                 self.spawn_scp939_cloud(owner, position, hold_byte, players, world, server, now);
                 Vec::new()
             }
+            Action::PlayCloudCreateSound => {
+                self.play_scp939_cloud_create_sound(owner, world, server, now);
+                Vec::new()
+            }
             Action::DestroyCloud => {
                 self.destroy_scp939_cloud(owner, world, server, now);
                 Vec::new()
@@ -541,6 +550,40 @@ impl Session {
         }
         let net_id = world.spawn(server, object, None, now);
         self.scp939_cloud_ids.insert(owner, net_id);
+    }
+
+    /// PB1 places the cue on the hazard, not the player subroutine. The
+    /// stock client separately handles audibility, the model and its release animation.
+    fn play_scp939_cloud_create_sound(
+        &self,
+        owner: ConnectionId,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(&net_id) = self.scp939_cloud_ids.get(&owner) else {
+            return;
+        };
+        let Some(component_index) = self
+            .scp939_cloud_template
+            .as_ref()
+            .and_then(|template| template.behaviour_index(CLOUD_INSTANCE))
+            .and_then(|index| u8::try_from(index).ok())
+        else {
+            return;
+        };
+        world.send_rpc(
+            server,
+            RemoteCall {
+                net_id,
+                component_index,
+                function_hash: function_hash(RPC_PLAY_CLOUD_CREATE_SOUND),
+                payload: Vec::new(),
+            },
+            true,
+            RELIABLE,
+            now,
+        );
     }
 
     fn destroy_scp939_cloud(
