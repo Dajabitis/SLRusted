@@ -1,6 +1,5 @@
-//! Alpha Warhead scenarios and controls require the extracted 14.2.9 scene/prefab data.
+//! Alpha Warhead scenarios and controls use the selected version's extracted scene/prefab data.
 
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,10 +22,15 @@ use sl_net::{MirrorServer, ServerConfig};
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
 fn fixture() -> Option<(Arc<Schema>, Templates)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let root = data_root();
     let schema_path = root.join("schema/schema.json");
     let identities_path = root.join("world/identities.json");
     if !schema_path.exists() || !identities_path.exists() {
+        assert!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref() != Ok("1"),
+            "warhead schema and identities are required in strict mode: {}",
+            root.display()
+        );
         eprintln!("skipped: extracted schema/identity data missing");
         return None;
     }
@@ -36,7 +40,9 @@ fn fixture() -> Option<(Arc<Schema>, Templates)> {
 }
 
 fn data_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+    std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"))
 }
 
 fn warhead_template(templates: &Templates) -> &ObjectTemplate {
@@ -128,10 +134,6 @@ fn countdown_cancel_resume_and_syncvar_wire_match_native_scenarios() {
 #[test]
 fn pb1_start_duration_uses_first_eligible_scenario_and_reload_keeps_it() {
     let Some((schema, templates)) = fixture() else {
-        assert!(
-            std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
-            "warhead schema and identities are required in strict mode"
-        );
         return;
     };
     let mut template = warhead_template(&templates).clone();
