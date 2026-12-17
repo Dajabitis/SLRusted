@@ -2691,6 +2691,147 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
     println!("PB1_GATE_B_QUERY_RAPIER_VERIFIED=1");
 }
 
+/// Characterizes the real RA route against PB1's immediate placement, not
+/// survival after stepping at the raw Inside pivot (the stock command does
+/// not avoid a live crush trigger). Leaves the player outside before physics
+/// advances so that travel/placement can be checked in both directions.
+#[test]
+#[ignore = "requires exact PB1 world data and authored Gate B collision"]
+fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
+    use sl_game::admin::{
+        self, Ctx, HandlerKind, Handlers, Requests, Sender, ServerInfo, ServerRoles,
+    };
+    use sl_game::auth::{AuthSettings, Authentication};
+    use sl_game::geometry::scale;
+
+    let mut f = Fixture::new_for_group(&[], group::GATE_B).expect("exact PB1 Gate B fixture");
+    let schema = sl_proto::Schema::load(&scp_fixtures::root().join("schema/schema.json")).unwrap();
+    let handlers = Handlers::new();
+    let info = ServerInfo::default();
+    let mut auth = Authentication::new(AuthSettings::default(), None);
+    let mut roles = ServerRoles::default();
+    roles.on_player_added(THROWER);
+    let mut data = sl_admin::AdminData::in_memory();
+    let mut requests = Requests::default();
+    let player_id = f.players.get(THROWER).unwrap().player_id;
+    let group_name = sl_game::elevators::group_name(group::GATE_B);
+
+    let run = |f: &mut Fixture,
+               auth: &mut Authentication,
+               roles: &mut ServerRoles,
+               data: &mut sl_admin::AdminData,
+               requests: &mut Requests,
+               mode: &str| {
+        let mut ctx = Ctx {
+            handlers: &handlers,
+            handler: HandlerKind::RemoteAdmin,
+            invoked_as: String::new(),
+            info: &info,
+            session: &mut f.session,
+            players: &mut f.players,
+            world: &mut f.world,
+            server: &mut f.server,
+            doors: &mut f.doors,
+            auth,
+            roles,
+            data,
+            join_order: &[THROWER],
+            schema: &schema,
+            now: f.t,
+            utc: chrono::Utc::now(),
+            requests,
+            query: None,
+        };
+        let command = format!("elevator teleport {group_name} {player_id} {mode}");
+        let result = admin::execute_command(&mut ctx, &Sender::Console, &command).unwrap();
+        assert_eq!(result, "Done! The request affected 1 player!", "{command}");
+        f.session.role(THROWER).unwrap().position
+    };
+
+    let stops = f.session.elevators().group_doors(group::GATE_B);
+    assert_eq!(stops.len(), 2);
+    assert_ne!(stops[0].0, stops[1].0);
+    assert!(length(sub(stops[0].1, stops[1].1)) > 20.0);
+    let witness = |f: &mut Fixture,
+                   level: usize,
+                   auth: &mut Authentication,
+                   roles: &mut ServerRoles,
+                   data: &mut sl_admin::AdminData,
+                   requests: &mut Requests| {
+        assert_eq!(f.level(), level);
+        let doors = f.doors.ra_doors(&f.world);
+        let mut matches = doors
+            .iter()
+            .filter(|door| door.net_id == stops[level].0 && door.main);
+        let door = matches.next().expect("real destination door visible to RA");
+        assert!(matches.next().is_none());
+        let physics = f.session.physics().unwrap();
+        let layers = physics.layers();
+        let mask = layers.colliding_with(layers.index("Player").unwrap());
+        let origin = add(door.position, [0.0, 1.0, 0.0]);
+        let outside = (0..64)
+            .map(|step| add(origin, scale(door.forward, 0.35 * step as f32)))
+            .find(|&point| !physics.check_sphere(point, 0.35, mask))
+            .expect("stock destination door has a clear outside pose");
+        let inside = add(f.chamber(), [0.0, 0.8, 0.0]);
+        for (mode, expected) in [
+            ("outside", outside),
+            ("inside", inside),
+            ("outside", outside),
+        ] {
+            let at = run(f, auth, roles, data, requests, mode);
+            assert!(
+                length(sub(at, expected)) < 0.003,
+                "{mode} destination {level}, phase {:?}: {at:?} vs {expected:?}",
+                f.sequence()
+            );
+        }
+    };
+
+    let start = f.level();
+    assert_eq!(f.sequence(), Sequence::Ready);
+    witness(
+        &mut f,
+        start,
+        &mut auth,
+        &mut roles,
+        &mut data,
+        &mut requests,
+    );
+    for destination in [1 - start, start] {
+        f.session
+            .set_elevator_destination(group::GATE_B, destination, false, &mut f.world);
+        let mut moving = false;
+        let mut arriving = false;
+        let mut ready = false;
+        for _ in 0..1000 {
+            f.passenger_step(1.0 / 60.0, &[]);
+            let phase = f.sequence();
+            if (phase == Sequence::MovingAway && !moving)
+                || (phase == Sequence::Arriving && !arriving)
+                || (phase == Sequence::Ready && moving && arriving)
+            {
+                witness(
+                    &mut f,
+                    destination,
+                    &mut auth,
+                    &mut roles,
+                    &mut data,
+                    &mut requests,
+                );
+                moving |= phase == Sequence::MovingAway;
+                arriving |= phase == Sequence::Arriving;
+                ready = phase == Sequence::Ready;
+                if ready {
+                    break;
+                }
+            }
+        }
+        assert!(moving && arriving && ready, "destination {destination}");
+    }
+    println!("PB1_GATE_B_RA_TELEPORT_POSES_CHECKED=1");
+}
+
 fn throw_begin(serial: u16) -> Vec<u8> {
     let mut w = NetworkWriter::new();
     w.write_u16(serial).write_u8(0);
