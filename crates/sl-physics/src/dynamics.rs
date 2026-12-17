@@ -871,7 +871,7 @@ impl Dynamics {
         self.set_panel_poses(group, moved, false);
     }
 
-    pub(super) fn body_panel_affine_rotation(transform: &Affine) -> [f32; 4] {
+    pub(super) fn body_panel_affine_rotation(transform: &crate::math::Affine) -> [f32; 4] {
         geometry::split(transform).0.rotation.to_array()
     }
 
