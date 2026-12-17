@@ -72,6 +72,22 @@ missing viewpoint NOT TESTED. Keep recordings and logs private.
    capture, or a reproducible A-versus-Dedicated sound difference is a separate
    finding. Preserve ambiguous cases as NOT TESTED, not PASS.
 
+### Gate B safety collider · pending
+
+For a candidate that actually implements the animator, capture synchronized
+client video and server stderr with `SLRUSTED_ELEVATOR_TRACE=1`; record the
+candidate SHA, PB1 data revision, seed, tick rate and chamber net ID. Repeat
+the same observations on matching PB1 and retain the separate native evidence.
+Start at each floor in turn. Record the platform and safety barrier at rest,
+through departure, the shaft transfer and arrival, including the first moment
+the barrier no longer blocks the exit. From both sides, check closed and open
+floor-door collision; use an observer and a late joiner during a trip. Check
+that the cabin floor still supports passengers. Repeat the previously accepted
+Gate A control only when testing a candidate that changes shared collision or
+elevator code. A render-only observation does not establish server collider
+pose; collect a native time-stamped pose/collision trace before asserting exact
+transition or blend parity. Mark unavailable perspectives NOT TESTED.
+
 ## Alpha 5 • PB1 • 16.12.2026: короткая приёмка владельца
 
 **Все пункты пока CLIENT QA.** `5030e4ed` — замороженная сборка, не содержит исправлений ветки `4b0e7de0` после RC. Проверять только тот кандидат, чей манифест, хеш EXE, Host/SDK и история Git подтверждают нужные патчи. Отсутствующий патч, игрок, эталон или плагин означает «не проверено», а не PASS. Старые пути и команды запуска ниже относятся к предыдущим этапам.
