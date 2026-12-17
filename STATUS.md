@@ -1,5 +1,22 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 PB1 · QA investigation on 604e4f70 · 17 December 2026
+
+Owner QA reports 26 PASS, 2 FAIL and 4 SKIP; the private archive and incomplete
+scenario detail are described in `D:/SLRusted-QA-Logs-604e4f70/QA-RESULTS.md`.
+Static inspection only: no build, test, server or client was run in this
+investigation. The matching Dedicated `Northwood.SCPSL.dll` has SHA-256
+`0A27E90CC12C3C1545EB43E5EAAA4FEA746791BB412C89290EBC88587247F3AA`.
+PB1 SCP-1509 sends an audio hitmarker and a flesh-hit RPC while the local
+viewmodel predicts attack audio; the reported duplicate remains unresolved.
+PB1 death and explosion alarms are distinct from the warhead, and the archive
+does not identify the alarm heard after shooting. The Gate B motor trace shows
+repeated cabin-exit `Bridge_safety` contacts, without proving correct native
+collider state or the third panel's identity. Rust modules are statically linked
+in this revision; a verified native hot-reload fixture is not available. The
+new [client scenarios](CLIENT_QA_REQUIRED.md#alpha-5-pb1--follow-up-to-604e4f70-17-december-2026)
+are pending; no gameplay fix or new acceptance is claimed.
+
 ## SLForge P1 · scoped Rust point light (isolated candidate, 15 December 2026)
 
 Source d954e8f955a63e6d26695001a4f239486bd3ecbe on the separate P1 branch, based on d56b49db. One strict Windows Release point-light test and one embedded managed cosmetic test passed; scoped strict Clippy and touched-file rustfmt were clean. The managed test proves legitimate primitive destruction through the existing callback, not a raw managed wrong-prefab call. See [the contract and limits](docs/CUSTOM-WORLD.md#rust-only-private-point-lights-p1). The frozen 36b06210 RC was not changed; there is no C# light API, production launch or original-client rendering evidence.

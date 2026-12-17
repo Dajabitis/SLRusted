@@ -1,5 +1,45 @@
 # Original-client acceptance
 
+## Alpha 5 PB1 · follow-up to 604e4f70 (17 December 2026)
+
+The owner reported 26 PASS, 2 FAIL and 4 SKIP; the private archive is
+`D:/SLRusted-QA-Logs-604e4f70`. The individual rows are unavailable. These
+follow-ups are NOT TESTED and do not replace the accepted cases. Record the
+candidate SHA, matching PB1 build, seed, role, position, exact time, and both
+attacker and observer audio/video. Compare disputed sounds with the original
+PB1 server under the same conditions.
+
+- SCP-1509: separate a hit on one player, a miss and a wall hit. Record whether
+  each sound is heard by the attacker, victim and another observer. The PB1
+  implementation sends a hitmarker and a flesh-hit RPC and also predicts the
+  local attack animation; hearing multiple sounds alone does not identify a
+  duplicate server event. Include a protected target and two targets if possible.
+- Facility alarm: separately record a shot without a kill, an enemy-caused
+  death, a Foundation/Scientist-caused death and an explosion, including the
+  room and attacker role. Record whether the sound starts, persists, stops and
+  is heard after role change or late join. PB1's death alarm and explosion
+  alarm are distinct from the warhead countdown.
+- Warhead: start, cancel above the inevitable-time threshold, record the
+  cooldown and attempt rearming both during and after it. Record sound and
+  countdown separately for an existing player and a late joiner; repeat after
+  a role change. Preserve the first divergence from PB1 and exact timing.
+- Gate B: record each panel's location, floor and whether it moves the cabin;
+  compare with PB1 before classifying a panel as extra. At both stops, observe
+  the closed and open cabin and floor doors from both sides, including the
+  collision and a late observer. Record the first divergence. The archived
+  motor trace contains repeated `Bridge_safety` contacts near the cabin exit;
+  that observation alone does not establish the correct collider state.
+- AudioLog: use a known working log on both servers. Record initial playback,
+  an interaction during playback, another during the three-second cooldown,
+  and a replay after cooldown. Join a second client during playback and record
+  the position and continuity of audio on both clients. Check interaction out
+  of reach and after a round restart; note missing fixtures as NOT TESTED.
+
+Rust SDK modules in this revision are statically linked; the managed plugin
+load/reload/unload commands do not establish native hot-reload support. A Rust
+fixture must first be built and verified with the matching candidate before
+claiming lifecycle, isolation or ABI evidence.
+
 ## Alpha 5 • PB1 • 16.12.2026: короткая приёмка владельца
 
 **Все пункты пока CLIENT QA.** `5030e4ed` — замороженная сборка, не содержит исправлений ветки `4b0e7de0` после RC. Проверять только тот кандидат, чей манифест, хеш EXE, Host/SDK и история Git подтверждают нужные патчи. Отсутствующий патч, игрок, эталон или плагин означает «не проверено», а не PASS. Старые пути и команды запуска ниже относятся к предыдущим этапам.
