@@ -28,6 +28,8 @@ fn scp1509_trace() -> bool {
 struct SwingOutcome {
     hit_player: bool,
     hit_wall: bool,
+    play_audio: bool,
+    direct_hitmarkers: usize,
 }
 
 impl Session {
@@ -113,8 +115,13 @@ impl Session {
             return logs;
         };
         let mut effects = Vec::new();
-        inv.scp1509s
-            .finish_attack(serial, outcome.hit_player, outcome.hit_wall, &mut effects);
+        inv.scp1509s.finish_attack_with_feedback(
+            serial,
+            outcome.hit_player,
+            outcome.hit_wall,
+            outcome.play_audio,
+            &mut effects,
+        );
         inv.push_effects(owner, serial, crate::inventory::item::SCP1509, effects);
         if scp1509_trace() {
             // One line per completed swing: the flesh RPC and the direct hitmarker are distinct.
@@ -127,19 +134,11 @@ impl Session {
                 } else {
                     "miss"
                 },
-                outcome.hit_player,
-                u8::from(outcome.hit_player),
+                outcome.play_audio,
+                outcome.direct_hitmarkers,
             );
         }
         if outcome.hit_player {
-            let mut w = NetworkWriter::new();
-            write_hitmarker(&mut w, 1.0);
-            server.send_packed(
-                owner,
-                &pack(self.network.hitmarker_id, w.as_bytes()),
-                RELIABLE,
-                now,
-            );
             logs.push(format!(
                 "connection {owner} struck with SCP-1509 (serial {serial})"
             ));
@@ -162,6 +161,8 @@ impl Session {
         let mut result = SwingOutcome {
             hit_player: false,
             hit_wall: false,
+            play_audio: false,
+            direct_hitmarkers: 0,
         };
         let Some(state) = self.roles.get(&owner).copied().filter(|r| r.is_alive()) else {
             return result;
@@ -260,8 +261,27 @@ impl Session {
             };
             let (outcome, _applied) =
                 self.deal_damage(conn, handler, Some(owner), players, world, server, now);
-            if outcome != Outcome::Nothing {
-                result.hit_player = true;
+            // Stock ApplyDamage checks hitmarker permissions after damage,
+            // when the victim's current role (and stolen identity) is known.
+            // The final flesh RPC uses the last ApplyDamage audio flag, while
+            // each permitted hit gets its own direct marker.
+            let landed = outcome != Outcome::Nothing;
+            result.hit_player |= landed;
+            result.play_audio = landed
+                && !self.scp3114_prevents_hitmarker(
+                    conn,
+                    self.roles.get(&owner).map_or(role::NONE, |r| r.role),
+                );
+            if result.play_audio {
+                let mut w = NetworkWriter::new();
+                write_hitmarker(&mut w, 1.0);
+                server.send_packed(
+                    owner,
+                    &pack(self.network.hitmarker_id, w.as_bytes()),
+                    RELIABLE,
+                    now,
+                );
+                result.direct_hitmarkers += 1;
             }
         }
         // `HitResult.HitWall`: a Default/Glass raycast within the hitreg radius.

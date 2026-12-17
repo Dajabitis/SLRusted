@@ -295,6 +295,17 @@ impl Scp1509s {
         hit_wall: bool,
         out: &mut Vec<Effect>,
     ) {
+        self.finish_attack_with_feedback(serial, hit_player, hit_wall, hit_player, out);
+    }
+
+    pub(crate) fn finish_attack_with_feedback(
+        &mut self,
+        serial: u16,
+        hit_player: bool,
+        hit_wall: bool,
+        play_audio: bool,
+        out: &mut Vec<Effect>,
+    ) {
         if let Some(inst) = self.instances.get_mut(&serial) {
             inst.pending_attack = None;
         }
@@ -306,7 +317,7 @@ impl Scp1509s {
             msg::ATTACK_PERFORMED_HIT_MISSED
         };
         out.push(Self::rpc(serial, header, |w| {
-            w.write_bool(hit_player);
+            w.write_bool(hit_player && play_audio);
         }));
     }
 

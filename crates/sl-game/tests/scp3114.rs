@@ -96,6 +96,10 @@ struct Fixture {
 
 fn fixture() -> Option<Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    fixture_at(&root)
+}
+
+fn fixture_at(root: &Path) -> Option<Fixture> {
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -786,5 +790,133 @@ fn disguise_loss_cancels_an_active_pickup_search() {
                 .iter()
                 .any(|(_, item)| *item == item_type)
         );
+    }
+}
+
+#[test]
+#[ignore = "requires the exact PB1 gameplay fixture"]
+fn pb1_scp1509_flesh_feedback_respects_the_stolen_role() {
+    use sl_game::damage::HITMARKER;
+    use sl_game::firearms::{AUTOSYNC_MESSAGE, read_autosync, write_autosync};
+    use sl_game::inventory::item;
+    use sl_game::scp1509::msg;
+
+    let root = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+    let mut f = fixture_at(&root).expect("exact PB1 SCP-3114 / SCP-1509 fixture");
+    f.spawn_roles(0.5);
+    f.session.set_role(
+        2,
+        role::SCIENTIST,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.55,
+        &mut rand::thread_rng(),
+    );
+    let (corpse, origin) = f
+        .session
+        .ragdoll_infos()
+        .find(|(_, info)| info.role == role::SCIENTIST)
+        .map(|(id, info)| (id, info.position))
+        .expect("authored scientist ragdoll");
+    assert!(f.session.teleport(1, origin, &mut f.server, 0.6));
+    let mut disguise = NetworkWriter::new();
+    disguise.write_u32(corpse).write_u8(0);
+    f.send(1, f.params.disguise, disguise.into_bytes(), 2.7);
+    f.tick(7.8);
+    assert_eq!(f.session.scp3114_stolen_role(1), Some(role::SCIENTIST));
+
+    let serial = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            2,
+            item::SCP1509,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            7.9,
+        )
+        .expect("stock SCP-1509");
+    assert_eq!(
+        f.session.on_select_item(
+            2,
+            &serial.to_le_bytes(),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            7.95,
+        ),
+        Some((serial, item::SCP1509))
+    );
+    assert!(f.session.teleport(1, [0.0, 0.0, 1.25], &mut f.server, 8.0));
+    assert!(f.session.teleport(2, [0.0, 0.0, 0.0], &mut f.server, 8.0));
+    f.tick(8.05);
+
+    let send = |f: &mut Fixture, payload: &[u8], now| {
+        let mut w = NetworkWriter::new();
+        write_autosync(&mut w, serial, item::SCP1509, payload);
+        assert!(f.session.on_autosync(2, w.as_bytes(), now));
+    };
+    let feedback = |messages: &[(ConnectionId, Vec<u8>)]| {
+        let mut flesh = Vec::new();
+        let mut markers = 0usize;
+        for (_, bytes) in messages.iter().filter(|(receiver, _)| *receiver == 2) {
+            let (id, payload) = unpack(bytes).unwrap();
+            if id == message_id(HITMARKER) {
+                markers += 1;
+            } else if id == message_id(AUTOSYNC_MESSAGE) {
+                let (s, item_type, body) = read_autosync(payload).unwrap();
+                if s == serial
+                    && item_type == item::SCP1509
+                    && body.first() == Some(&msg::ATTACK_PERFORMED_HIT_FLESH)
+                {
+                    flesh.push(body);
+                }
+            }
+        }
+        (flesh, markers)
+    };
+    let vitality = |f: &Fixture| {
+        let h = f.session.health(1).expect("living SCP-3114");
+        h.health + h.hume_shield + h.ahp.value()
+    };
+
+    for (time, audible) in [(8.1, false), (10.4, true)] {
+        assert_eq!(f.session.scp3114_disguised(1), !audible);
+        let before = vitality(&f);
+        send(&mut f, &[msg::ATTACK_TRIGGERED], time);
+        assert_eq!(feedback(&f.tick(time)), (Vec::<Vec<u8>>::new(), 0));
+
+        let mut performed = NetworkWriter::new();
+        performed.write_u8(msg::ATTACK_PERFORMED);
+        f.session
+            .waypoints_relative(f.session.role(2).unwrap().position)
+            .write(&mut performed);
+        for q in [0.0, 0.0, 0.0, 1.0] {
+            performed.write_f32(q);
+        }
+        performed.write_u8(0);
+        send(&mut f, performed.as_bytes(), time + 0.4);
+        assert_eq!(
+            feedback(&f.tick(time + 0.4)),
+            (
+                vec![vec![msg::ATTACK_PERFORMED_HIT_FLESH, u8::from(audible)]],
+                usize::from(u8::from(audible))
+            )
+        );
+        assert!(
+            vitality(&f) < before,
+            "the permission is not damage immunity"
+        );
+        assert_eq!(feedback(&f.tick(time + 1.7)), (Vec::<Vec<u8>>::new(), 0));
+        if !audible {
+            f.send(1, f.params.reveal, Vec::new(), time + 1.8);
+            assert!(!f.session.scp3114_disguised(1));
+        }
     }
 }
