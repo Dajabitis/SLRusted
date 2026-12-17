@@ -1,5 +1,18 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 PB1 · Gate B profile validation · 17 December 2026
+
+Source `2c20c3bef458c9a7eb557b7cf1715db3c9747d5f` reads and validates the
+extracted Gate B Animator profile. A missing or malformed profile on the PB1
+diagonal Gate B chamber fails with a regeneration error. On the staged PB1
+data, one explicitly selected fixture test passed (including missing and
+malformed profile cases), `cargo-proof` receipt SHA-256
+`3886b69679107290b64928ecd85cf47ad68cdc286ceda0529da1ceae036f9a23` at
+`D:/SLRusted-build-cache/proof-qa-2c20c3be-gate-profile/proof.json`.
+Scoped `cargo clippy --locked -p sl-game --lib --jobs 2 -- -D warnings`
+also passed on Windows using the shared target and mutex. These checks do not
+implement or verify Animator playback, collision posing or the final QA build.
+
 ## Alpha 5 PB1 · Gate B extracted animator · 17 December 2026
 
 Source `160fc3014efbf5574e247b91b0cdd5f6ef5ceff0` includes the Gate B
