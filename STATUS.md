@@ -8,6 +8,11 @@ with `cargo-proof`, receipt
 `D:/SLRusted-build-cache/proof-qa-c11d9e63-body/proof.json` SHA-256
 `55a1fbb20c938d0b5b61a64f18896aa2e6ed05e1e605d1377f970a76f9266fd3`.
 It does not connect the Gate B Animator or establish Rapier/client parity.
+The subsequent rigid-transform guard was checked on
+`f984a842cb5a1b6de339dbda5deac9f6d4762849`: the same selected body-local
+collision test passed, including rejection of nonrigid motion. Receipt
+`D:/SLRusted-build-cache/proof-qa-f984a842-body/proof.json` SHA-256
+`19513cf53eb0fca44af1415c36f46d8d97b33e4deaad35001bd8f5d1e8579757`.
 
 Source `e0fac290b44289d1731f53f427e8011572856a58` adds an opt-in local
 Dedicated trace for two Gate B trips. It was built against the matching PB1
