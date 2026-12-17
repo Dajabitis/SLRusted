@@ -22,6 +22,8 @@ use crate::geometry::{Vec3, add, rotate};
 use crate::objects::{instantiate, set_sync_var};
 use crate::waypoints::Waypoints;
 
+mod gate_b_animation;
+
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
 const MINIWAVE: &str = "Interactables.Interobjects.MiniwaveElevatorChamber";
 /// 15.0 made `ElevatorChamber` abstract; concrete chamber prefabs carry a
@@ -147,6 +149,8 @@ pub struct ChamberData {
     #[serde(default)]
     pub chamber_kind: String,
     pub door_panels: Vec<ChamberPanel>,
+    #[serde(default)]
+    gate_b_animation: Option<gate_b_animation::Profile>,
     pub bounds_center: Vec3,
     pub bounds_size: f32,
     pub bounds_height: f32,
@@ -196,13 +200,27 @@ impl ElevatorData {
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|e| {
+        let data: Self = serde_json::from_str(text).map_err(|e| {
             if e.to_string().contains("missing field `door_panels`") {
                 format!("outdated elevators.json: missing door_panels; regenerate it with tools/asset-extract/extract.py ... identities ({e})")
             } else {
                 e.to_string()
             }
-        })
+        })?;
+        for custom in &data.custom {
+            if custom.group == group::GATE_B
+                && custom.chamber.chamber_kind
+                    == "Interactables.Interobjects.DiagonalCargoElevatorChamber"
+            {
+                custom
+                    .chamber
+                    .gate_b_animation
+                    .as_ref()
+                    .ok_or("missing Gate B Animator data; regenerate elevators.json")?
+                    .validate()?;
+            }
+        }
+        Ok(data)
     }
 
     fn chamber(&self, group: i32) -> &ChamberData {
