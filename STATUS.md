@@ -1,5 +1,29 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 PB1 · scoped Windows verification · 17 December 2026
+
+Windows x64, source `c5bd0af655bed4fc8b8360b1e859099e8c00f1b0`, shared
+`D:/SLRusted-build-cache/target`, two jobs, cooperative build mutex. The earlier
+`cargo check --locked --workspace --jobs 2` passed on `d4c16057`; changes after
+it before `c5bd0af6` affect test fixtures only. The standard PB1 extractor
+completed with zero typetree failures into the separate private root
+`D:/SLRusted-Alpha5-PB1-QA-Fixes-artifacts-20261217/data`; the frozen QA data
+was not changed. Its mapgen matches 14 active alarm identities; six further
+marked identities are menu-background copies outside the gameplay map.
+
+Selected `cargo-proof.py` runs on `c5bd0af6`: DeathAlarmTrigger **1 passed**,
+warhead **2 passed**, SCP-1509 **7 passed**, Gate B floor registration **1
+passed**, elevator pose/late-ready and diagonal travel **2 passed**. Each run
+reported zero failures and ignored tests; these counts describe selected tests,
+not the workspace gate or client QA. Receipts and full logs are under
+`D:/SLRusted-build-cache/proof-qa-c5bd0af6-*`. One earlier attempted receipt
+reuse was rejected as `unattested Fresh output`; the elevator tests passed on a
+fresh proof instead. Rust fixtures are not stock-client audio/render evidence.
+
+Gate B's `Bridge_safety` animation remains unimplemented; these baseline tests
+do not test that collider. Full release gates, a binary tied to a final code
+SHA and original-client QA remain outstanding.
+
 ## Alpha 5 PB1 · Gate B animator evidence · 17 December 2026
 
 `tools/asset-extract/pb1_gate_b_anim_probe.py` reads the original Dedicated
