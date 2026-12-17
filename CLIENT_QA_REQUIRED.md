@@ -40,6 +40,38 @@ load/reload/unload commands do not establish native hot-reload support. A Rust
 fixture must first be built and verified with the matching candidate before
 claiming lifecycle, isolation or ABI evidence.
 
+### SCP-1509 sound isolation · pending
+
+Owner-operated only, with the same PB1 client, roles, positions and volume on
+the SLRusted candidate and the matching Dedicated server. Record each client
+separately, with synchronized system audio and a visible time cue. Use an
+attacker A, a stationary target B and an observer C; if unavailable, mark the
+missing viewpoint NOT TESTED. Keep recordings and logs private.
+
+1. For the SLRusted run, set `SLRUSTED_SCP1509_TRACE=1` in the server process
+   environment before launch. The candidate must include the trace change.
+   Preserve stderr and the complete server build SHA. The trace is off by
+   default and does not change item events. Dedicated has no equivalent trace.
+2. With A holding SCP-1509, make individually separated swings into empty
+   space, a wall and B. Use one target, no protection or other nearby sounds;
+   repeat each case and record whether B survives. Repeat a lethal hit separately.
+3. Capture A's first-person audio and view, C's remote view of A, and B's audio.
+   Repeat with a spectator following A if a fourth client is available. Label
+   the visible attack start, contact, hitmarker and every audible onset. Compare
+   the same scenario and viewpoint with Dedicated, including relative timing.
+4. On SLRusted correlate each swing with `scp1509 trace`: record `now`, owner,
+   serial, `result`, `flesh_audio` and `direct_hitmarkers`. One line records one
+   completed server swing; `flesh_audio` is the flesh RPC's bool, and
+   `direct_hitmarkers` counts that handler's direct sends to A. These fields do
+   not measure sounds rendered by the client or recipient packet delivery.
+5. Compare the miss/wall reference with the hit: local predicted viewmodel
+   sound occurs on A; the remote third-person swing belongs to C's view; a
+   hitmarker and a positional flesh RPC are additional possible hit sounds.
+   Do not identify a source from timing alone if waveforms overlap. A repeated
+   trace line for one input, extra hitmarker/RPC in a decoded authorized local
+   capture, or a reproducible A-versus-Dedicated sound difference is a separate
+   finding. Preserve ambiguous cases as NOT TESTED, not PASS.
+
 ## Alpha 5 • PB1 • 16.12.2026: короткая приёмка владельца
 
 **Все пункты пока CLIENT QA.** `5030e4ed` — замороженная сборка, не содержит исправлений ветки `4b0e7de0` после RC. Проверять только тот кандидат, чей манифест, хеш EXE, Host/SDK и история Git подтверждают нужные патчи. Отсутствующий патч, игрок, эталон или плагин означает «не проверено», а не PASS. Старые пути и команды запуска ниже относятся к предыдущим этапам.

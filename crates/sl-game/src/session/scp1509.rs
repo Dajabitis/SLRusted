@@ -19,6 +19,11 @@ use crate::players::Players;
 use crate::roles::{role, team};
 use crate::scp1509::{self, Scp1509Event, msg};
 
+fn scp1509_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_SCP1509_TRACE").as_deref() == Ok("1"))
+}
+
 /// The result of one `Scp1509ServerAttack` hitreg pass.
 struct SwingOutcome {
     hit_player: bool,
@@ -111,6 +116,21 @@ impl Session {
         inv.scp1509s
             .finish_attack(serial, outcome.hit_player, outcome.hit_wall, &mut effects);
         inv.push_effects(owner, serial, crate::inventory::item::SCP1509, effects);
+        if scp1509_trace() {
+            // One line per completed swing: the flesh RPC and the direct hitmarker are distinct.
+            eprintln!(
+                "scp1509 trace now={now:.6} owner={owner} serial={serial} result={} flesh_audio={} direct_hitmarkers={}",
+                if outcome.hit_player {
+                    "flesh"
+                } else if outcome.hit_wall {
+                    "wall"
+                } else {
+                    "miss"
+                },
+                outcome.hit_player,
+                u8::from(outcome.hit_player),
+            );
+        }
         if outcome.hit_player {
             let mut w = NetworkWriter::new();
             write_hitmarker(&mut w, 1.0);
