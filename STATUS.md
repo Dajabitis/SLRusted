@@ -1,5 +1,35 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 PB1 · source investigation · 17 December 2026
+
+The normal identities extractor now reads enabled same-object alarm triggers;
+its Python unit test passed (1 test), and targeted fresh extraction from the
+matching Dedicated prefab found 14 death/explosion marker pairs with zero
+typetree failures. The 14 private rows are at
+`D:/SLRusted-QA-Logs-604e4f70/alarm-identities-normal-extractor.json`, SHA-256
+`89ac370f380fe88c34fb949d47789583eda2d95972f0d3a0d0b03a0c089eaa42`.
+This is not a full data regeneration. The extended Rust alarm fixture, including
+repeated deaths and round reset, remains unrun.
+
+PB1 selects the first warhead start scenario at or below the absolute configured
+duration and retains that choice on config reload. The previous Rust code
+required an exact duration and changed the selection on reload; an unbuilt
+candidate and regression cover this discrepancy. This does not establish the
+cause of the owner-reported siren/re-arm failure.
+
+The Gate B cabin's PB1 `Cargo Elevator` controller animates the parent of
+`Bridge_safety`: `Surface Depart` and `Surface Arrive` contain rotation curves,
+and the controller has nonzero transition blending. Rust currently leaves that
+collider at its authored local pose. Exact transition sampling and collision
+parity remain open; no guessed animation or collision fix has been applied.
+
+PB1 `InventorySubcontroller.Update` does not instantiate the local player's
+third-person held item. On the attacking client SCP-1509's predicted viewmodel
+sound, audio hitmarker and the flesh-hit pooled sound are separate native paths;
+the third-person swing sound is an additional path for remote models. The
+individual sounds in the owner's report have not been identified and the
+client may still hear the positional flesh sound. No sound event was suppressed.
+
 ## Alpha 5 PB1 · death alarm candidate · 17 December 2026
 
 An unbuilt source candidate handles `DeathAlarmTrigger` before victim role

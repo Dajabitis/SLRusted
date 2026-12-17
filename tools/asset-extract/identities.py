@@ -20,6 +20,12 @@ SCRIPT_COLLIDER = "Interactables.InteractableCollider"
 SCRIPT_ELEVATOR_PANEL = "Interactables.Interobjects.ElevatorPanel"
 SCRIPT_EVENT_OPENER = "Interactables.Interobjects.DoorUtils.DoorEventOpenerExtension"
 SCRIPT_DECONTAMINATION = "LightContainmentZoneDecontamination.DecontaminationController"
+ALARM_SYNC = "MapGeneration.Decoration.EnvironmentalAlarmSync"
+ALARM_COMPONENT = "MapGeneration.Decoration.EnvironmentalAlarm"
+ALARM_TRIGGERS = {
+    "MapGeneration.Decoration.ExplosionAlarmTrigger": "explosion_alarm_trigger",
+    "MapGeneration.Decoration.DeathAlarmTrigger": "death_alarm_trigger",
+}
 
 
 def _jsonable(v):
@@ -93,6 +99,19 @@ def _ntf_deployment(ex, reader, tree, root_go):
     }
 
 
+def _alarm_trigger_settings(ex, go):
+    """Only enabled triggers on this identity's own alarm object are authoritative."""
+    scripts = []
+    for member in go.m_Component:
+        component = member.component.deref()
+        if component.type.name == "MonoBehaviour" and component.get_raw_data()[12] == 1:
+            scripts.append(ex.script_name(component))
+    if scripts.count(ALARM_COMPONENT) != 1 or scripts.count(ALARM_SYNC) != 1:
+        return {}
+    return {marker: True for script, marker in ALARM_TRIGGERS.items()
+            if scripts.count(script) == 1}
+
+
 def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
     result = []
 
@@ -135,6 +154,8 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "Christmas.Scp2536.Scp2536Controller": ("_minDistanceSqr", "_maxDistanceSqr"),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script == ALARM_SYNC and path == root_go.m_Name:
+                    entry["settings"].update(_alarm_trigger_settings(ex, go))
                 if script == "AmbientSoundPlayer":
                     # Preserve stock indices without exporting any audio references.
                     entry["settings"] = {

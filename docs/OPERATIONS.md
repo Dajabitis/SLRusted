@@ -106,6 +106,17 @@ foreach ($set in 'lockers','seasonal','chopper','colliders','roles') {
 
 Check actual extractor CLI before running; the full extraction and targeted commands must cover the current required schema/world files (including 15.0 disguises, elevators, roles and warhead data). The listed targeted commands are the established extraction paths, not a guarantee that every release fixture is produced by them. On Linux use the venv's `bin/python`. Validate version, templates, asset IDs, references and completeness before replacing the local data root atomically. Retain the previous version separately. Never silently mix files from 14.2.9 and 15.0. Native hitbox/physics/animation/elevator/decontamination traces are captured separately by Oracle, not generated from Rust.
 
+The normal `identities` target now reads enabled explosion/death alarm triggers
+from each alarm identity's own object. For the PB1 death-alarm candidate, run
+`python -I tools/asset-extract/test_alarm_identity.py`, extract identities into a
+private staging data root with the matching schema, and verify the resulting
+markers against the matching Dedicated prefab before installing the staged data.
+The older hash-pinned `pb1_explosion_alarm_overlay.py` is an alternative for its
+two explicitly accepted input snapshots, not a general replacement for fresh
+extraction. The Rust PB1 alarm fixture additionally requires
+`SLRUSTED_PB1_ALARM_TEST_DATA` and `SLRUSTED_PB1_ALARM_TEST_IDENTITIES` and is
+explicitly ignored until selected. Do not copy its game-derived JSON into Git.
+
 ## 3. Local startup and configuration
 
 Create a minimal loopback profile (`slrusted.toml`):

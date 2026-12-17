@@ -308,11 +308,19 @@ fn pb1_authored_explosion_alarm_uses_native_state_and_independent_additive_time(
     );
     session.facility.update(&schema, &mut world, 0.0);
     assert_eq!(deltas(&mut world, 1, 0.2, &ids), [(first_id, true)]);
-    // A grenade extends the very same timer; the unmarked identity never enables.
+    session.facility.on_alarm_death(
+        crate::roles::role::CLASS_D,
+        edge,
+        &kill,
+        Some(crate::roles::role::CLASS_D),
+        &session.rooms,
+        None,
+    );
+    // Two deaths and a grenade add 20 seconds each to the same timer.
     session
         .facility
         .on_explosion_grenade(edge, &session.rooms, None);
-    session.facility.update(&schema, &mut world, 20.0);
+    session.facility.update(&schema, &mut world, 40.0);
     assert!(deltas(&mut world, 1, 0.3, &ids).is_empty());
     session.facility.update(&schema, &mut world, 20.0);
     assert_eq!(deltas(&mut world, 1, 0.4, &ids), [(first_id, false)]);
