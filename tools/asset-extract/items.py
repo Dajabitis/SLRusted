@@ -302,6 +302,34 @@ def _call_object_arg(ex, owner, ref: dict | None, sub_by_path, clip_translations
     return {"kind": r.type.name, "path_id": r.path_id, "name": getattr(obj, "m_Name", "")}
 
 
+def magazine_clutter_policy(ex, module, fields: dict) -> dict | None:
+    """Only collapse an authored magazine drop when every attachment variant agrees on its ammo gate."""
+    overrides = fields.get("_attachmentOverrides") or []
+    if not isinstance(overrides, list) or not all(isinstance(entry, dict) for entry in overrides):
+        return None
+    refs = [fields.get("_template"), *(entry.get("Override") for entry in overrides)]
+    gates = set()
+    for ref in refs:
+        if not _has_pptr(ref):
+            return None
+        obj = _deref_safe(ex, module, ref)
+        if obj is None:
+            return None
+        script = ex.script_name(obj)
+        if not script.endswith(".DroppedMagazineClutter"):
+            return None
+        template = ex.typetree(obj, script) or {}
+        spawnpoint = template.get("<SpawnpointType>k__BackingField")
+        gate = template.get("_doubleCheckNoAmmo")
+        # DropSpawnpointType.Magazine is 0. No inferred defaults or mismatched variants.
+        if type(spawnpoint) is not int or spawnpoint != 0 or type(gate) not in (int, bool) or gate not in (0, 1):
+            return None
+        gates.add(bool(gate))
+    if len(gates) != 1:
+        return None
+    return {"requires_empty": gates.pop()}
+
+
 def _subcomponents(ex, reader, tree) -> tuple[list[dict], list[dict], int | None]:
     refs = tree.get("<AllSubcomponents>k__BackingField") or []
     root_script = ex.script_name(reader)
@@ -381,6 +409,11 @@ def _subcomponents(ex, reader, tree) -> tuple[list[dict], list[dict], int | None
                 fields.get("<AttachmentOverrides>k__BackingField") or [],
             ):
                 o["<Settings>k__BackingField"]["tracer"] = tracer(raw.get("<Settings>k__BackingField"))
+
+        elif script.endswith(".ClutterDroppingModule"):
+            policy = magazine_clutter_policy(ex, sub, fields)
+            if policy is not None:
+                plain["server_magazine_drop"] = policy
 
         elif script.endswith(".AttachmentDependentHitreg"):
             plain["_primaryHitreg"] = _sub_ref(ex, sub, fields.get("_primaryHitreg"), sub_by_path)

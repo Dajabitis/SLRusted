@@ -1969,6 +1969,7 @@ mod tests {
                 falloff_distance: 110.0,
                 inaccuracy: 0.1,
                 barrels: None,
+                magazine_clutter: Vec::new(),
                 reload_tactical: Some(Sequence {
                     events: vec![
                         ev(0.5, Op::RemoveMagazine),

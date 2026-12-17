@@ -75,6 +75,8 @@ pub struct Template {
     /// `None` for `SingleBulletHitscan`. An empty list keeps the multibarrel
     /// fallback: every bullet takes the unoffset shared ray.
     pub barrels: Option<Vec<BarrelOffset>>,
+    /// (AllSubcomponents index, requires empty magazine) from the authored clutter templates.
+    pub(crate) magazine_clutter: Vec<(u8, bool)>,
     pub(crate) reload_tactical: Option<Sequence>,
     pub(crate) reload_empty: Option<Sequence>,
     pub(crate) reload_selector: Option<RawFirearm>,
@@ -130,7 +132,21 @@ impl Template {
         let r = &raw.subcomponents[reloader].fields;
         let h = &raw.subcomponents[hitreg].fields;
 
-        let sorted = Sequence::sorted_from_events(&raw.events);
+        let magazine_clutter: Vec<_> = raw
+            .subcomponents
+            .iter()
+            .enumerate()
+            .filter_map(|(index, module)| {
+                if !module.script.ends_with(".ClutterDroppingModule") {
+                    return None;
+                }
+                let id = u8::try_from(index).ok()?;
+                let requires_empty =
+                    module.fields["server_magazine_drop"]["requires_empty"].as_bool()?;
+                Some((id, requires_empty))
+            })
+            .collect();
+        let sorted = Sequence::sorted_from_events(&raw.events, &magazine_clutter);
         let find = |pred: &dyn Fn(&Sequence) -> bool| sorted.iter().find(|s| pred(s)).cloned();
         let remove = |o: &Op| *o == Op::RemoveMagazine;
         let insert = |o: &Op| matches!(o, Op::InsertMagazine | Op::LoadAmmo(_));
@@ -212,6 +228,7 @@ impl Template {
             falloff_distance: float(field(h, "DamageFalloffDistance")).unwrap_or(1.0),
             inaccuracy: float(field(h, "BaseBulletInaccuracy")).unwrap_or(0.0),
             barrels,
+            magazine_clutter,
             reload_empty: find(&|s| s.has(remove) && s.has(insert) && s.has(cycle)),
             reload_tactical: find(&|s| s.has(remove) && s.has(insert) && !s.has(cycle)),
             reload_selector: raw.animator.as_ref().and_then(|animator| {
@@ -342,6 +359,18 @@ impl Template {
                 s.magazine = 0;
                 out.push(Effect::AmmoChanged);
                 out.push(self.magazine_sync(serial, s));
+            }
+            Op::DropMagazineClutter(id) => {
+                if self
+                    .magazine_clutter
+                    .iter()
+                    .any(|&(module, requires_empty)| {
+                        module == id && (!requires_empty || s.magazine_ammo() <= 0)
+                    })
+                {
+                    // The client owns the cosmetic Rigidbody; the server creates no pickup.
+                    out.push(Effect::DropMagazineClutter { sync_id: id });
+                }
             }
             Op::InsertEmptyMagazine => {
                 s.magazine = s.magazine.max(1);
@@ -782,9 +811,11 @@ impl State {
                     cocked: self.cocked,
                 };
                 tmpl.reload_selector.as_ref().and_then(|raw| {
-                    terminal_magazine_reload_sequence(raw, &|name| match name {
-                        "IsMagInserted" => Some(1.0),
-                        _ => inputs.parameter(name),
+                    terminal_magazine_reload_sequence(raw, &tmpl.magazine_clutter, &|name| {
+                        match name {
+                            "IsMagInserted" => Some(1.0),
+                            _ => inputs.parameter(name),
+                        }
                     })
                 })
             } else {

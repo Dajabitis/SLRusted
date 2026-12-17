@@ -1259,3 +1259,129 @@ fn guard_shoots_class_d() {
     session.update(&players, &mut world, &mut server, &ready, t);
     assert_eq!(ads_updates(&received(&mut server, t)), vec![None]);
 }
+
+#[test]
+#[ignore = "requires exact authored PB1 magazine clutter metadata"]
+fn pb1_detachable_magazine_clutter_follows_authored_gate_and_event_order() {
+    let path = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+        .join("world/items.json");
+    let items = std::fs::read_to_string(path).expect("exact PB1 magazine fixture");
+    let cases = [
+        // Logicer's authored Drop runs *before* Remove and requires empty.
+        (item::GUN_LOGICER, item::AMMO_762, 0, false, Some(5)),
+        (item::GUN_LOGICER, item::AMMO_762, 3, false, None),
+        (item::GUN_LOGICER, item::AMMO_762, 0, true, None),
+        // A7's empty clip calls Remove then Drop on the same frame.
+        (item::GUN_A7, item::AMMO_762, 0, false, Some(6)),
+        // FSP-9 combat reload calls Remove then Drop and permits partial ammo.
+        (item::GUN_FSP9, item::AMMO_9, 3, false, Some(5)),
+    ];
+    let count_drops = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::DropMagazineClutter { sync_id } => Some(*sync_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (kind, ammo_type, rounds_to_fire, cancel, expected) in cases {
+        let templates = FirearmTemplates::parse(&items).unwrap();
+        let tpl = templates.get(kind).expect("authored magazine weapon");
+        let (action, reloader) = (tpl.action_sync_id(), tpl.reloader_sync_id());
+        let mut firearms = Firearms::new(templates);
+        let mut reserve = Reserve {
+            ammo_type,
+            rounds: 140,
+        };
+        let serial = 99;
+        firearms.on_added(serial, kind, AddReason::AdminCommand, 0, &mut reserve);
+        firearms.on_equipped(serial, 0.0);
+        firearms.update(serial, &mut reserve, 3.0);
+        let starting = firearms.get(serial).unwrap();
+        let starting_magazine = starting.magazine_ammo();
+        let available = starting_magazine + starting.chambered();
+        assert!(available > 3);
+        let shots = if rounds_to_fire == 0 {
+            available
+        } else {
+            rounds_to_fire
+        };
+        let cmd = automatic_shot(action);
+        let mut now = 4.0;
+        for _ in 0..shots {
+            firearms
+                .on_command(serial, &cmd, &mut reserve, now)
+                .unwrap();
+            let effects = firearms.update(serial, &mut reserve, now);
+            assert!(effects.iter().any(|e| matches!(e, Effect::Shot(_))));
+            assert!(count_drops(&effects).is_empty());
+            now += 0.25;
+        }
+        let state = firearms.get(serial).unwrap();
+        if rounds_to_fire == 0 {
+            assert_eq!(state.magazine_ammo() + state.chambered(), 0);
+        } else {
+            assert!(state.magazine_ammo() > 0 && state.magazine_ammo() < starting_magazine);
+        }
+        let total = state.magazine_ammo() + state.chambered() + i32::from(reserve.rounds);
+        now += 0.75;
+        let reload = firearms
+            .on_command(serial, &[reloader, 0], &mut reserve, now)
+            .unwrap();
+        assert!(
+            count_drops(&reload).is_empty(),
+            "drop must wait for clip event"
+        );
+        assert!(
+            firearms.get(serial).unwrap().busy(),
+            "reload admitted: {kind}"
+        );
+        if cancel {
+            firearms.on_holstered(serial);
+        }
+        let mut drops = Vec::new();
+        for step in 1..=140 {
+            let at = now + f64::from(step) / 10.0;
+            drops.extend(count_drops(&firearms.update(serial, &mut reserve, at)));
+        }
+        assert_eq!(
+            drops,
+            expected.into_iter().collect::<Vec<_>>(),
+            "item {kind}"
+        );
+        let after = firearms.get(serial).unwrap();
+        assert_eq!(
+            after.magazine_ammo() + after.chambered() + i32::from(reserve.rounds),
+            total,
+            "clutter must not grant or consume ammunition"
+        );
+    }
+
+    // The full-magazine reload request must not eject a magazine before a real event.
+    let templates = FirearmTemplates::parse(&items).unwrap();
+    let reloader = templates.get(item::GUN_LOGICER).unwrap().reloader_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_762,
+        rounds: 140,
+    };
+    let serial = 100;
+    firearms.on_added(
+        serial,
+        item::GUN_LOGICER,
+        AddReason::AdminCommand,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), 100);
+    let full = firearms
+        .on_command(serial, &[reloader, 0], &mut reserve, 4.0)
+        .unwrap();
+    assert!(count_drops(&full).is_empty());
+    assert!(count_drops(&firearms.update(serial, &mut reserve, 12.0)).is_empty());
+}

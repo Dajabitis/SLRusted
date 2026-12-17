@@ -273,6 +273,8 @@ pub enum Effect {
         to: To,
         payload: Vec<u8>,
     },
+    /// Cosmetic magazine drop, resolved against the owning player's pose in the Session.
+    DropMagazineClutter { sync_id: u8 },
     /// `AttachmentCodeSync.ServerSetCode`.
     AttachmentCode(u32),
     /// The owner's reserve ammo changed.

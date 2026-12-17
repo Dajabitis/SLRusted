@@ -12,6 +12,8 @@ use super::types::{OwnerContext, RawCallTarget, RawEvent, RawFirearm, field};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Op {
     RemoveMagazine,
+    /// An authored ClutterDroppingModule event at this exact clip position.
+    DropMagazineClutter(u8),
     InsertMagazine,
     InsertEmptyMagazine,
     LoadAmmo(i32),
@@ -62,6 +64,10 @@ impl Op {
     ) -> Option<Op> {
         Some(match method {
             "ServerRemoveMagazine" => Op::RemoveMagazine,
+            "ServerDropClutter" => {
+                let module = target.filter(|t| t.script.ends_with(".ClutterDroppingModule"))?;
+                Op::DropMagazineClutter(u8::try_from(module.index?).ok()?)
+            }
             "ServerInsertMagazine" => Op::InsertMagazine,
             "ServerInsertEmptyMagazine" => Op::InsertEmptyMagazine,
             // PersistentListenerMode.Int is 3.
@@ -121,41 +127,28 @@ impl Sequence {
         self.events.iter().any(|(_, o)| op(o))
     }
 
-    pub(crate) fn sorted_from_events(events: &[RawEvent]) -> Vec<Self> {
-        let mut states: HashMap<i64, Sequence> = HashMap::new();
-        for e in events {
-            let Some(clip) = &e.clip else {
-                continue;
-            };
-            let seq = states.entry(e.state).or_default();
-            seq.length = clip.length;
-            let time = e.frame / clip.sample_rate.max(1.0);
-            for c in &e.calls {
-                if let Some(op) = Op::parse(
-                    &c.method,
-                    c.int,
-                    c.mode,
-                    c.bool,
-                    c.object.as_ref(),
-                    c.target.as_ref(),
-                ) {
-                    seq.events.push((time, op));
-                }
-            }
-        }
-        let mut sorted: Vec<Sequence> = states
-            .into_values()
-            .filter(|s| !s.events.is_empty())
-            .collect();
-        for s in &mut sorted {
-            s.events.sort_by(|a, b| a.0.total_cmp(&b.0));
-        }
+    pub(crate) fn sorted_from_events(
+        events: &[RawEvent],
+        magazine_clutter: &[(u8, bool)],
+    ) -> Vec<Self> {
+        let mut sorted: Vec<Sequence> =
+            Self::states_with_magazine_clutter(events, magazine_clutter)
+                .into_values()
+                .filter(|s| !s.events.is_empty())
+                .collect();
         sorted.sort_by(|a, b| a.length.total_cmp(&b.length));
         sorted
     }
 
     /// The server event sequence of every animation state, keyed by its name hash.
     pub(crate) fn by_state(events: &[RawEvent]) -> HashMap<i64, Sequence> {
+        Self::states_with_magazine_clutter(events, &[])
+    }
+
+    fn states_with_magazine_clutter(
+        events: &[RawEvent],
+        magazine_clutter: &[(u8, bool)],
+    ) -> HashMap<i64, Sequence> {
         let mut states: HashMap<i64, Sequence> = HashMap::new();
         for e in events {
             let Some(clip) = &e.clip else {
@@ -173,6 +166,11 @@ impl Sequence {
                     c.object.as_ref(),
                     c.target.as_ref(),
                 ) {
+                    if let Op::DropMagazineClutter(id) = op
+                        && !magazine_clutter.iter().any(|&(module, _)| module == id)
+                    {
+                        continue;
+                    }
                     seq.events.push((time, op));
                 }
             }
@@ -246,9 +244,10 @@ fn triggered_state<'a>(
 /// transition. More complex transitions continue to use the existing animation handling.
 pub(crate) fn terminal_magazine_reload_sequence(
     raw: &RawFirearm,
+    magazine_clutter: &[(u8, bool)],
     param: &impl Fn(&str) -> Option<f32>,
 ) -> Option<Sequence> {
-    let by_hash = Sequence::by_state(&raw.events);
+    let by_hash = Sequence::states_with_magazine_clutter(&raw.events, magazine_clutter);
     let (layer, entry, state) = triggered_state(raw, "Reload", param, &by_hash)?;
     let layer_enabled = u32::try_from(layer.index)
         .ok()

@@ -12,6 +12,15 @@ use crate::firearms::{Effect, OwnerContext, To, write_autosync};
 use crate::geometry::{add, scale, sqr_distance};
 use crate::players::Players;
 use crate::roles::is_enemy;
+use crate::waypoints::RelativePosition;
+
+fn magazine_clutter_payload(sync_id: u8, player_id: i32, position: RelativePosition) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u8(sync_id);
+    crate::fpc::write_player_id(&mut w, player_id);
+    position.write(&mut w);
+    w.into_bytes()
+}
 
 impl Session {
     pub(crate) fn firearm_owner_context(&self, conn: ConnectionId, now: f64) -> OwnerContext {
@@ -208,6 +217,29 @@ impl Session {
                 } => {
                     self.send_autosync_to(
                         o.owner, serial, item_type, to, &payload, players, server, now,
+                    );
+                }
+                Effect::DropMagazineClutter { sync_id } => {
+                    let Some(owner) = players.get(o.owner) else {
+                        continue;
+                    };
+                    let Some(role) = self.roles.get(&o.owner).filter(|r| r.is_alive()) else {
+                        continue;
+                    };
+                    let payload = magazine_clutter_payload(
+                        sync_id,
+                        owner.player_id,
+                        self.waypoints.relative(role.position),
+                    );
+                    self.send_autosync_to(
+                        o.owner,
+                        o.serial,
+                        o.item_type,
+                        To::All,
+                        &payload,
+                        players,
+                        server,
+                        now,
                     );
                 }
                 Effect::AttachmentCode(code) => {
@@ -764,5 +796,28 @@ mod tests {
             (left(&session, 2, 102.0) - 21.0).abs() < 0.01,
             "only the headroom to the cap is added (20 - 19 = 1 s more)"
         );
+    }
+}
+
+#[cfg(test)]
+mod magazine_clutter_wire_tests {
+    use super::*;
+    use mirror_proto::NetworkReader;
+
+    #[test]
+    fn pb1_magazine_clutter_payload_uses_reference_hub_id_and_relative_pose() {
+        let position = RelativePosition {
+            waypoint: 37,
+            x: 128,
+            y: -64,
+            z: -1536,
+            out_of_range: false,
+        };
+        let payload = magazine_clutter_payload(5, 12345, position);
+        let mut reader = NetworkReader::new(&payload);
+        assert_eq!(reader.read_u8().unwrap(), 5);
+        assert_eq!(crate::fpc::read_player_id(&mut reader).unwrap(), 12345);
+        assert_eq!(RelativePosition::read(&mut reader).unwrap(), position);
+        assert_eq!(reader.remaining(), 0);
     }
 }
