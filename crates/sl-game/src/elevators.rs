@@ -22,7 +22,7 @@ use crate::geometry::{Vec3, add, rotate};
 use crate::objects::{instantiate, set_sync_var};
 use crate::waypoints::Waypoints;
 
-mod gate_b_animation;
+pub(crate) mod gate_b_animation;
 
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
 const MINIWAVE: &str = "Interactables.Interobjects.MiniwaveElevatorChamber";
@@ -308,6 +308,7 @@ struct Chamber {
     template: ObjectTemplate,
     waypoint: u8,
     data: ChamberData,
+    gate_b_runtime: Option<gate_b_animation::Runtime>,
     // Miniwave caches the spawnpoint floor's scale, not that of the current destination.
     bounds_size: Vec3,
     doors: Vec<FloorDoor>,
@@ -692,6 +693,17 @@ impl Elevators {
                 rng.gen_range(0..doors.len())
             };
             let first = doors[destination];
+            let gate_b_runtime = if group == group::GATE_B
+                && chamber.object == gate_b_animation::PREFAB
+                && doors.len() == 2
+            {
+                chamber
+                    .gate_b_animation
+                    .as_ref()
+                    .map(|profile| gate_b_animation::Runtime::settled(profile, destination, now))
+            } else {
+                None
+            };
             self.chambers.push(Chamber {
                 group,
                 net_id,
@@ -700,6 +712,7 @@ impl Elevators {
                 bounds_size: chamber.waypoint_size(doors),
                 door_progress: f32::from(chamber.inner_door_opens_at(destination)),
                 data: chamber,
+                gate_b_runtime,
                 doors: doors.clone(),
                 destination,
                 last_set: None,
@@ -993,9 +1006,25 @@ impl Elevators {
         waypoints: &mut Waypoints,
         now: f64,
     ) {
+        self.update_with_simulation(world, doors, waypoints, now, None);
+    }
+
+    pub(crate) fn update_with_simulation(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        waypoints: &mut Waypoints,
+        now: f64,
+        dt: Option<f32>,
+    ) {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::ELEVATORS);
         for c in &mut self.chambers {
+            if let (Some(animator), Some(profile)) =
+                (&mut c.gate_b_runtime, &c.data.gate_b_animation)
+            {
+                animator.advance(profile, now, dt);
+            }
             // UpdateDestination.
             if c.last_set != Some(c.destination) {
                 let dest = c.doors[c.destination];
@@ -1083,6 +1112,11 @@ impl Elevators {
                 }
                 _ => {}
             }
+            if let (Some(animator), Some(profile)) =
+                (&mut c.gate_b_runtime, &c.data.gate_b_animation)
+            {
+                animator.latch_after_update(profile, c.sequence, c.destination);
+            }
             c.door_progress = c.inner_door_progress((now - c.started) as f32);
             // Mirror's SpawnMessage uses the current root transform of an existing
             // chamber. Keep that snapshot current; clients already animate from
@@ -1164,6 +1198,37 @@ impl Elevators {
                 )
             })
             .collect()
+    }
+
+    pub(crate) fn bind_gate_b_colliders(&mut self, physics: &sl_physics::PhysicsWorld) {
+        for c in &mut self.chambers {
+            if let (Some(animator), Some(profile)) =
+                (&mut c.gate_b_runtime, &c.data.gate_b_animation)
+                && !animator.bind(profile, physics, c.net_id)
+            {
+                eprintln!(
+                    "Gate B: unavailable authored collider rig for chamber {}",
+                    c.net_id
+                );
+            }
+        }
+    }
+
+    /// The Gate B body uses its own affine controller, never inner-door progress.
+    pub(crate) fn pose_gate_b_colliders(
+        &mut self,
+        physics: &mut sl_physics::PhysicsWorld,
+    ) -> Option<u32> {
+        let c = self
+            .chambers
+            .iter_mut()
+            .find(|c| c.gate_b_runtime.is_some())?;
+        let (animator, profile) = (
+            c.gate_b_runtime.as_mut()?,
+            c.data.gate_b_animation.as_ref()?,
+        );
+        animator.pose(profile, physics, c.net_id);
+        Some(c.net_id)
     }
 
     /// Every chamber's net id, position and rotation.

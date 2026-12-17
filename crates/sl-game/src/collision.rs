@@ -9,10 +9,11 @@
 use std::collections::HashMap;
 
 use sl_mapgen::{Facility, SpawnedStructure};
-use sl_physics::data::{ColliderFile, DataError, WorldBuilder};
+use sl_physics::data::{ColliderData, ColliderFile, DataError, ShapeData, WorldBuilder};
 use sl_physics::{Filter, PanelMotion, PhysicsWorld};
 
 use crate::chopper::{ANIMATED, CHOPPER_GROUP, ChopperFile, body_id};
+use crate::elevators::gate_b_animation as gate_b;
 use crate::lockers::{LockerPanel, STRUCTURE_PLACEMENT_BASE, matching_motions};
 
 use crate::geometry::{Vec3, add, rotate, scale};
@@ -66,6 +67,31 @@ fn panel_motion_for(panels: Option<&Vec<DoorPanelMotion>>, path: &str) -> (Vec<P
         Some((_, delta, base)) => (vec![PanelMotion::sliding(delta, base)], [0.0; 3]),
         None => (Vec::new(), [0.0; 3]),
     }
+}
+
+/// Both landmarks must have the exact unique authored identity on the solid
+/// layer. An uncertain anchor leaves the original body untouched.
+fn has_gate_b_landmarks(data: &ColliderFile, colliders: &[ColliderData]) -> bool {
+    let Some(default_layer) = data.layers.iter().position(|layer| layer == "Default") else {
+        return false;
+    };
+    let get = |path: &str| {
+        let mut found = colliders.iter().filter(|c| c.path == path);
+        let c = found.next()?;
+        (found.next().is_none()
+            && usize::from(c.layer) == default_layer
+            && !c.trigger
+            && c.identity.as_deref() == Some(gate_b::PREFAB)
+            && c.identity_source.as_deref() == Some("resources.assets:77699"))
+        .then_some(c)
+    };
+    matches!(
+        get(gate_b::PLATFORM_COLLIDER).map(|c| &c.shape),
+        Some(ShapeData::Mesh { convex: true, .. })
+    ) && matches!(
+        get(gate_b::BRIDGE_COLLIDER).map(|c| &c.shape),
+        Some(ShapeData::Box { .. })
+    )
 }
 
 /// What the collision world holds besides the rooms and connectors.
@@ -337,8 +363,14 @@ pub fn build_collisions_with_executor(
     // would otherwise block passage at every state of the ride. The gate chambers' leaves are
     // on the Door layer and are handled with the floor doors instead.
     let mut chamber_panel_ids = Vec::new();
+    let mut gate_b_ids = Vec::new();
     for (net_id, prefab) in extras.chambers {
         let key = format!("elevator:{prefab}");
+        let gate_b_body = prefab == gate_b::PREFAB
+            && data
+                .prefabs
+                .get(&key)
+                .is_some_and(|c| has_gate_b_landmarks(data, c));
         let panels = extras.door_panels.and_then(|m| m.get(net_id));
         let found = builder.add_body_with_panels(
             *net_id,
@@ -354,16 +386,22 @@ pub fn build_collisions_with_executor(
             |c| {
                 if c.trigger {
                     elevator_pit_group(*net_id)
-                } else if panel_motion_for(panels, &c.path).0.is_empty() {
-                    0
-                } else {
+                } else if (gate_b_body && gate_b::is_panel_path(&c.path))
+                    || !panel_motion_for(panels, &c.path).0.is_empty()
+                {
                     *net_id
+                } else {
+                    0
                 }
             },
             |c| panel_motion_for(panels, &c.path),
         )?;
         if !found {
             missing.push(key);
+        } else if gate_b_body {
+            gate_b_ids.push(*net_id);
+        } else if prefab == gate_b::PREFAB {
+            missing.push(format!("{key} authored animation landmarks"));
         } else if panels.is_some() {
             chamber_panel_ids.push(*net_id);
         }
@@ -374,6 +412,11 @@ pub fn build_collisions_with_executor(
     }
     for id in chamber_panel_ids {
         physics.register_body_panels(id);
+    }
+    for id in gate_b_ids {
+        if !physics.register_body_affine_panels(id, &[gate_b::PLATFORM_COLLIDER]) {
+            missing.push(format!("elevator:{} animated body {id}", gate_b::PREFAB));
+        }
     }
     for (id, _) in extras.chambers {
         physics.set_group_enabled(elevator_pit_group(*id), false);

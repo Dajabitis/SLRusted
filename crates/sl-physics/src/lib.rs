@@ -1510,6 +1510,31 @@ impl PhysicsWorld {
         true
     }
 
+    fn named_body_panel(&self, id: u32, path: &str) -> Option<&PanelEntry> {
+        let panels = self.panels.get(&id).filter(|p| p.body == Some(id))?;
+        let body = self.bodies.iter().find(|body| body.id == id)?;
+        let mut entries = panels.entries.iter().filter(|entry| {
+            body.local
+                .get(entry.index)
+                .is_some_and(|local| local.path == path)
+        });
+        let entry = entries.next()?;
+        entries.next().is_none().then_some(entry)
+    }
+
+    /// The immutable authored affine of one exactly named registered body panel.
+    /// Rejects missing or ambiguous names; never exposes a live collider handle.
+    pub fn body_affine_panel_authored(&self, id: u32, path: &str) -> Option<Affine> {
+        self.named_body_panel(id, path).map(|entry| entry.closed)
+    }
+
+    /// The current Rapier pose of the uniquely named panel attached to this body,
+    /// not a matching pose on a different group or a cached query transform.
+    pub fn body_affine_panel_rapier_pose(&self, id: u32, path: &str) -> Option<(Vec3, [f32; 4])> {
+        let index = self.named_body_panel(id, path)?.index;
+        self.dynamics.as_deref()?.body_panel_pose(id, index)
+    }
+
     /// Apply rigid authored-relative motions in a moving body's local frame.
     pub fn set_body_panel_affines(&mut self, id: u32, motions: &[(&str, Affine)]) -> bool {
         let Some(panel) = self.panels.get(&id).filter(|panel| panel.body == Some(id)) else {

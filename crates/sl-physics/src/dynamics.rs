@@ -1484,6 +1484,21 @@ impl Dynamics {
         ))
     }
 
+    pub(super) fn body_panel_pose(&self, group: u32, index: usize) -> Option<(Vec3, [f32; 4])> {
+        let body = self.chambers.get(&group)?.body;
+        let mut matches = self.groups.get(&group)?.iter().filter_map(|handle| {
+            let collider = self.world.colliders.get(*handle)?;
+            (collider.parent() == Some(body)
+                && self.body_collider_instance.get(handle) == Some(&index))
+            .then_some(collider.position())
+        });
+        let pose = matches.next()?;
+        matches
+            .next()
+            .is_none()
+            .then(|| (pose.translation.to_array(), pose.rotation.to_array()))
+    }
+
     /// The world positions of a door group's rigid-body panel colliders (the ones pickups
     /// collide with), for diagnostics and tests that compare them with the query world.
     pub fn group_panel_positions(&self, group: u32) -> Vec<[f32; 3]> {

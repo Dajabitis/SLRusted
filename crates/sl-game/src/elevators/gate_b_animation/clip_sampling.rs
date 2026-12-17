@@ -8,89 +8,17 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{Profile, State};
+use super::Profile;
 
 mod v2_capture;
-
-struct LocalRotations {
-    platform: [f32; 4],
-    safety: [f32; 4],
-}
 
 fn sample_unblended(
     profile: &Profile,
     clip: &str,
     normalized_time: f32,
-) -> Option<LocalRotations> {
+) -> Option<super::runtime::Rotations> {
     let state = profile.states.iter().find(|state| state.clip == clip)?;
-    let [px, py, pz, sx, sy, sz] = sample_euler(state, normalized_time)?;
-    Some(LocalRotations {
-        platform: unity_local_rotation([px, py, pz]),
-        safety: unity_local_rotation([sx, sy, sz]),
-    })
-}
-
-fn sample_euler(state: &State, normalized_time: f32) -> Option<[f32; 6]> {
-    if !normalized_time.is_finite()
-        || normalized_time < 0.0
-        || !state.duration.is_finite()
-        || state.duration <= 0.0
-    {
-        return None;
-    }
-    // AnimatorStateInfo.normalizedTime is already a state phase. Do not
-    // multiply by state.speed again. Non-looping clips hold the endpoint.
-    let phase = if state.looping {
-        normalized_time.fract()
-    } else {
-        normalized_time.min(1.0)
-    };
-    let time = phase * state.duration;
-    let past = state.frames.partition_point(|frame| frame.time <= time);
-    let mut values = [None; 6];
-    for (&index, &constant) in &state.constants {
-        *values.get_mut(usize::from(index))? = Some(constant);
-    }
-    // Each streamed frame may carry different channels. Use the latest
-    // active key independently per channel, not the latest frame globally.
-    for frame in state.frames[..past].iter().rev() {
-        let local = time - frame.time;
-        for key in &frame.keys {
-            let slot = values.get_mut(usize::from(key.index))?;
-            if slot.is_none() {
-                let [a, b, c, d] = key.coefficients;
-                *slot = Some(((a * local + b) * local + c) * local + d);
-            }
-        }
-        if values.iter().all(Option::is_some) {
-            break;
-        }
-    }
-    let [Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)] = values else {
-        return None;
-    };
-    let values = [a, b, c, d, e, f];
-    values.into_iter().all(f32::is_finite).then_some(values)
-}
-
-fn unity_local_rotation([x, y, z]: [f32; 3]) -> [f32; 4] {
-    // Unity raw local Euler: rotate Z, then X, then Y.
-    let (sx, cx) = (x.to_radians() * 0.5).sin_cos();
-    let (sy, cy) = (y.to_radians() * 0.5).sin_cos();
-    let (sz, cz) = (z.to_radians() * 0.5).sin_cos();
-    multiply_quaternion(
-        multiply_quaternion([0.0, sy, 0.0, cy], [sx, 0.0, 0.0, cx]),
-        [0.0, 0.0, sz, cz],
-    )
-}
-
-fn multiply_quaternion([x, y, z, w]: [f32; 4], [a, b, c, d]: [f32; 4]) -> [f32; 4] {
-    [
-        w * a + x * d + y * c - z * b,
-        w * b - x * c + y * d + z * a,
-        w * c + x * b - y * a + z * d,
-        w * d - x * a - y * b - z * c,
-    ]
+    super::runtime::sample_state(state, normalized_time)
 }
 
 #[derive(Deserialize)]
@@ -129,14 +57,18 @@ struct TraceLocalRotation {
     local_rotation: [f32; 4],
 }
 
-fn pinned_fixture(variable: &str, digest: &str) -> Vec<u8> {
+pub(super) fn pinned_fixture(variable: &str, digest: &str) -> Vec<u8> {
     let path = PathBuf::from(std::env::var_os(variable).expect(variable));
     let bytes = std::fs::read(path).expect(variable);
-    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), digest, "{variable}");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&bytes)),
+        digest,
+        "{variable}"
+    );
     bytes
 }
 
-fn angular_error_degrees(a: [f32; 4], b: [f32; 4]) -> f64 {
+pub(super) fn angular_error_degrees(a: [f32; 4], b: [f32; 4]) -> f64 {
     fn normalized(q: [f32; 4]) -> [f64; 4] {
         let q = q.map(f64::from);
         let norm = q.iter().map(|value| value * value).sum::<f64>().sqrt();
@@ -205,7 +137,11 @@ fn gate_b_native_unblended_rotations_match_captured_frames() {
             .expect("one validated native clip with six active channels");
         for (part, expected, actual) in [
             ("Platform", row.platform.local_rotation, actual.platform),
-            ("Safety Rotation Axis", row.safety.local_rotation, actual.safety),
+            (
+                "Safety Rotation Axis",
+                row.safety.local_rotation,
+                actual.safety,
+            ),
         ] {
             let error = angular_error_degrees(expected, actual);
             assert!(

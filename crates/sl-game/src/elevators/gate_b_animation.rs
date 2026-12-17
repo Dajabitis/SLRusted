@@ -4,11 +4,28 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 
+mod runtime;
+pub(super) use runtime::Runtime;
+
 #[cfg(test)]
 mod clip_sampling;
 
 const PLATFORM: &str = "Trim_Elevator_GateB/Platform";
 const SAFETY: &str = "Trim_Elevator_GateB/Platform/Safety Rotation Axis";
+pub(crate) const PREFAB: &str = "DiagonalCargoElevator_GateB";
+pub(crate) const PLATFORM_COLLIDER: &str =
+    "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform";
+pub(crate) const SAFETY_PATH: &str =
+    "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform/Safety Rotation Axis";
+pub(crate) const BRIDGE_COLLIDER: &str =
+    "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform/Safety Rotation Axis/Bridge_safety";
+
+pub(crate) fn is_panel_path(path: &str) -> bool {
+    path == PLATFORM_COLLIDER
+        || path
+            .strip_prefix(PLATFORM_COLLIDER)
+            .is_some_and(|tail| tail.starts_with('/'))
+}
 const STATES: [&str; 5] = [
     "Moving Loop",
     "Surface Depart",
@@ -85,7 +102,7 @@ impl Profile {
         let invalid = || "invalid Gate B Animator data; regenerate elevators.json".to_owned();
         if self.controller != "Cargo Elevator"
             || self.animator_enabled
-            || self.ticks_while_active == 0
+            || self.ticks_while_active != 75
             || self.default != "Moving Loop"
             || self.states.len() != STATES.len()
             || self.any_state.len() != 4
@@ -104,7 +121,7 @@ impl Profile {
                     .chain(&transform.scale)
                     .any(|x| !x.is_finite())
                 || rotation_norm <= f32::EPSILON
-                || transform.scale.contains(&0.0)
+                || transform.scale != [1.0; 3]
             {
                 return Err(invalid());
             }
@@ -124,7 +141,7 @@ impl Profile {
                 || !state.duration.is_finite()
                 || state.duration <= 0.0
                 || !state.speed.is_finite()
-                || state.speed <= 0.0
+                || state.speed != 1.0
                 || state.looping != (state.name == "Moving Loop")
                 || state.bindings.len() != 6
             {
@@ -165,7 +182,9 @@ impl Profile {
                     {
                         return Err(invalid());
                     }
-                    covered[usize::from(key.index)] = true;
+                    if frame.time <= 0.0 {
+                        covered[usize::from(key.index)] = true;
+                    }
                 }
             }
             if covered.contains(&false) {
@@ -181,7 +200,47 @@ impl Profile {
             }
             validate_transition(transition, &invalid)?;
         }
+        if !self.matches_active_graph() {
+            return Err(invalid());
+        }
         Ok(())
+    }
+
+    /// This runtime is the one authored Cargo graph, not a Unity controller interpreter.
+    fn matches_active_graph(&self) -> bool {
+        let condition = |t: &Transition, param: &str, mode, threshold| {
+            t.conditions
+                .iter()
+                .filter(|c| c.parameter == param && c.mode == mode && c.threshold == threshold)
+                .count()
+                == 1
+        };
+        let any = [
+            ("Surface Arrive", 1.0, 3, 3.0, 0.05),
+            ("Entrance Arrive", 0.0, 3, 3.0, 0.05),
+            ("Surface Depart", 0.0, 6, 1.0, 0.0),
+            ("Entrance Depart", 1.0, 6, 1.0, 0.0),
+        ];
+        any.into_iter().all(|(name, floor, mode, seq, duration)| {
+            self.any_state.iter().any(|t| {
+                t.destination == name
+                    && t.duration == duration
+                    && t.exit.is_none()
+                    && t.conditions.len() == 2
+                    && condition(t, "CurDestination", 6, floor)
+                    && condition(t, "CurSequence", mode, seq)
+            })
+        }) && self.states.iter().all(|state| {
+            if matches!(state.name.as_str(), "Surface Depart" | "Entrance Depart") {
+                matches!(state.transitions.as_slice(), [t]
+                    if t.destination == "Moving Loop"
+                        && t.duration == 0.25
+                        && t.exit == Some(0.880_952_36)
+                        && t.conditions.is_empty())
+            } else {
+                state.transitions.is_empty()
+            }
+        })
     }
 }
 

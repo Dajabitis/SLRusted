@@ -1537,6 +1537,7 @@ impl Session {
             }
         }
         self.admin_toys.attach_physics(&mut physics, world);
+        self.elevators.bind_gate_b_colliders(&physics);
         self.chamber_states.clear();
         self.locker_states.clear();
         self.lockers.refresh_physics();
@@ -1624,10 +1625,14 @@ impl Session {
                     && chamber.sequence == crate::elevators::Sequence::Arriving,
             );
         }
-        // The body is at this frame's pose first: a chamber leaf's collider is local to it, so
-        // applying the animation after the move keeps the query and Rapier worlds in step.
+        // Apply the authored local pose once after the chamber root, in both
+        // physics worlds, before any movement/collision query samples it.
+        let gate_b_body = self.elevators.pose_gate_b_colliders(physics);
+        // All other chambers keep their existing independent inner-door progress.
         for (net_id, progress) in self.elevators.chamber_door_states() {
-            if self.chamber_states.insert(net_id, progress) == Some(progress) {
+            if Some(net_id) == gate_b_body
+                || self.chamber_states.insert(net_id, progress) == Some(progress)
+            {
                 continue;
             }
             let per_leaf = self.elevators.chamber_panel_progresses(net_id);
@@ -2435,7 +2440,7 @@ impl Session {
         self.elevators.apply_queued(&self.schema, world);
         let chamber_frames: Vec<_> = self.elevators.chamber_frames().collect();
         self.elevators
-            .update(world, doors, &mut self.waypoints, now);
+            .update_with_simulation(world, doors, &mut self.waypoints, now, dt);
         self.move_elevator_passengers(&chamber_frames);
         self.pose_chambers();
         self.update_decontamination_map(world, doors, now, dt);
