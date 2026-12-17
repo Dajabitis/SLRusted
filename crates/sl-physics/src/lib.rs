@@ -1459,6 +1459,135 @@ impl PhysicsWorld {
         Self::bump_revision(&mut self.world_id, &mut self.revision);
     }
 
+    /// Registers body-local animated descendants without changing their authored poses.
+    pub fn register_body_affine_panels(&mut self, id: u32, paths: &[&str]) -> bool {
+        let Some(body) = self.bodies.iter().find(|body| body.id == id) else {
+            return false;
+        };
+        let entries: Vec<_> = body
+            .local
+            .iter()
+            .enumerate()
+            .filter(|(_, local)| {
+                paths.iter().any(|path| {
+                    local.path == *path
+                        || local
+                            .path
+                            .strip_prefix(path)
+                            .is_some_and(|s| s.starts_with('/'))
+                })
+            })
+            .map(|(index, local)| {
+                let (shape, closed, _, _, _, _) = local.geometry;
+                PanelEntry {
+                    index,
+                    closed,
+                    shape,
+                    motions: Vec::new(),
+                    center_world: [0.0; 3],
+                }
+            })
+            .collect();
+        if entries.is_empty() || self.panels.contains_key(&id) {
+            return false;
+        }
+        // Rapier looks up the affected body colliders by their group as well as local index.
+        if entries
+            .iter()
+            .any(|entry| body.local[entry.index].geometry.4 != id)
+        {
+            return false;
+        }
+        self.panels.insert(
+            id,
+            PanelGroup {
+                entries,
+                progress: 0.0,
+                body: Some(id),
+            },
+        );
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
+        true
+    }
+
+    /// Apply authored-relative motions in a moving body's local frame.
+    pub fn set_body_panel_affines(&mut self, id: u32, motions: &[(&str, Affine)]) -> bool {
+        let Some(panel) = self.panels.get(&id).filter(|panel| panel.body == Some(id)) else {
+            return false;
+        };
+        if motions.iter().any(|(_, motion)| {
+            motion.0.iter().flatten().any(|v| !v.is_finite()) || motion.inverse().is_none()
+        }) {
+            return false;
+        }
+        let entries = panel.entries.clone();
+        let Some(body_index) = self.bodies.iter().position(|body| body.id == id) else {
+            return false;
+        };
+        let mut moved = Vec::new();
+        for entry in entries {
+            let Some(local) = self.bodies[body_index].local.get_mut(entry.index) else {
+                return false;
+            };
+            let Some((_, motion)) = motions
+                .iter()
+                .filter(|(path, _)| {
+                    local.path == *path
+                        || local
+                            .path
+                            .strip_prefix(*path)
+                            .is_some_and(|s| s.starts_with('/'))
+                })
+                .max_by_key(|(path, _)| path.len())
+            else {
+                continue;
+            };
+            let transform = motion.then(&entry.closed);
+            let shape = match entry.shape {
+                Shape::Sphere { center, radius } => Shape::Sphere {
+                    center: motion.point(center),
+                    radius,
+                },
+                Shape::Capsule { a, b, radius } => Shape::Capsule {
+                    a: motion.point(a),
+                    b: motion.point(b),
+                    radius,
+                },
+                other => other,
+            };
+            let translation = match shape {
+                Shape::Sphere { center, .. } => center,
+                Shape::Capsule { a, b, .. } => std::array::from_fn(|i| (a[i] + b[i]) * 0.5),
+                _ => [transform.0[0][3], transform.0[1][3], transform.0[2][3]],
+            };
+            let (_, _, layer, trigger, group, owner) = local.geometry;
+            local.geometry = (shape, transform, layer, trigger, group, owner);
+            local.panel_motions.clear();
+            local.panel_center = [0.0; 3];
+            moved.push((entry.index, translation, q_from_affine(&transform)));
+        }
+        if moved.is_empty() {
+            return false;
+        }
+        if let Some(dynamics) = self.dynamics.as_deref_mut() {
+            dynamics.set_body_panel_poses(id, &moved);
+        }
+        let body = &self.bodies[body_index];
+        let pose = body_pose(body);
+        for (k, local) in body.local.iter().enumerate() {
+            let placed = scaled_placement(body.scale, local);
+            if let (Some(instance), Some(slot)) = (
+                make_instance(&self.meshes, &posed(&pose, &placed)),
+                self.dynamic.get_mut(body.first + k),
+            ) {
+                *slot = instance;
+            }
+        }
+        self.update_body_bounds(body_index);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
+        true
+    }
+
     /// Moves a group's animated panels to `progress` (0 = closed pose, 1 = open pose), translating
     /// and rotating each collider about its pivot. Only the moving group's few colliders are
     /// re-posed; settled groups are skipped entirely. Chamber leaves are posed in their body's
@@ -3444,6 +3573,34 @@ mod tests {
             w.raycast([30.0, 5.0, 0.5], [0.0, 0.0, -1.0], 10.0, all)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn body_affine_panel_follows_local_rotation_and_body_motion() {
+        let mut world = world();
+        let mut leaf = ColliderPlacement::from((
+            Shape::Box,
+            Affine::scaling([2.0, 1.0, 0.2]),
+            0,
+            false,
+            40,
+            40,
+        ));
+        leaf.path = "Cabin/Platform/Barrier".into();
+        world.add_body_with_metadata(40, std::iter::once(leaf));
+        assert!(world.set_body_pose(40, [30.0, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
+        assert!(world.register_body_affine_panels(40, &["Cabin/Platform"]));
+        assert!(world.check_sphere([30.8, 5.0, 0.0], 0.05, u32::MAX));
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let rotation = Affine::from_pose([0.0; 3], [0.0, s, 0.0, s]);
+        assert!(world.set_body_panel_affines(40, &[("Cabin/Platform", rotation)]));
+        assert!(!world.check_sphere([30.8, 5.0, 0.0], 0.05, u32::MAX));
+        assert!(world.check_sphere([30.0, 5.0, 0.8], 0.05, u32::MAX));
+        assert!(world.set_body_pose(40, [40.0, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
+        assert!(!world.check_sphere([30.0, 5.0, 0.8], 0.05, u32::MAX));
+        assert!(world.check_sphere([40.0, 5.0, 0.8], 0.05, u32::MAX));
+        assert!(world.set_body_panel_affines(40, &[("Cabin/Platform", Affine::IDENTITY)]));
+        assert!(world.check_sphere([40.8, 5.0, 0.0], 0.05, u32::MAX));
     }
 
     #[test]
