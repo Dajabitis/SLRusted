@@ -569,6 +569,31 @@ Use a supported primitive/light toy from real 15.0 schema; 2 ready clients A/B, 
 
 Номера строк относятся к архивному снимку, не к будущему HEAD. Условие текущей горячей C# загрузки — managed host включён и исправен. Путь запуска host и shared DLL не обещаем обновлять на лету. Текущий Rust linked module не является динамическим DLL/SO-плагином. Новые команды/статусы/функции ниже — DESIGN, не инструкция к уже установленному серверу.
 
+**Alpha 5 `352f1943`, static review:** production `Runtime::start` supplies linked
+`CounterModule` and `SceneModule` to `native::Linked`; dependency ordering,
+registration rollback and reverse-order retirement are already present.
+`GameApp::unregister_module_with_bus` removes scoped subscriptions and refuses
+removal with dependents. The separate Rust SDK `Plugins::load/unload<P>` uses
+compile-time plugin types and scoped cleanup; it is not connected to a native
+package loader. In Rust-only mode the console supports status/list, not native
+load/reload/unload. Managed ABI 22 belongs to the existing C# bridge and is not
+a stable Rust trait-object or shared-library ABI. These are source observations,
+not new runtime test results.
+
+Implementation plan, subject to a separate authorization: (1) specify and
+version a separate C-compatible native plugin contract, with size/version
+negotiation, opaque generation handles and bounded data; retain managed ABI 22;
+(2) validate immutable packages and dependency graphs before executing plugin
+code, then stage registrations without gameplay authority; (3) at an owner
+safe point quiesce the old generation, atomically publish the new one and revoke
+its old callbacks, commands and service leases; (4) pin retired libraries until
+all in-flight calls and owned work are demonstrably finished, defaulting to
+process-lifetime pinning if physical unload is not qualified; (5) qualify
+failed activation, duplicate events, stale handles, cleanup, dependent and
+independent plugins, round changes and both platforms before exposing operator
+commands. The detailed lifecycle and acceptance matrix below remain the design,
+not an implementation or a promise to unload arbitrary native code safely.
+
 #### 7.1.2. Общая машина состояний, admission и транзакция обновления
 
 ```text
