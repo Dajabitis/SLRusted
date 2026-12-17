@@ -127,15 +127,11 @@ impl Sequence {
         self.events.iter().any(|(_, o)| op(o))
     }
 
-    pub(crate) fn sorted_from_events(
-        events: &[RawEvent],
-        magazine_clutter: &[(u8, bool)],
-    ) -> Vec<Self> {
-        let mut sorted: Vec<Sequence> =
-            Self::states_with_magazine_clutter(events, magazine_clutter)
-                .into_values()
-                .filter(|s| !s.events.is_empty())
-                .collect();
+    pub(crate) fn sorted_from_events(events: &[RawEvent]) -> Vec<Self> {
+        let mut sorted: Vec<Sequence> = Self::by_state(events)
+            .into_values()
+            .filter(|s| !s.events.is_empty())
+            .collect();
         sorted.sort_by(|a, b| a.length.total_cmp(&b.length));
         sorted
     }
@@ -244,10 +240,9 @@ fn triggered_state<'a>(
 /// transition. More complex transitions continue to use the existing animation handling.
 pub(crate) fn terminal_magazine_reload_sequence(
     raw: &RawFirearm,
-    magazine_clutter: &[(u8, bool)],
     param: &impl Fn(&str) -> Option<f32>,
 ) -> Option<Sequence> {
-    let by_hash = Sequence::states_with_magazine_clutter(&raw.events, magazine_clutter);
+    let by_hash = Sequence::by_state(&raw.events);
     let (layer, entry, state) = triggered_state(raw, "Reload", param, &by_hash)?;
     let layer_enabled = u32::try_from(layer.index)
         .ok()
@@ -279,6 +274,146 @@ pub(crate) fn terminal_magazine_reload_sequence(
         return None;
     }
     by_hash.get(&state.hash).cloned()
+}
+
+/// PB1's opted-in magazine clutter relies on the *selected* controller state, not the
+/// shortest reload clip with similar ammo operations. Admit only direct Reload entries and
+/// a single authored immediate ammunition-slot redirect; this is not an Animator emulator.
+pub(crate) fn authored_magazine_clutter_reload(
+    raw: &RawFirearm,
+    magazine_clutter: &[(u8, bool)],
+    param: &impl Fn(&str) -> Option<f32>,
+    reload_rate: f32,
+) -> Option<(Sequence, RateParameter)> {
+    if magazine_clutter.is_empty() {
+        return None;
+    }
+    let animator = raw.animator.as_ref()?;
+    let states = Sequence::states_with_magazine_clutter(&raw.events, magazine_clutter);
+    let mut entry_state = None;
+    for layer in &animator.layers {
+        let enabled = u32::try_from(layer.index)
+            .ok()
+            .and_then(|index| 1i64.checked_shl(index))
+            .is_some_and(|mask| raw.affected_layers & mask != 0);
+        if !enabled {
+            continue;
+        }
+        for entry in &layer.any_state_transitions {
+            if !entry
+                .conditions
+                .iter()
+                .any(|c| c.param == "Reload" && c.mode == RawAnimatorCondition::IF)
+            {
+                continue;
+            }
+            let mut unresolved = false;
+            let matches = entry.conditions.iter().all(|c| {
+                let value = if c.param == "Reload" {
+                    Some(1.0)
+                } else {
+                    param(&c.param)
+                };
+                match value {
+                    Some(value) => c.matches(value),
+                    None => {
+                        unresolved = true;
+                        true
+                    }
+                }
+            });
+            if !matches {
+                continue;
+            }
+            if unresolved || entry.is_exit || entry.has_exit_time || entry.offset != 0.0 {
+                return None;
+            }
+            let target = entry.destination_state?;
+            let state = layer.states.iter().find(|state| state.index == target)?;
+            if entry_state.replace((layer, state)).is_some() {
+                return None; // two different enabled layers would run gameplay events
+            }
+            break;
+        }
+    }
+    let (layer, mut active) = entry_state?;
+    let mut redirect = None;
+    for transition in active.transitions.iter().filter(|tr| !tr.has_exit_time) {
+        let [condition] = transition.conditions.as_slice() else {
+            return None;
+        };
+        if transition.is_exit
+            || transition.offset != 0.0
+            || !transition.has_fixed_duration
+            || transition.duration < 0.0
+            || !transition.duration.is_finite()
+            || condition.param != "AmmunitionId"
+        {
+            return None;
+        }
+        if condition.matches(param("AmmunitionId")?) && redirect.replace(transition).is_some() {
+            return None;
+        }
+    }
+    if let Some(transition) = redirect {
+        let target = transition.destination_state?;
+        let next = layer.states.iter().find(|state| state.index == target)?;
+        // Both animations use the same local clock here. Refuse an overlap with outgoing
+        // server events; do not guess at order across a real blended server event.
+        let overlap = transition.duration * reload_rate;
+        if active.speed != 1.0
+            || active.speed_param.as_deref() != Some("ReloadSpeedMultiplier")
+            || next.speed_param != active.speed_param
+            || states
+                .get(&active.hash)?
+                .events
+                .iter()
+                .any(|(at, _)| *at <= overlap)
+            || next.transitions.iter().any(|tr| !tr.has_exit_time)
+        {
+            return None;
+        }
+        active = next;
+    }
+    if active.loop_clip || active.speed != 1.0 {
+        return None;
+    }
+    let rate = match active.speed_param.as_deref() {
+        Some("ReloadSpeedMultiplier") => RateParameter::Reload,
+        None => RateParameter::Constant,
+        _ => return None,
+    };
+    let sequence = states.get(&active.hash)?;
+    let mut earliest_exit = f32::INFINITY;
+    for tr in active.transitions.iter().filter(|tr| tr.has_exit_time) {
+        let time = tr.exit_time * sequence.length;
+        if !time.is_finite() || time <= 0.0 || tr.is_exit || tr.destination_state.is_none() {
+            return None;
+        }
+        earliest_exit = earliest_exit.min(time);
+    }
+    if !earliest_exit.is_finite() {
+        return None;
+    }
+    let before_exit = |op: fn(&Op) -> bool| {
+        sequence
+            .events
+            .iter()
+            .any(|(at, event)| *at < earliest_exit && op(event))
+    };
+    if !before_exit(|op| matches!(op, Op::DropMagazineClutter(_)))
+        || !before_exit(|op| matches!(op, Op::RemoveMagazine))
+        || !before_exit(|op| matches!(op, Op::InsertMagazine | Op::LoadAmmo(_)))
+        || sequence
+            .events
+            .iter()
+            .filter(|(_, op)| matches!(op, Op::DropMagazineClutter(_)))
+            .count()
+            != 1
+    {
+        return None;
+    }
+    Some((sequence.clone(), rate))
 }
 
 /// The named state's server event sequence on the first layer that has it (used for the

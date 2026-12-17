@@ -1275,8 +1275,10 @@ fn pb1_detachable_magazine_clutter_follows_authored_gate_and_event_order() {
         (item::GUN_LOGICER, item::AMMO_762, 0, true, None),
         // A7's empty clip calls Remove then Drop on the same frame.
         (item::GUN_A7, item::AMMO_762, 0, false, Some(6)),
-        // FSP-9 combat reload calls Remove then Drop and permits partial ammo.
-        (item::GUN_FSP9, item::AMMO_9, 3, false, Some(5)),
+        // A normally fired FSP-9 still has a chambered round: stock tactical reload
+        // does not call Drop. The combat clip and partial-mag/empty-chamber state are
+        // checked separately against the real authored event matrix.
+        (item::GUN_FSP9, item::AMMO_9, 3, false, None),
     ];
     let count_drops = |effects: &[Effect]| {
         effects
@@ -1326,8 +1328,17 @@ fn pb1_detachable_magazine_clutter_follows_authored_gate_and_event_order() {
         } else {
             assert!(state.magazine_ammo() > 0 && state.magazine_ammo() < starting_magazine);
         }
+        if kind == item::GUN_FSP9 {
+            assert_eq!(
+                state.chambered(),
+                1,
+                "tactical clip rather than the authored combat clip"
+            );
+        }
         let total = state.magazine_ammo() + state.chambered() + i32::from(reserve.rounds);
         now += 0.75;
+        // An ordinary owner update retires the last shot's rate limiter before the client reload.
+        assert!(count_drops(&firearms.update(serial, &mut reserve, now)).is_empty());
         let reload = firearms
             .on_command(serial, &[reloader, 0], &mut reserve, now)
             .unwrap();

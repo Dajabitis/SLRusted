@@ -14,7 +14,7 @@ use crate::motor::MobilityModifiers;
 
 use super::animator::{
     AnimationRates, DrawAnimation, DrawInputs, DrawPlayback, Job, JobKind, Op, RateParameter,
-    Sequence, terminal_magazine_reload_sequence,
+    Sequence, authored_magazine_clutter_reload, terminal_magazine_reload_sequence,
 };
 use super::attachments::{AttachmentTable, param};
 use super::audio_penalty;
@@ -146,7 +146,9 @@ impl Template {
                 Some((id, requires_empty))
             })
             .collect();
-        let sorted = Sequence::sorted_from_events(&raw.events, &magazine_clutter);
+        // The heuristic fallback cannot decide which cosmetic authored variant ran.
+        let sorted = Sequence::sorted_from_events(&raw.events);
+        let has_clutter = !magazine_clutter.is_empty();
         let find = |pred: &dyn Fn(&Sequence) -> bool| sorted.iter().find(|s| pred(s)).cloned();
         let remove = |o: &Op| *o == Op::RemoveMagazine;
         let insert = |o: &Op| matches!(o, Op::InsertMagazine | Op::LoadAmmo(_));
@@ -232,21 +234,19 @@ impl Template {
             reload_empty: find(&|s| s.has(remove) && s.has(insert) && s.has(cycle)),
             reload_tactical: find(&|s| s.has(remove) && s.has(insert) && !s.has(cycle)),
             reload_selector: raw.animator.as_ref().and_then(|animator| {
-                animator
-                    .layers
-                    .iter()
-                    .any(|layer| {
+                (has_clutter
+                    || animator.layers.iter().any(|layer| {
                         layer.any_state_transitions.iter().any(|tr| {
                             tr.conditions.iter().any(|c| c.param == "Reload")
                                 && tr.conditions.iter().any(|c| c.param == "AmmunitionId")
                         })
-                    })
-                    .then(|| RawFirearm {
-                        events: raw.events.clone(),
-                        affected_layers: raw.affected_layers,
-                        animator: Some(animator.clone()),
-                        ..RawFirearm::default()
-                    })
+                    }))
+                .then(|| RawFirearm {
+                    events: raw.events.clone(),
+                    affected_layers: raw.affected_layers,
+                    animator: Some(animator.clone()),
+                    ..RawFirearm::default()
+                })
             }),
             // Open-bolt firearms can unload without an UnloadChambered event.
             unload: find(&|s| {
@@ -811,31 +811,36 @@ impl State {
                     cocked: self.cocked,
                 };
                 tmpl.reload_selector.as_ref().and_then(|raw| {
-                    terminal_magazine_reload_sequence(raw, &tmpl.magazine_clutter, &|name| {
-                        match name {
-                            "IsMagInserted" => Some(1.0),
-                            _ => inputs.parameter(name),
-                        }
-                    })
+                    let parameter = |name: &str| match name {
+                        "IsMagInserted" => Some(1.0),
+                        _ => inputs.parameter(name),
+                    };
+                    authored_magazine_clutter_reload(raw, &tmpl.magazine_clutter, &parameter, speed)
+                        .or_else(|| {
+                            terminal_magazine_reload_sequence(raw, &parameter)
+                                .map(|sequence| (sequence, RateParameter::Reload))
+                        })
                 })
             } else {
                 None
             };
-            let (sequence, chamber_after) = if scp127 {
-                (tmpl.chamber.clone(), false)
+            let (sequence, chamber_after, rate_parameter) = if scp127 {
+                (tmpl.chamber.clone(), false, RateParameter::Reload)
             } else if !reload {
-                (tmpl.unload.clone(), false)
-            } else if let Some(sequence) = selected_reload {
-                (Some(sequence), false)
+                (tmpl.unload.clone(), false, RateParameter::Reload)
+            } else if let Some((sequence, rate)) = selected_reload {
+                (Some(sequence), false, rate)
             } else if !self.magazine_inserted() {
                 match &tmpl.load_chamber {
-                    Some(seq) if self.chambered == 0 => (Some(seq.clone()), false),
-                    _ => (tmpl.load.clone(), true),
+                    Some(seq) if self.chambered == 0 => {
+                        (Some(seq.clone()), false, RateParameter::Reload)
+                    }
+                    _ => (tmpl.load.clone(), true, RateParameter::Reload),
                 }
             } else if self.chambered > 0 || tmpl.reload_empty.is_none() {
-                (tmpl.reload_tactical.clone(), false)
+                (tmpl.reload_tactical.clone(), false, RateParameter::Reload)
             } else {
-                (tmpl.reload_empty.clone(), false)
+                (tmpl.reload_empty.clone(), false, RateParameter::Reload)
             };
             let sequence = sequence.unwrap_or_else(|| Sequence {
                 events: if reload {
@@ -853,8 +858,12 @@ impl State {
                     JobKind::Unload
                 },
                 started: now,
-                speed,
-                rate_parameter: RateParameter::Reload,
+                speed: if matches!(rate_parameter, RateParameter::Constant) {
+                    1.0
+                } else {
+                    speed
+                },
+                rate_parameter,
                 sequence,
                 next: 0,
                 chamber_after,
@@ -1258,6 +1267,9 @@ impl State {
         )));
     }
 }
+
+#[cfg(test)]
+mod magazine_clutter_tests;
 
 #[cfg(test)]
 mod trace_tests {
