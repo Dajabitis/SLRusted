@@ -238,16 +238,54 @@ impl Fixture {
             .asset_id;
         let heg_template = templates.prefabs[&heg_asset].clone();
         let (_, at) = session.elevators().chamber(chamber_index).unwrap();
-        let inside = add(at, [0.0, 1.0, 0.0]);
+        let physics = session.physics().unwrap();
+        let solid = Filter::solid(physics.layers().mask(&["Default"]));
+        let (inside, floor) = if group == group::GATE_B {
+            // Gate B's movable bounds center is 5.32 m above the root.
+            // Unlike standard cabins, root + 1 m is not an interior witness.
+            let (id, _, rotation) = session
+                .elevators()
+                .chamber_poses()
+                .nth(chamber_index)
+                .unwrap();
+            let platform = physics
+                .group_panel_poses(id)
+                .into_iter()
+                .find(|row| row.3 == "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform")
+                .expect("actual Gate B Platform mesh")
+                .0;
+            [0.0, -0.5, 0.5]
+                .into_iter()
+                .find_map(|x| {
+                    [0.0, -0.75, 0.75].into_iter().find_map(|z| {
+                        let above = add(at, rotate(rotation, [x, 5.32, z]));
+                        let floor = physics
+                            .raycast_all(above, [0.0, -1.0, 0.0], 8.0, solid)
+                            .into_iter()
+                            .find(|hit| hit.instance == platform)?;
+                        let inside = [1.0, 1.5, 2.0]
+                            .into_iter()
+                            .map(|raise| add(floor.point, [0.0, raise, 0.0]))
+                            .find(|&point| {
+                                session
+                                    .waypoints
+                                    .is_movable(session.waypoints.relative(point).waypoint)
+                            })?;
+                        Some((inside, floor))
+                    })
+                })
+                .expect("real Gate B Platform support inside actual waypoint bounds")
+        } else {
+            let inside = add(at, [0.0, 1.0, 0.0]);
+            let floor = *physics
+                .raycast_all(inside, [0.0, -1.0, 0.0], 1.5, solid)
+                .first()
+                .unwrap();
+            (inside, floor)
+        };
         let chamber_waypoint = session.waypoints.relative(inside).waypoint;
         assert_ne!(chamber_waypoint, 0);
         assert!(session.waypoints.is_movable(chamber_waypoint));
-        let physics = session.physics().unwrap();
-        let solid = Filter::solid(physics.layers().mask(&["Default"]));
-        let floor = *physics
-            .raycast_all(inside, [0.0, -1.0, 0.0], 1.5, solid)
-            .first()
-            .unwrap();
         assert_eq!(floor.owner, ELEVATOR_OWNER);
         let floor_height = floor.point[1] - at[1];
         assert!(session.teleport(THROWER, inside, &mut server, 0.0));
