@@ -2733,6 +2733,31 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
     // All samples use the existing standing Class-D actor, no movement input or effect injection.
     assert_eq!(f.session.scale(THROWER), [1.0; 3]);
     const DT: f64 = 1.0 / 60.0;
+    const TELEPORT_ACTORS: [ConnectionId; 7] = [41, 42, 43, 44, 45, 46, 47];
+    const RETURN_PASSENGER: ConnectionId = 48;
+    // A genuine PitDeath can outlive movement out of its trigger. Give every sample a
+    // separate normally spawned role, rather than clearing the previous actor's effect
+    // or letting a death between phases invalidate the next RA command.
+    let mut role_rng = StdRng::seed_from_u64(7);
+    for conn in TELEPORT_ACTORS.into_iter().chain([RETURN_PASSENGER]) {
+        f.server.on_connected(conn, 0.0);
+        f.world.on_ready(&mut f.server, conn, 0.0);
+        f.players
+            .on_add_player(&mut f.world, &mut f.server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        f.session.on_player_added(conn);
+        f.session.set_role(
+            conn,
+            role::CLASS_D,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.0,
+            &mut role_rng,
+        );
+        assert_eq!(f.session.scale(conn), [1.0; 3]);
+    }
     f.map_at(1.25); // Outside PitDeath's first-second exemption, with the lift still Ready.
     let passenger_local = rotate(
         conjugate(f.chamber_rotation()),
@@ -2742,10 +2767,11 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
     let info = ServerInfo::default();
     let mut auth = Authentication::new(AuthSettings::default(), None);
     let mut roles = ServerRoles::default();
-    roles.on_player_added(THROWER);
+    for conn in TELEPORT_ACTORS {
+        roles.on_player_added(conn);
+    }
     let mut data = sl_admin::AdminData::in_memory();
     let mut requests = Requests::default();
-    let player_id = f.players.get(THROWER).unwrap().player_id;
     let group_name = sl_game::elevators::group_name(group::GATE_B);
     let deaths = Arc::new(Mutex::new(Vec::new()));
     let observed_deaths = deaths.clone();
@@ -2753,8 +2779,11 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         .server
         .plugin_events()
         .subscribe::<PlayerDied>(move |death| {
-            if death.connection_id == THROWER {
-                observed_deaths.lock().unwrap().push(death.translation);
+            if TELEPORT_ACTORS.contains(&death.connection_id) {
+                observed_deaths
+                    .lock()
+                    .unwrap()
+                    .push((death.connection_id, death.translation));
             }
         })
         .unwrap();
@@ -2764,7 +2793,9 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
                roles: &mut ServerRoles,
                data: &mut sl_admin::AdminData,
                requests: &mut Requests,
+               conn: ConnectionId,
                mode: &str| {
+        let player_id = f.players.get(conn).unwrap().player_id;
         let mut ctx = Ctx {
             handlers: &handlers,
             handler: HandlerKind::RemoteAdmin,
@@ -2778,7 +2809,7 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
             auth,
             roles,
             data,
-            join_order: &[THROWER],
+            join_order: &[conn],
             schema: &schema,
             now: f.t,
             utc: chrono::Utc::now(),
@@ -2788,16 +2819,20 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         let command = format!("elevator teleport {group_name} {player_id} {mode}");
         let result = admin::execute_command(&mut ctx, &Sender::Console, &command).unwrap();
         assert_eq!(result, "Done! The request affected 1 player!", "{command}");
-        f.session.role(THROWER).unwrap().position
+        f.session.role(conn).unwrap().position
     };
 
     let stops = f.session.elevators().group_doors(group::GATE_B);
     assert_eq!(stops.len(), 2);
     assert_ne!(stops[0].0, stops[1].0);
     assert!(length(sub(stops[0].1, stops[1].1)) > 20.0);
-    let capsule_witness = |f: &Fixture, stage: &str, step: usize, level: usize| {
-        let actor = f.session.role(THROWER).unwrap();
-        let movement = f.session.fpc_state(THROWER);
+    let capsule_witness = |f: &Fixture,
+                           conn: ConnectionId,
+                           stage: &str,
+                           step: usize,
+                           level: usize| {
+        let actor = f.session.role(conn).unwrap();
+        let movement = f.session.fpc_state(conn);
         let physics = f.session.physics().unwrap();
         let mask = physics
             .layers()
@@ -2838,9 +2873,9 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
             ids.iter()
                 .all(|id| triggers.iter().any(|(found, _, _)| found == id))
         );
-        let pit = f.session.effect_intensity(THROWER, "PitDeath");
+        let pit = f.session.effect_intensity(conn, "PitDeath");
         println!(
-            "gate-b-inside level={level} stage={stage} tick={step} t={:.6} phase={:?} \
+            "gate-b-inside conn={conn} level={level} stage={stage} tick={step} t={:.6} phase={:?} \
              chamber={:?} actor={:?} fpc={movement:?} solid={solids:?} triggers={triggers:?} \
              pit_intensity={pit} alive={} squish_rpc_count={}",
             f.t,
@@ -2860,8 +2895,18 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
                    auth: &mut Authentication,
                    roles: &mut ServerRoles,
                    data: &mut sl_admin::AdminData,
-                   requests: &mut Requests| {
+                   requests: &mut Requests,
+                   conn: ConnectionId| {
         assert_eq!(f.level(), level);
+        assert!(
+            f.session.role(conn).unwrap().is_alive(),
+            "fresh phase subject {conn}"
+        );
+        assert_eq!(
+            f.session.effect_intensity(conn, "PitDeath"),
+            0,
+            "fresh phase subject {conn}"
+        );
         let doors = f.doors.ra_doors(&f.world);
         let mut matches = doors
             .iter()
@@ -2876,28 +2921,27 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
             .map(|step| add(origin, scale(door.forward, 0.35 * step as f32)))
             .find(|&point| !physics.check_sphere(point, 0.35, mask))
             .expect("stock destination door has a clear outside pose");
-        let at = run(f, auth, roles, data, requests, "outside");
+        let at = run(f, auth, roles, data, requests, conn, "outside");
         assert!(
             length(sub(at, outside)) < 0.003,
             "outside destination {level}, phase {:?}: {at:?} vs {outside:?}",
             f.sequence()
         );
         let inside = add(f.chamber(), [0.0, 0.8, 0.0]);
-        let at = run(f, auth, roles, data, requests, "inside");
+        let at = run(f, auth, roles, data, requests, conn, "inside");
         assert!(
             length(sub(at, inside)) < 0.003,
             "inside destination {level}, phase {:?}: {at:?} vs {inside:?}",
             f.sequence()
         );
-        let accepted = f.session.fpc_state(THROWER).unwrap().position;
+        let accepted = f.session.fpc_state(conn).unwrap().position;
         assert_eq!(accepted, f.session.waypoints.relative(inside));
         // Authored Gate B bounds begin at local Y ~= 1.29 m. A raw stock root + world Y0.8 cannot
         // enter that local volume at any rotation. This is intentionally not a safe ride point.
         assert_ne!(accepted.waypoint, f.chamber_waypoint);
-        let deaths_before = deaths.lock().unwrap().len();
         let stationary = f.sequence() == Sequence::Ready;
         let (mut previous_contact, lower_pit, mut previous_effect, alive) =
-            capsule_witness(f, "placed", 0, level);
+            capsule_witness(f, conn, "placed", 0, level);
         assert!(
             alive && !previous_effect,
             "fixture entered with old PitDeath"
@@ -2917,63 +2961,68 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         let mut witnessed_pit = previous_contact;
         let mut witnessed_effect = false;
         for step in 1..=max_steps {
-            let before = f.session.role(THROWER).unwrap().position;
-            let prior = f.session.fpc_state(THROWER).unwrap().position;
+            let before = f.session.role(conn).unwrap().position;
+            let prior = f.session.fpc_state(conn).unwrap().position;
             f.advance_passenger_map(DT);
             if !f.session.waypoints.is_movable(prior.waypoint) {
-                let after_map = f.session.role(THROWER).unwrap().position;
+                let after_map = f.session.role(conn).unwrap().position;
                 assert_eq!(
                     after_map, before,
                     "non-passenger must not be carried by map update"
                 );
             }
-            let (pre_motor, _, _, _) = capsule_witness(f, "map", step, level);
+            let (pre_motor, _, _, _) = capsule_witness(f, conn, "map", step, level);
             f.passenger_step_after_map(DT, &[]);
-            let (contact, _, effect, alive) = capsule_witness(f, "committed", step, level);
+            let (contact, _, effect, alive) = capsule_witness(f, conn, "committed", step, level);
             witnessed_pit |= pre_motor || contact;
             witnessed_effect |= effect;
             if !previous_contact && !previous_effect && !pre_motor && !contact {
                 assert!(!effect, "PitDeath armed without a matching capsule trigger");
             }
             if !alive {
-                let observed = deaths.lock().unwrap();
+                let matching: Vec<_> = deaths
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|&(owner, reason)| (owner == conn).then_some(reason))
+                    .collect();
                 assert_eq!(
-                    &observed[deaths_before..],
-                    &[translation::CRUSHED],
+                    matching,
+                    [translation::CRUSHED],
                     "unexpected post-placement death (see matching trigger, phase and tick above)"
                 );
                 assert!(witnessed_pit, "crushed without an observed pit contact");
                 println!(
-                    "gate-b-crushed level={level} tick={step} t={:.6} phase={:?}",
+                    "gate-b-crushed conn={conn} level={level} tick={step} t={:.6} phase={:?}",
                     f.t,
                     f.sequence()
-                );
-                drop(observed);
-                // Ordinary new life for the remaining diagnostic scenarios; never suppress
-                // PitDeath or move this life out of the trigger before recording the result.
-                f.session.set_role(
-                    THROWER,
-                    role::CLASS_D,
-                    &f.players,
-                    &mut f.world,
-                    &mut f.server,
-                    f.t,
-                    &mut StdRng::seed_from_u64(7),
                 );
                 break;
             }
             previous_contact = contact;
             previous_effect = effect;
         }
+        let survived = f.session.role(conn).unwrap().is_alive();
         if stationary && level == 0 {
             println!(
-                "gate-b-lower-pit observed_trigger={witnessed_pit} observed_effect={witnessed_effect} crushed={}",
-                deaths.lock().unwrap().len() > deaths_before
+                "gate-b-lower-pit conn={conn} observed_trigger={witnessed_pit} observed_effect={witnessed_effect} crushed={}",
+                !survived
+            );
+            assert!(
+                witnessed_pit && witnessed_effect && !survived,
+                "lower authored pit must reach the actual death pipeline"
             );
         }
-        // Leave the bad standing location before the subsequent travel. Outside is separately
-        // checked against the destination door, never redefined to the current or nearest floor.
-        run(f, auth, roles, data, requests, "outside");
+        // Do not clear an effect, even when the subject moves out. Its later outcome remains
+        // observable by identity; the next command targets a different already-aged player.
+        if survived {
+            run(f, auth, roles, data, requests, conn, "outside");
+            println!(
+                "gate-b-left-probe conn={conn} level={level} t={:.6} pit_intensity={}",
+                f.t,
+                f.session.effect_intensity(conn, "PitDeath")
+            );
+        }
     };
 
     let start = f.level();
@@ -2985,8 +3034,10 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         &mut roles,
         &mut data,
         &mut requests,
+        TELEPORT_ACTORS[0],
     );
-    for destination in [1 - start, start] {
+    for (trip, destination) in [1 - start, start].into_iter().enumerate() {
+        let passenger = if trip == 0 { THROWER } else { RETURN_PASSENGER };
         f.session
             .set_elevator_destination(group::GATE_B, destination, false, &mut f.world);
         let mut moving = false;
@@ -2999,24 +3050,24 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
                 // Positive same-rig control: the fixture's real Platform standing position does
                 // enter the waypoint bounds, and the map update carries it before the motor.
                 let at = f.chamber_point(passenger_local);
-                assert!(f.session.teleport(THROWER, at, &mut f.server, f.t));
-                let inside_frame = f.session.fpc_state(THROWER).unwrap().position;
+                assert!(f.session.teleport(passenger, at, &mut f.server, f.t));
+                let inside_frame = f.session.fpc_state(passenger).unwrap().position;
                 assert_eq!(inside_frame.waypoint, f.chamber_waypoint);
                 let mut moved_with_chamber = false;
                 for _ in 0..8 {
                     assert_eq!(f.sequence(), Sequence::MovingAway);
                     let before_root = f.chamber();
-                    let before_actor = f.session.role(THROWER).unwrap().position;
+                    let before_actor = f.session.role(passenger).unwrap().position;
                     let local = rotate(
                         conjugate(f.chamber_rotation()),
                         sub(before_actor, before_root),
                     );
-                    let frame = f.session.fpc_state(THROWER).unwrap().position;
+                    let frame = f.session.fpc_state(passenger).unwrap().position;
                     assert_eq!(frame.waypoint, f.chamber_waypoint);
                     f.advance_passenger_map(DT);
-                    let carried = f.session.role(THROWER).unwrap().position;
+                    let carried = f.session.role(passenger).unwrap().position;
                     assert!(length(sub(carried, f.chamber_point(local))) < 0.003);
-                    assert_eq!(f.session.fpc_state(THROWER).unwrap().position, frame);
+                    assert_eq!(f.session.fpc_state(passenger).unwrap().position, frame);
                     f.passenger_step_after_map(DT, &[]);
                     if length(sub(f.chamber(), before_root)) > 0.0001 {
                         println!(
@@ -3037,6 +3088,12 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
                 || (phase == Sequence::Arriving && !arriving)
                 || (phase == Sequence::Ready && moving && arriving)
             {
+                let phase_index = match phase {
+                    Sequence::MovingAway => 0,
+                    Sequence::Arriving => 1,
+                    Sequence::Ready => 2,
+                    _ => unreachable!(),
+                };
                 witness(
                     &mut f,
                     destination,
@@ -3044,6 +3101,7 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
                     &mut roles,
                     &mut data,
                     &mut requests,
+                    TELEPORT_ACTORS[1 + trip * 3 + phase_index],
                 );
                 moving |= phase == Sequence::MovingAway;
                 arriving |= phase == Sequence::Arriving;
@@ -3054,6 +3112,14 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
             }
         }
         assert!(moving && arriving && ready, "destination {destination}");
+    }
+    for &(conn, reason) in deaths.lock().unwrap().iter() {
+        println!("gate-b-observed-phase-death conn={conn} translation={reason}");
+        assert_eq!(
+            reason,
+            translation::CRUSHED,
+            "phase subject death must be attributed"
+        );
     }
     assert!(f.server.plugin_events().unsubscribe(subscription));
     println!("PB1_GATE_B_RA_TELEPORT_POSES_CHECKED=1");
