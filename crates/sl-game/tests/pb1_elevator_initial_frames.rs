@@ -20,7 +20,7 @@ fn pb1_initial_elevator_frames_cover_every_registered_group() {
     let schema = Arc::new(Schema::load(&root.join("schema/schema.json")).expect("PB1 schema"));
     let templates =
         Templates::load(&schema, &root.join("world/identities.json")).expect("PB1 identities");
-    let mapgen = MapGenData::load(&root.join("world/mapgen.json")).expect("PB1 mapgen data");
+    let mapgen = MapGenData::load(root.join("world/mapgen.json")).expect("PB1 mapgen data");
     let facility = MapGenerator::new(&mapgen).unwrap().generate(424242);
     let mut elevators =
         Elevators::new(ElevatorData::load(&root.join("world/elevators.json")).unwrap());

@@ -121,7 +121,7 @@ fn pb1_authored_explosion_alarm_uses_native_state_and_independent_additive_time(
         14
     );
     // Selected objects must be reached through the same room/map registration as the server.
-    let mapgen = MapGenData::load(&data.join("world/mapgen.json")).unwrap();
+    let mapgen = MapGenData::load(data.join("world/mapgen.json")).unwrap();
     let facility = MapGenerator::new(&mapgen).unwrap().generate(424242);
     let rooms = Rooms::new(&facility);
     let (objects, _) = map_objects(&facility, &templates);
