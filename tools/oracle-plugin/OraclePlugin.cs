@@ -127,6 +127,13 @@ public sealed class OraclePlugin : Plugin
     private void OnMapGenerated(MapGeneratedEventArgs ev)
     {
 #if SLORACLE_15
+        if (Environment.GetEnvironmentVariable("SLORACLE_GATE_B_ANIM") == "1")
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
+                GateBAnimationProbe.Record(_outDir, ev.Seed, _quitWhenDone ? (Action)ScheduleShutdown : null),
+                Segment.LateUpdate));
+            return;
+        }
         if (Environment.GetEnvironmentVariable("SLORACLE_SCP953_TERMINAL") == "1")
         {
             Timing.CallDelayed(DumpDelaySeconds, () => Timing.RunCoroutine(
