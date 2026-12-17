@@ -22,6 +22,11 @@ The Gate B cabin's PB1 `Cargo Elevator` controller animates the parent of
 and the controller has nonzero transition blending. Rust currently leaves that
 collider at its authored local pose. Exact transition sampling and collision
 parity remain open; no guessed animation or collision fix has been applied.
+Targeted fresh PB1 identity extraction matched the QA export's asset ID, local
+position, local rotation and interaction point for the EZ floor door, Surface
+floor door and cabin panel. The internal interaction point is transformed by
+the chamber's current pose in the server. World placement, animated collision
+and the specific panel observed by the owner still require runtime evidence.
 
 PB1 `InventorySubcontroller.Update` does not instantiate the local player's
 third-person held item. On the attacking client SCP-1509's predicted viewmodel
