@@ -2,7 +2,7 @@
 //! primary/full vs others/half damage selection, the Hume Shield provider, the respawn
 //! criteria and the resurrect cooldown / eligibility bookkeeping.
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use mirror_proto::NetworkWriter;
 use sl_game::firearms::{AddReason, Effect};
@@ -12,8 +12,16 @@ use sl_game::scp1509::{self, msg};
 use sl_game::waypoints::RelativePosition;
 
 fn inventories() -> Option<Inventories> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    let path = std::env::var_os("SLRUSTED_TEST_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"))
+        .join("world/items.json");
     if !path.exists() {
+        assert!(
+            std::env::var("SLRUSTED_STRICT_FIXTURES").as_deref() != Ok("1"),
+            "SCP-1509 items fixture required in strict mode: {}",
+            path.display()
+        );
         eprintln!("skipped: extracted items.json missing");
         return None;
     }
