@@ -1,5 +1,25 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 PB1 · Gate B native trace preparation · 17 December 2026
+
+Source `c11d9e63f8af5ed798ea8c72b175f7f2a34af92c` adds body-local affine
+panel registration and posing; one selected synthetic collision test passed
+with `cargo-proof`, receipt
+`D:/SLRusted-build-cache/proof-qa-c11d9e63-body/proof.json` SHA-256
+`55a1fbb20c938d0b5b61a64f18896aa2e6ed05e1e605d1377f970a76f9266fd3`.
+It does not connect the Gate B Animator or establish Rapier/client parity.
+
+Source `e0fac290b44289d1731f53f427e8011572856a58` adds an opt-in local
+Dedicated trace for two Gate B trips. It was built against the matching PB1
+Managed DLLs (Windows x64, .NET build: zero errors, nine existing deprecation
+warnings); private output
+`D:/SLRusted-Alpha5-PB1-QA-Fixes-artifacts-20261217/oracle-gateb/SLOracle.dll`
+has SHA-256 `d07247dd18ac7912e9d286de1bfd989ec0c7ca5e8dc25afcffc4f3bc86654d1`.
+The probe has not been run. Owner-operated offline capture is described in
+[client QA](CLIENT_QA_REQUIRED.md#gate-b-safety-collider--pending). Animator
+playback, blend validation, Gate B motion integration, release gate and the
+Windows QA candidate remain open.
+
 ## Alpha 5 PB1 · Gate B profile validation · 17 December 2026
 
 Source `2c20c3bef458c9a7eb557b7cf1715db3c9747d5f` reads and validates the

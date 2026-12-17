@@ -74,6 +74,20 @@ missing viewpoint NOT TESTED. Keep recordings and logs private.
 
 ### Gate B safety collider · pending
 
+Native pose capture required before accepting the Animator's fixed-update and
+transition sampling. Owner only: use a separate offline PB1 Dedicated profile
+with no Central connection; install the matching `SLOracle.dll` in that profile's
+LabAPI plugin directory. Set `SLORACLE_GATE_B_ANIM=1` and `SLORACLE_OUT` to an
+empty private output directory before starting the server; clear `SLORACLE_QUIT`
+unless the owner wants the existing automatic shutdown behaviour. The probe
+waits for map generation, then drives two Gate B trips and records late-frame
+samples of the chamber, platform, safety axis, barrier, Animator state, clip
+weights and fixed clock to `gate-b-animation-v1.json`. Do not run it on a live
+or production server: it moves the elevator. Preserve the full output privately,
+including any error if the cabin is not ready. Record the server DLL hash,
+probe DLL hash, seed and tick rate. Original-client rendering and Gate A remain
+separate checks.
+
 For a candidate that actually implements the animator, capture synchronized
 client video and server stderr with `SLRUSTED_ELEVATOR_TRACE=1`; record the
 candidate SHA, PB1 data revision, seed, tick rate and chamber net ID. Repeat
