@@ -438,9 +438,12 @@ impl Warhead {
             .filter(|s| s.time > 0 && s.additional.is_finite() && s.additional >= 0.0)
             .map(DeadmanScenario::scenario);
         let default_id = usize::try_from(b.settings.get("DefaultScenarioId")?.as_u64()?).ok()?;
+        // AlphaWarheadController.Start scans the serialized array in order and selects
+        // the first duration no greater than the absolute configured duration.
+        let duration = config.start_duration.unsigned_abs();
         let id = starts
             .iter()
-            .rposition(|s| s.time == config.start_duration)
+            .position(|s| s.time as u32 <= duration)
             .unwrap_or(default_id);
         if id >= starts.len() {
             return None;
@@ -497,20 +500,10 @@ impl Warhead {
     }
 
     /// `AlphaWarheadController` config values re-read on `ConfigFile.ReloadGameConfigs`.
-    /// The scenario of a running countdown is not re-selected (the C# keeps `CurScenario`);
+    /// The controller retains its current scenario until the next round;
     /// the automatic countdown re-arms when its time changes from disabled to enabled.
     pub fn reload_config(&mut self, config: Config) {
         let was_auto = self.config.auto_start;
-        if !self.in_progress() && config.start_duration != self.config.start_duration {
-            // Start: pick the scenario matching the new duration, else the default.
-            if let Some(id) = self
-                .starts
-                .iter()
-                .rposition(|s| s.time == config.start_duration)
-            {
-                self.scenario_id = id as u8;
-            }
-        }
         if was_auto <= 0.0 && config.auto_start > 0.0 && !self.detonated {
             self.automatic_available = true;
         }

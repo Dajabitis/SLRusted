@@ -74,7 +74,7 @@ fn countdown_cancel_resume_and_syncvar_wire_match_native_scenarios() {
     let default_scenario_id = behaviour.settings["DefaultScenarioId"].as_u64().unwrap() as u8;
     let selected_scenario_id = starts
         .iter()
-        .rposition(|(time, _)| *time == Config::default().start_duration)
+        .position(|(time, _)| *time <= Config::default().start_duration.abs())
         .map_or(default_scenario_id, |index| index as u8);
     let start_kind = schema.enum_value("WarheadScenarioType", "Start").unwrap() as u8;
     let mut server = MirrorServer::new(ServerConfig::default());
@@ -87,10 +87,12 @@ fn countdown_cancel_resume_and_syncvar_wire_match_native_scenarios() {
     assert!(bomb.start(&schema, &mut world, 100.0, false));
     let total = starts
         .iter()
-        .rev()
-        .find(|(time, _)| *time == Config::default().start_duration)
+        .find(|(time, _)| *time <= Config::default().start_duration.abs())
         .map_or_else(
-            || starts[0].1 + f64::from(starts[0].0),
+            || {
+                starts[usize::from(default_scenario_id)].1
+                    + f64::from(starts[usize::from(default_scenario_id)].0)
+            },
             |s| s.1 + f64::from(s.0),
         );
     assert!((bomb.remaining(100.0) - total).abs() < 0.01);
@@ -121,6 +123,75 @@ fn countdown_cancel_resume_and_syncvar_wire_match_native_scenarios() {
         .min_by_key(|(seconds, _)| *seconds)
         .unwrap();
     assert!((bomb.remaining(150.0) - (f64::from(resume.0) + resume.1)).abs() < 0.01);
+}
+
+#[test]
+fn pb1_start_duration_uses_first_eligible_scenario_and_reload_keeps_it() {
+    let Some((schema, templates)) = fixture() else {
+        assert!(
+            std::env::var_os("SLRUSTED_STRICT_FIXTURES").is_none(),
+            "warhead schema and identities are required in strict mode"
+        );
+        return;
+    };
+    let mut template = warhead_template(&templates).clone();
+    let index = template.behaviour_index(warhead::COMPONENT).unwrap();
+    template.behaviours[index].settings.insert(
+        "StartScenarios".into(),
+        serde_json::json!([
+            {"time": 120, "additional": 1.0},
+            {"time": 90, "additional": 2.0},
+            {"time": 70, "additional": 3.0}
+        ]),
+    );
+    template.behaviours[index]
+        .settings
+        .insert("DefaultScenarioId".into(), serde_json::json!(0));
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let id = world.spawn(&mut server, instantiate(&template), None, 0.0);
+    let config = Config {
+        start_duration: -95,
+        ..Config::default()
+    };
+    let mut bomb = Warhead::new(id, &template, config.clone()).unwrap();
+    bomb.reload_config(Config {
+        start_duration: 120,
+        ..config.clone()
+    });
+    assert!(bomb.start(&schema, &mut world, 100.0, false));
+    assert_eq!(bomb.remaining(100.0), 92.0);
+    let info_index = template.behaviours[index].sync_var_index("Info").unwrap();
+    let info = &world.get(id).unwrap().components[index]
+        .state()
+        .sync_vars
+        .get(info_index);
+    let mut reader = NetworkReader::new(info);
+    assert_eq!(reader.read_f64().unwrap(), 100.0);
+    assert_eq!(reader.read_u8().unwrap(), 1);
+    assert_eq!(reader.read_u8().unwrap(), 0);
+    assert_eq!(reader.remaining(), 0);
+
+    assert!(bomb.cancel(&schema, &mut world, 110.0));
+    let resume_duration = bomb.remaining(0.0);
+    bomb.reload_config(Config {
+        start_duration: 70,
+        ..config.clone()
+    });
+    assert_eq!(bomb.remaining(0.0), resume_duration);
+    assert!(bomb.start(&schema, &mut world, 150.0, false));
+    assert_eq!(bomb.remaining(150.0), resume_duration);
+
+    let fallback = Warhead::new(
+        id,
+        &template,
+        Config {
+            start_duration: 60,
+            ..config
+        },
+    )
+    .unwrap();
+    assert_eq!(fallback.remaining(0.0), 121.0);
 }
 
 #[test]
