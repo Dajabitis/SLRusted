@@ -416,6 +416,11 @@ impl Fixture {
         dt: f64,
         inputs: &[(ConnectionId, RelativePosition, bool)],
     ) -> Vec<(ConnectionId, u16)> {
+        self.advance_passenger_map(dt);
+        self.passenger_step_after_map(dt, inputs)
+    }
+
+    fn advance_passenger_map(&mut self, dt: f64) {
         self.t += dt;
         self.doors.update(&mut self.world, dt as f32);
         self.session.update_map_with_simulation(
@@ -424,6 +429,13 @@ impl Fixture {
             self.t,
             dt as f32,
         );
+    }
+
+    fn passenger_step_after_map(
+        &mut self,
+        dt: f64,
+        inputs: &[(ConnectionId, RelativePosition, bool)],
+    ) -> Vec<(ConnectionId, u16)> {
         for &(conn, position, jump) in inputs {
             let mut packet = NetworkWriter::new();
             SyncData {
@@ -2702,10 +2714,26 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         self, Ctx, HandlerKind, Handlers, Requests, Sender, ServerInfo, ServerRoles,
     };
     use sl_game::auth::{AuthSettings, Authentication};
-    use sl_game::geometry::scale;
+    use sl_game::geometry::{conjugate, scale};
 
+    let root = scp_fixtures::root();
     let mut f = Fixture::new_for_group(&[], group::GATE_B).expect("exact PB1 Gate B fixture");
-    let schema = sl_proto::Schema::load(&scp_fixtures::root().join("schema/schema.json")).unwrap();
+    let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
+    let role_data: Vec<HumanRoleData> =
+        serde_json::from_slice(&std::fs::read(root.join("world/roles.json")).unwrap()).unwrap();
+    let controller = role_data
+        .into_iter()
+        .find(|data| data.role == i32::from(role::CLASS_D))
+        .and_then(|data| data.movement)
+        .expect("exact Class-D CharacterController");
+    // All samples use the existing standing Class-D actor, no movement input or effect injection.
+    assert_eq!(f.session.scale(THROWER), [1.0; 3]);
+    const DT: f64 = 1.0 / 60.0;
+    f.map_at(1.25); // Outside PitDeath's first-second exemption, with the lift still Ready.
+    let passenger_local = rotate(
+        conjugate(f.chamber_rotation()),
+        sub(f.session.role(THROWER).unwrap().position, f.chamber()),
+    );
     let handlers = Handlers::new();
     let info = ServerInfo::default();
     let mut auth = Authentication::new(AuthSettings::default(), None);
@@ -2752,6 +2780,63 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
     assert_eq!(stops.len(), 2);
     assert_ne!(stops[0].0, stops[1].0);
     assert!(length(sub(stops[0].1, stops[1].1)) > 20.0);
+    let capsule_witness = |f: &Fixture, step: usize, level: usize| {
+        let actor = f.session.role(THROWER).unwrap();
+        let movement = f.session.fpc_state(THROWER);
+        let physics = f.session.physics().unwrap();
+        let mask = physics
+            .layers()
+            .colliding_with(physics.layers().index("Player").unwrap());
+        let half_axis = (controller.height / 2.0 - controller.radius).max(0.0);
+        let bottom = add(actor.position, [0.0, -half_axis, 0.0]);
+        // The same axial swept-sphere geometry used by PitKiller, but explicitly solid-only
+        // here. Ordinary floor contact is not proof of actual interpenetration or a lethal pit.
+        let solids: Vec<_> = physics
+            .sphere_cast_all(
+                bottom,
+                controller.radius,
+                [0.0, 1.0, 0.0],
+                2.0 * half_axis,
+                Filter::solid(mask),
+            )
+            .into_iter()
+            .map(|hit| {
+                let instance = physics.instance(hit.instance).unwrap();
+                (
+                    hit.instance,
+                    instance.group,
+                    instance.path.as_str(),
+                    hit.distance,
+                )
+            })
+            .collect();
+        let ids =
+            physics.pit_killer_contacts(actor.position, controller.radius, controller.height, mask);
+        let triggers: Vec<_> = (0..physics.instances().len() + physics.dynamic_count())
+            .filter_map(|index| physics.instance(index))
+            .filter_map(|instance| {
+                let id = instance.pit_killer.filter(|id| ids.contains(id))?;
+                Some((id, instance.group, instance.path.as_str()))
+            })
+            .collect();
+        assert!(
+            ids.iter()
+                .all(|id| triggers.iter().any(|(found, _, _)| found == id))
+        );
+        let pit = f.session.effect_intensity(THROWER, "PitDeath");
+        println!(
+            "gate-b-inside level={level} tick={step} t={:.6} phase={:?} \
+             chamber={:?} actor={:?} fpc={movement:?} solid={solids:?} triggers={triggers:?} \
+             pit_intensity={pit} alive={} squish_rpc_count={}",
+            f.t,
+            f.sequence(),
+            f.chamber(),
+            actor.position,
+            actor.is_alive(),
+            f.squish_rpcs.len()
+        );
+        (!ids.is_empty(), pit != 0, actor.is_alive())
+    };
     let witness = |f: &mut Fixture,
                    level: usize,
                    auth: &mut Authentication,
@@ -2773,19 +2858,56 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
             .map(|step| add(origin, scale(door.forward, 0.35 * step as f32)))
             .find(|&point| !physics.check_sphere(point, 0.35, mask))
             .expect("stock destination door has a clear outside pose");
+        let at = run(f, auth, roles, data, requests, "outside");
+        assert!(
+            length(sub(at, outside)) < 0.003,
+            "outside destination {level}, phase {:?}: {at:?} vs {outside:?}",
+            f.sequence()
+        );
         let inside = add(f.chamber(), [0.0, 0.8, 0.0]);
-        for (mode, expected) in [
-            ("outside", outside),
-            ("inside", inside),
-            ("outside", outside),
-        ] {
-            let at = run(f, auth, roles, data, requests, mode);
+        let at = run(f, auth, roles, data, requests, "inside");
+        assert!(
+            length(sub(at, inside)) < 0.003,
+            "inside destination {level}, phase {:?}: {at:?} vs {inside:?}",
+            f.sequence()
+        );
+        let accepted = f.session.fpc_state(THROWER).unwrap().position;
+        assert_eq!(accepted, f.session.waypoints.relative(inside));
+        // Authored Gate B bounds begin at local Y ~= 1.29 m. A raw stock root + world Y0.8 cannot
+        // enter that local volume at any rotation. This is intentionally not a safe ride point.
+        assert_ne!(accepted.waypoint, f.chamber_waypoint);
+        let (mut previous_contact, mut previous_effect, alive) = capsule_witness(f, 0, level);
+        assert!(
+            alive && !previous_effect,
+            "fixture entered with old PitDeath"
+        );
+        for step in 1..=4 {
+            let before = f.session.role(THROWER).unwrap().position;
+            let prior = f.session.fpc_state(THROWER).unwrap().position;
+            f.advance_passenger_map(DT);
+            if !f.session.waypoints.is_movable(prior.waypoint) {
+                let after_map = f.session.role(THROWER).unwrap().position;
+                assert_eq!(
+                    after_map, before,
+                    "non-passenger must not be carried by map update"
+                );
+            }
+            f.passenger_step_after_map(DT, &[]);
+            let (contact, effect, alive) = capsule_witness(f, step, level);
+            if !previous_contact && !previous_effect && !contact {
+                assert!(!effect, "PitDeath armed without a matching capsule trigger");
+            }
             assert!(
-                length(sub(at, expected)) < 0.003,
-                "{mode} destination {level}, phase {:?}: {at:?} vs {expected:?}",
+                alive,
+                "actual post-placement death at phase {:?}, destination {level}; inspect the capsule and trigger witness above",
                 f.sequence()
             );
+            previous_contact = contact;
+            previous_effect = effect;
         }
+        // Leave the bad standing location before the subsequent travel. Outside is separately
+        // checked against the destination door, never redefined to the current or nearest floor.
+        run(f, auth, roles, data, requests, "outside");
     };
 
     let start = f.level();
@@ -2805,8 +2927,46 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         let mut arriving = false;
         let mut ready = false;
         for _ in 0..1000 {
-            f.passenger_step(1.0 / 60.0, &[]);
+            f.passenger_step(DT, &[]);
             let phase = f.sequence();
+            if phase == Sequence::MovingAway && !moving {
+                // Positive same-rig control: the fixture's real Platform standing position does
+                // enter the waypoint bounds, and the map update carries it before the motor.
+                let at = f.chamber_point(passenger_local);
+                assert!(f.session.teleport(THROWER, at, &mut f.server, f.t));
+                let inside_frame = f.session.fpc_state(THROWER).unwrap().position;
+                assert_eq!(inside_frame.waypoint, f.chamber_waypoint);
+                let mut moved_with_chamber = false;
+                for _ in 0..8 {
+                    assert_eq!(f.sequence(), Sequence::MovingAway);
+                    let before_root = f.chamber();
+                    let before_actor = f.session.role(THROWER).unwrap().position;
+                    let local = rotate(
+                        conjugate(f.chamber_rotation()),
+                        sub(before_actor, before_root),
+                    );
+                    let frame = f.session.fpc_state(THROWER).unwrap().position;
+                    assert_eq!(frame.waypoint, f.chamber_waypoint);
+                    f.advance_passenger_map(DT);
+                    let carried = f.session.role(THROWER).unwrap().position;
+                    assert!(length(sub(carried, f.chamber_point(local))) < 0.003);
+                    assert_eq!(f.session.fpc_state(THROWER).unwrap().position, frame);
+                    f.passenger_step_after_map(DT, &[]);
+                    if length(sub(f.chamber(), before_root)) > 0.0001 {
+                        println!(
+                            "gate-b-platform-carry level={destination} t={:.6} accepted={frame:?} moved={:?}",
+                            f.t,
+                            sub(carried, before_actor)
+                        );
+                        moved_with_chamber = true;
+                        break;
+                    }
+                }
+                assert!(
+                    moved_with_chamber,
+                    "no actual chamber motion in carry control"
+                );
+            }
             if (phase == Sequence::MovingAway && !moving)
                 || (phase == Sequence::Arriving && !arriving)
                 || (phase == Sequence::Ready && moving && arriving)
