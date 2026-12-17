@@ -1,5 +1,21 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 PB1 · Gate B extracted animator · 17 December 2026
+
+Source `160fc3014efbf5574e247b91b0cdd5f6ef5ceff0` includes the Gate B
+Animator controller, both transform curves and transitions in normal elevator
+extraction. The selected private data root in the verification entry below has
+a newly extracted `world/elevators.json`, SHA-256
+`2f8b32a735519ca9cbd2dd66833d812c6953f6bf5a5b2c35a7d71b010ac9a00d`.
+Its animator section matched the independent private PB1 probe; extraction had
+zero typetree failures. The Python elevator-output and alarm-identity tests each
+passed one case. Gate B registration on this source and data passed one selected
+test with `cargo-proof`, receipt
+`D:/SLRusted-build-cache/proof-qa-160fc301-gateb/proof.json` SHA-256
+`6f9bc85685e3fe5af8eb4a00ccf83e6a3510bf05c0fa5b5144f7c5d5fa46871c`.
+Rust currently ignores the additional animation data: safety collider posing,
+Animator sampling/blending, their regressions and client QA are still open.
+
 ## Alpha 5 PB1 · scoped Windows verification · 17 December 2026
 
 Windows x64, source `c5bd0af655bed4fc8b8360b1e859099e8c00f1b0`, shared
