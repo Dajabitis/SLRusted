@@ -622,11 +622,12 @@ mod audio_log_tests {
         let mut server = MirrorServer::new(Default::default());
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let received = Arc::clone(&events);
-        server.plugin_events().subscribe(
-            move |event: &mut sl_plugin_api::AudioLogPlaybackStarted| {
+        server
+            .plugin_events()
+            .subscribe(move |event: &mut sl_plugin_api::AudioLogPlaybackStarted| {
                 received.lock().unwrap().push(event.audio_log_net_id);
-            },
-        );
+            })
+            .expect("record AudioLogPlaybackStarted");
         let missing = add_log(&mut game, &mut world, &mut server, &template, 0.0);
         assert!(
             !game.audio_log_handles(missing),

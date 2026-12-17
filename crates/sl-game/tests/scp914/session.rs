@@ -314,8 +314,8 @@ impl Fixture {
             0,
             "observations aren't replayed"
         );
-        let recorded = std::mem::take(&mut *recorder.0.lock().unwrap());
-        recorded
+        let mut captured = recorder.0.lock().unwrap();
+        std::mem::take(&mut *captured)
     }
 }
 
