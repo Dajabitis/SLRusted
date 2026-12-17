@@ -18,7 +18,7 @@ fn pb1_gate_b_registers_both_floors_and_spawns_diagonal_cabin() {
     let schema = Schema::load(&root.join("schema/schema.json")).expect("PB1 schema");
     let templates =
         Templates::load(&schema, &root.join("world/identities.json")).expect("PB1 identities");
-    let mapgen = MapGenData::load(&root.join("world/mapgen.json")).expect("PB1 mapgen data");
+    let mapgen = MapGenData::load(root.join("world/mapgen.json")).expect("PB1 mapgen data");
     let facility = MapGenerator::new(&mapgen).unwrap().generate(424242);
     let mut elevators =
         Elevators::new(ElevatorData::load(&root.join("world/elevators.json")).unwrap());
