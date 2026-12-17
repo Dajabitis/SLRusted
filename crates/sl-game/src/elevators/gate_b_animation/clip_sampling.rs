@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Profile, State};
 
+mod v2_capture;
+
 struct LocalRotations {
     platform: [f32; 4],
     safety: [f32; 4],
