@@ -4690,7 +4690,8 @@ impl Session {
         {
             return None;
         }
-        if let Some((held, _)) = self.inventories.as_ref().and_then(|inv| inv.current(conn))
+        let previous = self.inventories.as_ref().and_then(|inv| inv.current(conn));
+        if let Some((held, _)) = previous
             && held != serial
         {
             self.holster_scp1576(conn, held, players, world, server, now);
@@ -4699,6 +4700,14 @@ impl Session {
             .inventories
             .as_mut()?
             .select_serial(conn, serial, players, world)?;
+        // The stock holster callback sees the new selection. Do not retire the
+        // hat on a rejected request, and clear its visual before outgoing item
+        // events are dispatched or the next frame updates the wearables.
+        if let Some((held, crate::inventory::item::SCP268)) = previous
+            && self.scp268.remove_worn_on_holster(conn, held)
+        {
+            self.on_scp268_removed(conn, held, players, world);
+        }
         // Both stock usables inherit UsableItem.OnEquipped. The hat's timer
         // belongs to the owner, while the headset cooldown follows its serial.
         let remaining = match selected.1 {

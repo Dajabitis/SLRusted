@@ -86,6 +86,19 @@ impl Scp268 {
         self.worn.contains_key(&conn)
     }
 
+    /// Retire only the holstered hat; the owner's personal cooldown is independent.
+    pub(crate) fn remove_worn_on_holster(&mut self, conn: ConnectionId, serial: u16) -> bool {
+        if self
+            .worn
+            .get(&conn)
+            .is_some_and(|worn| worn.serial == serial)
+        {
+            self.worn.remove(&conn);
+            return true;
+        }
+        false
+    }
+
     /// `UsableItemsController.GetCooldown`: the remaining personal cooldown, in seconds.
     pub fn cooldown(&self, conn: ConnectionId, level_now: f64) -> f64 {
         self.equip_cooldown(conn, level_now).max(0.0)

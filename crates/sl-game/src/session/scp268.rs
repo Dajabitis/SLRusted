@@ -31,7 +31,7 @@ impl Session {
 
     /// `Scp268.SetState(false)`: the effect goes and a still held hat is holstered
     /// (`ServerSelectItem(0)`).
-    fn on_scp268_removed(
+    pub(super) fn on_scp268_removed(
         &mut self,
         conn: ConnectionId,
         serial: u16,

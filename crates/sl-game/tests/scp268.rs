@@ -273,6 +273,87 @@ fn pb1_scp268_reselect_sends_owner_cooldown_without_use_input() {
 }
 
 #[test]
+fn pb1_scp268_holster_clears_wear_immediately_without_resetting_cooldown() {
+    let mut s = setup().expect("required PB1 SCP-268 fixtures");
+    s.server.set_ready(1);
+    assert!(s.use_item(item::SCP268, 0.0));
+    let hat = s.session.inventories().unwrap().current(1).unwrap().0;
+    s.step(1.5);
+    let wearable = |s: &Setup| {
+        let (_, message) = s
+            .session
+            .inventories()
+            .unwrap()
+            .armor_snapshots(&s.players)
+            .into_iter()
+            .find(|(conn, _)| *conn == 1)
+            .unwrap();
+        let (_, body) = unpack(&message).unwrap();
+        body[4] & 1 != 0
+    };
+    let select = |s: &mut Setup, serial: u16| {
+        s.session.on_select_item(
+            1,
+            &serial.to_le_bytes(),
+            &s.players,
+            &mut s.world,
+            &mut s.server,
+            s.now,
+        )
+    };
+    assert!(wearable(&s));
+    assert_eq!(s.intensity("CustomPlayerEffects.Invisible"), 1);
+    assert_eq!(select(&mut s, hat), None);
+    assert_eq!(select(&mut s, u16::MAX), None);
+    assert!(wearable(&s));
+    assert_eq!(s.intensity("CustomPlayerEffects.Invisible"), 1);
+
+    s.session.inventories_mut().unwrap().give(
+        1,
+        item::MEDKIT,
+        1,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        s.now,
+    );
+    let medkit = s
+        .session
+        .inventories()
+        .unwrap()
+        .items(1)
+        .iter()
+        .find(|(_, ty)| *ty == item::MEDKIT)
+        .unwrap()
+        .0;
+    assert_eq!(select(&mut s, medkit), Some((medkit, item::MEDKIT)));
+    assert_eq!(s.intensity("CustomPlayerEffects.Invisible"), 0);
+    assert!(!wearable(&s));
+    s.step(6.5);
+    assert_eq!(
+        s.session.inventories().unwrap().current(1),
+        Some((medkit, item::MEDKIT))
+    );
+    assert_eq!(select(&mut s, hat), Some((hat, item::SCP268)));
+    s.server.flush(s.now);
+    let mut cooldowns = Vec::new();
+    while let Some(tx) = s.server.poll_transmit() {
+        for msg in unbatch(&tx.data).unwrap().1 {
+            let (id, body) = unpack(msg).unwrap();
+            if id == message_id(sl_game::scp268::COOLDOWN) {
+                cooldowns.push((
+                    tx.conn,
+                    u16::from_le_bytes(body[..2].try_into().unwrap()),
+                    f32::from_le_bytes(body[2..].try_into().unwrap()),
+                ));
+            }
+        }
+    }
+    assert_eq!(cooldowns, [(1, hat, 115.0)]);
+    println!("PB1_SCP268_HOLSTER_VERIFIED=1");
+}
+
+#[test]
 fn scp268_use_and_cooldown_follow_level_time_but_wear_uses_stopwatch() {
     let mut s = setup().expect("required PB1 SCP-268 fixtures");
     let step = |s: &mut Setup, real, level, dt| {
