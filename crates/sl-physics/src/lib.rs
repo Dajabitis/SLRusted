@@ -1510,13 +1510,18 @@ impl PhysicsWorld {
         true
     }
 
-    /// Apply authored-relative motions in a moving body's local frame.
+    /// Apply rigid authored-relative motions in a moving body's local frame.
     pub fn set_body_panel_affines(&mut self, id: u32, motions: &[(&str, Affine)]) -> bool {
         let Some(panel) = self.panels.get(&id).filter(|panel| panel.body == Some(id)) else {
             return false;
         };
         if motions.iter().any(|(_, motion)| {
-            motion.0.iter().flatten().any(|v| !v.is_finite()) || motion.inverse().is_none()
+            let columns: [Vec3; 3] =
+                std::array::from_fn(|i| [motion.0[0][i], motion.0[1][i], motion.0[2][i]]);
+            motion.0.iter().flatten().any(|v| !v.is_finite())
+                || (motion.determinant() - 1.0).abs() > 1e-4
+                || (0..3).any(|i| (dot(columns[i], columns[i]) - 1.0).abs() > 1e-4)
+                || (0..3).any(|i| ((i + 1)..3).any(|j| dot(columns[i], columns[j]).abs() > 1e-4))
         }) {
             return false;
         }
@@ -3594,6 +3599,12 @@ mod tests {
         let s = std::f32::consts::FRAC_1_SQRT_2;
         let rotation = Affine::from_pose([0.0; 3], [0.0, s, 0.0, s]);
         assert!(world.set_body_panel_affines(40, &[("Cabin/Platform", rotation)]));
+        assert!(
+            !world.set_body_panel_affines(
+                40,
+                &[("Cabin/Platform", Affine::scaling([2.0, 1.0, 1.0]))]
+            )
+        );
         assert!(!world.check_sphere([30.8, 5.0, 0.0], 0.05, u32::MAX));
         assert!(world.check_sphere([30.0, 5.0, 0.8], 0.05, u32::MAX));
         assert!(world.set_body_pose(40, [40.0, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
