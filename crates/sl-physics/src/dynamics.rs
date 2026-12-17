@@ -871,6 +871,10 @@ impl Dynamics {
         self.set_panel_poses(group, moved, false);
     }
 
+    pub(super) fn body_panel_affine_rotation(transform: &Affine) -> [f32; 4] {
+        geometry::split(transform).0.rotation.to_array()
+    }
+
     /// Like `set_group_panel_poses`, for leaves attached to a chamber's rigid body: their poses
     /// are local to that body, so the chamber's own motion still carries them.
     pub(super) fn set_body_panel_poses(&mut self, group: u32, moved: &[(usize, Vec3, [f32; 4])]) {

@@ -2250,10 +2250,13 @@ fn nuke_chamber_panels_move_in_query_and_rapier_worlds() {
 fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
-    use sl_game::geometry::{conjugate, dot, multiply, scale};
+    use sl_game::geometry::{conjugate, dot, multiply, normalized, scale};
+    use sl_physics::math::{Affine, cross, q_from_affine};
 
     const PLATFORM: &str = "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform";
     const BRIDGE: &str = "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform/Safety Rotation Axis/Bridge_safety";
+    const MIRROR: &str = "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform/Props/Side Mirrored/Server_RailGroundEnd";
+    const CAPSULE: &str = "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform/Props/Side Mirrored/Vertical Collider";
     const BRIDGE_CENTER: [f32; 3] = [0.0, -0.523_616_85, -0.012_412_074];
     const DT: f64 = 1.0 / 60.0;
     type Transform = ([f32; 3], [f32; 4]);
@@ -2320,6 +2323,47 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
         let body = dynamics.chamber_motion(id).unwrap();
         let inv_body = conjugate(body.rotation);
         let inv_query = conjugate(f.chamber_rotation());
+        let exactly_one = |path| {
+            let mut rows = query.iter().filter(|entry| entry.3 == path);
+            let row = rows.next().expect("authored Gate B descendant missing");
+            assert!(rows.next().is_none(), "{path} duplicated");
+            row.0
+        };
+
+        // This negative determinant is present in the shipped rail mesh,
+        // not an artificial mirrored fixture. Compare the real Rapier pose
+        // to the right-handed basis from the current Query affine.
+        let rail = phy.instance(exactly_one(MIRROR)).unwrap();
+        assert!(rail.transform.determinant() < 0.0 && rail.layer == 0 && !rail.trigger);
+        assert!(matches!(rail.shape, sl_physics::Shape::Mesh(_)));
+        let x = normalized(rail.transform.vector([1.0, 0.0, 0.0]));
+        let z = normalized(cross(x, rail.transform.vector([0.0, 1.0, 0.0])));
+        let y = cross(z, x);
+        let basis = Affine(std::array::from_fn(|i| [x[i], y[i], z[i], 0.0]));
+        let (_, rail_rotation) = phy.body_affine_panel_rapier_pose(id, MIRROR).unwrap();
+        same_rotation(
+            multiply(inv_query, q_from_affine(&basis)),
+            multiply(inv_body, rail_rotation),
+            0.999_99,
+        );
+
+        let cap = phy.instance(exactly_one(CAPSULE)).unwrap();
+        assert!(cap.layer == 0 && !cap.trigger);
+        let sl_physics::Shape::Capsule { a, b, .. } = cap.shape else {
+            panic!("expected authored Gate B capsule");
+        };
+        let (cap_center, cap_rotation) = phy.body_affine_panel_rapier_pose(id, CAPSULE).unwrap();
+        let query_axis = rotate(inv_query, normalized(sub(b, a)));
+        // Its originally baked direction-1 axis in body space is -Z.
+        let rapier_axis = rotate(inv_body, rotate(cap_rotation, [0.0, 0.0, -1.0]));
+        assert!(dot(query_axis, rapier_axis).abs() > 0.999_99);
+        assert!(
+            length(sub(
+                rotate(inv_query, sub(scale(add(a, b), 0.5), f.chamber())),
+                rotate(inv_body, sub(cap_center, body.position)),
+            )) < 0.003
+        );
+
         std::array::from_fn(|i| {
             let path = [PLATFORM, BRIDGE][i];
             let mut matching = query.iter().filter(|entry| entry.3 == path);

@@ -386,7 +386,7 @@ impl Shapes {
     }
 }
 
-fn split(affine: &Affine) -> (r::Pose, r::Matrix) {
+pub(super) fn split(affine: &Affine) -> (r::Pose, r::Matrix) {
     let columns = std::array::from_fn::<_, 3, _>(|i| {
         r::Vector::new(affine.0[0][i], affine.0[1][i], affine.0[2][i])
     });

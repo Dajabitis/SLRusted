@@ -1594,7 +1594,15 @@ impl PhysicsWorld {
             local.geometry = (shape, transform, layer, trigger, group, owner);
             local.panel_motions.clear();
             local.panel_center = [0.0; 3];
-            moved.push((entry.index, translation, q_from_affine(&transform)));
+            let rotation = match entry.shape {
+                // Primitives with embedded points were installed with an
+                // identity orientation; their baked axis follows only motion.
+                Shape::Sphere { .. } | Shape::Capsule { .. } => q_from_affine(motion),
+                // Match the exact basis used when Rapier baked the residual.
+                // A reflected mesh must not receive a different handed split.
+                Shape::Box | Shape::Mesh(_) => Dynamics::body_panel_affine_rotation(&transform),
+            };
+            moved.push((entry.index, translation, rotation));
         }
         if moved.is_empty() {
             return false;

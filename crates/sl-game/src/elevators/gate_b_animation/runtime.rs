@@ -2,7 +2,8 @@
 //! Its sequence follows ElevatorChamber.Update; the clip tracks advance on the
 //! PB1 fixed clock that occurs before the next Update, never on door progress.
 
-use sl_physics::{Affine, PhysicsWorld};
+use sl_physics::PhysicsWorld;
+use sl_physics::math::Affine;
 
 use super::super::{Sequence, qlerp};
 use super::{BRIDGE_COLLIDER, PLATFORM_COLLIDER, Profile, SAFETY_PATH, State};
