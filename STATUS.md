@@ -1,5 +1,25 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 PB1 · Gate B animator evidence · 17 December 2026
+
+`tools/asset-extract/pb1_gate_b_anim_probe.py` reads the original Dedicated
+controller, bindings, streamed coefficients, constants and local transforms.
+On the matching PB1 `resources.assets` it found five states and four AnyState
+transitions. The private output is
+`D:/SLRusted-QA-Logs-604e4f70/gate-b-animator-probe.json`, SHA-256
+`e2d7a8610727f560a1dee7b3bdbcd3e88eef157d50d54c6339d27d5db7b1a328`.
+Both Platform and its Safety Rotation Axis have rotation bindings; the safety
+collider inherits both. The animator starts in Moving Loop, is manually stepped
+by the chamber and uses nonzero blends for arrivals and departure-to-loop.
+This is asset inspection, not a Unity runtime pose trace. The correct server
+sampling of transitions, fixed updates and composed colliders is still open; no
+Bridge_safety collision fix or elevator acceptance is claimed.
+
+The opt-in `SLRUSTED_SCP1509_TRACE=1` diagnostic records one completed swing's
+server result, flesh RPC bool and direct hitmarker count. Its source is unbuilt
+and no client test has been performed. The [sound isolation procedure](CLIENT_QA_REQUIRED.md#scp-1509-sound-isolation--pending)
+separates server events from sounds heard by each client.
+
 ## Alpha 5 PB1 · source investigation · 17 December 2026
 
 The normal identities extractor now reads enabled same-object alarm triggers;
