@@ -438,6 +438,33 @@ impl FacilityObjects {
         self.explosion_alarms.on_exploded(position, rooms, physics);
     }
 
+    pub(crate) fn on_alarm_death(
+        &mut self,
+        victim_role: i8,
+        position: Vec3,
+        kill: &crate::damage::DamageHandler,
+        attacker_role: Option<i8>,
+        rooms: &Rooms,
+        physics: Option<&sl_physics::PhysicsWorld>,
+    ) {
+        use crate::roles::{is_fpc, team, team_of};
+        if !is_fpc(victim_role)
+            || matches!(
+                kill.kind,
+                crate::damage::Kind::Universal { .. }
+                    | crate::damage::Kind::Warhead
+                    | crate::damage::Kind::Scp956 { .. }
+            )
+            || kill.attacker.is_none()
+            || attacker_role.is_none_or(|role| {
+                matches!(team_of(role), team::FOUNDATION_FORCES | team::SCIENTISTS)
+            })
+        {
+            return;
+        }
+        self.explosion_alarms.on_death(position, rooms, physics);
+    }
+
     pub fn update(&mut self, schema: &Schema, world: &mut World, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             return;

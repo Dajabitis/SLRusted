@@ -23,11 +23,14 @@ SYNC = NAMESPACE + "EnvironmentalAlarmSync"
 ALARM = NAMESPACE + "EnvironmentalAlarm"
 TRIGGER = NAMESPACE + "ExplosionAlarmTrigger"
 MARKER = "explosion_alarm_trigger"
+DEATH_TRIGGER = NAMESPACE + "DeathAlarmTrigger"
+DEATH_MARKER = "death_alarm_trigger"
 FILE = "sharedassets2.assets"
 SOURCE_SHA = "ad5031c1bac055b8a87f4c1d67cc2124426d524aa4038ccd559a5fc79f75ebaf"
 DLL_SHA = "0a27e90cc12c3c1545eb43e5eaaa4fea746791bb412c89290ebc88587247f3aa"
 MAP_SHA = "5b6255059c6a55543cbc0c998d59f87cc70ab76efa454c91daaf61fb1022673f"
 IDENTITIES_SHA = "146194428ddbc86e8a389feaa05ca839a248d91976ec871415011ee3db367a49"
+QA_IDENTITIES_SHA = "ef34c73af81dd5215dc2b7d05cdf5f559769d005d6706e7247388490c75f5e1b"
 
 
 def digest(path: Path) -> str:
@@ -54,8 +57,10 @@ def build(data: Path, game: Path) -> tuple[dict, list[dict]]:
     identities = data / "world" / "identities.json"
     mapgen = data / "world" / "mapgen.json"
     for path, sha in ((game / FILE, SOURCE_SHA), (game / "Managed" / "Northwood.SCPSL.dll", DLL_SHA),
-                      (mapgen, MAP_SHA), (identities, IDENTITIES_SHA)):
+                      (mapgen, MAP_SHA)):
         require(digest(path) == sha, f"input pin mismatch: {path}")
+    require(digest(identities) in (IDENTITIES_SHA, QA_IDENTITIES_SHA),
+            f"input pin mismatch: {identities}")
     staged = json.loads(identities.read_text(encoding="utf-8"))
     room_entries: dict[tuple[str, str], set[str]] = {}
     for room in json.loads(mapgen.read_text(encoding="utf-8"))["rooms"].values():
@@ -86,11 +91,11 @@ def build(data: Path, game: Path) -> tuple[dict, list[dict]]:
             component = member.component.deref()
             if component.type.name == "MonoBehaviour":
                 script = ex.script_name(component)
-                if script in (TRIGGER, ALARM, SYNC, "Mirror.NetworkIdentity"):
+                if script in (TRIGGER, DEATH_TRIGGER, ALARM, SYNC, "Mirror.NetworkIdentity"):
                     require(script not in components and component.get_raw_data()[12] == 1,
                             f"ambiguous or disabled {script} at {path}")
                     components[script] = component
-        require(set(components) == {TRIGGER, ALARM, SYNC, "Mirror.NetworkIdentity"},
+        require(set(components) == {TRIGGER, DEATH_TRIGGER, ALARM, SYNC, "Mirror.NetworkIdentity"},
                 f"incomplete native same-object binding at {path}")
         require(components[TRIGGER].path_id == trigger.path_id, f"trigger identity mismatch at {path}")
         native = ex.typetree(components["Mirror.NetworkIdentity"], "Mirror.NetworkIdentity")
@@ -105,9 +110,12 @@ def build(data: Path, game: Path) -> tuple[dict, list[dict]]:
         require(len(bindings) == 1, f"ambiguous packaged sync component at {path}")
         binding = bindings[0]
         require(binding["path"] == obj.m_Name == row["object"] and binding["enabled"]
-                and binding["sync_vars"] == {"IsEnabled": 0} and MARKER not in binding["settings"],
+                and binding["sync_vars"] == {"IsEnabled": 0}
+                and binding["settings"].get(MARKER) in (None, True)
+                and DEATH_MARKER not in binding["settings"],
                 f"unexpected existing SyncVar or marker at {path}")
         binding["settings"][MARKER] = True
+        binding["settings"][DEATH_MARKER] = True
         seen.add(key)
         observations.append({
             "path": path,

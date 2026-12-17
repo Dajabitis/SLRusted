@@ -1,4 +1,4 @@
-//! Only the authored stock ExplosionAlarmTrigger; DeathAlarmTrigger is separate.
+//! Authored stock explosion and death triggers share each alarm's timer.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -12,6 +12,7 @@ use crate::{geometry::Vec3, geometry::sqr_distance, objects::set_sync_var, zones
 
 const ENVIRONMENTAL_ALARM: &str = "MapGeneration.Decoration.EnvironmentalAlarmSync";
 const EXPLOSION_ALARM_MARKER: &str = "explosion_alarm_trigger";
+const DEATH_ALARM_MARKER: &str = "death_alarm_trigger";
 const ACTIVE_VAR: &str = "IsEnabled";
 const DURATION: f32 = 20.0;
 const RANGE_SQR: f32 = 20.0 * 20.0;
@@ -23,6 +24,7 @@ struct Alarm {
     // AlarmTriggerBase binds RoomUtils.TryGetRoom once; the native fallback is its own transform.
     origin: Option<Vec3>,
     remaining: f32,
+    death_trigger: bool,
 }
 
 #[derive(Default)]
@@ -77,6 +79,11 @@ impl ExplosionAlarms {
                 position,
                 origin: None,
                 remaining: 0.0,
+                death_trigger: behaviour
+                    .settings
+                    .get(DEATH_ALARM_MARKER)
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true),
             },
         );
     }
@@ -87,10 +94,32 @@ impl ExplosionAlarms {
         rooms: &Rooms,
         physics: Option<&PhysicsWorld>,
     ) {
+        self.trigger(position, rooms, physics, false);
+    }
+
+    pub(super) fn on_death(
+        &mut self,
+        position: Vec3,
+        rooms: &Rooms,
+        physics: Option<&PhysicsWorld>,
+    ) {
+        self.trigger(position, rooms, physics, true);
+    }
+
+    fn trigger(
+        &mut self,
+        position: Vec3,
+        rooms: &Rooms,
+        physics: Option<&PhysicsWorld>,
+        death: bool,
+    ) {
         if !position.iter().all(|value| value.is_finite()) {
             return;
         }
         for alarm in self.0.values_mut() {
+            if death && !alarm.death_trigger {
+                continue;
+            }
             if alarm.origin.is_none() {
                 alarm.origin = rooms
                     .room_at(alarm.position, physics)

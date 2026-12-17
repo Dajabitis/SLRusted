@@ -211,6 +211,7 @@ fn pb1_authored_explosion_alarm_uses_native_state_and_independent_additive_time(
     // A real copy from an older extract with no marker cannot opt in by name/asset alone.
     let mut old = first_template.clone();
     old.behaviours[0].settings.remove(MARKER);
+    old.behaviours[0].settings.remove("death_alarm_trigger");
     let unmarked_id = world.spawn(&mut server, instantiate(&old), None, 0.0);
     session.register_facility_object(
         unmarked_id,
@@ -221,6 +222,100 @@ fn pb1_authored_explosion_alarm_uses_native_state_and_independent_additive_time(
         &mut world,
     );
     let ids = [first_id, second_id, unmarked_id];
+
+    // DeathAlarmTrigger uses the attacker's current team, not the footprint role.
+    // The test fixture is generated from the same PB1 prefab as the explosion trigger.
+    assert_eq!(
+        first_template.behaviours[0]
+            .settings
+            .get("death_alarm_trigger")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    let kill = DamageHandler {
+        attacker: Some(Attacker {
+            net_id: 1,
+            player_id: 1,
+            nickname: String::new(),
+            role: crate::roles::role::SCIENTIST,
+            unit_name_id: 0,
+        }),
+        damage: 100.0,
+        kind: Kind::Scp1509 {
+            move_direction: [0.0; 3],
+        },
+    };
+    for role in [
+        crate::roles::role::SCIENTIST,
+        crate::roles::role::FACILITY_GUARD,
+    ] {
+        session.facility.on_alarm_death(
+            crate::roles::role::CLASS_D,
+            edge,
+            &kill,
+            Some(role),
+            &session.rooms,
+            None,
+        );
+    }
+    session.facility.on_alarm_death(
+        crate::roles::role::CLASS_D,
+        edge,
+        &kill,
+        None,
+        &session.rooms,
+        None,
+    );
+    session.facility.on_alarm_death(
+        crate::roles::role::SCP_079,
+        edge,
+        &kill,
+        Some(crate::roles::role::CLASS_D),
+        &session.rooms,
+        None,
+    );
+    let environmental = DamageHandler {
+        attacker: Some(kill.attacker.clone().unwrap()),
+        damage: 100.0,
+        kind: Kind::Warhead,
+    };
+    session.facility.on_alarm_death(
+        crate::roles::role::CLASS_D,
+        edge,
+        &environmental,
+        Some(crate::roles::role::CLASS_D),
+        &session.rooms,
+        None,
+    );
+    session.facility.on_alarm_death(
+        crate::roles::role::CLASS_D,
+        [edge[0], edge[1] - 0.125, edge[2]],
+        &kill,
+        Some(crate::roles::role::CLASS_D),
+        &session.rooms,
+        None,
+    );
+    session.facility.update(&schema, &mut world, 0.0);
+    assert!(deltas(&mut world, 1, 0.1, &ids).is_empty());
+
+    session.facility.on_alarm_death(
+        crate::roles::role::CLASS_D,
+        edge,
+        &kill,
+        Some(crate::roles::role::CLASS_D),
+        &session.rooms,
+        None,
+    );
+    session.facility.update(&schema, &mut world, 0.0);
+    assert_eq!(deltas(&mut world, 1, 0.2, &ids), [(first_id, true)]);
+    // A grenade extends the very same timer; the unmarked identity never enables.
+    session
+        .facility
+        .on_explosion_grenade(edge, &session.rooms, None);
+    session.facility.update(&schema, &mut world, 20.0);
+    assert!(deltas(&mut world, 1, 0.3, &ids).is_empty());
+    session.facility.update(&schema, &mut world, 20.0);
+    assert_eq!(deltas(&mut world, 1, 0.4, &ids), [(first_id, false)]);
 
     let next = |s: &mut Session, w: &mut World, m: &mut MirrorServer, item, center, at, dt| {
         fire(s, &players, w, m, item, center, at);
@@ -338,6 +433,44 @@ fn pb1_authored_explosion_alarm_uses_native_state_and_independent_additive_time(
     session.facility.update(&schema, &mut world, 0.0);
     assert_eq!(
         world.get(new_id).unwrap().components[0]
+            .state()
+            .sync_vars
+            .get(0),
+        [0]
+    );
+
+    // An older extract can have the explosion marker without verified death metadata.
+    let mut explosion_only = first_template.clone();
+    explosion_only.behaviours[0]
+        .settings
+        .remove("death_alarm_trigger");
+    let old_id = world.spawn(&mut server, instantiate(&explosion_only), None, 46.0);
+    session.register_facility_object(
+        old_id,
+        &explosion_only,
+        first_location,
+        explosion_only.local_rotation,
+        Some(first_room),
+        &mut world,
+    );
+    session.facility.on_alarm_death(
+        crate::roles::role::CLASS_D,
+        edge,
+        &kill,
+        Some(crate::roles::role::CLASS_D),
+        &session.rooms,
+        None,
+    );
+    session.facility.update(&schema, &mut world, 0.0);
+    assert_eq!(
+        world.get(new_id).unwrap().components[0]
+            .state()
+            .sync_vars
+            .get(0),
+        [1]
+    );
+    assert_eq!(
+        world.get(old_id).unwrap().components[0]
             .state()
             .sync_vars
             .get(0),

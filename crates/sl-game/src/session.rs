@@ -9348,6 +9348,16 @@ impl Session {
                 .copied()
                 .find(|&c| players.get(c).is_some_and(|p| p.net_id == att.net_id))
         });
+        let attacker_role = attacker_conn.and_then(|conn| self.roles.get(&conn).map(|r| r.role));
+        // DeathAlarmTrigger observes the live victim and attacker's current role before teardown.
+        self.facility.on_alarm_death(
+            state.role,
+            state.position,
+            kill,
+            attacker_role,
+            &self.rooms,
+            self.physics.as_ref(),
+        );
         // `PlayerStats.OnAnyPlayerDied` fires before the ragdoll and the drops.
         self.mimicry_on_death(victim, kill, players, server, now);
         self.pocket_dimension.decayed(victim);

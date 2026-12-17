@@ -1,5 +1,24 @@
 # SLRusted — актуальное состояние
 
+## Alpha 5 PB1 · death alarm candidate · 17 December 2026
+
+An unbuilt source candidate handles `DeathAlarmTrigger` before victim role
+teardown, using the current attacker team and the shared explosion-alarm timer.
+The PB1 Dedicated prefab contains enabled death and explosion triggers on the
+same 14 verified identities. The updated pinned extractor produced a separate
+private overlay `D:/SLRusted-QA-Logs-604e4f70/identities-death-alarm-candidate.json`,
+SHA-256 `16402e1e8fa55a02702c58a6151359073ad48bd781b2eaec9c8253a4a8796be2`;
+existing QA data was not replaced. Its 14 marker pairs were checked. The
+extended PB1 fixture test is written but NOT RUN; compilation, strict gates and
+original-client QA remain pending. The candidate requires the new overlay;
+older data without its death marker does not enable death alarms.
+
+PB1 Gate B assets contain two floor-door panels plus an internal chamber panel;
+`ElevatorPanel.AssignChamber` assigns the latter to the chamber identity. This
+does not identify the owner's observed third panel or validate its position.
+The original cabin prefab contains the solid `Bridge_safety` collider; its
+animation and the reported door collision remain open.
+
 ## Alpha 5 PB1 · QA investigation on 604e4f70 · 17 December 2026
 
 Owner QA reports 26 PASS, 2 FAIL and 4 SKIP; the private archive and incomplete
