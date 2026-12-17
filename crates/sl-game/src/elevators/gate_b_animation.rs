@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 
+#[cfg(test)]
+mod clip_sampling;
+
 const PLATFORM: &str = "Trim_Elevator_GateB/Platform";
 const SAFETY: &str = "Trim_Elevator_GateB/Platform/Safety Rotation Axis";
 const STATES: [&str; 5] = [
