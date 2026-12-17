@@ -2634,6 +2634,13 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
                 const LATE: ConnectionId = 194;
                 f.server.on_connected(LATE, f.t);
                 f.world.on_ready(&mut f.server, LATE, f.t);
+                // Ready alone has no observer until normal AddPlayer creates it.
+                f.players
+                    .on_add_player(&mut f.world, &mut f.server, LATE, f.t)
+                    .unwrap()
+                    .unwrap();
+                f.session.on_player_added(LATE);
+                assert!(f.server.is_ready(LATE));
                 f.server.flush(f.t);
                 let mut count = 0;
                 while let Some(tx) = f.server.poll_transmit() {
