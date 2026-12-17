@@ -109,19 +109,30 @@ fn pb1_authored_explosion_alarm_uses_native_state_and_independent_additive_time(
     );
     let schema = Arc::new(Schema::load(&data.join("schema/schema.json")).unwrap());
     let templates = Templates::load(&schema, &overlay).unwrap();
+    let mapgen = MapGenData::load(data.join("world/mapgen.json")).unwrap();
+    let active_sources: std::collections::HashSet<&str> = mapgen
+        .rooms
+        .values()
+        .flat_map(|room| room.identities.iter())
+        .filter(|identity| identity.active)
+        .filter_map(|identity| identity.source_key.as_deref())
+        .collect();
     assert_eq!(
         templates
             .nested_by_source
-            .values()
-            .filter(|template| template.behaviours.iter().any(|b| {
-                b.script == ALARM
-                    && b.settings.get(MARKER).and_then(serde_json::Value::as_bool) == Some(true)
-            }))
+            .iter()
+            .filter(
+                |(source, template)| active_sources.contains(source.as_str())
+                    && template.behaviours.iter().any(|b| {
+                        b.script == ALARM
+                            && b.settings.get(MARKER).and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                    })
+            )
             .count(),
         14
     );
     // Selected objects must be reached through the same room/map registration as the server.
-    let mapgen = MapGenData::load(data.join("world/mapgen.json")).unwrap();
     let facility = MapGenerator::new(&mapgen).unwrap().generate(424242);
     let rooms = Rooms::new(&facility);
     let (objects, _) = map_objects(&facility, &templates);
