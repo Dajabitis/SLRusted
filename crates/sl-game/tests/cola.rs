@@ -298,6 +298,37 @@ fn pb1_first_anti_cola_with_scp1853_starts_poison() {
 }
 
 #[test]
+fn pb1_scp207_stack_does_not_reapply_cleared_scp1853_poison() {
+    let mut s = setup().expect("required PB1 cola fixtures");
+    s.drink(item::SCP1853);
+    assert!(s.session.effect_intensity(1, "Scp1853") > 0);
+    s.drink(item::SCP207);
+    assert_eq!(s.session.effect_intensity(1, "Scp207"), 1);
+    assert_eq!(s.session.effect_intensity(1, "Poisoned"), 1);
+
+    // Isolate the stock OnEnabled trigger: neutralize only the poison while
+    // both source effects remain active. SCP-500 would clear the cola too.
+    assert!(s.session.set_effect_state_for_test(
+        1,
+        "CustomPlayerEffects.Poisoned",
+        0,
+        0.0,
+        s.now,
+        &s.players,
+        &mut s.world,
+    ));
+    assert_eq!(s.session.effect_intensity(1, "Poisoned"), 0);
+    assert_eq!(s.session.effect_intensity(1, "Scp207"), 1);
+    assert!(s.session.effect_intensity(1, "Scp1853") > 0);
+
+    s.drink(item::SCP207);
+    assert_eq!(s.session.effect_intensity(1, "Scp207"), 2);
+    assert!(s.session.effect_intensity(1, "Scp1853") > 0);
+    assert_eq!(s.session.effect_intensity(1, "Poisoned"), 0);
+    println!("PB1_SCP207_STACK_POISON_VERIFIED=1");
+}
+
+#[test]
 fn mixing_the_colas_explodes_the_drinker() {
     let Some(mut s) = setup() else {
         return;
