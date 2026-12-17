@@ -2713,8 +2713,12 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
     use sl_game::admin::{
         self, Ctx, HandlerKind, Handlers, Requests, Sender, ServerInfo, ServerRoles,
     };
+    use std::sync::Mutex;
+
     use sl_game::auth::{AuthSettings, Authentication};
+    use sl_game::damage::translation;
     use sl_game::geometry::{conjugate, scale};
+    use sl_plugin_api::PlayerDied;
 
     let root = scp_fixtures::root();
     let mut f = Fixture::new_for_group(&[], group::GATE_B).expect("exact PB1 Gate B fixture");
@@ -2743,6 +2747,17 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
     let mut requests = Requests::default();
     let player_id = f.players.get(THROWER).unwrap().player_id;
     let group_name = sl_game::elevators::group_name(group::GATE_B);
+    let deaths = Arc::new(Mutex::new(Vec::new()));
+    let observed_deaths = deaths.clone();
+    let subscription = f
+        .server
+        .plugin_events()
+        .subscribe::<PlayerDied>(move |death| {
+            if death.connection_id == THROWER {
+                observed_deaths.lock().unwrap().push(death.translation);
+            }
+        })
+        .unwrap();
 
     let run = |f: &mut Fixture,
                auth: &mut Authentication,
@@ -2780,7 +2795,7 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
     assert_eq!(stops.len(), 2);
     assert_ne!(stops[0].0, stops[1].0);
     assert!(length(sub(stops[0].1, stops[1].1)) > 20.0);
-    let capsule_witness = |f: &Fixture, step: usize, level: usize| {
+    let capsule_witness = |f: &Fixture, stage: &str, step: usize, level: usize| {
         let actor = f.session.role(THROWER).unwrap();
         let movement = f.session.fpc_state(THROWER);
         let physics = f.session.physics().unwrap();
@@ -2825,7 +2840,7 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         );
         let pit = f.session.effect_intensity(THROWER, "PitDeath");
         println!(
-            "gate-b-inside level={level} tick={step} t={:.6} phase={:?} \
+            "gate-b-inside level={level} stage={stage} tick={step} t={:.6} phase={:?} \
              chamber={:?} actor={:?} fpc={movement:?} solid={solids:?} triggers={triggers:?} \
              pit_intensity={pit} alive={} squish_rpc_count={}",
             f.t,
@@ -2835,7 +2850,10 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
             actor.is_alive(),
             f.squish_rpcs.len()
         );
-        (!ids.is_empty(), pit != 0, actor.is_alive())
+        let lower_pit = triggers.iter().any(|(_, group, path)| {
+            *group != f.chamber_net_id() && path.ends_with("Pit Killer (1)")
+        });
+        (!ids.is_empty(), lower_pit, pit != 0, actor.is_alive())
     };
     let witness = |f: &mut Fixture,
                    level: usize,
@@ -2876,12 +2894,29 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         // Authored Gate B bounds begin at local Y ~= 1.29 m. A raw stock root + world Y0.8 cannot
         // enter that local volume at any rotation. This is intentionally not a safe ride point.
         assert_ne!(accepted.waypoint, f.chamber_waypoint);
-        let (mut previous_contact, mut previous_effect, alive) = capsule_witness(f, 0, level);
+        let deaths_before = deaths.lock().unwrap().len();
+        let stationary = f.sequence() == Sequence::Ready;
+        let (mut previous_contact, lower_pit, mut previous_effect, alive) =
+            capsule_witness(f, "placed", 0, level);
         assert!(
             alive && !previous_effect,
             "fixture entered with old PitDeath"
         );
-        for step in 1..=4 {
+        if stationary {
+            // Independent native-geometry replay for this seed: the lower raw pose overlaps
+            // the room's authored pit, not a Gate B chamber collider. The surface pose does not.
+            assert_eq!(lower_pit, level == 0);
+            if level == 1 {
+                assert!(
+                    !previous_contact,
+                    "unexpected pit at surface stock placement"
+                );
+            }
+        }
+        let max_steps = if stationary && level == 0 { 78 } else { 4 };
+        let mut witnessed_pit = previous_contact;
+        let mut witnessed_effect = false;
+        for step in 1..=max_steps {
             let before = f.session.role(THROWER).unwrap().position;
             let prior = f.session.fpc_state(THROWER).unwrap().position;
             f.advance_passenger_map(DT);
@@ -2892,18 +2927,49 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
                     "non-passenger must not be carried by map update"
                 );
             }
+            let (pre_motor, _, _, _) = capsule_witness(f, "map", step, level);
             f.passenger_step_after_map(DT, &[]);
-            let (contact, effect, alive) = capsule_witness(f, step, level);
-            if !previous_contact && !previous_effect && !contact {
+            let (contact, _, effect, alive) = capsule_witness(f, "committed", step, level);
+            witnessed_pit |= pre_motor || contact;
+            witnessed_effect |= effect;
+            if !previous_contact && !previous_effect && !pre_motor && !contact {
                 assert!(!effect, "PitDeath armed without a matching capsule trigger");
             }
-            assert!(
-                alive,
-                "actual post-placement death at phase {:?}, destination {level}; inspect the capsule and trigger witness above",
-                f.sequence()
-            );
+            if !alive {
+                let observed = deaths.lock().unwrap();
+                assert_eq!(
+                    &observed[deaths_before..],
+                    &[translation::CRUSHED],
+                    "unexpected post-placement death (see matching trigger, phase and tick above)"
+                );
+                assert!(witnessed_pit, "crushed without an observed pit contact");
+                println!(
+                    "gate-b-crushed level={level} tick={step} t={:.6} phase={:?}",
+                    f.t,
+                    f.sequence()
+                );
+                drop(observed);
+                // Ordinary new life for the remaining diagnostic scenarios; never suppress
+                // PitDeath or move this life out of the trigger before recording the result.
+                f.session.set_role(
+                    THROWER,
+                    role::CLASS_D,
+                    &f.players,
+                    &mut f.world,
+                    &mut f.server,
+                    f.t,
+                    &mut StdRng::seed_from_u64(7),
+                );
+                break;
+            }
             previous_contact = contact;
             previous_effect = effect;
+        }
+        if stationary && level == 0 {
+            println!(
+                "gate-b-lower-pit observed_trigger={witnessed_pit} observed_effect={witnessed_effect} crushed={}",
+                deaths.lock().unwrap().len() > deaths_before
+            );
         }
         // Leave the bad standing location before the subsequent travel. Outside is separately
         // checked against the destination door, never redefined to the current or nearest floor.
@@ -2989,6 +3055,7 @@ fn pb1_gate_b_ra_teleport_uses_live_pivot_and_destination_floor() {
         }
         assert!(moving && arriving && ready, "destination {destination}");
     }
+    assert!(f.server.plugin_events().unsubscribe(subscription));
     println!("PB1_GATE_B_RA_TELEPORT_POSES_CHECKED=1");
 }
 
