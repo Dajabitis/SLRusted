@@ -72,6 +72,14 @@ impl Fixture {
     }
 
     fn new_for_group(kinds: &[i32], group: i32) -> Option<Self> {
+        Self::new_for_group_with_reinstall(kinds, group, false).map(|(fixture, _)| fixture)
+    }
+
+    fn new_for_group_with_reinstall(
+        kinds: &[i32],
+        group: i32,
+        prepare_fresh_physics: bool,
+    ) -> Option<(Self, Option<sl_physics::PhysicsWorld>)> {
         let root = scp_fixtures::root();
         let paths = [
             root.join("schema/schema.json"),
@@ -155,19 +163,24 @@ impl Fixture {
         let collider_data = ColliderFile::load(&paths[4]).unwrap();
         let mut panels = doors.panel_motions();
         panels.extend(elevators.chamber_panel_motions());
-        let (physics, missing) = build_collisions(
-            &collider_data,
-            &facility,
-            &owners,
-            Extras {
-                chambers: &elevators.chamber_prefabs(),
-                door_panels: Some(&panels),
-                duplicate_owners: Some(&duplicate_owners),
-                ..Extras::default()
-            },
-        )
-        .unwrap();
-        assert!(missing.is_empty(), "{missing:?}");
+        let make_physics = || {
+            let (physics, missing) = build_collisions(
+                &collider_data,
+                &facility,
+                &owners,
+                Extras {
+                    chambers: &elevators.chamber_prefabs(),
+                    door_panels: Some(&panels),
+                    duplicate_owners: Some(&duplicate_owners),
+                    ..Extras::default()
+                },
+            )
+            .unwrap();
+            assert!(missing.is_empty(), "{missing:?}");
+            physics
+        };
+        let physics = make_physics();
+        let replacement = prepare_fresh_physics.then(make_physics);
 
         let roles: Vec<HumanRoleData> =
             serde_json::from_reader(std::fs::File::open(&paths[6]).unwrap()).unwrap();
@@ -238,24 +251,27 @@ impl Fixture {
         assert_eq!(floor.owner, ELEVATOR_OWNER);
         let floor_height = floor.point[1] - at[1];
         assert!(session.teleport(THROWER, inside, &mut server, 0.0));
-        Some(Self {
-            world,
-            server,
-            doors,
-            players,
-            session,
-            chamber_index,
-            floor_height,
-            chamber_waypoint,
-            heg_template,
-            heg_asset,
-            weights,
-            blasts: Vec::new(),
-            physics_rpcs: Vec::new(),
-            squish_rpcs: Vec::new(),
-            stand: 1.0,
-            t: 0.0,
-        })
+        Some((
+            Self {
+                world,
+                server,
+                doors,
+                players,
+                session,
+                chamber_index,
+                floor_height,
+                chamber_waypoint,
+                heg_template,
+                heg_asset,
+                weights,
+                blasts: Vec::new(),
+                physics_rpcs: Vec::new(),
+                squish_rpcs: Vec::new(),
+                stand: 1.0,
+                t: 0.0,
+            },
+            replacement,
+        ))
     }
 
     fn chamber(&self) -> [f32; 3] {
@@ -2248,6 +2264,8 @@ fn nuke_chamber_panels_move_in_query_and_rapier_worlds() {
 #[test]
 #[ignore = "requires the exact PB1 fixture with exported Gate B Animator and colliders"]
 fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
+    use std::collections::BTreeSet;
+
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
     use sl_game::geometry::{conjugate, dot, multiply, normalized, scale};
@@ -2259,6 +2277,23 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
     const CAPSULE: &str = "DiagonalCargoElevator_GateB/Trim_Elevator_GateB/Platform/Props/Side Mirrored/Vertical Collider";
     const BRIDGE_CENTER: [f32; 3] = [0.0, -0.523_616_85, -0.012_412_074];
     const DT: f64 = 1.0 / 60.0;
+    const PB1_FIXED: f64 = 0.019_999_992_102_384_567;
+    const POINTS: [(Sequence, u64); 14] = [
+        (Sequence::DoorClosing, 4),
+        (Sequence::DoorClosing, 12),
+        (Sequence::DoorClosing, 24),
+        (Sequence::DoorClosing, 40),
+        (Sequence::MovingAway, 70),
+        (Sequence::MovingAway, 118),
+        (Sequence::MovingAway, 180),
+        (Sequence::Arriving, 350),
+        (Sequence::Arriving, 430),
+        (Sequence::Arriving, 530),
+        (Sequence::DoorOpening, 8),
+        (Sequence::DoorOpening, 17),
+        (Sequence::DoorOpening, 28),
+        (Sequence::DoorOpening, 42),
+    ];
     type Transform = ([f32; 3], [f32; 4]);
 
     #[derive(Deserialize)]
@@ -2269,6 +2304,7 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
     struct NativeFrame {
         sequence: String,
         destination: usize,
+        fixed_time: f64,
         root: NativePose,
         platform: NativePose,
         barrier: NativePose,
@@ -2294,12 +2330,7 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
         "44281f52f0ed1ae616fe0d0a9400b196fc5f223e3276654dd06290001e2046db"
     );
     let native: Native = serde_json::from_slice(&bytes).unwrap();
-    let expected = |level: usize| {
-        let row: &NativeFrame = native
-            .samples
-            .iter()
-            .find(|row| row.destination == level && row.sequence == "Ready")
-            .unwrap();
+    let expected = |row: &NativeFrame| {
         let point = |pose: &NativePose, offset| {
             let inverse = conjugate(row.root.world_rotation);
             let pos = add(pose.world_position, rotate(pose.world_rotation, offset));
@@ -2314,12 +2345,64 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
         ]
     };
 
+    let native_sample = |level: usize, sequence: Sequence, elapsed: u64| {
+        let phase = match sequence {
+            Sequence::DoorClosing => "DoorClosing",
+            Sequence::MovingAway => "MovingAway",
+            Sequence::Arriving => "Arriving",
+            Sequence::DoorOpening => "DoorOpening",
+            _ => panic!("unsupported native sample phase"),
+        };
+        let start = if sequence == Sequence::DoorOpening {
+            "DoorOpening"
+        } else {
+            "DoorClosing"
+        };
+        let rows = || native.samples.iter().filter(|row| row.destination == level);
+        let origin = rows().find(|row| row.sequence == start).unwrap().fixed_time;
+        rows()
+            .find(|row| {
+                row.sequence == phase
+                    && ((row.fixed_time - origin) / PB1_FIXED).round() as u64 == elapsed
+            })
+            .expect("exact native phase/tick is absent")
+    };
+
     let samples = |f: &Fixture, check_query: bool| -> [Transform; 2] {
         let id = f.chamber_net_id();
         let phy = f.session.physics().unwrap();
         let dynamics = phy.dynamics().unwrap();
         let query = phy.group_panel_poses(id);
         assert_eq!(query.len(), 43, "Gate B lost or duplicated authored solids");
+        assert_eq!(dynamics.group_colliders(id), (42, 42));
+        let mut paths = BTreeSet::new();
+        let mut layer16 = 0;
+        for &(index, _, _, path) in &query {
+            assert!(paths.insert(path), "duplicated exact path {path}");
+            assert!(
+                path == PLATFORM
+                    || path
+                        .strip_prefix(PLATFORM)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            );
+            let instance = phy.instance(index).unwrap();
+            assert_eq!(instance.owner, ELEVATOR_OWNER);
+            assert!(!instance.trigger);
+            if instance.layer == 16 {
+                assert!(path.ends_with("/Cargo/Atlas_Wood_Cardboard_Miliitarycratehigh"));
+                assert!(phy.body_affine_panel_rapier_pose(id, path).is_none());
+                layer16 += 1;
+            } else {
+                assert_eq!(instance.layer, 0);
+                assert!(
+                    phy.body_affine_panel_rapier_pose(id, path).is_some(),
+                    "unmatched {path}"
+                );
+            }
+        }
+        // Layer 16 is intentionally excluded by the exact pickup collision
+        // mask; all 42 Default-layer solids have an actual Rapier counterpart.
+        assert_eq!(layer16, 1);
         let body = dynamics.chamber_motion(id).unwrap();
         let inv_body = conjugate(body.rotation);
         let inv_query = conjugate(f.chamber_rotation());
@@ -2414,17 +2497,44 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
             (local_position, local_rotation)
         })
     };
-    let match_ready = |f: &Fixture| {
-        assert_eq!(f.sequence(), Sequence::Ready);
-        for (pose, native) in samples(f, true).into_iter().zip(expected(f.level())) {
+    let compare = |f: &Fixture, row: &NativeFrame| {
+        for (pose, native) in samples(f, true).into_iter().zip(expected(row)) {
+            let error_m = length(sub(pose.0, native.0));
+            let (a, b) = (pose.1.map(f64::from), native.1.map(f64::from));
+            let norm = |q: [f64; 4]| q.into_iter().map(|x| x * x).sum::<f64>().sqrt();
+            let sign = if a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>() < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            let chord = a
+                .iter()
+                .zip(b)
+                .map(|(x, y)| (x / norm(a) - sign * y / norm(b)).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let error_deg = (4.0 * (0.5 * chord).min(1.0).asin()).to_degrees();
             assert!(
-                length(sub(pose.0, native.0)) < 0.003,
-                "pose: {pose:?}; native: {native:?}"
+                error_m < 0.003 && error_deg < 0.015,
+                "destination {} {:?} native fixed {}: {error_m} m, {error_deg} deg; query {pose:?}; native {native:?}",
+                f.level(),
+                f.sequence(),
+                row.fixed_time
             );
-            same_rotation(pose.1, native.1, 0.999_99);
         }
     };
-    let mut f = Fixture::new_for_group(&[], group::GATE_B).expect("exact PB1 Gate B fixture");
+    let match_ready = |f: &Fixture| {
+        assert_eq!(f.sequence(), Sequence::Ready);
+        let row = native
+            .samples
+            .iter()
+            .find(|row| row.destination == f.level() && row.sequence == "Ready")
+            .unwrap();
+        compare(f, row);
+    };
+    let (mut f, mut fresh_physics) =
+        Fixture::new_for_group_with_reinstall(&[], group::GATE_B, true)
+            .expect("exact PB1 Gate B fixture");
     assert_eq!(f.session.elevators().level_count(group::GATE_B), 2);
     match_ready(&f);
 
@@ -2437,29 +2547,49 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
         .unwrap();
     let other_pose = f.session.elevators().chamber_poses().nth(other).unwrap();
     let mut observed = false;
-    for target in [1 - start, start] {
-        let rest = samples(&f, false);
+    for (trip, target) in [1 - start, start, 1 - start, start].into_iter().enumerate() {
         f.session
             .set_elevator_destination(group::GATE_B, target, false, &mut f.world);
         let mut departed = false;
-        let mut seen_motion = false;
-        let mut checked_phases = [false; 3];
+        let mut checked = [false; POINTS.len()];
+        let ticks = |seconds: f64| (seconds / PB1_FIXED).floor() as u64;
+        let mut start_departure = None;
+        let mut start_arrival = None;
+        let mut reinstalled = false;
         for _ in 0..1000 {
             f.passenger_step(DT, &[]);
             assert_eq!(f.chamber_net_id(), id);
             departed |= f.sequence() != Sequence::Ready;
-            let phase = match f.sequence() {
-                Sequence::MovingAway => Some(0),
-                Sequence::Arriving => Some(1),
-                Sequence::DoorOpening => Some(2),
-                _ => None,
-            };
-            if let Some(phase) = phase
-                && !checked_phases[phase]
-            {
-                let during = samples(&f, true);
-                seen_motion |= length(sub(during[1].0, rest[1].0)) > 0.05;
-                checked_phases[phase] = true;
+            let tick = ticks(f.t);
+            if f.sequence() == Sequence::DoorClosing && start_departure.is_none() {
+                start_departure = Some(tick);
+            }
+            if f.sequence() == Sequence::DoorOpening && start_arrival.is_none() {
+                start_arrival = Some(tick);
+            }
+            for (i, (phase, offset)) in POINTS.into_iter().enumerate() {
+                let origin = if phase == Sequence::DoorOpening {
+                    start_arrival
+                } else {
+                    start_departure
+                };
+                if f.sequence() == phase
+                    && !checked[i]
+                    && origin.is_some_and(|o| tick - o == offset)
+                {
+                    let row = native_sample(target, phase, offset);
+                    compare(&f, row);
+                    checked[i] = true;
+                    if trip == 2 && phase == Sequence::MovingAway && offset == 118 {
+                        // Replace the real collision world on the same living
+                        // Session at an active pose, not just at an endpoint.
+                        let new_world = fresh_physics.take().expect("fresh raw collision world");
+                        f.session.set_physics(new_world, &f.world);
+                        f.session.sync_door_physics(&f.world, &f.doors);
+                        compare(&f, row);
+                        reinstalled = true;
+                    }
+                }
             }
             if f.sequence() == Sequence::MovingAway && !observed {
                 let before = samples(&f, false);
@@ -2495,23 +2625,24 @@ fn pb1_gate_b_platform_and_bridge_move_in_both_collision_worlds() {
             departed && f.sequence() == Sequence::Ready,
             "trip did not finish"
         );
-        assert!(checked_phases.into_iter().all(|visited| visited));
-        // Bridge motion is observed only on the departing/arriving Surface
-        // side; Entrance's authored Safety axis is meant to stay down.
-        let changed_at_stop = length(sub(samples(&f, false)[1].0, rest[1].0)) > 0.05;
-        assert!(seen_motion || changed_at_stop);
+        assert!(
+            checked.into_iter().all(|visited| visited),
+            "trip {trip} missed a native witness"
+        );
+        if trip == 2 {
+            assert!(reinstalled);
+        }
         assert_eq!(
             f.session.elevators().chamber_poses().nth(other),
             Some(other_pose)
         );
     }
-    assert!(observed);
+    assert!(observed && fresh_physics.is_none());
 
-    // Rebuild by the same scene installation entry points while the old
-    // scene still exists. No authored collider can be reused across worlds.
-    let replacement = Fixture::new_for_group(&[], group::GATE_B).expect("fresh world");
+    // Production round recreation builds a new Session. Repeat the fresh
+    // entry points while the old fixture still owns its packed colliders.
+    let replacement = Fixture::new_for_group(&[], group::GATE_B).expect("fresh session");
     match_ready(&replacement);
-    assert_eq!(samples(&f, false).len(), samples(&replacement, false).len());
     println!("PB1_GATE_B_QUERY_RAPIER_VERIFIED=1");
 }
 
