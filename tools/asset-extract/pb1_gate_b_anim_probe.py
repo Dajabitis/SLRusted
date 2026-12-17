@@ -8,7 +8,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chopper import _binding_curves, _streamed_frames
 from door_anim import _crc_path
-from extract import Extractor
 from identities import _transform
 
 SCRIPT = "Interactables.Interobjects.DiagonalCargoElevatorChamber"
@@ -16,8 +15,7 @@ PREFAB = "DiagonalCargoElevator_GateB"
 PATHS = ("Trim_Elevator_GateB/Platform", "Trim_Elevator_GateB/Platform/Safety Rotation Axis")
 
 
-def probe(data_dir):
-    ex = Extractor(data_dir)
+def probe_extractor(ex):
     env = ex.load("resources.assets")
     found = [(obj, ex.game_object(obj)) for _, obj, _ in ex.monobehaviours(env, {SCRIPT})
              if ex.game_object(obj) is not None and ex.game_object(obj).m_Name == PREFAB]
@@ -94,4 +92,6 @@ def probe(data_dir):
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("usage: python -I pb1_gate_b_anim_probe.py <Dedicated SCPSL_Data>")
-    print(json.dumps(probe(Path(sys.argv[1])), indent=2, allow_nan=False))
+    from extract import Extractor
+
+    print(json.dumps(probe_extractor(Extractor(Path(sys.argv[1]))), indent=2, allow_nan=False))

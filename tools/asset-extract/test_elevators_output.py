@@ -22,7 +22,11 @@ class FakeExtractor:
 
 class ElevatorOutputTest(unittest.TestCase):
     def test_targeted_runs_write_elevator_data(self):
-        expected = {"default": {"object": "test", "door_panels": []}, "custom": []}
+        expected = {
+            "default": {"object": "test", "door_panels": []},
+            "custom": [{"group": 1, "chamber": {"object": "DiagonalCargoElevator_GateB",
+                       "gate_b_animation": {"default": "Moving Loop", "states": []}}}],
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "schema").mkdir()

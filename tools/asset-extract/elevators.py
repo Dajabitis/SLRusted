@@ -123,7 +123,7 @@ def _chamber(ex, owner, ref) -> dict:
         settings = ex.typetree(handler, ex.script_name(handler))
         spawnpoint_destination_level = settings["<SpawnpointDestinationLevel>k__BackingField"]
         reset_destination_level = settings.get("<ResetDestinationLevel>k__BackingField")
-    return {
+    result = {
         "asset_id": asset_id,
         "object": go.m_Name,
         "chamber_kind": script,
@@ -147,6 +147,11 @@ def _chamber(ex, owner, ref) -> dict:
         "spawnpoint_destination_level": spawnpoint_destination_level,
         "reset_destination_level": reset_destination_level,
     }
+    if go.m_Name == "DiagonalCargoElevator_GateB" and script == "Interactables.Interobjects.DiagonalCargoElevatorChamber":
+        from pb1_gate_b_anim_probe import probe_extractor
+
+        result["gate_b_animation"] = probe_extractor(ex)
+    return result
 
 
 def extract_elevators(ex, scene_file: str) -> dict:
