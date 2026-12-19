@@ -2574,11 +2574,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         &config.slforge,
         &game_settings.toml_keys,
     ) {
-        Ok(installation) => slforge::Runtime::start(
-            &installation.settings,
-            installation.scopes,
-            &mut driver.mirror,
-        ),
+        Ok(installation) => {
+            if let Some(error) = &installation.embedded_root_refusal {
+                log(format!("SLForge embedded scope refused: {error}; ordinary plugins unchanged"));
+            }
+            slforge::Runtime::start(
+                &installation.settings,
+                installation.scopes,
+                &mut driver.mirror,
+            )
+        }
         Err(error) => {
             log(format!("SLForge initialization failed: {error}"));
             None

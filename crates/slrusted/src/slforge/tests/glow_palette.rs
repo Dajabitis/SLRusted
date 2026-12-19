@@ -114,6 +114,7 @@ fn embedded_glow_palette_reaches_rust_from_negotiated_csharp() {
         dependencies: Vec::new(),
         configs: root.join("configs"),
         data,
+        embedded_root: None,
     };
     // This constructs only an in-memory server/event bus, not a driver or socket.
     let mut server = MirrorServer::new(Default::default());

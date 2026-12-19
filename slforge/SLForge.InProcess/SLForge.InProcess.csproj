@@ -7,4 +7,5 @@
     <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../SLForge.SDK/SLForge.SDK.csproj" /></ItemGroup>
+  <ItemGroup><Compile Include="../ManifestFormat/BoundedManifestResource.cs" Link="ManifestFormat/BoundedManifestResource.cs" /></ItemGroup>
 </Project>

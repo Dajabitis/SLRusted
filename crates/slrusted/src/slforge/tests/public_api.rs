@@ -154,6 +154,7 @@ impl Harness {
             dependencies: vec![],
             configs: root.join("configs"),
             data: root.join("data"),
+            embedded_root: None,
         };
         let settings = SlForgeSettings {
             enabled: true,

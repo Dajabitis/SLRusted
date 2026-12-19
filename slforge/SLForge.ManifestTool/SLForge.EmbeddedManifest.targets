@@ -1,0 +1,73 @@
+<Project>
+  <!-- Explicitly imported projects opt into these CLI build/publish checks, even when embedding is false; legacy projects do not import this. -->
+  <PropertyGroup>
+    <SLForgeEmbedPluginManifest Condition="'$(SLForgeEmbedPluginManifest)' == ''">false</SLForgeEmbedPluginManifest>
+    <SLForgeManifestTaskAssembly Condition="'$(SLForgeManifestTaskAssembly)' == ''">$(MSBuildThisFileDirectory)SLForge.ManifestTool.dll</SLForgeManifestTaskAssembly>
+  </PropertyGroup>
+  <UsingTask TaskName="SLForge.ManifestTool.StageEmbeddedManifest" AssemblyFile="$(SLForgeManifestTaskAssembly)"
+    Condition="'$(MSBuildRuntimeType)' == 'Core'" />
+  <UsingTask TaskName="SLForge.ManifestTool.VerifyEmbeddedManifest" AssemblyFile="$(SLForgeManifestTaskAssembly)"
+    Condition="'$(MSBuildRuntimeType)' == 'Core'" />
+  <Target Name="_SLForgeEmbeddedPrerequisites">
+    <Error Condition="'$(MSBuildRuntimeType)' != 'Core' or !Exists('$(SLForgeManifestTaskAssembly)')"
+           Text="SLForge embedded manifest targets require the Core MSBuild tooling task assembly." />
+    <Error Condition="'$(SLForgeEmbedPluginManifest)' == 'true' and ('$(SLForgeGeneratePluginManifest)' == 'true' or '@(SLForgePluginSharedAssembly)' != '')"
+           Text="Embedded mode does not support a simultaneous sidecar generator or plugin shared assemblies." />
+  </Target>
+  <Target Name="_SLForgeStageEmbedded" BeforeTargets="AssignTargetPaths"
+    DependsOnTargets="_SLForgeEmbeddedPrerequisites"
+    Condition="'$(NoBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <StageEmbeddedManifest ProjectFile="$(MSBuildProjectFullPath)" PluginId="$(SLForgePluginId)"
+      EntryType="$(SLForgePluginEntryType)" TargetFileName="$(TargetFileName)"
+      Dependencies="@(SLForgePluginDependency)" ExistingResources="@(EmbeddedResource)"
+      IntermediateOutputPath="$(IntermediateOutputPath)" Enabled="$(SLForgeEmbedPluginManifest)">
+      <Output TaskParameter="OutputManifest" PropertyName="_SLForgeEmbeddedManifestFile" />
+      <Output TaskParameter="OutputStamp" PropertyName="_SLForgeEmbeddedManifestStamp" />
+    </StageEmbeddedManifest>
+    <ItemGroup>
+      <EmbeddedResource Include="$(_SLForgeEmbeddedManifestFile)" LogicalName="SLForge.plugin.json" WithCulture="false"
+                        Condition="'$(SLForgeEmbedPluginManifest)' == 'true'" />
+      <CustomAdditionalCompileInputs Include="$(_SLForgeEmbeddedManifestStamp)" />
+      <FileWrites Include="$(_SLForgeEmbeddedManifestStamp)" />
+      <FileWrites Include="$(_SLForgeEmbeddedManifestFile)" Condition="'$(_SLForgeEmbeddedManifestFile)' != ''" />
+    </ItemGroup>
+  </Target>
+  <Target Name="_SLForgeVerifyEmbeddedBuild" AfterTargets="Build"
+    DependsOnTargets="_SLForgeEmbeddedPrerequisites"
+    Condition="'$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <VerifyEmbeddedManifest ProjectFile="$(MSBuildProjectFullPath)" PluginId="$(SLForgePluginId)"
+      EntryType="$(SLForgePluginEntryType)" TargetFileName="$(TargetFileName)"
+      Dependencies="@(SLForgePluginDependency)" Enabled="$(SLForgeEmbedPluginManifest)" AssemblyPath="$(TargetPath)" />
+  </Target>
+  <Target Name="_SLForgeRejectTransformedPublish" BeforeTargets="ComputeFilesToPublish"
+    DependsOnTargets="_SLForgeEmbeddedPrerequisites"
+    Condition="'$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(PublishSingleFile)' == 'true' or '$(PublishTrimmed)' == 'true'
+                     or '$(PublishReadyToRun)' == 'true' or '$(PublishAot)' == 'true'"
+           Text="SLForge embedded tooling does not support transformed publish output." />
+  </Target>
+  <Target Name="_SLForgeVerifyResolvedPublishEntry" AfterTargets="ComputeFilesToPublish"
+    DependsOnTargets="_SLForgeEmbeddedPrerequisites"
+    Condition="'$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <!-- The SDK normally resolves IntermediateAssembly (obj) for publication, not
+         necessarily TargetPath (bin). Verify the actual finalized source before copy. -->
+    <ItemGroup>
+      <_SLForgeResolvedEntry Include="@(ResolvedFileToPublish->WithMetadataValue('RelativePath','$(TargetFileName)'))" />
+    </ItemGroup>
+    <Error Condition="'@(_SLForgeResolvedEntry->Count())' != '1'"
+           Text="Expected exactly one finalized publish entry for the SLForge DLL." />
+    <Error Condition="'%(_SLForgeResolvedEntry.CopyToPublishDirectory)' == 'Never'"
+           Text="The resolved SLForge entry will not be published." />
+    <VerifyEmbeddedManifest ProjectFile="$(MSBuildProjectFullPath)" PluginId="$(SLForgePluginId)"
+      EntryType="$(SLForgePluginEntryType)" TargetFileName="$(TargetFileName)"
+      Dependencies="@(SLForgePluginDependency)" Enabled="$(SLForgeEmbedPluginManifest)"
+      AssemblyPath="@(_SLForgeResolvedEntry->'%(FullPath)')" />
+  </Target>
+  <Target Name="_SLForgeVerifyEmbeddedPublish" AfterTargets="Publish"
+    DependsOnTargets="_SLForgeEmbeddedPrerequisites"
+    Condition="'$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <VerifyEmbeddedManifest ProjectFile="$(MSBuildProjectFullPath)" PluginId="$(SLForgePluginId)"
+      EntryType="$(SLForgePluginEntryType)" TargetFileName="$(TargetFileName)"
+      Dependencies="@(SLForgePluginDependency)" Enabled="$(SLForgeEmbedPluginManifest)" AssemblyPath="$(PublishDir)$(TargetFileName)" />
+  </Target>
+</Project>

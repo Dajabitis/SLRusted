@@ -5674,3 +5674,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod embedded_scope_fixture;

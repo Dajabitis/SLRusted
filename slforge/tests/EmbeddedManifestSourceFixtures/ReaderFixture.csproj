@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>ReaderFixture</AssemblyName>
+    <Nullable>enable</Nullable>
+    <FixtureCase Condition="'$(FixtureCase)' == ''">absent</FixtureCase>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(FixtureCase)' == 'valid'">
+    <EmbeddedResource Include="valid.json" LogicalName="SLForge.plugin.json" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(FixtureCase)' == 'wrong-case'">
+    <EmbeddedResource Include="valid.json" LogicalName="SLForge.Plugin.json" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(FixtureCase)' == 'duplicate-field'">
+    <EmbeddedResource Include="duplicate-field.json" LogicalName="SLForge.plugin.json" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(FixtureCase)' == 'bad-json'">
+    <EmbeddedResource Include="bad-json.json" LogicalName="SLForge.plugin.json" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(FixtureCase)' == 'wrong-assembly'">
+    <EmbeddedResource Include="wrong-assembly.json" LogicalName="SLForge.plugin.json" />
+  </ItemGroup>
+</Project>

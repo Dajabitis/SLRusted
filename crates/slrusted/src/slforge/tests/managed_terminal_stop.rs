@@ -119,6 +119,7 @@ fn hybrid_terminal_stop_continues_after_local_cleanup_error() {
         dependencies: Vec::new(),
         configs: root.join("configs"),
         data: root.join("data"),
+        embedded_root: None,
     };
     let strict = StrictModule(
         serde_json::from_str(include_str!(

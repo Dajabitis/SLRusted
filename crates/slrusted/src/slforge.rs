@@ -1476,7 +1476,7 @@ impl Runtime {
     fn start_managed(
         &mut self,
         settings: &SlForgeSettings,
-        scopes: Vec<ManagedScope>,
+        mut scopes: Vec<ManagedScope>,
         server: &mut MirrorServer,
         service_ctx: Rc<RefCell<ServiceContext>>,
     ) -> Result<(), String> {
@@ -1546,11 +1546,29 @@ impl Runtime {
             )),
         }
         attach(server.plugin_events(), &host).map_err(|e| e.to_string())?;
+        let mut enhanced_scope = scopes.iter().any(|scope| scope.embedded_root.is_some());
+        if enhanced_scope
+            && !host.command_text(8, ".").is_ok_and(|status| {
+                status.lines().any(|line| line == "embedded_scope_layout_v1=true")
+            })
+        {
+            crate::log(
+                "SLForge embedded scope unsupported by this managed host; using ordinary plugin scopes only",
+            );
+            for scope in &mut scopes {
+                scope.embedded_root = None;
+            }
+            enhanced_scope = false;
+        }
         let scopes_result = serde_json::to_string(&scopes)
             .map_err(|error| error.to_string())
             .and_then(|layout| host.command(5, &layout));
         self.plugin_roots = scopes.into_iter().map(|scope| scope.plugins).collect();
         if let Err(error) = scopes_result {
+            if enhanced_scope {
+                // The owner may have applied part of op5; never load the roots again.
+                return Err(format!("SLForge embedded scope layout failed: {error}"));
+            }
             crate::log(format!(
                 "SLForge scoped loading unavailable: {error}; using legacy loading"
             ));
@@ -2276,6 +2294,7 @@ mod tests {
             dependencies: vec![],
             configs: root.join("configs"),
             data: root.join("data"),
+            embedded_root: None,
         };
         let settings = SlForgeSettings {
             enabled: true,
@@ -2461,6 +2480,7 @@ mod tests {
             dependencies: vec![],
             configs: root.join("configs"),
             data: root.join("data"),
+            embedded_root: None,
         };
         let settings = SlForgeSettings {
             enabled: true,

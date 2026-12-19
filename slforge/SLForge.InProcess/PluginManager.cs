@@ -17,7 +17,7 @@ namespace SLForge.InProcess;
 sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion,
     string[]? Dependencies, string[]? SharedAssemblies);
 
-sealed record Scope(string Plugins, string[] Dependencies, string Configs, string Data);
+sealed record Scope(string Plugins, string[] Dependencies, string Configs, string Data, string? EmbeddedRoot = null);
 
 /// Runs only on the thread that created it. Plugin methods may not reenter lifecycle operations.
 sealed unsafe partial class PluginManager : IDisposable
@@ -82,7 +82,7 @@ sealed unsafe partial class PluginManager : IDisposable
     internal string StatusText()
     {
         CheckThread();
-        return $"plugins={Ids.Length} ids={(Ids.Length == 0 ? "-" : string.Join(",", Ids))} scopes={scopes.Count} pendingWork={HasPendingWork()}";
+        return $"plugins={Ids.Length} ids={(Ids.Length == 0 ? "-" : string.Join(",", Ids))} scopes={scopes.Count} pendingWork={HasPendingWork()}\nembedded_scope_layout_v1=true";
     }
 
     readonly Dictionary<Plugin, Action> damageInterestHandlers = new();
@@ -437,9 +437,14 @@ sealed unsafe partial class PluginManager : IDisposable
 
     static Manifest ReadManifest(string directory)
     {
-        var manifest = JsonSerializer.Deserialize<Manifest>(
-            File.ReadAllText(Path.Combine(directory, "plugin.json")), JsonOptions)
-            ?? throw new InvalidDataException("Empty manifest");
+        return ValidateManifest(JsonSerializer.Deserialize<Manifest>(
+            File.ReadAllText(Path.Combine(directory, "plugin.json")), JsonOptions));
+    }
+
+    // Shared field semantics; format-specific PE and JSON checks stay in the reader.
+    internal static Manifest ValidateManifest(Manifest? manifest)
+    {
+        if (manifest is null) throw new InvalidDataException("Empty manifest");
         if (!IsValidId(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType))
             throw new InvalidDataException("Invalid manifest");
         var dependencies = manifest.Dependencies ?? [];
@@ -459,6 +464,11 @@ sealed unsafe partial class PluginManager : IDisposable
         var configured = JsonSerializer.Deserialize<Scope[]>(json, JsonOptions)
             ?? throw new InvalidDataException("Missing SLForge scopes");
         foreach (var scope in configured) scopes.TryAdd(Path.GetFullPath(scope.Plugins), scope);
+        if (scopes.Values.Any(scope => scope.EmbeddedRoot is not null))
+        {
+            LoadMixedScopes();
+            return;
+        }
         var pending = new Dictionary<string, (string Dir, Manifest Manifest)>(StringComparer.Ordinal);
         foreach (var root in scopes.Keys)
         {
@@ -575,7 +585,7 @@ sealed unsafe partial class PluginManager : IDisposable
         catch { RetireShadow(shadow); throw; }
     }
 
-    sealed record Prepared(PluginLoadContext Context,Type Type,Manifest Manifest,string Directory,string Shadow);
+    sealed record Prepared(AssemblyLoadContext Context,Type Type,Manifest Manifest,string Directory,string Shadow,EmbeddedGeneration? Embedded = null);
 
     Prepared Prepare(string directory,string shadow,string? replacing)
     {
@@ -588,6 +598,13 @@ sealed unsafe partial class PluginManager : IDisposable
         scopes.TryGetValue(Path.GetDirectoryName(directory)!,out var installation);
         var dependencyDirectories=installation?.Dependencies??[];
         var path=Path.Combine(shadow,manifest.EntryAssembly);
+        if (MixedDiscoveryEnabled)
+        {
+            using var image = File.OpenRead(path);
+            var embedded = EmbeddedManifestReader.Read(image,manifest.EntryAssembly);
+            if (embedded is not null && !SameManifest(manifest,embedded))
+                throw new InvalidDataException("Legacy and embedded manifest disagree.");
+        }
         // Shared contracts are deliberately process-lifetime and cannot be hot replaced.
         var context=new PluginLoadContext(path,LoadShared(shadow,dependencyDirectories,manifest.SharedAssemblies??[]),dependencyDirectories);
         if(!shadowContexts.TryGetValue(shadow,out var contexts)) shadowContexts[shadow]=contexts=new();
@@ -627,7 +644,13 @@ sealed unsafe partial class PluginManager : IDisposable
             Action publishDamage = () => PublishDamageInterest(plugin);
             damageInterestHandlers[plugin] = publishDamage;
             plugin.DamageInterestChanged += publishDamage;
-            if(scopes.TryGetValue(Path.GetDirectoryName(dir)!,out var installation))
+            if (prepared.Embedded is { } embedded)
+            {
+                var storage = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(manifest.Id)));
+                plugin.ConfigurationDirectory = Path.GetFullPath(Path.Combine(embedded.Scope.Configs,"embedded",storage));
+                plugin.DataDirectory = Path.GetFullPath(Path.Combine(embedded.Scope.Data,"embedded",storage));
+            }
+            else if(scopes.TryGetValue(Path.GetDirectoryName(dir)!,out var installation))
             {
                 var name=Path.GetFileName(dir);
                 plugin.ConfigurationDirectory=Path.GetFullPath(Path.Combine(installation.Configs,name));
@@ -675,7 +698,7 @@ sealed unsafe partial class PluginManager : IDisposable
                 Overrides(nameof(Plugin.OnJailbirdAttacked)),Overrides(nameof(Plugin.OnJailbirdExploded)),Overrides(nameof(Plugin.OnScp914CycleCompleted)),
                 Overrides(nameof(Plugin.OnWarheadPanelUnlocked)),Overrides(nameof(Plugin.OnVoiceStartedTransmitting)),
                 Overrides(nameof(Plugin.OnDryFired)),Overrides(nameof(Plugin.OnMicroHidExploded)),Overrides(nameof(Plugin.OnMicroHidWindDown)),
-                Overrides(nameof(Plugin.OnBeforeCustomEffectApplied)),Overrides(nameof(Plugin.OnCustomEffectApplied)),Overrides(nameof(Plugin.OnCustomEffectRemoved)),Overrides(nameof(Plugin.OnCustomEffectTicked))));
+                Overrides(nameof(Plugin.OnBeforeCustomEffectApplied)),Overrides(nameof(Plugin.OnCustomEffectApplied)),Overrides(nameof(Plugin.OnCustomEffectRemoved)),Overrides(nameof(Plugin.OnCustomEffectTicked)),prepared.Embedded));
             RebuildIds();
         }
         catch
@@ -725,6 +748,17 @@ sealed unsafe partial class PluginManager : IDisposable
     {
         CheckLifecycle();
         var dir=Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (MixedDiscoveryEnabled)
+        {
+            if (!scopes.ContainsKey(Path.GetDirectoryName(dir)!) ||
+                new DirectoryInfo(dir).ResolveLinkTarget(false) is not null)
+                throw new InvalidDataException("Mixed explicit legacy load must be a direct child in an authorized scope.");
+            var discovered = ReadManifest(dir);
+            var selected = RequireUniqueMixedIdentity(discovered.Id,dir);
+            if (selected.Embedded is not null) throw new InvalidDataException("Explicit legacy load cannot load a flat DLL.");
+            selected.Load();
+            return;
+        }
         var shadow=CopyShadow(dir);
         try { Activate(Prepare(dir,shadow,null)); }
         catch { RetireShadow(shadow); throw; }
@@ -783,11 +817,19 @@ sealed unsafe partial class PluginManager : IDisposable
         CheckLifecycle();
         if(!plugins.TryGetValue(id,out var old)) throw new KeyNotFoundException("Plugin is not loaded");
         EnsureNoDependents(id);
+        if (old.Embedded is { } embedded)
+        {
+            ReloadEmbedded(id,old,embedded);
+            return;
+        }
+        var discovered = MixedDiscoveryEnabled ? RequireUniqueMixedIdentity(id,old.Directory).Candidate.Manifest : null;
         var shadow=CopyShadow(old.Directory);
         Prepared candidate;
         try
         {
             var manifest=ReadManifest(shadow);
+            if (discovered is not null && !SameManifest(discovered,manifest))
+                throw new InvalidDataException("Legacy manifest changed between discovery and the staged copy.");
             // Dependency graph and process-lifetime shared contracts are fixed during a reload.
             if(!(manifest.Dependencies??[]).SequenceEqual(old.Manifest.Dependencies??[],StringComparer.Ordinal)
                 || !(manifest.SharedAssemblies??[]).SequenceEqual(old.Manifest.SharedAssemblies??[],StringComparer.Ordinal))
@@ -3230,7 +3272,7 @@ sealed unsafe partial class PluginManager : IDisposable
         }
     }
 
-    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride, bool VoiceChannelChangedOverride, bool MuteFlagsChangedOverride, bool RoundRestartRequestedOverride, bool RoundRestartedOverride, bool Scp914KnobChangedOverride, bool GrenadeExplodedOverride, bool JailbirdAttackedOverride, bool JailbirdExplodedOverride, bool Scp914CycleCompletedOverride, bool WarheadPanelUnlockedOverride, bool VoiceStartedTransmittingOverride, bool DryFiredOverride, bool MicroHidExplodedOverride, bool MicroHidWindDownOverride, bool BeforeCustomEffectAppliedOverride, bool CustomEffectAppliedOverride, bool CustomEffectRemovedOverride, bool CustomEffectTickedOverride);
+    sealed record Loaded(AssemblyLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory, string Shadow, Manifest Manifest, bool RoleChangedOverride, object GenerationTag, bool PlayerAddedOverride, bool PlayerJoinedOverride, bool PlayerLeavingOverride, long Sequence, bool DamageOverride, bool BeforeRoleOverride, bool DiedOverride, bool HealedOverride, bool EffectOverride, bool ConnectionOpeningOverride, bool ConnectionOpenedOverride, bool ConnectionClosedOverride, bool ItemPickedUpOverride, bool ItemDroppedOverride, bool ItemSelectedOverride, bool ItemRemovedOverride, bool ItemUseStartedOverride, bool ItemUseActivatedOverride, bool ItemUseCompletedOverride, bool ItemUseCancelledOverride, bool ShotFiredOverride, bool AttachmentChangedOverride, bool ReloadStartedOverride, bool ReloadCompletedOverride, bool ReloadCancelledOverride, bool DoorInteractedOverride, bool ElevatorUsedOverride, bool LockerToggledOverride, bool RoundStartedOverride, bool RoundEndedOverride, bool WaveSpawnedOverride, bool WarheadStartedOverride, bool WarheadDetonatedOverride, bool AbilityUsedOverride, bool GeneratorStartedOverride, bool GeneratorEngagedOverride, bool TeslaShockedOverride, bool DecontaminationPhaseChangedOverride, bool PlayerEscapedOverride, bool PlayerTeleportedOverride, bool AdminToyInteractedOverride, bool LandlineUsedOverride, bool PocketDimensionCapturedOverride, bool PocketDimensionEscapedOverride, bool PocketDimensionFailedOverride, bool IntercomUsageStartedOverride, bool IntercomUsageEndedOverride, bool Scp914ActivatedOverride, bool ThrowableThrownOverride, bool WarheadCancelledOverride, bool PlayerHandcuffedOverride, bool PlayerHandcuffsRemovedOverride, bool CassieAnnouncementQueuedOverride, bool SpectatingTargetChangedOverride, bool RadioToggledOverride, bool WarheadLeverToggledOverride, bool GeneratorUnlockedOverride, bool GeneratorDoorToggledOverride, bool GeneratorActivationStoppedOverride, bool VoiceChannelChangedOverride, bool MuteFlagsChangedOverride, bool RoundRestartRequestedOverride, bool RoundRestartedOverride, bool Scp914KnobChangedOverride, bool GrenadeExplodedOverride, bool JailbirdAttackedOverride, bool JailbirdExplodedOverride, bool Scp914CycleCompletedOverride, bool WarheadPanelUnlockedOverride, bool VoiceStartedTransmittingOverride, bool DryFiredOverride, bool MicroHidExplodedOverride, bool MicroHidWindDownOverride, bool BeforeCustomEffectAppliedOverride, bool CustomEffectAppliedOverride, bool CustomEffectRemovedOverride, bool CustomEffectTickedOverride, EmbeddedGeneration? Embedded = null);
 
     /// <summary>Stamps the plugin generation for SlForgeNative subscriptions made inside a callback.</summary>
     static void WithTag(object? tag, Action body)
