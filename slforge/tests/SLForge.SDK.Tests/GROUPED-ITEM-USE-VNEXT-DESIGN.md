@@ -1,9 +1,10 @@
 # Direct item-use API vs optional migration adapter
 
-Scope: source design only. a0b74b37 remains the concrete SDK experiment: the
-existing IPluginEvents legacy spelling and the experimental optional facet use
-the same generation-owned channels. Do not treat this note as integration,
-binary-compatibility or runtime evidence.
+This is an experimental new-major SDK, not a released contract. The first
+trial at a0b74b37 exposed both spellings over the same generation-owned
+channels. The direct ItemUse and Reload views are now the SDK default on this
+branch. The estimates below describe the earlier choice; the implemented
+source checkpoints and their limits are recorded at the end.
 
 ## New SDK default
 
@@ -66,3 +67,53 @@ and refusal to subscribe through a stale saved facet. Compile source migration
 against an explicitly imported adapter in a separate fixture. Old compiled
 plugin compatibility, native ABI and real Host registration remain separate
 checks, not inferences from the two C# spellings. No build or test run here.
+
+## Implemented ownership and dispatch
+
+One `PluginEventSubscriptions` owns one generation. It creates all 82 typed
+channels in retirement order. ItemUse and Reload receive their four and
+three typed channels from that owner; their public methods subscribe on the
+existing instances, never create, publish or retire channels. Creation order
+is observable: a synchronous interest callback can inspect the next channel
+before it retires. Do not batch those notifications.
+
+- `4b15a3f0`: 62 former capturing callbacks share the generation's existing
+  interest notifier. Healed and the seven grouped phases already used it.
+  The delegate reads the current observer on each notification. Exactly 70
+  channel registrations notify; twelve remain silent.
+- `2000a24d`: one private creation path records the ordered channel
+  references. Clear iterates these references instead of maintaining a
+  second root list and two separate family lists by hand. Comparing the old
+  and new source by channel name, payload, notification mode and position
+  matched all 82 entries, including the two ConnectionEvent channels and
+  three PlayerEvent channels. The EventChannel<T> body did not change.
+- `6601f4d4`: the ordinary SDK delivery path now accesses the actual typed
+  channel. This removes 75 Has forwarders, their 75 Dispatch partners, and
+  two forwarding properties for aggregate family interest. Four staged
+  dispatches and kind-selected player lifecycle handling stay separate.
+  Reversing the mapping reproduces the previous Plugin.cs, including its
+  Host-facing members, exception callbacks and arguments.
+
+For example, PlayerHealed previously needed a private channel *and* matching
+HasHealedSubscribers/DispatchHealed wrappers inside the subscription scope,
+as well as Plugin's ingress. Now its subscription, interest query and ingress
+all select PlayerHealedChannel. New ordinary events no longer need a
+handwritten retirement entry or an inner dispatch/interest pair. The event's
+payload, public subscription and actual ingress still need explicit design;
+this change does not remove Rust registration or native adaptation.
+
+The two ownership/dispatch commits remove 54 and 272 production lines
+respectively. The first adds a list of references at generation construction;
+its backing storage may grow. Neither adds a per-event lookup, reflection
+or new work to EventChannel<T>. No allocation, throughput or latency result
+is claimed. Plugin.cs still contains 77 cached exception delegates; the
+SCP-914 outcome, firearm ADS and SCP-049 conversion reporters instead use
+capturing lambdas at the call site. Include a normal notification and one
+of those three in future allocation measurements.
+
+The existing SLFORGE_EVENT_CLEANUP_ONLY selector now enumerates the public
+root and phase registration surfaces (75 + 7), checks retirement, rejects
+stale registrations and preserves a neighboring generation. The full harness
+also distinguishes opened/closed delivery and independent interest for the
+shared ConnectionEvent payload. These are prepared sources, **not executed
+tests**. The staged InFlight change and optional Host test overlay are separate.
