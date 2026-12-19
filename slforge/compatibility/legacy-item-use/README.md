@@ -10,8 +10,7 @@ return their original disposal tokens. There is no separate lifetime or
 adapter event bus. These helpers cannot restore interface members to an old
 binary or keep a previously compiled legacy plugin compatible.
 
-This experimental commit intentionally does not rewrite the MedkitPulse and
-MedkitRefill examples or the CustomItemsFixture project. Those existing
-projects still use the old named instance methods and must migrate before
-building them against this clean SDK. Never use as a drop-in Alpha candidate.
+MedkitPulse, MedkitRefill, and CustomItemsFixture use the direct grouped API
+in this experimental worktree; they do not depend on these migration helpers.
 No project or fixture was built or executed for this source comparison.
+This worktree is not a drop-in Alpha candidate.

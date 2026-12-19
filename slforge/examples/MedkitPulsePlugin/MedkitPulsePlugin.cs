@@ -30,9 +30,9 @@ public sealed class MedkitPulsePlugin : Plugin
     public override void OnEnabled()
     {
         Patches.Medkit.OnActivation(Decide);
-        Events.ItemUseStarted(Started);
-        Events.ItemUseCompleted(Completed);
-        Events.ItemUseCancelled(Cancelled);
+        Events.ItemUse.Started(Started);
+        Events.ItemUse.Completed(Completed);
+        Events.ItemUse.Cancelled(Cancelled);
         Events.RoundRestarted(_ => Clear());
         Events.PlayerLeaving(e =>
         {

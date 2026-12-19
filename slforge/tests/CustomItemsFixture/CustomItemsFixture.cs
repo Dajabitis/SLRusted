@@ -62,7 +62,7 @@ public sealed class CustomItemsFixture : Plugin
         });
         Events.CustomEffectTicked(e => LogLine($"fx-tick:{e.ConnectionId}:{e.InstanceGeneration}"));
         Events.CustomEffectRemoved(e => LogLine($"fx-removed:{e.ConnectionId}:{e.InstanceGeneration}:{e.Cause}"));
-        Events.ItemUseCompleted(e =>
+        Events.ItemUse.Completed(e =>
         {
             LogLine($"use-completed:{e.ConnectionId}:{e.Serial}");
             // The serial is retired by completion; use the captured tonic

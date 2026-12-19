@@ -26,7 +26,7 @@ public sealed class MedkitRefillPlugin : Plugin
     public override void OnEnabled()
     {
         Events.ItemRemoved(Removed);
-        Events.ItemUseCompleted(Completed);
+        Events.ItemUse.Completed(Completed);
         Events.ItemDropped(e =>
         {
             if (Matches(e.IncarnationIdentity, e.Serial, e.ItemType)) enrolled = null;
