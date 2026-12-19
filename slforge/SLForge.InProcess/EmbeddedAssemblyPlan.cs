@@ -28,20 +28,30 @@ internal sealed class EmbeddedAssemblyPlan
     // app paths carried by the process-wide TPA list. No Assembly.Load is used here.
     internal static IReadOnlyDictionary<string, Trusted> ReadTrustedContracts()
     {
-        var framework = Path.TrimEndingDirectorySeparator(Path.GetFullPath(RuntimeEnvironment.GetRuntimeDirectory()));
+        var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
+            ?? throw new InvalidOperationException("No trusted platform assembly list.");
+        return ReadTrustedContracts(RuntimeEnvironment.GetRuntimeDirectory(), tpa, typeof(Plugin).Assembly);
+    }
+
+    // Shared implementation used by the Host and its isolated regression fixture.
+    internal static IReadOnlyDictionary<string, Trusted> ReadTrustedContracts(
+        string runtimeDirectory, string tpa, Assembly sdk)
+    {
+        var framework = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runtimeDirectory));
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var trusted = new Dictionary<string, Trusted>(StringComparer.OrdinalIgnoreCase);
-        var sdk = typeof(Plugin).Assembly;
         // The real Host SDK may reside in the Host component load context, not Default.
         var sdkIdentity = EmbeddedDependencyCatalog.MakeIdentity(sdk.GetName());
         trusted.Add(sdkIdentity.Name, new Trusted(sdkIdentity, null, sdk));
-        var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
-            ?? throw new InvalidOperationException("No trusted platform assembly list.");
+        var seenFrameworkPaths = new HashSet<string>(pathComparer);
         foreach (var item in tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
                      .Order(StringComparer.Ordinal))
         {
             var path = Path.GetFullPath(item);
             if (!pathComparer.Equals(Path.GetDirectoryName(path), framework))
+                continue;
+            // A repeated normalized framework path is not a second candidate.
+            if (!seenFrameworkPaths.Add(path))
                 continue;
             var identity = EmbeddedDependencyCatalog.MakeIdentity(AssemblyName.GetAssemblyName(path));
             if (!trusted.TryAdd(identity.Name, new Trusted(identity, path, null)))
