@@ -295,13 +295,7 @@ fn render_health(frame: &mut Frame, area: Rect, app: &App) {
     let snapshot = app.snapshot();
     let players = &snapshot.server.players;
     let cpu = snapshot.overview.cpu.as_ref();
-    let process_cpu = cpu.and_then(|cpu| cpu.process_percent).or_else(|| {
-        app.local
-            .process
-            .as_ref()
-            .map(|process| process.cpu_percent)
-            .filter(|value| value.is_finite())
-    });
+    let process_cpu = cpu.and_then(|cpu| cpu.process_percent);
     let owner_cpu = cpu.and_then(|cpu| cpu.owner_percent);
     let owner_wait = cpu.and_then(|cpu| cpu.owner_wait_percent);
     let rss = snapshot
@@ -354,7 +348,7 @@ fn render_health(frame: &mut Frame, area: Rect, app: &App) {
             owner_wait.map_or(DIM, |value| if value >= 50.0 { YELLOW } else { GREEN }),
         ),
         kv_colored(
-            "system CPU",
+            "local CPU",
             fmt_percent(Some(app.local.global_cpu_percent).filter(|v| v.is_finite())),
             usage_color(Some(app.local.global_cpu_percent).filter(|v| v.is_finite())),
         ),
@@ -370,10 +364,10 @@ fn render_health(frame: &mut Frame, area: Rect, app: &App) {
                         .and_then(|memory| memory.working_set_bytes)
                 )
             ),
-            memory_color(rss.unwrap_or(0), system_total),
+            rss.map_or(DIM, |_| TEXT),
         ),
         kv(
-            "system memory",
+            "local memory",
             format!(
                 "{} / {}",
                 fmt_bytes(Some(system_used)),
@@ -386,7 +380,7 @@ fn render_health(frame: &mut Frame, area: Rect, app: &App) {
         ),
     ];
     lines.push(Line::from(vec![
-        Span::styled("memory bar       ", Style::default().fg(DIM)),
+        Span::styled("local memory bar ", Style::default().fg(DIM)),
         Span::styled(
             crate::model::block_bar(
                 if system_total == 0 {

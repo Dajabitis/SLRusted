@@ -28,6 +28,8 @@ Keys: `1..8`/`Tab` tabs, `Shift+Tab` back, arrows/Page keys scroll, `s`/`S` sort
 Use `--lang ru` for Russian interface labels or `--lang en` (default) for English.
 Some dynamic diagnostic messages remain English. Server-supplied names and logs are not translated.
 
+`--pid PID` samples that local OS process for the separate local diagnostics in snapshot exports.
+A local observation does not fill server CPU, memory, uptime, or identity, including on Prometheus fallback.
 `N/A` means the server did not measure the value; it is never rendered as zero. Every history
 series is bounded to 600 samples and the log view to 2000 lines. The monitor only performs
 outbound loopback HTTP GETs; it binds nothing and accepts no commands.

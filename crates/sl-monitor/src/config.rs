@@ -286,7 +286,7 @@ OPTIONS:\n\
   --json              With --check, print the raw JSON snapshot\n\
   --interval-ms N     Refresh interval, 100..=60000 (default {DEFAULT_INTERVAL_MS})\n\
   --export-dir DIR    Where `e` writes diagnostic snapshots (default .)\n\
-  --pid PID           Prefer this server process for local CPU/RSS sampling\n\
+  --pid PID           Sample this local PID separately (not server telemetry)\n\
   --log FILE          Tail a server log file in the Logs tab\n\
   -h, --help          Show this help\n\
   -V, --version       Show the version\n\n\
