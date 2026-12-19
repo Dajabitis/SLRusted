@@ -60,6 +60,12 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} event-kind contract assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_INTEREST_WIRING_ONLY") == "1")
+            {
+                InterestWiringTests();
+                Console.WriteLine($"PASS: {assertions} interest wiring assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_CLEANUP_ONLY") == "1")
             {
                 EventChannelCleanupTests();
