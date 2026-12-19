@@ -48,6 +48,12 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_GROUPED_ITEM_USE_ONLY") == "1")
+            {
+                GroupedItemUseSubscriptionTests();
+                Console.WriteLine($"PASS: {assertions} grouped item-use assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_ROOM_ZONE_AND_FOG_ONLY") == "1")
             {
                 RoomKnownZoneTests();
