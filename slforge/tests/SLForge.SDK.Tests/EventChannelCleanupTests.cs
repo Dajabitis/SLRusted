@@ -53,7 +53,7 @@ internal static unsafe partial class Program
             [(typeof(IPluginEvents), scope), (typeof(ItemUseSubscriptions), scope.ItemUse), (typeof(ReloadSubscriptions), scope.Reload)];
         foreach (var (contract, target) in surfaces)
         {
-            foreach (var member in contract.GetMethods().Where(static method => method.ReturnType == typeof(IDisposable)))
+            foreach (var member in contract.GetMethods().Where(static method => !method.IsGenericMethod && method.ReturnType == typeof(IDisposable)))
             {
                 var handlerType = member.GetParameters()[0].ParameterType;
                 var handler = ignore.MakeGenericMethod(handlerType.GetGenericArguments().Single()).CreateDelegate(handlerType);

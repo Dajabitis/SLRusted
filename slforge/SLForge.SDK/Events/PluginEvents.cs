@@ -3,6 +3,10 @@ namespace SLForge.SDK.Events;
 /// <summary>Typed event subscriptions owned by one plugin instance/generation.</summary>
 public interface IPluginEvents
 {
+    /// <summary>Observes an SDK notification. Higher priorities run first; dispose the token to unsubscribe.</summary>
+    IDisposable Subscribe<T>(PluginNotification<T> notification, Action<T> handler, int priority = 0) =>
+        throw new NotSupportedException("This event source does not support declared notifications.");
+
     /// <summary>Observe a committed SCP-914 item conversion. Older hosts do not emit this optional event.</summary>
     IDisposable Scp914ItemOutcome(Action<Scp914ItemOutcomeEvent> handler, int priority = 0) =>
         throw new NotSupportedException("This event source does not support SCP-914 item outcomes.");
@@ -417,6 +421,11 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
     private readonly List<IGenerationEventChannel> ownedChannels = [];
+    private readonly IGenerationEventChannel?[] notificationChannels = new IGenerationEventChannel?[PluginNotifications.SlotCount];
+    private readonly object notificationGate = new();
+    private readonly Action publishInterest;
+    private bool notificationsRetired;
+
     internal EventChannel<Scp914ItemOutcomeEvent> Scp914ItemOutcomeChannel { get; }
 
     public IDisposable Scp914ItemOutcome(Action<Scp914ItemOutcomeEvent> handler, int priority = 0) =>
@@ -515,7 +524,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal PluginEventSubscriptions(Action<Action> defer)
     {
         Player = new(this, defer);
-        Action publishInterest = () => DamageInterestChanged?.Invoke();
+        publishInterest = () => DamageInterestChanged?.Invoke();
         RoleChangedChannel = CreateChannel<RoleChangedEvent>();
         playerAdded = CreateChannel<PlayerEvent>();
         playerJoined = CreateChannel<PlayerEvent>();
@@ -526,8 +535,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         PlayerHealedChannel = CreateChannel<PlayerHealedEvent>(publishInterest);
         EffectStateChangedChannel = CreateChannel<EffectStateChangedEvent>(publishInterest);
         connectionOpeningHandlers = CreateChannel<ConnectionOpeningEvent>();
-        ConnectionOpenedChannel = CreateChannel<ConnectionEvent>();
-        ConnectionClosedChannel = CreateChannel<ConnectionEvent>();
+        ConnectionOpenedChannel = CreateNotificationChannel(PluginNotifications.ConnectionOpened);
+        ConnectionClosedChannel = CreateNotificationChannel(PluginNotifications.ConnectionClosed);
         ItemPickedUpChannel = CreateChannel<ItemPickedUpEvent>(publishInterest);
         ItemDroppedChannel = CreateChannel<ItemDroppedEvent>(publishInterest);
         ItemSelectedChannel = CreateChannel<ItemSelectedEvent>(publishInterest);
@@ -537,7 +546,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
             CreateChannel<ItemUseActivatedEvent>(publishInterest),
             CreateChannel<ItemUseCompletedEvent>(publishInterest),
             CreateChannel<ItemUseCancelledEvent>(publishInterest));
-        ShotFiredChannel = CreateChannel<ShotFiredEvent>(publishInterest);
+        ShotFiredChannel = CreateNotificationChannel(PluginNotifications.ShotFired);
         AttachmentChangedChannel = CreateChannel<AttachmentChangedEvent>(publishInterest);
         Reload = new ReloadSubscriptions(
             CreateChannel<ReloadStartedEvent>(publishInterest),
@@ -873,6 +882,32 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
                 && float.IsFinite(args.DurationSeconds) && args.DurationSeconds is > 0 and <= BeforeCustomEffectAppliedEvent.MaxDurationSeconds
                 && float.IsFinite(args.HealPerSecond) && args.HealPerSecond is >= 0 and <= BeforeCustomEffectAppliedEvent.MaxHealPerSecond);
 
+    public IDisposable Subscribe<T>(PluginNotification<T> notification, Action<T> handler, int priority = 0)
+    {
+        ArgumentNullException.ThrowIfNull(notification);
+        ArgumentNullException.ThrowIfNull(handler);
+
+        EventChannel<T> channel;
+        lock (notificationGate)
+        {
+            if (notificationsRetired)
+                throw new ObjectDisposedException(nameof(IPluginEvents), "Plugin generation has unloaded");
+            channel = FindNotificationChannel(notification) ?? CreateNotificationChannel(notification);
+        }
+
+        return channel.Subscribe(handler, priority);
+    }
+
+    internal EventChannel<T>? FindNotificationChannel<T>(PluginNotification<T> notification) =>
+        (EventChannel<T>?)Volatile.Read(ref notificationChannels[notification.Slot]);
+
+    private EventChannel<T> CreateNotificationChannel<T>(PluginNotification<T> notification)
+    {
+        var channel = CreateChannel<T>(notification.PublishesInterest ? publishInterest : null);
+        Volatile.Write(ref notificationChannels[notification.Slot], channel);
+        return channel;
+    }
+
     private EventChannel<T> CreateChannel<T>(Action? onChanged = null)
     {
         var channel = new EventChannel<T>(onChanged);
@@ -882,6 +917,8 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
 
     internal void Clear()
     {
+        lock (notificationGate) notificationsRetired = true;
+
         // Interest observers see each cleared snapshot before the next channel retires.
         foreach (var channel in ownedChannels)
             channel.Clear();

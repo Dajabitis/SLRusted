@@ -539,6 +539,9 @@ public abstract partial class Plugin
     /// <summary>Typed subscriptions bound to this instance/generation. See <see cref="IPluginEvents"/>.</summary>
     public IPluginEvents Events => subscriptions;
 
+    internal EventChannel<T>? FindNotificationChannel<T>(PluginNotification<T> notification) =>
+        subscriptions.FindNotificationChannel(notification);
+
     /// <summary>Plugin commands bound to this instance/generation. See <see cref="IPluginCommands"/>.</summary>
     public IPluginCommands Commands => commands;
 
