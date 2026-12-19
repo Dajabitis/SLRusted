@@ -54,6 +54,12 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} legacy item-use source migration assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_KIND_CONTRACT_ONLY") == "1")
+            {
+                EventKindSubscriptionContractTests();
+                Console.WriteLine($"PASS: {assertions} event-kind contract assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_CLEANUP_ONLY") == "1")
             {
                 EventChannelCleanupTests();
@@ -564,22 +570,7 @@ internal static unsafe partial class Program
             && !groupCPlugin.HasGeneratorUnlockedSubscribers && !groupCPlugin.HasGeneratorDoorToggledSubscribers
             && !groupCPlugin.HasGeneratorActivationStoppedSubscribers,
             "group C subscriptions cleared with generation");
-        var eventKindValues = Enum.GetValues<EventKind>();
-        static bool HasTypedSubscription(EventKind kind) => kind switch
-        {
-            EventKind.ItemUseStarted => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Started)) is not null,
-            EventKind.ItemUseActivated => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Activated)) is not null,
-            EventKind.ItemUseCompleted => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Completed)) is not null,
-            EventKind.ItemUseCancelled => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Cancelled)) is not null,
-            EventKind.ReloadStarted => typeof(ReloadSubscriptions).GetMethod(nameof(ReloadSubscriptions.Started)) is not null,
-            EventKind.ReloadCompleted => typeof(ReloadSubscriptions).GetMethod(nameof(ReloadSubscriptions.Completed)) is not null,
-            EventKind.ReloadCancelled => typeof(ReloadSubscriptions).GetMethod(nameof(ReloadSubscriptions.Cancelled)) is not null,
-            _ => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null,
-        };
-        Check(eventKindValues.Length == 77
-            && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
-            && eventKindValues.All(HasTypedSubscription),
-            "event kind registry complete and sequential");
+        EventKindSubscriptionContractTests();
 
         // Group E events: typed dispatch for voice/mute/restart/knob/grenade.
         var groupEPlugin = new CountingPlugin();
