@@ -48,6 +48,12 @@ internal static unsafe partial class Program
         }
         try
         {
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_LEGACY_ITEM_USE_ADAPTER_ONLY") == "1")
+            {
+                LegacyItemUseMigrationTests();
+                Console.WriteLine($"PASS: {assertions} legacy item-use source migration assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_GROUPED_ITEM_USE_ONLY") == "1")
             {
                 GroupedItemUseSubscriptionTests();
@@ -374,8 +380,8 @@ internal static unsafe partial class Program
         itemPlugin.Events.ItemDropped(e => itemLog.Add($"dropped:{e.Reason}"), priority: 5);
         itemPlugin.Events.ItemSelected(e => itemLog.Add($"selected:{e.PreviousSerial}->{e.Serial}"));
         itemPlugin.Events.ItemRemoved(e => itemLog.Add($"removed:{e.Cause}"));
-        itemPlugin.Events.ItemUseStarted(e => itemLog.Add("use-started"));
-        itemPlugin.Events.ItemUseCompleted(e => itemLog.Add("use-completed"));
+        itemPlugin.Events.ItemUse.Started(e => itemLog.Add("use-started"));
+        itemPlugin.Events.ItemUse.Completed(e => itemLog.Add("use-completed"));
         itemPlugin.DispatchItemPickedUpTyped(new ItemPickedUpEvent(1, NetId, PlayerId, 7, 42,
             ItemTypeId.Medkit, 99, false, ItemPickupSource.Search));
         itemPlugin.DispatchItemDroppedTyped(new ItemDroppedEvent(1, NetId, PlayerId, 7, 42,
@@ -547,9 +553,17 @@ internal static unsafe partial class Program
             && !groupCPlugin.HasGeneratorActivationStoppedSubscribers,
             "group C subscriptions cleared with generation");
         var eventKindValues = Enum.GetValues<EventKind>();
+        static bool HasTypedSubscription(EventKind kind) => kind switch
+        {
+            EventKind.ItemUseStarted => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Started)) is not null,
+            EventKind.ItemUseActivated => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Activated)) is not null,
+            EventKind.ItemUseCompleted => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Completed)) is not null,
+            EventKind.ItemUseCancelled => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Cancelled)) is not null,
+            _ => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null,
+        };
         Check(eventKindValues.Length == 77
             && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
-            && eventKindValues.All(kind => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null),
+            && eventKindValues.All(HasTypedSubscription),
             "event kind registry complete and sequential");
 
         // Group E events: typed dispatch for voice/mute/restart/knob/grenade.

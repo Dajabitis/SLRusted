@@ -72,17 +72,8 @@ public interface IPluginEvents
     /// <summary>Subscribes after an item is destroyed without a pickup. Informational only.</summary>
     IDisposable ItemRemoved(Action<ItemRemovedEvent> handler, int priority = 0);
 
-    /// <summary>Subscribes when a usable item's use starts. Informational only.</summary>
-    IDisposable ItemUseStarted(Action<ItemUseStartedEvent> handler, int priority = 0);
-
-    /// <summary>Subscribes when a usable item activates. Informational only.</summary>
-    IDisposable ItemUseActivated(Action<ItemUseActivatedEvent> handler, int priority = 0);
-
-    /// <summary>Subscribes when a usable item's use completes. Informational only.</summary>
-    IDisposable ItemUseCompleted(Action<ItemUseCompletedEvent> handler, int priority = 0);
-
-    /// <summary>Subscribes when a usable item's use is cancelled. Informational only.</summary>
-    IDisposable ItemUseCancelled(Action<ItemUseCancelledEvent> handler, int priority = 0);
+    /// <summary>Typed item-use subscriptions owned by this plugin generation.</summary>
+    ItemUseSubscriptions ItemUse { get; }
 
     /// <summary>Subscribes after a firearm shot commits. Informational only.</summary>
     IDisposable ShotFired(Action<ShotFiredEvent> handler, int priority = 0);
@@ -420,7 +411,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
     }
 }
 
-internal sealed class PluginEventSubscriptions : IPluginEvents, IItemUseEventSource
+internal sealed class PluginEventSubscriptions : IPluginEvents
 {
     readonly EventChannel<Scp914ItemOutcomeEvent> scp914Outcome = new();
 
@@ -655,18 +646,6 @@ internal sealed class PluginEventSubscriptions : IPluginEvents, IItemUseEventSou
 
     public IDisposable ItemRemoved(Action<ItemRemovedEvent> handler, int priority = 0) =>
         itemRemovedHandlers.Subscribe(handler, priority);
-
-    public IDisposable ItemUseStarted(Action<ItemUseStartedEvent> handler, int priority = 0) =>
-        itemUse.Started(handler, priority);
-
-    public IDisposable ItemUseActivated(Action<ItemUseActivatedEvent> handler, int priority = 0) =>
-        itemUse.Activated(handler, priority);
-
-    public IDisposable ItemUseCompleted(Action<ItemUseCompletedEvent> handler, int priority = 0) =>
-        itemUse.Completed(handler, priority);
-
-    public IDisposable ItemUseCancelled(Action<ItemUseCancelledEvent> handler, int priority = 0) =>
-        itemUse.Cancelled(handler, priority);
 
     public IDisposable ShotFired(Action<ShotFiredEvent> handler, int priority = 0) =>
         shotFiredHandlers.Subscribe(handler, priority);

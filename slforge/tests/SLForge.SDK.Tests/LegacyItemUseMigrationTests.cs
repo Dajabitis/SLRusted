@@ -1,0 +1,37 @@
+using SLForge.Compatibility.LegacyItemUse;
+using SLForge.SDK.Events;
+using SLForge.SDK.Features.Items;
+
+internal static unsafe partial class Program
+{
+    private static void LegacyItemUseMigrationTests()
+    {
+        var scope = new PluginEventSubscriptions(static _ => throw new InvalidOperationException("Unexpected owner work"));
+        IPluginEvents events = scope;
+        var seen = new List<string>();
+        var legacyStart = events.ItemUseStarted(_ => seen.Add("old-start"), priority: 1);
+        using var modernStart = events.ItemUse.Started(_ => seen.Add("new-start"), priority: 2);
+        using var legacyActivated = events.ItemUseActivated(_ => seen.Add("old-activate"));
+        using var legacyCompleted = events.ItemUseCompleted(_ => seen.Add("old-complete"));
+        using var legacyCancelled = events.ItemUseCancelled(_ => seen.Add("old-cancel"));
+
+        scope.DispatchItemUseStarted(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        scope.DispatchItemUseActivated(new ItemUseActivatedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        scope.DispatchItemUseCompleted(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        scope.DispatchItemUseCancelled(new ItemUseCancelledEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        Check(seen.SequenceEqual(new[] { "new-start", "old-start", "old-activate", "old-complete", "old-cancel" }),
+            "all four legacy extension names forward to the real typed phase channels");
+        legacyStart.Dispose();
+        scope.DispatchItemUseStarted(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        Check(seen.Count == 6 && seen[^1] == "new-start", "adapter disposal uses the original SDK token");
+
+        scope.Clear();
+        scope.DispatchItemUseCompleted(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        Check(seen.Count == 6 && !scope.HasItemUseSubscribers, "adapter registration retires with the same generation");
+
+        var rejected = false;
+        try { events.ItemUseCompleted(static _ => { }); }
+        catch (ObjectDisposedException) { rejected = true; }
+        Check(rejected, "migration helper cannot bypass generation retirement");
+    }
+}

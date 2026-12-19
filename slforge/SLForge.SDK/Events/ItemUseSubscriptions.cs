@@ -1,12 +1,5 @@
 namespace SLForge.SDK.Events;
 
-/// <summary>Optional experimental typed item-use facet. Providers implementing only IPluginEvents need not supply it.</summary>
-public interface IItemUseEventSource
-{
-    /// <summary>Event subscriptions belonging to this plugin generation.</summary>
-    ItemUseSubscriptions ItemUse { get; }
-}
-
 /// <summary>Observed item-use phases. Tokens are disposable and the generation retires all of them on unload.</summary>
 public sealed class ItemUseSubscriptions
 {

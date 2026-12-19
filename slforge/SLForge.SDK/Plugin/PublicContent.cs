@@ -36,7 +36,7 @@ public abstract partial class Plugin
             this.plugin = plugin;
             this.callback = callback;
             _ = ItemKind<T>.Id; // initialize metadata outside a borrowed native event
-            token = plugin.Events.ItemUseCompleted(Completed);
+            token = plugin.Events.ItemUse.Completed(Completed);
         }
 
         void Completed(ItemUseCompletedEvent ev)
@@ -78,7 +78,7 @@ internal sealed partial class PluginCustomItemRegistry
         var registration = Register(definition.Id, definition.Appearance);
         try
         {
-            used ??= owner.Events.ItemUseCompleted(Completed);
+            used ??= owner.Events.ItemUse.Completed(Completed);
             (definitions ??= new(StringComparer.Ordinal)).Add(registration.Id, new(registration, definition));
             return registration;
         }
