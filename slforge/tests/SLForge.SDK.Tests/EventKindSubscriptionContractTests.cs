@@ -9,7 +9,23 @@ internal static unsafe partial class Program
         Check(eventKindValues.Length == 77
             && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
             && missing.Length == 0,
-            $"event kind registry complete and sequential; missing subscription paths: {string.Join(", ", missing)}");
+            $"event kind registry complete and sequential; missing or changed subscriptions: {string.Join(", ", missing)}");
+
+        (string Name, Type Payload)[] optional =
+        [
+            (nameof(IPluginEvents.Scp914ItemOutcome), typeof(Scp914ItemOutcomeEvent)),
+            (nameof(IPluginEvents.FirearmAdsChanged), typeof(FirearmAdsChangedEvent)),
+            (nameof(IPluginEvents.Scp049ResurrectionCompleted), typeof(Scp049ResurrectionCompletedEvent)),
+            (nameof(IPluginEvents.WaitingForPlayersEntered), typeof(WaitingForPlayersEnteredEvent)),
+            (nameof(IPluginEvents.AudioLogPlaybackStarted), typeof(AudioLogPlaybackStartedEvent)),
+        ];
+        var changed = optional.Where(static entry => !HasSubscriptionSignature(typeof(IPluginEvents), entry.Name, entry.Payload))
+            .Select(static entry => entry.Name).ToArray();
+        Check(changed.Length == 0, $"optional subscription signatures changed: {string.Join(", ", changed)}");
+
+        Check(!HasSubscriptionSignature(typeof(IPluginEvents), nameof(IPluginEvents.ConnectionOpened), typeof(ConnectionOpeningEvent))
+            && !HasSubscriptionSignature(typeof(ReloadSubscriptions), nameof(ReloadSubscriptions.Started), typeof(ItemUseStartedEvent)),
+            "a known method name is insufficient when the callback payload changes");
     }
 
     private static bool HasTypedSubscription(EventKind kind) => kind switch
@@ -28,8 +44,19 @@ internal static unsafe partial class Program
             kind, nameof(IPluginEvents.Reload), nameof(ReloadSubscriptions.Completed)),
         EventKind.ReloadCancelled => HasGroupedSubscription<ReloadSubscriptions, ReloadCancelledEvent>(
             kind, nameof(IPluginEvents.Reload), nameof(ReloadSubscriptions.Cancelled)),
-        _ => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null,
+        EventKind.PlayerAdded or EventKind.PlayerJoined or EventKind.PlayerLeaving =>
+            HasSubscriptionSignature(typeof(IPluginEvents), kind.ToString(), typeof(PlayerEvent)),
+        EventKind.ConnectionOpened or EventKind.ConnectionClosed =>
+            HasSubscriptionSignature(typeof(IPluginEvents), kind.ToString(), typeof(ConnectionEvent)),
+        _ => HasNamedPayloadSubscription(kind),
     };
+
+    private static bool HasNamedPayloadSubscription(EventKind kind)
+    {
+        var eventsType = typeof(IPluginEvents);
+        var payload = eventsType.Assembly.GetType($"{eventsType.Namespace}.{kind}Event");
+        return payload is not null && HasSubscriptionSignature(eventsType, kind.ToString(), payload);
+    }
 
     private static bool HasGroupedSubscription<TGroup, TEvent>(EventKind kind, string groupName, string memberName)
     {
@@ -40,13 +67,21 @@ internal static unsafe partial class Program
             || eventsType.GetMethod(kind.ToString()) is not null)
             return false;
 
-        var member = typeof(TGroup).GetMethod(memberName, [typeof(Action<TEvent>), typeof(int)]);
-        if (member is null || member.DeclaringType != typeof(TGroup) || member.IsStatic
-            || member.ReturnType != typeof(IDisposable))
+        return HasSubscriptionSignature(typeof(TGroup), memberName, typeof(TEvent));
+    }
+
+    private static bool HasSubscriptionSignature(Type surface, string memberName, Type payload)
+    {
+        var members = surface.GetMethods().Where(method => method.Name == memberName).ToArray();
+        if (members.Length != 1) return false;
+        var member = members[0];
+        if (member.DeclaringType != surface || member.IsStatic || member.IsGenericMethod || member.ReturnType != typeof(IDisposable))
             return false;
 
         var parameters = member.GetParameters();
-        return parameters[0] is { Name: "handler", IsOptional: false }
+        return parameters.Length == 2 && parameters[0].ParameterType == typeof(Action<>).MakeGenericType(payload)
+            && parameters[0] is { Name: "handler", IsOptional: false }
+            && parameters[1].ParameterType == typeof(int)
             && parameters[1] is { Name: "priority", IsOptional: true, HasDefaultValue: true, DefaultValue: 0 };
     }
 }
