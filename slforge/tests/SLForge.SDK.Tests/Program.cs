@@ -54,6 +54,12 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} legacy item-use source migration assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_CLEANUP_ONLY") == "1")
+            {
+                EventChannelCleanupTests();
+                Console.WriteLine($"PASS: {assertions} event cleanup assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_GROUPED_RELOAD_ONLY") == "1")
             {
                 GroupedReloadSubscriptionTests();

@@ -375,9 +375,14 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
             entries.Clear();
             snapshot = Array.Empty<Entry>();
         }
-        onChanged?.Invoke();
+        FinishRemoval(drained, notify: true);
+    }
+
+    private void FinishRemoval(ReadOnlySpan<Entry> removed, bool notify)
+    {
+        if (notify) onChanged?.Invoke();
         if (dispatchDepth == 0)
-            foreach (var entry in drained) WaitDrained(entry);
+            foreach (var entry in removed) WaitDrained(entry);
     }
 
     void Remove(Entry entry)
@@ -389,8 +394,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
             removed = entries.Remove(entry);
             if (removed) PublishLocked();
         }
-        if (removed) onChanged?.Invoke();
-        if (dispatchDepth == 0) WaitDrained(entry);
+        FinishRemoval([entry], notify: removed);
     }
 
     sealed class Subscription(EventChannel<T> channel, Entry subscribed) : IDisposable
