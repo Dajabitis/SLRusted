@@ -203,91 +203,91 @@ public abstract partial class Plugin
 
     internal bool HasBeforeRoleSubscribers => subscriptions.HasBeforeRoleSubscribers;
 
-    internal bool HasDiedSubscribers => subscriptions.HasDiedSubscribers;
-    internal bool HasHealedSubscribers => subscriptions.HasHealedSubscribers;
-    internal bool HasEffectSubscribers => subscriptions.HasEffectSubscribers;
+    internal bool HasDiedSubscribers => subscriptions.PlayerDiedChannel.HasSubscribers;
+    internal bool HasHealedSubscribers => subscriptions.PlayerHealedChannel.HasSubscribers;
+    internal bool HasEffectSubscribers => subscriptions.EffectStateChangedChannel.HasSubscribers;
     internal bool HasConnectionOpeningSubscribers => subscriptions.HasConnectionOpeningSubscribers;
-    internal bool HasConnectionOpenedSubscribers => subscriptions.HasConnectionOpenedSubscribers;
-    internal bool HasConnectionClosedSubscribers => subscriptions.HasConnectionClosedSubscribers;
-    internal bool HasItemPickedUpSubscribers => subscriptions.HasItemPickedUpSubscribers;
-    internal bool HasItemDroppedSubscribers => subscriptions.HasItemDroppedSubscribers;
-    internal bool HasItemSelectedSubscribers => subscriptions.HasItemSelectedSubscribers;
-    internal bool HasItemRemovedSubscribers => subscriptions.HasItemRemovedSubscribers;
-    internal bool HasItemUseSubscribers => subscriptions.HasItemUseSubscribers;
-    internal bool HasItemUseStartedSubscribers => subscriptions.HasItemUseStartedSubscribers;
-    internal bool HasItemUseActivatedSubscribers => subscriptions.HasItemUseActivatedSubscribers;
-    internal bool HasItemUseCompletedSubscribers => subscriptions.HasItemUseCompletedSubscribers;
-    internal bool HasItemUseCancelledSubscribers => subscriptions.HasItemUseCancelledSubscribers;
-    internal bool HasShotFiredSubscribers => subscriptions.HasShotFiredSubscribers;
-    internal bool HasAttachmentChangedSubscribers => subscriptions.HasAttachmentChangedSubscribers;
-    internal bool HasReloadSubscribers => subscriptions.HasReloadSubscribers;
-    internal bool HasReloadStartedSubscribers => subscriptions.HasReloadStartedSubscribers;
-    internal bool HasReloadCompletedSubscribers => subscriptions.HasReloadCompletedSubscribers;
-    internal bool HasReloadCancelledSubscribers => subscriptions.HasReloadCancelledSubscribers;
-    internal bool HasDoorInteractedSubscribers => subscriptions.HasDoorInteractedSubscribers;
-    internal bool HasElevatorUsedSubscribers => subscriptions.HasElevatorUsedSubscribers;
-    internal bool HasLockerToggledSubscribers => subscriptions.HasLockerToggledSubscribers;
-    internal bool HasRoundStartedSubscribers => subscriptions.HasRoundStartedSubscribers;
-    internal bool HasWaitingForPlayersEnteredSubscribers => subscriptions.HasWaitingForPlayersEnteredSubscribers;
-    internal bool HasRoundEndedSubscribers => subscriptions.HasRoundEndedSubscribers;
-    internal bool HasWaveSpawnedSubscribers => subscriptions.HasWaveSpawnedSubscribers;
+    internal bool HasConnectionOpenedSubscribers => subscriptions.ConnectionOpenedChannel.HasSubscribers;
+    internal bool HasConnectionClosedSubscribers => subscriptions.ConnectionClosedChannel.HasSubscribers;
+    internal bool HasItemPickedUpSubscribers => subscriptions.ItemPickedUpChannel.HasSubscribers;
+    internal bool HasItemDroppedSubscribers => subscriptions.ItemDroppedChannel.HasSubscribers;
+    internal bool HasItemSelectedSubscribers => subscriptions.ItemSelectedChannel.HasSubscribers;
+    internal bool HasItemRemovedSubscribers => subscriptions.ItemRemovedChannel.HasSubscribers;
+    internal bool HasItemUseSubscribers => subscriptions.ItemUse.HasSubscribers;
+    internal bool HasItemUseStartedSubscribers => subscriptions.ItemUse.StartedChannel.HasSubscribers;
+    internal bool HasItemUseActivatedSubscribers => subscriptions.ItemUse.ActivatedChannel.HasSubscribers;
+    internal bool HasItemUseCompletedSubscribers => subscriptions.ItemUse.CompletedChannel.HasSubscribers;
+    internal bool HasItemUseCancelledSubscribers => subscriptions.ItemUse.CancelledChannel.HasSubscribers;
+    internal bool HasShotFiredSubscribers => subscriptions.ShotFiredChannel.HasSubscribers;
+    internal bool HasAttachmentChangedSubscribers => subscriptions.AttachmentChangedChannel.HasSubscribers;
+    internal bool HasReloadSubscribers => subscriptions.Reload.HasSubscribers;
+    internal bool HasReloadStartedSubscribers => subscriptions.Reload.StartedChannel.HasSubscribers;
+    internal bool HasReloadCompletedSubscribers => subscriptions.Reload.CompletedChannel.HasSubscribers;
+    internal bool HasReloadCancelledSubscribers => subscriptions.Reload.CancelledChannel.HasSubscribers;
+    internal bool HasDoorInteractedSubscribers => subscriptions.DoorInteractedChannel.HasSubscribers;
+    internal bool HasElevatorUsedSubscribers => subscriptions.ElevatorUsedChannel.HasSubscribers;
+    internal bool HasLockerToggledSubscribers => subscriptions.LockerToggledChannel.HasSubscribers;
+    internal bool HasRoundStartedSubscribers => subscriptions.RoundStartedChannel.HasSubscribers;
+    internal bool HasWaitingForPlayersEnteredSubscribers => subscriptions.WaitingForPlayersEnteredChannel.HasSubscribers;
+    internal bool HasRoundEndedSubscribers => subscriptions.RoundEndedChannel.HasSubscribers;
+    internal bool HasWaveSpawnedSubscribers => subscriptions.WaveSpawnedChannel.HasSubscribers;
     internal bool HasWarheadSubscribers => subscriptions.HasWarheadSubscribers;
-    internal bool HasWarheadStartedSubscribers => subscriptions.HasWarheadStartedSubscribers;
-    internal bool HasWarheadDetonatedSubscribers => subscriptions.HasWarheadDetonatedSubscribers;
-    internal bool HasAbilityUsedSubscribers => subscriptions.HasAbilityUsedSubscribers;
-    internal bool HasGeneratorStartedSubscribers => subscriptions.HasGeneratorStartedSubscribers;
-    internal bool HasGeneratorEngagedSubscribers => subscriptions.HasGeneratorEngagedSubscribers;
-    internal bool HasTeslaShockedSubscribers => subscriptions.HasTeslaShockedSubscribers;
-    internal bool HasDecontaminationPhaseChangedSubscribers => subscriptions.HasDecontaminationPhaseChangedSubscribers;
-    internal bool HasPlayerEscapedSubscribers => subscriptions.HasPlayerEscapedSubscribers;
-    internal bool HasPlayerTeleportedSubscribers => subscriptions.HasPlayerTeleportedSubscribers;
-    internal bool HasAdminToyInteractedSubscribers => subscriptions.HasAdminToyInteractedSubscribers;
-    internal bool HasAudioLogPlaybackStartedSubscribers => subscriptions.HasAudioLogPlaybackStartedSubscribers;
-    internal bool HasLandlineUsedSubscribers => subscriptions.HasLandlineUsedSubscribers;
-    internal bool HasPocketDimensionCapturedSubscribers => subscriptions.HasPocketDimensionCapturedSubscribers;
-    internal bool HasPocketDimensionEscapedSubscribers => subscriptions.HasPocketDimensionEscapedSubscribers;
-    internal bool HasPocketDimensionFailedSubscribers => subscriptions.HasPocketDimensionFailedSubscribers;
-    internal bool HasIntercomUsageStartedSubscribers => subscriptions.HasIntercomUsageStartedSubscribers;
-    internal bool HasIntercomUsageEndedSubscribers => subscriptions.HasIntercomUsageEndedSubscribers;
-    internal bool HasScp914ActivatedSubscribers => subscriptions.HasScp914ActivatedSubscribers;
-    internal bool HasThrowableThrownSubscribers => subscriptions.HasThrowableThrownSubscribers;
-    internal bool HasWarheadCancelledSubscribers => subscriptions.HasWarheadCancelledSubscribers;
-    internal bool HasPlayerHandcuffedSubscribers => subscriptions.HasPlayerHandcuffedSubscribers;
-    internal bool HasPlayerHandcuffsRemovedSubscribers => subscriptions.HasPlayerHandcuffsRemovedSubscribers;
-    internal bool HasCassieAnnouncementQueuedSubscribers => subscriptions.HasCassieAnnouncementQueuedSubscribers;
-    internal bool HasSpectatingTargetChangedSubscribers => subscriptions.HasSpectatingTargetChangedSubscribers;
-    internal bool HasRadioToggledSubscribers => subscriptions.HasRadioToggledSubscribers;
-    internal bool HasWarheadLeverToggledSubscribers => subscriptions.HasWarheadLeverToggledSubscribers;
-    internal bool HasGeneratorUnlockedSubscribers => subscriptions.HasGeneratorUnlockedSubscribers;
-    internal bool HasGeneratorDoorToggledSubscribers => subscriptions.HasGeneratorDoorToggledSubscribers;
-    internal bool HasGeneratorActivationStoppedSubscribers => subscriptions.HasGeneratorActivationStoppedSubscribers;
-    internal bool HasVoiceChannelChangedSubscribers => subscriptions.HasVoiceChannelChangedSubscribers;
-    internal bool HasMuteFlagsChangedSubscribers => subscriptions.HasMuteFlagsChangedSubscribers;
-    internal bool HasRoundRestartRequestedSubscribers => subscriptions.HasRoundRestartRequestedSubscribers;
-    internal bool HasRoundRestartedSubscribers => subscriptions.HasRoundRestartedSubscribers;
-    internal bool HasScp914KnobChangedSubscribers => subscriptions.HasScp914KnobChangedSubscribers;
-    internal bool HasGrenadeExplodedSubscribers => subscriptions.HasGrenadeExplodedSubscribers;
-    internal bool HasJailbirdAttackedSubscribers => subscriptions.HasJailbirdAttackedSubscribers;
-    internal bool HasJailbirdExplodedSubscribers => subscriptions.HasJailbirdExplodedSubscribers;
-    internal bool HasScp914CycleCompletedSubscribers => subscriptions.HasScp914CycleCompletedSubscribers;
-    internal bool HasWarheadPanelUnlockedSubscribers => subscriptions.HasWarheadPanelUnlockedSubscribers;
-    internal bool HasVoiceStartedTransmittingSubscribers => subscriptions.HasVoiceStartedTransmittingSubscribers;
-    internal bool HasDryFiredSubscribers => subscriptions.HasDryFiredSubscribers;
-    internal bool HasMicroHidExplodedSubscribers => subscriptions.HasMicroHidExplodedSubscribers;
-    internal bool HasMicroHidWindDownSubscribers => subscriptions.HasMicroHidWindDownSubscribers;
+    internal bool HasWarheadStartedSubscribers => subscriptions.WarheadStartedChannel.HasSubscribers;
+    internal bool HasWarheadDetonatedSubscribers => subscriptions.WarheadDetonatedChannel.HasSubscribers;
+    internal bool HasAbilityUsedSubscribers => subscriptions.AbilityUsedChannel.HasSubscribers;
+    internal bool HasGeneratorStartedSubscribers => subscriptions.GeneratorStartedChannel.HasSubscribers;
+    internal bool HasGeneratorEngagedSubscribers => subscriptions.GeneratorEngagedChannel.HasSubscribers;
+    internal bool HasTeslaShockedSubscribers => subscriptions.TeslaShockedChannel.HasSubscribers;
+    internal bool HasDecontaminationPhaseChangedSubscribers => subscriptions.DecontaminationPhaseChangedChannel.HasSubscribers;
+    internal bool HasPlayerEscapedSubscribers => subscriptions.PlayerEscapedChannel.HasSubscribers;
+    internal bool HasPlayerTeleportedSubscribers => subscriptions.PlayerTeleportedChannel.HasSubscribers;
+    internal bool HasAdminToyInteractedSubscribers => subscriptions.AdminToyInteractedChannel.HasSubscribers;
+    internal bool HasAudioLogPlaybackStartedSubscribers => subscriptions.AudioLogPlaybackStartedChannel.HasSubscribers;
+    internal bool HasLandlineUsedSubscribers => subscriptions.LandlineUsedChannel.HasSubscribers;
+    internal bool HasPocketDimensionCapturedSubscribers => subscriptions.PocketDimensionCapturedChannel.HasSubscribers;
+    internal bool HasPocketDimensionEscapedSubscribers => subscriptions.PocketDimensionEscapedChannel.HasSubscribers;
+    internal bool HasPocketDimensionFailedSubscribers => subscriptions.PocketDimensionFailedChannel.HasSubscribers;
+    internal bool HasIntercomUsageStartedSubscribers => subscriptions.IntercomUsageStartedChannel.HasSubscribers;
+    internal bool HasIntercomUsageEndedSubscribers => subscriptions.IntercomUsageEndedChannel.HasSubscribers;
+    internal bool HasScp914ActivatedSubscribers => subscriptions.Scp914ActivatedChannel.HasSubscribers;
+    internal bool HasThrowableThrownSubscribers => subscriptions.ThrowableThrownChannel.HasSubscribers;
+    internal bool HasWarheadCancelledSubscribers => subscriptions.WarheadCancelledChannel.HasSubscribers;
+    internal bool HasPlayerHandcuffedSubscribers => subscriptions.PlayerHandcuffedChannel.HasSubscribers;
+    internal bool HasPlayerHandcuffsRemovedSubscribers => subscriptions.PlayerHandcuffsRemovedChannel.HasSubscribers;
+    internal bool HasCassieAnnouncementQueuedSubscribers => subscriptions.CassieAnnouncementQueuedChannel.HasSubscribers;
+    internal bool HasSpectatingTargetChangedSubscribers => subscriptions.SpectatingTargetChangedChannel.HasSubscribers;
+    internal bool HasRadioToggledSubscribers => subscriptions.RadioToggledChannel.HasSubscribers;
+    internal bool HasWarheadLeverToggledSubscribers => subscriptions.WarheadLeverToggledChannel.HasSubscribers;
+    internal bool HasGeneratorUnlockedSubscribers => subscriptions.GeneratorUnlockedChannel.HasSubscribers;
+    internal bool HasGeneratorDoorToggledSubscribers => subscriptions.GeneratorDoorToggledChannel.HasSubscribers;
+    internal bool HasGeneratorActivationStoppedSubscribers => subscriptions.GeneratorActivationStoppedChannel.HasSubscribers;
+    internal bool HasVoiceChannelChangedSubscribers => subscriptions.VoiceChannelChangedChannel.HasSubscribers;
+    internal bool HasMuteFlagsChangedSubscribers => subscriptions.MuteFlagsChangedChannel.HasSubscribers;
+    internal bool HasRoundRestartRequestedSubscribers => subscriptions.RoundRestartRequestedChannel.HasSubscribers;
+    internal bool HasRoundRestartedSubscribers => subscriptions.RoundRestartedChannel.HasSubscribers;
+    internal bool HasScp914KnobChangedSubscribers => subscriptions.Scp914KnobChangedChannel.HasSubscribers;
+    internal bool HasGrenadeExplodedSubscribers => subscriptions.GrenadeExplodedChannel.HasSubscribers;
+    internal bool HasJailbirdAttackedSubscribers => subscriptions.JailbirdAttackedChannel.HasSubscribers;
+    internal bool HasJailbirdExplodedSubscribers => subscriptions.JailbirdExplodedChannel.HasSubscribers;
+    internal bool HasScp914CycleCompletedSubscribers => subscriptions.Scp914CycleCompletedChannel.HasSubscribers;
+    internal bool HasWarheadPanelUnlockedSubscribers => subscriptions.WarheadPanelUnlockedChannel.HasSubscribers;
+    internal bool HasVoiceStartedTransmittingSubscribers => subscriptions.VoiceStartedTransmittingChannel.HasSubscribers;
+    internal bool HasDryFiredSubscribers => subscriptions.DryFiredChannel.HasSubscribers;
+    internal bool HasMicroHidExplodedSubscribers => subscriptions.MicroHidExplodedChannel.HasSubscribers;
+    internal bool HasMicroHidWindDownSubscribers => subscriptions.MicroHidWindDownChannel.HasSubscribers;
     internal bool HasBeforeCustomEffectAppliedSubscribers => subscriptions.HasBeforeCustomEffectAppliedSubscribers;
-    internal bool HasCustomEffectAppliedSubscribers => subscriptions.HasCustomEffectAppliedSubscribers;
-    internal bool HasCustomEffectRemovedSubscribers => subscriptions.HasCustomEffectRemovedSubscribers;
-    internal bool HasCustomEffectTickedSubscribers => subscriptions.HasCustomEffectTickedSubscribers;
+    internal bool HasCustomEffectAppliedSubscribers => subscriptions.CustomEffectAppliedChannel.HasSubscribers;
+    internal bool HasCustomEffectRemovedSubscribers => subscriptions.CustomEffectRemovedChannel.HasSubscribers;
+    internal bool HasCustomEffectTickedSubscribers => subscriptions.CustomEffectTickedChannel.HasSubscribers;
 
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
-        subscriptions.DispatchDied(value, diedError);
+        subscriptions.PlayerDiedChannel.Dispatch(value, diedError);
 
     internal void DispatchHealedTyped(PlayerHealedEvent value) =>
-        subscriptions.DispatchHealed(value, healedError);
+        subscriptions.PlayerHealedChannel.Dispatch(value, healedError);
 
     internal void DispatchEffectTyped(EffectStateChangedEvent value) =>
-        subscriptions.DispatchEffect(value, effectError);
+        subscriptions.EffectStateChangedChannel.Dispatch(value, effectError);
 
     internal void DispatchBeforeRoleChangeTyped(BeforeRoleChangeEvent value) =>
         subscriptions.DispatchBeforeRoleChange(value, beforeRoleError);
@@ -299,195 +299,195 @@ public abstract partial class Plugin
         subscriptions.DispatchConnectionOpening(value, connectionOpeningError);
 
     internal void DispatchConnectionOpenedTyped(ConnectionEvent value) =>
-        subscriptions.DispatchConnectionOpened(value, connectionOpenedError);
+        subscriptions.ConnectionOpenedChannel.Dispatch(value, connectionOpenedError);
 
     internal void DispatchConnectionClosedTyped(ConnectionEvent value) =>
-        subscriptions.DispatchConnectionClosed(value, connectionClosedError);
+        subscriptions.ConnectionClosedChannel.Dispatch(value, connectionClosedError);
 
     internal void DispatchItemPickedUpTyped(ItemPickedUpEvent value) =>
-        subscriptions.DispatchItemPickedUp(value, itemPickedUpError);
+        subscriptions.ItemPickedUpChannel.Dispatch(value, itemPickedUpError);
 
     internal void DispatchItemDroppedTyped(ItemDroppedEvent value) =>
-        subscriptions.DispatchItemDropped(value, itemDroppedError);
+        subscriptions.ItemDroppedChannel.Dispatch(value, itemDroppedError);
 
     internal void DispatchItemSelectedTyped(ItemSelectedEvent value) =>
-        subscriptions.DispatchItemSelected(value, itemSelectedError);
+        subscriptions.ItemSelectedChannel.Dispatch(value, itemSelectedError);
 
     internal void DispatchItemRemovedTyped(ItemRemovedEvent value) =>
-        subscriptions.DispatchItemRemoved(value, itemRemovedError);
+        subscriptions.ItemRemovedChannel.Dispatch(value, itemRemovedError);
 
     internal void DispatchItemUseStartedTyped(ItemUseStartedEvent value) =>
-        subscriptions.DispatchItemUseStarted(value, itemUseStartedError);
+        subscriptions.ItemUse.StartedChannel.Dispatch(value, itemUseStartedError);
 
     internal void DispatchItemUseActivatedTyped(ItemUseActivatedEvent value) =>
-        subscriptions.DispatchItemUseActivated(value, itemUseActivatedError);
+        subscriptions.ItemUse.ActivatedChannel.Dispatch(value, itemUseActivatedError);
 
     internal void DispatchItemUseCompletedTyped(ItemUseCompletedEvent value) =>
-        subscriptions.DispatchItemUseCompleted(value, itemUseCompletedError);
+        subscriptions.ItemUse.CompletedChannel.Dispatch(value, itemUseCompletedError);
 
     internal void DispatchItemUseCancelledTyped(ItemUseCancelledEvent value) =>
-        subscriptions.DispatchItemUseCancelled(value, itemUseCancelledError);
+        subscriptions.ItemUse.CancelledChannel.Dispatch(value, itemUseCancelledError);
 
     internal void DispatchShotFiredTyped(ShotFiredEvent value) =>
-        subscriptions.DispatchShotFired(value, shotFiredError);
+        subscriptions.ShotFiredChannel.Dispatch(value, shotFiredError);
 
     internal void DispatchAttachmentChangedTyped(AttachmentChangedEvent value) =>
-        subscriptions.DispatchAttachmentChanged(value, attachmentChangedError);
+        subscriptions.AttachmentChangedChannel.Dispatch(value, attachmentChangedError);
 
     internal void DispatchReloadStartedTyped(ReloadStartedEvent value) =>
-        subscriptions.DispatchReloadStarted(value, reloadStartedError);
+        subscriptions.Reload.StartedChannel.Dispatch(value, reloadStartedError);
 
     internal void DispatchReloadCompletedTyped(ReloadCompletedEvent value) =>
-        subscriptions.DispatchReloadCompleted(value, reloadCompletedError);
+        subscriptions.Reload.CompletedChannel.Dispatch(value, reloadCompletedError);
 
     internal void DispatchReloadCancelledTyped(ReloadCancelledEvent value) =>
-        subscriptions.DispatchReloadCancelled(value, reloadCancelledError);
+        subscriptions.Reload.CancelledChannel.Dispatch(value, reloadCancelledError);
 
     internal void DispatchDoorInteractedTyped(DoorInteractedEvent value) =>
-        subscriptions.DispatchDoorInteracted(value, doorInteractedError);
+        subscriptions.DoorInteractedChannel.Dispatch(value, doorInteractedError);
 
     internal void DispatchElevatorUsedTyped(ElevatorUsedEvent value) =>
-        subscriptions.DispatchElevatorUsed(value, elevatorUsedError);
+        subscriptions.ElevatorUsedChannel.Dispatch(value, elevatorUsedError);
 
     internal void DispatchLockerToggledTyped(LockerToggledEvent value) =>
-        subscriptions.DispatchLockerToggled(value, lockerToggledError);
+        subscriptions.LockerToggledChannel.Dispatch(value, lockerToggledError);
 
     internal void DispatchRoundStartedTyped(RoundStartedEvent value) =>
-        subscriptions.DispatchRoundStarted(value, roundStartedError);
+        subscriptions.RoundStartedChannel.Dispatch(value, roundStartedError);
     internal void DispatchWaitingForPlayersEnteredTyped(WaitingForPlayersEnteredEvent value) =>
-        subscriptions.DispatchWaitingForPlayersEntered(value, waitingForPlayersEnteredError);
+        subscriptions.WaitingForPlayersEnteredChannel.Dispatch(value, waitingForPlayersEnteredError);
 
     internal void DispatchRoundEndedTyped(RoundEndedEvent value) =>
-        subscriptions.DispatchRoundEnded(value, roundEndedError);
+        subscriptions.RoundEndedChannel.Dispatch(value, roundEndedError);
 
     internal void DispatchWaveSpawnedTyped(WaveSpawnedEvent value) =>
-        subscriptions.DispatchWaveSpawned(value, waveSpawnedError);
+        subscriptions.WaveSpawnedChannel.Dispatch(value, waveSpawnedError);
 
     internal void DispatchWarheadStartedTyped(WarheadStartedEvent value) =>
-        subscriptions.DispatchWarheadStarted(value, warheadStartedError);
+        subscriptions.WarheadStartedChannel.Dispatch(value, warheadStartedError);
 
     internal void DispatchWarheadDetonatedTyped(WarheadDetonatedEvent value) =>
-        subscriptions.DispatchWarheadDetonated(value, warheadDetonatedError);
+        subscriptions.WarheadDetonatedChannel.Dispatch(value, warheadDetonatedError);
 
     internal void DispatchAbilityUsedTyped(AbilityUsedEvent value) =>
-        subscriptions.DispatchAbilityUsed(value, abilityUsedError);
+        subscriptions.AbilityUsedChannel.Dispatch(value, abilityUsedError);
 
     internal void DispatchGeneratorStartedTyped(GeneratorStartedEvent value) =>
-        subscriptions.DispatchGeneratorStarted(value, generatorStartedError);
+        subscriptions.GeneratorStartedChannel.Dispatch(value, generatorStartedError);
 
     internal void DispatchGeneratorEngagedTyped(GeneratorEngagedEvent value) =>
-        subscriptions.DispatchGeneratorEngaged(value, generatorEngagedError);
+        subscriptions.GeneratorEngagedChannel.Dispatch(value, generatorEngagedError);
 
     internal void DispatchTeslaShockedTyped(TeslaShockedEvent value) =>
-        subscriptions.DispatchTeslaShocked(value, teslaShockedError);
+        subscriptions.TeslaShockedChannel.Dispatch(value, teslaShockedError);
 
     internal void DispatchDecontaminationPhaseChangedTyped(DecontaminationPhaseChangedEvent value) =>
-        subscriptions.DispatchDecontaminationPhaseChanged(value, decontaminationPhaseChangedError);
+        subscriptions.DecontaminationPhaseChangedChannel.Dispatch(value, decontaminationPhaseChangedError);
 
     internal void DispatchPlayerEscapedTyped(PlayerEscapedEvent value) =>
-        subscriptions.DispatchPlayerEscaped(value, playerEscapedError);
+        subscriptions.PlayerEscapedChannel.Dispatch(value, playerEscapedError);
     internal void DispatchPlayerTeleportedTyped(PlayerTeleportedEvent value) =>
-        subscriptions.DispatchPlayerTeleported(value, playerTeleportedError);
+        subscriptions.PlayerTeleportedChannel.Dispatch(value, playerTeleportedError);
     internal void DispatchAdminToyInteractedTyped(AdminToyInteractedEvent value) =>
-        subscriptions.DispatchAdminToyInteracted(value, adminToyInteractedError);
+        subscriptions.AdminToyInteractedChannel.Dispatch(value, adminToyInteractedError);
     internal void DispatchAudioLogPlaybackStartedTyped(AudioLogPlaybackStartedEvent value) =>
-        subscriptions.DispatchAudioLogPlaybackStarted(value, audioLogPlaybackError);
+        subscriptions.AudioLogPlaybackStartedChannel.Dispatch(value, audioLogPlaybackError);
 
     internal void DispatchLandlineUsedTyped(LandlineUsedEvent value) =>
-        subscriptions.DispatchLandlineUsed(value, landlineUsedError);
+        subscriptions.LandlineUsedChannel.Dispatch(value, landlineUsedError);
     internal void DispatchPocketDimensionCapturedTyped(PocketDimensionCapturedEvent value) =>
-        subscriptions.DispatchPocketDimensionCaptured(value, pocketDimensionCapturedError);
+        subscriptions.PocketDimensionCapturedChannel.Dispatch(value, pocketDimensionCapturedError);
     internal void DispatchPocketDimensionEscapedTyped(PocketDimensionEscapedEvent value) =>
-        subscriptions.DispatchPocketDimensionEscaped(value, pocketDimensionEscapedError);
+        subscriptions.PocketDimensionEscapedChannel.Dispatch(value, pocketDimensionEscapedError);
     internal void DispatchPocketDimensionFailedTyped(PocketDimensionFailedEvent value) =>
-        subscriptions.DispatchPocketDimensionFailed(value, pocketDimensionFailedError);
+        subscriptions.PocketDimensionFailedChannel.Dispatch(value, pocketDimensionFailedError);
     internal void DispatchIntercomUsageStartedTyped(IntercomUsageStartedEvent value) =>
-        subscriptions.DispatchIntercomUsageStarted(value, intercomUsageStartedError);
+        subscriptions.IntercomUsageStartedChannel.Dispatch(value, intercomUsageStartedError);
     internal void DispatchIntercomUsageEndedTyped(IntercomUsageEndedEvent value) =>
-        subscriptions.DispatchIntercomUsageEnded(value, intercomUsageEndedError);
+        subscriptions.IntercomUsageEndedChannel.Dispatch(value, intercomUsageEndedError);
     internal void DispatchScp914ActivatedTyped(Scp914ActivatedEvent value) =>
-        subscriptions.DispatchScp914Activated(value, scp914ActivatedError);
+        subscriptions.Scp914ActivatedChannel.Dispatch(value, scp914ActivatedError);
     internal void DispatchThrowableThrownTyped(ThrowableThrownEvent value) =>
-        subscriptions.DispatchThrowableThrown(value, throwableThrownError);
+        subscriptions.ThrowableThrownChannel.Dispatch(value, throwableThrownError);
     internal void DispatchWarheadCancelledTyped(WarheadCancelledEvent value) =>
-        subscriptions.DispatchWarheadCancelled(value, warheadCancelledError);
+        subscriptions.WarheadCancelledChannel.Dispatch(value, warheadCancelledError);
 
     internal void DispatchPlayerHandcuffedTyped(PlayerHandcuffedEvent value) =>
-        subscriptions.DispatchPlayerHandcuffed(value, playerHandcuffedError);
+        subscriptions.PlayerHandcuffedChannel.Dispatch(value, playerHandcuffedError);
     internal void DispatchPlayerHandcuffsRemovedTyped(PlayerHandcuffsRemovedEvent value) =>
-        subscriptions.DispatchPlayerHandcuffsRemoved(value, playerHandcuffsRemovedError);
+        subscriptions.PlayerHandcuffsRemovedChannel.Dispatch(value, playerHandcuffsRemovedError);
     internal void DispatchCassieAnnouncementQueuedTyped(CassieAnnouncementQueuedEvent value) =>
-        subscriptions.DispatchCassieAnnouncementQueued(value, cassieAnnouncementQueuedError);
+        subscriptions.CassieAnnouncementQueuedChannel.Dispatch(value, cassieAnnouncementQueuedError);
     internal void DispatchSpectatingTargetChangedTyped(SpectatingTargetChangedEvent value) =>
-        subscriptions.DispatchSpectatingTargetChanged(value, spectatingTargetChangedError);
+        subscriptions.SpectatingTargetChangedChannel.Dispatch(value, spectatingTargetChangedError);
     internal void DispatchRadioToggledTyped(RadioToggledEvent value) =>
-        subscriptions.DispatchRadioToggled(value, radioToggledError);
+        subscriptions.RadioToggledChannel.Dispatch(value, radioToggledError);
     internal void DispatchWarheadLeverToggledTyped(WarheadLeverToggledEvent value) =>
-        subscriptions.DispatchWarheadLeverToggled(value, warheadLeverToggledError);
+        subscriptions.WarheadLeverToggledChannel.Dispatch(value, warheadLeverToggledError);
     internal void DispatchGeneratorUnlockedTyped(GeneratorUnlockedEvent value) =>
-        subscriptions.DispatchGeneratorUnlocked(value, generatorUnlockedError);
+        subscriptions.GeneratorUnlockedChannel.Dispatch(value, generatorUnlockedError);
     internal void DispatchGeneratorDoorToggledTyped(GeneratorDoorToggledEvent value) =>
-        subscriptions.DispatchGeneratorDoorToggled(value, generatorDoorToggledError);
+        subscriptions.GeneratorDoorToggledChannel.Dispatch(value, generatorDoorToggledError);
     internal void DispatchGeneratorActivationStoppedTyped(GeneratorActivationStoppedEvent value) =>
-        subscriptions.DispatchGeneratorActivationStopped(value, generatorActivationStoppedError);
+        subscriptions.GeneratorActivationStoppedChannel.Dispatch(value, generatorActivationStoppedError);
 
     internal void DispatchVoiceChannelChangedTyped(VoiceChannelChangedEvent value) =>
-        subscriptions.DispatchVoiceChannelChanged(value, voiceChannelChangedError);
+        subscriptions.VoiceChannelChangedChannel.Dispatch(value, voiceChannelChangedError);
     internal void DispatchMuteFlagsChangedTyped(MuteFlagsChangedEvent value) =>
-        subscriptions.DispatchMuteFlagsChanged(value, muteFlagsChangedError);
+        subscriptions.MuteFlagsChangedChannel.Dispatch(value, muteFlagsChangedError);
     internal void DispatchRoundRestartRequestedTyped(RoundRestartRequestedEvent value) =>
-        subscriptions.DispatchRoundRestartRequested(value, roundRestartRequestedError);
+        subscriptions.RoundRestartRequestedChannel.Dispatch(value, roundRestartRequestedError);
     internal void DispatchRoundRestartedTyped(RoundRestartedEvent value) =>
-        subscriptions.DispatchRoundRestarted(value, roundRestartedError);
+        subscriptions.RoundRestartedChannel.Dispatch(value, roundRestartedError);
     internal void DispatchScp914KnobChangedTyped(Scp914KnobChangedEvent value) =>
-        subscriptions.DispatchScp914KnobChanged(value, scp914KnobChangedError);
+        subscriptions.Scp914KnobChangedChannel.Dispatch(value, scp914KnobChangedError);
     internal void DispatchGrenadeExplodedTyped(GrenadeExplodedEvent value) =>
-        subscriptions.DispatchGrenadeExploded(value, grenadeExplodedError);
+        subscriptions.GrenadeExplodedChannel.Dispatch(value, grenadeExplodedError);
 
     internal void DispatchJailbirdAttackedTyped(JailbirdAttackedEvent value) =>
-        subscriptions.DispatchJailbirdAttacked(value, jailbirdAttackedError);
+        subscriptions.JailbirdAttackedChannel.Dispatch(value, jailbirdAttackedError);
     internal void DispatchJailbirdExplodedTyped(JailbirdExplodedEvent value) =>
-        subscriptions.DispatchJailbirdExploded(value, jailbirdExplodedError);
+        subscriptions.JailbirdExplodedChannel.Dispatch(value, jailbirdExplodedError);
     internal void DispatchScp914CycleCompletedTyped(Scp914CycleCompletedEvent value) =>
-        subscriptions.DispatchScp914CycleCompleted(value, scp914CycleCompletedError);
+        subscriptions.Scp914CycleCompletedChannel.Dispatch(value, scp914CycleCompletedError);
     internal void DispatchWarheadPanelUnlockedTyped(WarheadPanelUnlockedEvent value) =>
-        subscriptions.DispatchWarheadPanelUnlocked(value, warheadPanelUnlockedError);
+        subscriptions.WarheadPanelUnlockedChannel.Dispatch(value, warheadPanelUnlockedError);
     internal void DispatchVoiceStartedTransmittingTyped(VoiceStartedTransmittingEvent value) =>
-        subscriptions.DispatchVoiceStartedTransmitting(value, voiceStartedTransmittingError);
+        subscriptions.VoiceStartedTransmittingChannel.Dispatch(value, voiceStartedTransmittingError);
 
     internal void DispatchDryFiredTyped(DryFiredEvent value) =>
-        subscriptions.DispatchDryFired(value, dryFiredError);
+        subscriptions.DryFiredChannel.Dispatch(value, dryFiredError);
     internal void DispatchMicroHidExplodedTyped(MicroHidExplodedEvent value) =>
-        subscriptions.DispatchMicroHidExploded(value, microHidExplodedError);
+        subscriptions.MicroHidExplodedChannel.Dispatch(value, microHidExplodedError);
     internal void DispatchMicroHidWindDownTyped(MicroHidWindDownEvent value) =>
-        subscriptions.DispatchMicroHidWindDown(value, microHidWindDownError);
+        subscriptions.MicroHidWindDownChannel.Dispatch(value, microHidWindDownError);
 
     internal void DispatchBeforeCustomEffectAppliedTyped(BeforeCustomEffectAppliedEvent value) =>
         subscriptions.DispatchBeforeCustomEffectApplied(value, beforeCustomEffectAppliedError);
     internal void DispatchCustomEffectAppliedTyped(CustomEffectAppliedEvent value) =>
-        subscriptions.DispatchCustomEffectApplied(value, customEffectAppliedError);
+        subscriptions.CustomEffectAppliedChannel.Dispatch(value, customEffectAppliedError);
     internal void DispatchCustomEffectRemovedTyped(CustomEffectRemovedEvent value) =>
-        subscriptions.DispatchCustomEffectRemoved(value, customEffectRemovedError);
-    internal bool HasScp914OutcomeSubscribers => subscriptions.HasScp914OutcomeSubscribers;
+        subscriptions.CustomEffectRemovedChannel.Dispatch(value, customEffectRemovedError);
+    internal bool HasScp914OutcomeSubscribers => subscriptions.Scp914ItemOutcomeChannel.HasSubscribers;
 
     internal void DispatchScp914OutcomeTyped(Scp914ItemOutcomeEvent value) =>
-        subscriptions.DispatchScp914Outcome(value,
+        subscriptions.Scp914ItemOutcomeChannel.Dispatch(value,
             error => Log.Error($"Scp914ItemOutcome handler failed: {error}"));
 
-    internal bool HasFirearmAdsSubscribers => subscriptions.HasFirearmAdsSubscribers;
+    internal bool HasFirearmAdsSubscribers => subscriptions.FirearmAdsChangedChannel.HasSubscribers;
 
     internal void DispatchFirearmAdsChangedTyped(FirearmAdsChangedEvent value) =>
-        subscriptions.DispatchFirearmAdsChanged(value,
+        subscriptions.FirearmAdsChangedChannel.Dispatch(value,
             error => Log.Error($"FirearmAdsChanged handler failed: {error}"));
 
-    internal bool HasScp049ResurrectionSubscribers => subscriptions.HasScp049ResurrectionSubscribers;
+    internal bool HasScp049ResurrectionSubscribers => subscriptions.Scp049ResurrectionCompletedChannel.HasSubscribers;
 
     internal void DispatchScp049ResurrectionTyped(Scp049ResurrectionCompletedEvent value) =>
-        subscriptions.DispatchScp049Resurrection(value,
+        subscriptions.Scp049ResurrectionCompletedChannel.Dispatch(value,
             error => Log.Error($"Scp049ResurrectionCompleted handler failed: {error}"));
 
     internal void DispatchCustomEffectTickedTyped(CustomEffectTickedEvent value) =>
-        subscriptions.DispatchCustomEffectTicked(value, customEffectTickedError);
+        subscriptions.CustomEffectTickedChannel.Dispatch(value, customEffectTickedError);
 
     IModuleContext? context;
 
@@ -573,7 +573,7 @@ public abstract partial class Plugin
 
     internal int ClearCustomEffectRegistrations() => customEffects.Clear();
 
-    internal bool HasRoleChangedSubscribers => subscriptions.HasRoleChangedSubscribers;
+    internal bool HasRoleChangedSubscribers => subscriptions.RoleChangedChannel.HasSubscribers;
 
     internal bool HasPlayerSubscribers(int kind) => subscriptions.HasPlayerSubscribers(kind);
 
@@ -581,7 +581,7 @@ public abstract partial class Plugin
         subscriptions.DispatchPlayer(kind, value, playerError);
 
     internal void DispatchRoleChangedTyped(RoleChangedEvent value) =>
-        subscriptions.DispatchRoleChanged(value, roleChangedError);
+        subscriptions.RoleChangedChannel.Dispatch(value, roleChangedError);
 
     partial void InitializePublicContent();
     partial void ClearPublicContent();

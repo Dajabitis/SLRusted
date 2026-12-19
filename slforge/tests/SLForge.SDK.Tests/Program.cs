@@ -386,16 +386,20 @@ internal static unsafe partial class Program
         connPlugin.DispatchConnectionOpeningTyped(opening);
         Check(string.Join(",", connOrder) == "high:False,low" && !opening.IsCancelled,
             "connection opening: priority order and cancel-then-throw rollback");
-        connPlugin.Events.ConnectionOpened(e => connOrder.Add($"opened:{e.ConnectionId}"));
-        connPlugin.Events.ConnectionClosed(e => connOrder.Add($"closed:{e.ConnectionId}"));
+        using var openedToken = connPlugin.Events.ConnectionOpened(e => connOrder.Add($"opened:{e.ConnectionId}"));
+        using var closedToken = connPlugin.Events.ConnectionClosed(e => connOrder.Add($"closed:{e.ConnectionId}"));
         connPlugin.DispatchConnectionOpenedTyped(new ConnectionEvent(5));
-        connPlugin.DispatchConnectionClosedTyped(new ConnectionEvent(5));
-        Check(connOrder.Contains("opened:5") && connOrder.Contains("closed:5"),
-            "connection opened/closed typed dispatch");
-        Check(connPlugin.HasConnectionOpeningSubscribers && connPlugin.HasConnectionOpenedSubscribers,
-            "connection interest visible");
+        Check(connOrder.SequenceEqual(new[] { "high:False", "low", "opened:5" }) &&
+            connPlugin.HasConnectionOpenedSubscribers && connPlugin.HasConnectionClosedSubscribers,
+            "the opened event does not reach closed subscribers");
+        openedToken.Dispose();
+        connPlugin.DispatchConnectionClosedTyped(new ConnectionEvent(7));
+        Check(connOrder.SequenceEqual(new[] { "high:False", "low", "opened:5", "closed:7" }) &&
+            !connPlugin.HasConnectionOpenedSubscribers && connPlugin.HasConnectionClosedSubscribers &&
+            connPlugin.HasConnectionOpeningSubscribers, "channels with the same payload keep independent interest and delivery");
         connPlugin.ClearEventSubscriptions();
-        Check(!connPlugin.HasConnectionOpeningSubscribers, "connection subscriptions cleared with generation");
+        Check(!connPlugin.HasConnectionOpeningSubscribers && !connPlugin.HasConnectionOpenedSubscribers &&
+            !connPlugin.HasConnectionClosedSubscribers, "all connection subscriptions retire with the generation");
         Expect<ObjectDisposedException>(() => connPlugin.Events.ConnectionOpened(_ => { }));
 
         // Item events: typed dispatch reaches subscribers in priority order.

@@ -17,11 +17,11 @@ internal static unsafe partial class Program
         var snapshot = rows.ToArray();
         var reports = new List<Scp914ItemOutcomeEvent>();
         using var sub = events.Scp914ItemOutcome(reports.Add);
-        Check(scope.HasScp914OutcomeSubscribers, "SCP-914 outcome interest");
+        Check(scope.Scp914ItemOutcomeChannel.HasSubscribers, "SCP-914 outcome interest");
         foreach (int count in new[] { 0, 1, 3 })
         {
             var outcome = new Scp914ItemOutcomeEvent(7, Scp914ItemSetting.VeryFine, source, rows.AsSpan(0, count));
-            scope.DispatchScp914Outcome(outcome, error => throw error);
+            scope.Scp914ItemOutcomeChannel.Dispatch(outcome, error => throw error);
         }
         rows[0] = default;
         Check(reports.Count == 3 && reports.All(e => e.Scene == 7 && e.Setting == Scp914ItemSetting.VeryFine
@@ -33,7 +33,7 @@ internal static unsafe partial class Program
         Check(list.IsReadOnly, "SCP-914 downcast remains read-only");
         Expect<NotSupportedException>(() => list[0] = default);
         scope.Clear();
-        scope.DispatchScp914Outcome(reports[2], error => throw error);
-        Check(!scope.HasScp914OutcomeSubscribers && reports.Count == 3, "Retired scope sees no further SCP-914 outcome");
+        scope.Scp914ItemOutcomeChannel.Dispatch(reports[2], error => throw error);
+        Check(!scope.Scp914ItemOutcomeChannel.HasSubscribers && reports.Count == 3, "Retired scope sees no further SCP-914 outcome");
     }
 }

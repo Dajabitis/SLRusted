@@ -69,7 +69,7 @@ internal static unsafe partial class Program
         scope.DamageInterestChanged = () =>
         {
             retirementNotifications++;
-            var state = (scope.HasItemUseCancelledSubscribers, scope.HasShotFiredSubscribers, scope.HasReloadStartedSubscribers);
+            var state = (scope.ItemUse.CancelledChannel.HasSubscribers, scope.ShotFiredChannel.HasSubscribers, scope.Reload.StartedChannel.HasSubscribers);
             if (states.Count == 0 || states[^1] != state)
                 states.Add(state);
         };
@@ -86,7 +86,7 @@ internal static unsafe partial class Program
             catch (TargetInvocationException error) when (error.InnerException is ObjectDisposedException) { continue; }
             throw new InvalidOperationException($"Retired generation accepted {name}");
         }
-        Check(neighbor.HasDiedSubscribers, "retiring all subscription surfaces leaves the neighboring generation active");
+        Check(neighbor.PlayerDiedChannel.HasSubscribers, "retiring all subscription surfaces leaves the neighboring generation active");
     }
 
     private static void IgnoreOwnershipEvent<T>(T value) { }

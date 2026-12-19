@@ -15,19 +15,19 @@ internal static unsafe partial class Program
         using var legacyCompleted = events.ItemUseCompleted(_ => seen.Add("old-complete"));
         using var legacyCancelled = events.ItemUseCancelled(_ => seen.Add("old-cancel"));
 
-        scope.DispatchItemUseStarted(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
-        scope.DispatchItemUseActivated(new ItemUseActivatedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
-        scope.DispatchItemUseCompleted(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
-        scope.DispatchItemUseCancelled(new ItemUseCancelledEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        scope.ItemUse.StartedChannel.Dispatch(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        scope.ItemUse.ActivatedChannel.Dispatch(new ItemUseActivatedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        scope.ItemUse.CompletedChannel.Dispatch(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        scope.ItemUse.CancelledChannel.Dispatch(new ItemUseCancelledEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
         Check(seen.SequenceEqual(new[] { "new-start", "old-start", "old-activate", "old-complete", "old-cancel" }),
             "all four legacy extension names forward to the real typed phase channels");
         legacyStart.Dispose();
-        scope.DispatchItemUseStarted(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        scope.ItemUse.StartedChannel.Dispatch(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
         Check(seen.Count == 6 && seen[^1] == "new-start", "adapter disposal uses the original SDK token");
 
         scope.Clear();
-        scope.DispatchItemUseCompleted(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
-        Check(seen.Count == 6 && !scope.HasItemUseSubscribers, "adapter registration retires with the same generation");
+        scope.ItemUse.CompletedChannel.Dispatch(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
+        Check(seen.Count == 6 && !scope.ItemUse.HasSubscribers, "adapter registration retires with the same generation");
 
         var rejected = false;
         try { events.ItemUseCompleted(static _ => { }); }

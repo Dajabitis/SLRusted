@@ -13,7 +13,7 @@ internal static unsafe partial class Program
         var callbacks = new List<string>();
         var errors = new List<Exception>();
 
-        Check(!scope.HasItemUseSubscribers && !scope.HasHealedSubscribers, "no initial interest");
+        Check(!scope.ItemUse.HasSubscribers && !scope.PlayerHealedChannel.HasSubscribers, "no initial interest");
         var low = events.ItemUse.Started(_ => callbacks.Add("ordinary-start"), priority: 1);
         var high = events.ItemUse.Started(_ => callbacks.Add("grouped-start"), priority: 5);
         var tied = events.ItemUse.Started(_ =>
@@ -26,16 +26,16 @@ internal static unsafe partial class Program
         var cancelled = events.ItemUse.Cancelled(_ => callbacks.Add("cancel"));
         var healed = events.PlayerHealed(_ => callbacks.Add("heal"));
 
-        Check(interestChanges == 7 && scope.HasItemUseSubscribers && scope.HasHealedSubscribers,
+        Check(interestChanges == 7 && scope.ItemUse.HasSubscribers && scope.PlayerHealedChannel.HasSubscribers,
             "grouped registration and ordinary notification publish interest synchronously");
-        Check(scope.HasItemUseStartedSubscribers && scope.HasItemUseActivatedSubscribers &&
-              scope.HasItemUseCompletedSubscribers && scope.HasItemUseCancelledSubscribers,
+        Check(scope.ItemUse.StartedChannel.HasSubscribers && scope.ItemUse.ActivatedChannel.HasSubscribers &&
+              scope.ItemUse.CompletedChannel.HasSubscribers && scope.ItemUse.CancelledChannel.HasSubscribers,
             "group interest and each phase use the actual generation channels");
-        scope.DispatchItemUseStarted(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
-        scope.DispatchItemUseActivated(new ItemUseActivatedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
-        scope.DispatchItemUseCompleted(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
-        scope.DispatchItemUseCancelled(new ItemUseCancelledEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
-        scope.DispatchHealed(new PlayerHealedEvent(1, 2, 3, 4, 10, 90), errors.Add);
+        scope.ItemUse.StartedChannel.Dispatch(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
+        scope.ItemUse.ActivatedChannel.Dispatch(new ItemUseActivatedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
+        scope.ItemUse.CompletedChannel.Dispatch(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
+        scope.ItemUse.CancelledChannel.Dispatch(new ItemUseCancelledEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
+        scope.PlayerHealedChannel.Dispatch(new PlayerHealedEvent(1, 2, 3, 4, 10, 90), errors.Add);
         Check(callbacks.SequenceEqual(new[] { "grouped-start", "grouped-tie", "ordinary-start", "activate", "complete", "cancel", "heal" })
             && errors.Count == 1 && errors[0].Message == "handler sentinel",
             "typed phase isolation, stable priority and handler error isolation");
@@ -45,14 +45,14 @@ internal static unsafe partial class Program
         low.Dispose();
         activated.Dispose();
         cancelled.Dispose();
-        Check(interestChanges == 12 && !scope.HasItemUseStartedSubscribers && scope.HasItemUseSubscribers &&
-              scope.HasItemUseCompletedSubscribers && scope.HasHealedSubscribers,
+        Check(interestChanges == 12 && !scope.ItemUse.StartedChannel.HasSubscribers && scope.ItemUse.HasSubscribers &&
+              scope.ItemUse.CompletedChannel.HasSubscribers && scope.PlayerHealedChannel.HasSubscribers,
             "leaf disposal keeps independent group and ordinary subscriptions live");
         scope.Clear();
-        Check(!scope.HasItemUseSubscribers && !scope.HasHealedSubscribers,
+        Check(!scope.ItemUse.HasSubscribers && !scope.PlayerHealedChannel.HasSubscribers,
             "generation retirement clears grouped and ordinary interest");
-        scope.DispatchItemUseCompleted(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
-        scope.DispatchHealed(new PlayerHealedEvent(1, 2, 3, 4, 10, 90), errors.Add);
+        scope.ItemUse.CompletedChannel.Dispatch(new ItemUseCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), errors.Add);
+        scope.PlayerHealedChannel.Dispatch(new PlayerHealedEvent(1, 2, 3, 4, 10, 90), errors.Add);
         Check(callbacks.Count == 7, "retired generation does not deliver queued notifications");
         completed.Dispose();
         healed.Dispose();

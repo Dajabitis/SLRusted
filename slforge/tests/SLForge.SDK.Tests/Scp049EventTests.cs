@@ -11,13 +11,13 @@ internal static unsafe partial class Program
         var observed = new List<Scp049ResurrectionCompletedEvent>();
         var report = new Scp049ResurrectionCompletedEvent(doctor, revived);
         using var subscription = events.Scp049ResurrectionCompleted(observed.Add);
-        Check(scope.HasScp049ResurrectionSubscribers, "SCP-049 channel has typed subscriber");
-        scope.DispatchScp049Resurrection(report, error => throw error);
+        Check(scope.Scp049ResurrectionCompletedChannel.HasSubscribers, "SCP-049 channel has typed subscriber");
+        scope.Scp049ResurrectionCompletedChannel.Dispatch(report, error => throw error);
         Check(observed.Count == 1 && observed[0].Doctor == doctor && observed[0].Revived == revived,
             "SCP-049 outcome preserves the two distinct life identities");
         scope.Clear();
-        scope.DispatchScp049Resurrection(report, error => throw error);
-        Check(observed.Count == 1 && !scope.HasScp049ResurrectionSubscribers,
+        scope.Scp049ResurrectionCompletedChannel.Dispatch(report, error => throw error);
+        Check(observed.Count == 1 && !scope.Scp049ResurrectionCompletedChannel.HasSubscribers,
             "retired plugin scope does not see another outcome");
     }
 }

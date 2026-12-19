@@ -16,23 +16,23 @@ internal static unsafe partial class Program
         using var cancelled = reload.Cancelled(value => observed.Add($"cancel:{value.Unloading}"));
         using var item = events.ItemUse.Completed(_ => observed.Add("item-complete"));
 
-        Check(interestChanges == 4 && scope.HasReloadSubscribers && scope.HasItemUseSubscribers
-              && scope.HasReloadStartedSubscribers && scope.HasReloadCompletedSubscribers
-              && scope.HasReloadCancelledSubscribers, "distinct phase and family interest");
-        scope.DispatchReloadStarted(new ReloadStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId), true), static error => throw error);
-        scope.DispatchReloadCompleted(new ReloadCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId), false), static error => throw error);
-        scope.DispatchReloadCancelled(new ReloadCancelledEvent(1, 2, 3, 4, 5, default(ItemTypeId), true), static error => throw error);
+        Check(interestChanges == 4 && scope.Reload.HasSubscribers && scope.ItemUse.HasSubscribers
+              && scope.Reload.StartedChannel.HasSubscribers && scope.Reload.CompletedChannel.HasSubscribers
+              && scope.Reload.CancelledChannel.HasSubscribers, "distinct phase and family interest");
+        scope.Reload.StartedChannel.Dispatch(new ReloadStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId), true), static error => throw error);
+        scope.Reload.CompletedChannel.Dispatch(new ReloadCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId), false), static error => throw error);
+        scope.Reload.CancelledChannel.Dispatch(new ReloadCancelledEvent(1, 2, 3, 4, 5, default(ItemTypeId), true), static error => throw error);
         Check(observed.SequenceEqual(new[] { "start:True", "complete:False", "cancel:True" }),
             "exact reload and unload values without item-use cross-delivery");
 
         completed.Dispose();
-        scope.DispatchReloadCompleted(new ReloadCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId), true), static error => throw error);
-        Check(interestChanges == 5 && !scope.HasReloadCompletedSubscribers && scope.HasReloadSubscribers
-              && scope.HasItemUseSubscribers && observed.Count == 3, "one leaf retires while other subscriptions stay live");
+        scope.Reload.CompletedChannel.Dispatch(new ReloadCompletedEvent(1, 2, 3, 4, 5, default(ItemTypeId), true), static error => throw error);
+        Check(interestChanges == 5 && !scope.Reload.CompletedChannel.HasSubscribers && scope.Reload.HasSubscribers
+              && scope.ItemUse.HasSubscribers && observed.Count == 3, "one leaf retires while other subscriptions stay live");
 
         scope.Clear();
-        scope.DispatchReloadStarted(new ReloadStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId), false), static error => throw error);
-        Check(!scope.HasReloadSubscribers && !scope.HasItemUseSubscribers && observed.Count == 3,
+        scope.Reload.StartedChannel.Dispatch(new ReloadStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId), false), static error => throw error);
+        Check(!scope.Reload.HasSubscribers && !scope.ItemUse.HasSubscribers && observed.Count == 3,
             "generation clear retires both families without late delivery");
 
         var rejected = false;
