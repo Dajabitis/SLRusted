@@ -8,12 +8,16 @@ public sealed class ItemUseSubscriptions
     internal EventChannel<ItemUseCompletedEvent> CompletedChannel { get; }
     internal EventChannel<ItemUseCancelledEvent> CancelledChannel { get; }
 
-    internal ItemUseSubscriptions(Action publishInterest)
+    internal ItemUseSubscriptions(
+        EventChannel<ItemUseStartedEvent> startedChannel,
+        EventChannel<ItemUseActivatedEvent> activatedChannel,
+        EventChannel<ItemUseCompletedEvent> completedChannel,
+        EventChannel<ItemUseCancelledEvent> cancelledChannel)
     {
-        StartedChannel = new(publishInterest);
-        ActivatedChannel = new(publishInterest);
-        CompletedChannel = new(publishInterest);
-        CancelledChannel = new(publishInterest);
+        StartedChannel = startedChannel;
+        ActivatedChannel = activatedChannel;
+        CompletedChannel = completedChannel;
+        CancelledChannel = cancelledChannel;
     }
 
     /// <summary>Observes the start of item use.</summary>
@@ -34,12 +38,4 @@ public sealed class ItemUseSubscriptions
 
     internal bool HasSubscribers => StartedChannel.HasSubscribers || ActivatedChannel.HasSubscribers
         || CompletedChannel.HasSubscribers || CancelledChannel.HasSubscribers;
-
-    internal void Clear()
-    {
-        StartedChannel.Clear();
-        ActivatedChannel.Clear();
-        CompletedChannel.Clear();
-        CancelledChannel.Clear();
-    }
 }

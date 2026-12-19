@@ -7,11 +7,14 @@ public sealed class ReloadSubscriptions
     internal EventChannel<ReloadCompletedEvent> CompletedChannel { get; }
     internal EventChannel<ReloadCancelledEvent> CancelledChannel { get; }
 
-    internal ReloadSubscriptions(Action publishInterest)
+    internal ReloadSubscriptions(
+        EventChannel<ReloadStartedEvent> startedChannel,
+        EventChannel<ReloadCompletedEvent> completedChannel,
+        EventChannel<ReloadCancelledEvent> cancelledChannel)
     {
-        StartedChannel = new(publishInterest);
-        CompletedChannel = new(publishInterest);
-        CancelledChannel = new(publishInterest);
+        StartedChannel = startedChannel;
+        CompletedChannel = completedChannel;
+        CancelledChannel = cancelledChannel;
     }
 
     /// <summary>Observes the start of a reload or unload.</summary>
@@ -28,11 +31,4 @@ public sealed class ReloadSubscriptions
 
     internal bool HasSubscribers => StartedChannel.HasSubscribers || CompletedChannel.HasSubscribers
         || CancelledChannel.HasSubscribers;
-
-    internal void Clear()
-    {
-        StartedChannel.Clear();
-        CompletedChannel.Clear();
-        CancelledChannel.Clear();
-    }
 }

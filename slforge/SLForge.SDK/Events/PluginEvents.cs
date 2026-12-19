@@ -209,6 +209,11 @@ public interface IPluginEvents
     IDisposable CustomEffectTicked(Action<CustomEffectTickedEvent> handler, int priority = 0);
 }
 
+internal interface IGenerationEventChannel
+{
+    void Clear();
+}
+
 /// <summary>
 /// One event's subscription list with copy-on-write dispatch.
 /// The sorted handler array is rebuilt only when subscriptions change and is
@@ -223,7 +228,7 @@ public interface IPluginEvents
 /// dispatch. Nested dispatch of the same channel on the same thread is
 /// rejected through the error callback instead of recursing.
 /// </summary>
-internal sealed class EventChannel<T>(Action? onChanged = null)
+internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEventChannel
 {
     sealed class Entry(Action<T> handler, int priority, long sequence)
     {
@@ -411,7 +416,8 @@ internal sealed class EventChannel<T>(Action? onChanged = null)
 
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
-    readonly EventChannel<Scp914ItemOutcomeEvent> scp914Outcome = new();
+    private readonly List<IGenerationEventChannel> ownedChannels = [];
+    private readonly EventChannel<Scp914ItemOutcomeEvent> scp914Outcome;
 
     public IDisposable Scp914ItemOutcome(Action<Scp914ItemOutcomeEvent> handler, int priority = 0) =>
         scp914Outcome.Subscribe(handler, priority);
@@ -421,7 +427,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchScp914Outcome(Scp914ItemOutcomeEvent value, Action<Exception> onError) =>
         scp914Outcome.Dispatch(value, onError);
 
-    readonly EventChannel<FirearmAdsChangedEvent> firearmAds = new();
+    private readonly EventChannel<FirearmAdsChangedEvent> firearmAds;
 
     public IDisposable FirearmAdsChanged(Action<FirearmAdsChangedEvent> handler, int priority = 0) =>
         firearmAds.Subscribe(handler, priority);
@@ -431,7 +437,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchFirearmAdsChanged(FirearmAdsChangedEvent value, Action<Exception> onError) =>
         firearmAds.Dispatch(value, onError);
 
-    readonly EventChannel<Scp049ResurrectionCompletedEvent> scp049Resurrection = new();
+    private readonly EventChannel<Scp049ResurrectionCompletedEvent> scp049Resurrection;
 
     public IDisposable Scp049ResurrectionCompleted(Action<Scp049ResurrectionCompletedEvent> handler, int priority = 0) =>
         scp049Resurrection.Subscribe(handler, priority);
@@ -440,35 +446,31 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
 
     internal void DispatchScp049Resurrection(Scp049ResurrectionCompletedEvent value, Action<Exception> onError) =>
         scp049Resurrection.Dispatch(value, onError);
-    readonly EventChannel<RoleChangedEvent> roleChanged = new();
-    readonly EventChannel<PlayerEvent> playerAdded = new();
-    readonly EventChannel<PlayerEvent> playerJoined = new();
-    readonly EventChannel<PlayerEvent> playerLeaving = new();
+    private readonly EventChannel<RoleChangedEvent> roleChanged;
+    private readonly EventChannel<PlayerEvent> playerAdded;
+    private readonly EventChannel<PlayerEvent> playerJoined;
+    private readonly EventChannel<PlayerEvent> playerLeaving;
     readonly EventChannel<BeforeDamageEvent> damageHandlers;
     readonly EventChannel<BeforeRoleChangeEvent> roleChangeHandlers;
     readonly EventChannel<PlayerDiedEvent> diedHandlers;
     readonly EventChannel<PlayerHealedEvent> healedHandlers;
     readonly EventChannel<EffectStateChangedEvent> effectHandlers;
-    readonly EventChannel<ConnectionOpeningEvent> connectionOpeningHandlers = new();
-    readonly EventChannel<ConnectionEvent> connectionOpenedHandlers = new();
-    readonly EventChannel<ConnectionEvent> connectionClosedHandlers = new();
+    private readonly EventChannel<ConnectionOpeningEvent> connectionOpeningHandlers;
+    private readonly EventChannel<ConnectionEvent> connectionOpenedHandlers;
+    private readonly EventChannel<ConnectionEvent> connectionClosedHandlers;
     readonly EventChannel<ItemPickedUpEvent> itemPickedUpHandlers;
     readonly EventChannel<ItemDroppedEvent> itemDroppedHandlers;
     readonly EventChannel<ItemSelectedEvent> itemSelectedHandlers;
     readonly EventChannel<ItemRemovedEvent> itemRemovedHandlers;
-    private readonly ItemUseSubscriptions itemUse;
-
-    public ItemUseSubscriptions ItemUse => itemUse;
+    public ItemUseSubscriptions ItemUse { get; }
     readonly EventChannel<ShotFiredEvent> shotFiredHandlers;
     readonly EventChannel<AttachmentChangedEvent> attachmentChangedHandlers;
-    private readonly ReloadSubscriptions reload;
-
-    public ReloadSubscriptions Reload => reload;
+    public ReloadSubscriptions Reload { get; }
     readonly EventChannel<DoorInteractedEvent> doorInteractedHandlers;
     readonly EventChannel<ElevatorUsedEvent> elevatorUsedHandlers;
     readonly EventChannel<LockerToggledEvent> lockerToggledHandlers;
     readonly EventChannel<RoundStartedEvent> roundStartedHandlers;
-    readonly EventChannel<WaitingForPlayersEnteredEvent> lobbyEntryHandlers = new();
+    private readonly EventChannel<WaitingForPlayersEnteredEvent> lobbyEntryHandlers;
     readonly EventChannel<RoundEndedEvent> roundEndedHandlers;
     readonly EventChannel<WaveSpawnedEvent> waveSpawnedHandlers;
     readonly EventChannel<WarheadStartedEvent> warheadStartedHandlers;
@@ -481,7 +483,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     readonly EventChannel<PlayerEscapedEvent> playerEscapedHandlers;
     readonly EventChannel<PlayerTeleportedEvent> playerTeleportedHandlers;
     readonly EventChannel<AdminToyInteractedEvent> adminToyInteractedHandlers;
-    readonly EventChannel<AudioLogPlaybackStartedEvent> audioLogPlaybackHandlers = new();
+    private readonly EventChannel<AudioLogPlaybackStartedEvent> audioLogPlaybackHandlers;
     readonly EventChannel<LandlineUsedEvent> landlineUsedHandlers;
     readonly EventChannel<PocketDimensionCapturedEvent> pocketDimensionCapturedHandlers;
     readonly EventChannel<PocketDimensionEscapedEvent> pocketDimensionEscapedHandlers;
@@ -528,71 +530,90 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     {
         Player = new(this, defer);
         Action publishInterest = () => DamageInterestChanged?.Invoke();
-        damageHandlers = new EventChannel<BeforeDamageEvent>(publishInterest);
-        roleChangeHandlers = new EventChannel<BeforeRoleChangeEvent>(publishInterest);
-        diedHandlers = new EventChannel<PlayerDiedEvent>(publishInterest);
-        healedHandlers = new EventChannel<PlayerHealedEvent>(publishInterest);
-        effectHandlers = new EventChannel<EffectStateChangedEvent>(publishInterest);
-        itemPickedUpHandlers = new EventChannel<ItemPickedUpEvent>(publishInterest);
-        itemDroppedHandlers = new EventChannel<ItemDroppedEvent>(publishInterest);
-        itemSelectedHandlers = new EventChannel<ItemSelectedEvent>(publishInterest);
-        itemRemovedHandlers = new EventChannel<ItemRemovedEvent>(publishInterest);
-        itemUse = new ItemUseSubscriptions(publishInterest);
-        shotFiredHandlers = new EventChannel<ShotFiredEvent>(publishInterest);
-        attachmentChangedHandlers = new EventChannel<AttachmentChangedEvent>(publishInterest);
-        reload = new ReloadSubscriptions(publishInterest);
-        doorInteractedHandlers = new EventChannel<DoorInteractedEvent>(publishInterest);
-        elevatorUsedHandlers = new EventChannel<ElevatorUsedEvent>(publishInterest);
-        lockerToggledHandlers = new EventChannel<LockerToggledEvent>(publishInterest);
-        roundStartedHandlers = new EventChannel<RoundStartedEvent>(publishInterest);
-        roundEndedHandlers = new EventChannel<RoundEndedEvent>(publishInterest);
-        waveSpawnedHandlers = new EventChannel<WaveSpawnedEvent>(publishInterest);
-        warheadStartedHandlers = new EventChannel<WarheadStartedEvent>(publishInterest);
-        warheadDetonatedHandlers = new EventChannel<WarheadDetonatedEvent>(publishInterest);
-        abilityUsedHandlers = new EventChannel<AbilityUsedEvent>(publishInterest);
-        generatorStartedHandlers = new EventChannel<GeneratorStartedEvent>(publishInterest);
-        generatorEngagedHandlers = new EventChannel<GeneratorEngagedEvent>(publishInterest);
-        teslaShockedHandlers = new EventChannel<TeslaShockedEvent>(publishInterest);
-        decontaminationPhaseChangedHandlers = new EventChannel<DecontaminationPhaseChangedEvent>(publishInterest);
-        playerEscapedHandlers = new EventChannel<PlayerEscapedEvent>(publishInterest);
-        playerTeleportedHandlers = new EventChannel<PlayerTeleportedEvent>(publishInterest);
-        adminToyInteractedHandlers = new EventChannel<AdminToyInteractedEvent>(publishInterest);
-        landlineUsedHandlers = new EventChannel<LandlineUsedEvent>(publishInterest);
-        pocketDimensionCapturedHandlers = new EventChannel<PocketDimensionCapturedEvent>(publishInterest);
-        pocketDimensionEscapedHandlers = new EventChannel<PocketDimensionEscapedEvent>(publishInterest);
-        pocketDimensionFailedHandlers = new EventChannel<PocketDimensionFailedEvent>(publishInterest);
-        intercomUsageStartedHandlers = new EventChannel<IntercomUsageStartedEvent>(publishInterest);
-        intercomUsageEndedHandlers = new EventChannel<IntercomUsageEndedEvent>(publishInterest);
-        scp914ActivatedHandlers = new EventChannel<Scp914ActivatedEvent>(publishInterest);
-        throwableThrownHandlers = new EventChannel<ThrowableThrownEvent>(publishInterest);
-        warheadCancelledHandlers = new EventChannel<WarheadCancelledEvent>(publishInterest);
-        playerHandcuffedHandlers = new EventChannel<PlayerHandcuffedEvent>(publishInterest);
-        playerHandcuffsRemovedHandlers = new EventChannel<PlayerHandcuffsRemovedEvent>(publishInterest);
-        cassieAnnouncementQueuedHandlers = new EventChannel<CassieAnnouncementQueuedEvent>(publishInterest);
-        spectatingTargetChangedHandlers = new EventChannel<SpectatingTargetChangedEvent>(publishInterest);
-        radioToggledHandlers = new EventChannel<RadioToggledEvent>(publishInterest);
-        warheadLeverToggledHandlers = new EventChannel<WarheadLeverToggledEvent>(publishInterest);
-        generatorUnlockedHandlers = new EventChannel<GeneratorUnlockedEvent>(publishInterest);
-        generatorDoorToggledHandlers = new EventChannel<GeneratorDoorToggledEvent>(publishInterest);
-        generatorActivationStoppedHandlers = new EventChannel<GeneratorActivationStoppedEvent>(publishInterest);
-        voiceChannelChangedHandlers = new EventChannel<VoiceChannelChangedEvent>(publishInterest);
-        muteFlagsChangedHandlers = new EventChannel<MuteFlagsChangedEvent>(publishInterest);
-        roundRestartRequestedHandlers = new EventChannel<RoundRestartRequestedEvent>(publishInterest);
-        roundRestartedHandlers = new EventChannel<RoundRestartedEvent>(publishInterest);
-        scp914KnobChangedHandlers = new EventChannel<Scp914KnobChangedEvent>(publishInterest);
-        grenadeExplodedHandlers = new EventChannel<GrenadeExplodedEvent>(publishInterest);
-        jailbirdAttackedHandlers = new EventChannel<JailbirdAttackedEvent>(publishInterest);
-        jailbirdExplodedHandlers = new EventChannel<JailbirdExplodedEvent>(publishInterest);
-        scp914CycleCompletedHandlers = new EventChannel<Scp914CycleCompletedEvent>(publishInterest);
-        warheadPanelUnlockedHandlers = new EventChannel<WarheadPanelUnlockedEvent>(publishInterest);
-        voiceStartedTransmittingHandlers = new EventChannel<VoiceStartedTransmittingEvent>(publishInterest);
-        dryFiredHandlers = new EventChannel<DryFiredEvent>(publishInterest);
-        microHidExplodedHandlers = new EventChannel<MicroHidExplodedEvent>(publishInterest);
-        microHidWindDownHandlers = new EventChannel<MicroHidWindDownEvent>(publishInterest);
-        beforeCustomEffectAppliedHandlers = new EventChannel<BeforeCustomEffectAppliedEvent>(publishInterest);
-        customEffectAppliedHandlers = new EventChannel<CustomEffectAppliedEvent>(publishInterest);
-        customEffectRemovedHandlers = new EventChannel<CustomEffectRemovedEvent>(publishInterest);
-        customEffectTickedHandlers = new EventChannel<CustomEffectTickedEvent>(publishInterest);
+        roleChanged = CreateChannel<RoleChangedEvent>();
+        playerAdded = CreateChannel<PlayerEvent>();
+        playerJoined = CreateChannel<PlayerEvent>();
+        playerLeaving = CreateChannel<PlayerEvent>();
+        damageHandlers = CreateChannel<BeforeDamageEvent>(publishInterest);
+        roleChangeHandlers = CreateChannel<BeforeRoleChangeEvent>(publishInterest);
+        diedHandlers = CreateChannel<PlayerDiedEvent>(publishInterest);
+        healedHandlers = CreateChannel<PlayerHealedEvent>(publishInterest);
+        effectHandlers = CreateChannel<EffectStateChangedEvent>(publishInterest);
+        connectionOpeningHandlers = CreateChannel<ConnectionOpeningEvent>();
+        connectionOpenedHandlers = CreateChannel<ConnectionEvent>();
+        connectionClosedHandlers = CreateChannel<ConnectionEvent>();
+        itemPickedUpHandlers = CreateChannel<ItemPickedUpEvent>(publishInterest);
+        itemDroppedHandlers = CreateChannel<ItemDroppedEvent>(publishInterest);
+        itemSelectedHandlers = CreateChannel<ItemSelectedEvent>(publishInterest);
+        itemRemovedHandlers = CreateChannel<ItemRemovedEvent>(publishInterest);
+        ItemUse = new ItemUseSubscriptions(
+            CreateChannel<ItemUseStartedEvent>(publishInterest),
+            CreateChannel<ItemUseActivatedEvent>(publishInterest),
+            CreateChannel<ItemUseCompletedEvent>(publishInterest),
+            CreateChannel<ItemUseCancelledEvent>(publishInterest));
+        shotFiredHandlers = CreateChannel<ShotFiredEvent>(publishInterest);
+        attachmentChangedHandlers = CreateChannel<AttachmentChangedEvent>(publishInterest);
+        Reload = new ReloadSubscriptions(
+            CreateChannel<ReloadStartedEvent>(publishInterest),
+            CreateChannel<ReloadCompletedEvent>(publishInterest),
+            CreateChannel<ReloadCancelledEvent>(publishInterest));
+        doorInteractedHandlers = CreateChannel<DoorInteractedEvent>(publishInterest);
+        elevatorUsedHandlers = CreateChannel<ElevatorUsedEvent>(publishInterest);
+        lockerToggledHandlers = CreateChannel<LockerToggledEvent>(publishInterest);
+        roundStartedHandlers = CreateChannel<RoundStartedEvent>(publishInterest);
+        lobbyEntryHandlers = CreateChannel<WaitingForPlayersEnteredEvent>();
+        roundEndedHandlers = CreateChannel<RoundEndedEvent>(publishInterest);
+        waveSpawnedHandlers = CreateChannel<WaveSpawnedEvent>(publishInterest);
+        warheadStartedHandlers = CreateChannel<WarheadStartedEvent>(publishInterest);
+        warheadDetonatedHandlers = CreateChannel<WarheadDetonatedEvent>(publishInterest);
+        abilityUsedHandlers = CreateChannel<AbilityUsedEvent>(publishInterest);
+        generatorStartedHandlers = CreateChannel<GeneratorStartedEvent>(publishInterest);
+        generatorEngagedHandlers = CreateChannel<GeneratorEngagedEvent>(publishInterest);
+        teslaShockedHandlers = CreateChannel<TeslaShockedEvent>(publishInterest);
+        decontaminationPhaseChangedHandlers = CreateChannel<DecontaminationPhaseChangedEvent>(publishInterest);
+        playerEscapedHandlers = CreateChannel<PlayerEscapedEvent>(publishInterest);
+        playerTeleportedHandlers = CreateChannel<PlayerTeleportedEvent>(publishInterest);
+        adminToyInteractedHandlers = CreateChannel<AdminToyInteractedEvent>(publishInterest);
+        audioLogPlaybackHandlers = CreateChannel<AudioLogPlaybackStartedEvent>();
+        landlineUsedHandlers = CreateChannel<LandlineUsedEvent>(publishInterest);
+        pocketDimensionCapturedHandlers = CreateChannel<PocketDimensionCapturedEvent>(publishInterest);
+        pocketDimensionEscapedHandlers = CreateChannel<PocketDimensionEscapedEvent>(publishInterest);
+        pocketDimensionFailedHandlers = CreateChannel<PocketDimensionFailedEvent>(publishInterest);
+        intercomUsageStartedHandlers = CreateChannel<IntercomUsageStartedEvent>(publishInterest);
+        intercomUsageEndedHandlers = CreateChannel<IntercomUsageEndedEvent>(publishInterest);
+        scp914ActivatedHandlers = CreateChannel<Scp914ActivatedEvent>(publishInterest);
+        throwableThrownHandlers = CreateChannel<ThrowableThrownEvent>(publishInterest);
+        warheadCancelledHandlers = CreateChannel<WarheadCancelledEvent>(publishInterest);
+        playerHandcuffedHandlers = CreateChannel<PlayerHandcuffedEvent>(publishInterest);
+        playerHandcuffsRemovedHandlers = CreateChannel<PlayerHandcuffsRemovedEvent>(publishInterest);
+        cassieAnnouncementQueuedHandlers = CreateChannel<CassieAnnouncementQueuedEvent>(publishInterest);
+        spectatingTargetChangedHandlers = CreateChannel<SpectatingTargetChangedEvent>(publishInterest);
+        radioToggledHandlers = CreateChannel<RadioToggledEvent>(publishInterest);
+        warheadLeverToggledHandlers = CreateChannel<WarheadLeverToggledEvent>(publishInterest);
+        generatorUnlockedHandlers = CreateChannel<GeneratorUnlockedEvent>(publishInterest);
+        generatorDoorToggledHandlers = CreateChannel<GeneratorDoorToggledEvent>(publishInterest);
+        generatorActivationStoppedHandlers = CreateChannel<GeneratorActivationStoppedEvent>(publishInterest);
+        voiceChannelChangedHandlers = CreateChannel<VoiceChannelChangedEvent>(publishInterest);
+        muteFlagsChangedHandlers = CreateChannel<MuteFlagsChangedEvent>(publishInterest);
+        roundRestartRequestedHandlers = CreateChannel<RoundRestartRequestedEvent>(publishInterest);
+        roundRestartedHandlers = CreateChannel<RoundRestartedEvent>(publishInterest);
+        scp914KnobChangedHandlers = CreateChannel<Scp914KnobChangedEvent>(publishInterest);
+        grenadeExplodedHandlers = CreateChannel<GrenadeExplodedEvent>(publishInterest);
+        jailbirdAttackedHandlers = CreateChannel<JailbirdAttackedEvent>(publishInterest);
+        jailbirdExplodedHandlers = CreateChannel<JailbirdExplodedEvent>(publishInterest);
+        scp914CycleCompletedHandlers = CreateChannel<Scp914CycleCompletedEvent>(publishInterest);
+        warheadPanelUnlockedHandlers = CreateChannel<WarheadPanelUnlockedEvent>(publishInterest);
+        voiceStartedTransmittingHandlers = CreateChannel<VoiceStartedTransmittingEvent>(publishInterest);
+        dryFiredHandlers = CreateChannel<DryFiredEvent>(publishInterest);
+        microHidExplodedHandlers = CreateChannel<MicroHidExplodedEvent>(publishInterest);
+        microHidWindDownHandlers = CreateChannel<MicroHidWindDownEvent>(publishInterest);
+        beforeCustomEffectAppliedHandlers = CreateChannel<BeforeCustomEffectAppliedEvent>(publishInterest);
+        customEffectAppliedHandlers = CreateChannel<CustomEffectAppliedEvent>(publishInterest);
+        customEffectRemovedHandlers = CreateChannel<CustomEffectRemovedEvent>(publishInterest);
+        customEffectTickedHandlers = CreateChannel<CustomEffectTickedEvent>(publishInterest);
+        scp914Outcome = CreateChannel<Scp914ItemOutcomeEvent>();
+        firearmAds = CreateChannel<FirearmAdsChangedEvent>();
+        scp049Resurrection = CreateChannel<Scp049ResurrectionCompletedEvent>();
     }
 
     public IDisposable RoleChanged(Action<RoleChangedEvent> handler, int priority = 0) =>
@@ -824,17 +845,17 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasItemDroppedSubscribers => itemDroppedHandlers.HasSubscribers;
     internal bool HasItemSelectedSubscribers => itemSelectedHandlers.HasSubscribers;
     internal bool HasItemRemovedSubscribers => itemRemovedHandlers.HasSubscribers;
-    internal bool HasItemUseSubscribers => itemUse.HasSubscribers;
-    internal bool HasItemUseStartedSubscribers => itemUse.StartedChannel.HasSubscribers;
-    internal bool HasItemUseActivatedSubscribers => itemUse.ActivatedChannel.HasSubscribers;
-    internal bool HasItemUseCompletedSubscribers => itemUse.CompletedChannel.HasSubscribers;
-    internal bool HasItemUseCancelledSubscribers => itemUse.CancelledChannel.HasSubscribers;
+    internal bool HasItemUseSubscribers => ItemUse.HasSubscribers;
+    internal bool HasItemUseStartedSubscribers => ItemUse.StartedChannel.HasSubscribers;
+    internal bool HasItemUseActivatedSubscribers => ItemUse.ActivatedChannel.HasSubscribers;
+    internal bool HasItemUseCompletedSubscribers => ItemUse.CompletedChannel.HasSubscribers;
+    internal bool HasItemUseCancelledSubscribers => ItemUse.CancelledChannel.HasSubscribers;
     internal bool HasShotFiredSubscribers => shotFiredHandlers.HasSubscribers;
     internal bool HasAttachmentChangedSubscribers => attachmentChangedHandlers.HasSubscribers;
-    internal bool HasReloadSubscribers => reload.HasSubscribers;
-    internal bool HasReloadStartedSubscribers => reload.StartedChannel.HasSubscribers;
-    internal bool HasReloadCompletedSubscribers => reload.CompletedChannel.HasSubscribers;
-    internal bool HasReloadCancelledSubscribers => reload.CancelledChannel.HasSubscribers;
+    internal bool HasReloadSubscribers => Reload.HasSubscribers;
+    internal bool HasReloadStartedSubscribers => Reload.StartedChannel.HasSubscribers;
+    internal bool HasReloadCompletedSubscribers => Reload.CompletedChannel.HasSubscribers;
+    internal bool HasReloadCancelledSubscribers => Reload.CancelledChannel.HasSubscribers;
     internal bool HasDoorInteractedSubscribers => doorInteractedHandlers.HasSubscribers;
     internal bool HasElevatorUsedSubscribers => elevatorUsedHandlers.HasSubscribers;
     internal bool HasLockerToggledSubscribers => lockerToggledHandlers.HasSubscribers;
@@ -963,16 +984,16 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         itemRemovedHandlers.Dispatch(value, onError);
 
     internal void DispatchItemUseStarted(ItemUseStartedEvent value, Action<Exception> onError) =>
-        itemUse.StartedChannel.Dispatch(value, onError);
+        ItemUse.StartedChannel.Dispatch(value, onError);
 
     internal void DispatchItemUseActivated(ItemUseActivatedEvent value, Action<Exception> onError) =>
-        itemUse.ActivatedChannel.Dispatch(value, onError);
+        ItemUse.ActivatedChannel.Dispatch(value, onError);
 
     internal void DispatchItemUseCompleted(ItemUseCompletedEvent value, Action<Exception> onError) =>
-        itemUse.CompletedChannel.Dispatch(value, onError);
+        ItemUse.CompletedChannel.Dispatch(value, onError);
 
     internal void DispatchItemUseCancelled(ItemUseCancelledEvent value, Action<Exception> onError) =>
-        itemUse.CancelledChannel.Dispatch(value, onError);
+        ItemUse.CancelledChannel.Dispatch(value, onError);
 
     internal void DispatchShotFired(ShotFiredEvent value, Action<Exception> onError) =>
         shotFiredHandlers.Dispatch(value, onError);
@@ -981,13 +1002,13 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         attachmentChangedHandlers.Dispatch(value, onError);
 
     internal void DispatchReloadStarted(ReloadStartedEvent value, Action<Exception> onError) =>
-        reload.StartedChannel.Dispatch(value, onError);
+        Reload.StartedChannel.Dispatch(value, onError);
 
     internal void DispatchReloadCompleted(ReloadCompletedEvent value, Action<Exception> onError) =>
-        reload.CompletedChannel.Dispatch(value, onError);
+        Reload.CompletedChannel.Dispatch(value, onError);
 
     internal void DispatchReloadCancelled(ReloadCancelledEvent value, Action<Exception> onError) =>
-        reload.CancelledChannel.Dispatch(value, onError);
+        Reload.CancelledChannel.Dispatch(value, onError);
 
     internal void DispatchDoorInteracted(DoorInteractedEvent value, Action<Exception> onError) =>
         doorInteractedHandlers.Dispatch(value, onError);
@@ -1124,84 +1145,17 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal void DispatchCustomEffectTicked(CustomEffectTickedEvent value, Action<Exception> onError) =>
         customEffectTickedHandlers.Dispatch(value, onError);
 
+    private EventChannel<T> CreateChannel<T>(Action? onChanged = null)
+    {
+        var channel = new EventChannel<T>(onChanged);
+        ownedChannels.Add(channel);
+        return channel;
+    }
+
     internal void Clear()
     {
-        roleChanged.Clear();
-        playerAdded.Clear();
-        playerJoined.Clear();
-        playerLeaving.Clear();
-        damageHandlers.Clear();
-        roleChangeHandlers.Clear();
-        diedHandlers.Clear();
-        healedHandlers.Clear();
-        effectHandlers.Clear();
-        connectionOpeningHandlers.Clear();
-        connectionOpenedHandlers.Clear();
-        connectionClosedHandlers.Clear();
-        itemPickedUpHandlers.Clear();
-        itemDroppedHandlers.Clear();
-        itemSelectedHandlers.Clear();
-        itemRemovedHandlers.Clear();
-        itemUse.Clear();
-        shotFiredHandlers.Clear();
-        attachmentChangedHandlers.Clear();
-        reload.Clear();
-        doorInteractedHandlers.Clear();
-        elevatorUsedHandlers.Clear();
-        lockerToggledHandlers.Clear();
-        roundStartedHandlers.Clear();
-        lobbyEntryHandlers.Clear();
-        roundEndedHandlers.Clear();
-        waveSpawnedHandlers.Clear();
-        warheadStartedHandlers.Clear();
-        warheadDetonatedHandlers.Clear();
-        abilityUsedHandlers.Clear();
-        generatorStartedHandlers.Clear();
-        generatorEngagedHandlers.Clear();
-        teslaShockedHandlers.Clear();
-        decontaminationPhaseChangedHandlers.Clear();
-        playerEscapedHandlers.Clear();
-        playerTeleportedHandlers.Clear();
-        adminToyInteractedHandlers.Clear();
-        audioLogPlaybackHandlers.Clear();
-        landlineUsedHandlers.Clear();
-        pocketDimensionCapturedHandlers.Clear();
-        pocketDimensionEscapedHandlers.Clear();
-        pocketDimensionFailedHandlers.Clear();
-        intercomUsageStartedHandlers.Clear();
-        intercomUsageEndedHandlers.Clear();
-        scp914ActivatedHandlers.Clear();
-        throwableThrownHandlers.Clear();
-        warheadCancelledHandlers.Clear();
-        playerHandcuffedHandlers.Clear();
-        playerHandcuffsRemovedHandlers.Clear();
-        cassieAnnouncementQueuedHandlers.Clear();
-        spectatingTargetChangedHandlers.Clear();
-        radioToggledHandlers.Clear();
-        warheadLeverToggledHandlers.Clear();
-        generatorUnlockedHandlers.Clear();
-        generatorDoorToggledHandlers.Clear();
-        generatorActivationStoppedHandlers.Clear();
-        voiceChannelChangedHandlers.Clear();
-        muteFlagsChangedHandlers.Clear();
-        roundRestartRequestedHandlers.Clear();
-        roundRestartedHandlers.Clear();
-        scp914KnobChangedHandlers.Clear();
-        grenadeExplodedHandlers.Clear();
-        jailbirdAttackedHandlers.Clear();
-        jailbirdExplodedHandlers.Clear();
-        scp914CycleCompletedHandlers.Clear();
-        warheadPanelUnlockedHandlers.Clear();
-        voiceStartedTransmittingHandlers.Clear();
-        dryFiredHandlers.Clear();
-        microHidExplodedHandlers.Clear();
-        microHidWindDownHandlers.Clear();
-        beforeCustomEffectAppliedHandlers.Clear();
-        customEffectAppliedHandlers.Clear();
-        customEffectRemovedHandlers.Clear();
-        customEffectTickedHandlers.Clear();
-        scp914Outcome.Clear();
-        firearmAds.Clear();
-        scp049Resurrection.Clear();
+        // Interest observers see each cleared snapshot before the next channel retires.
+        foreach (var channel in ownedChannels)
+            channel.Clear();
     }
 }

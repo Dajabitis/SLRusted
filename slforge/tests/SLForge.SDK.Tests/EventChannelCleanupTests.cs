@@ -1,3 +1,4 @@
+using System.Reflection;
 using SLForge.SDK.Events;
 
 internal static unsafe partial class Program
@@ -36,5 +37,57 @@ internal static unsafe partial class Program
         staged.Dispatch(42, static error => throw error);
         Check(callbacks.SequenceEqual(new[] { 7, -7 }) && notifications.SequenceEqual(new[] { true, true, true, false }),
             "clear publishes the empty snapshot before draining and stale token disposal does not republish");
+
+        GenerationChannelOwnershipTests();
     }
+
+    private static void GenerationChannelOwnershipTests()
+    {
+        var scope = new PluginEventSubscriptions(static _ => throw new InvalidOperationException("Unexpected scheduling"));
+        var neighbor = new PluginEventSubscriptions(static _ => throw new InvalidOperationException("Unexpected scheduling"));
+        using var neighborToken = neighbor.PlayerDied(static _ => { });
+
+        var ignore = typeof(Program).GetMethod(nameof(IgnoreOwnershipEvent), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var registrations = new List<(string Name, Func<IDisposable> Subscribe)>();
+        (Type Contract, object Target)[] surfaces =
+            [(typeof(IPluginEvents), scope), (typeof(ItemUseSubscriptions), scope.ItemUse), (typeof(ReloadSubscriptions), scope.Reload)];
+        foreach (var (contract, target) in surfaces)
+        {
+            foreach (var member in contract.GetMethods().Where(static method => method.ReturnType == typeof(IDisposable)))
+            {
+                var handlerType = member.GetParameters()[0].ParameterType;
+                var handler = ignore.MakeGenericMethod(handlerType.GetGenericArguments().Single()).CreateDelegate(handlerType);
+                registrations.Add(($"{contract.Name}.{member.Name}", () => (IDisposable)member.Invoke(target, [handler, 0])!));
+            }
+        }
+
+        var registrationNotifications = 0;
+        scope.DamageInterestChanged = () => registrationNotifications++;
+        var tokens = registrations.Select(static registration => registration.Subscribe()).ToArray();
+        var retirementNotifications = 0;
+        var states = new List<(bool ItemUseCancelled, bool ShotFired, bool ReloadStarted)>();
+        scope.DamageInterestChanged = () =>
+        {
+            retirementNotifications++;
+            var state = (scope.HasItemUseCancelledSubscribers, scope.HasShotFiredSubscribers, scope.HasReloadStartedSubscribers);
+            if (states.Count == 0 || states[^1] != state)
+                states.Add(state);
+        };
+        scope.Clear();
+        foreach (var token in tokens) token.Dispose();
+
+        Check(registrationNotifications == retirementNotifications && states.SequenceEqual(new[]
+            { (true, true, true), (false, true, true), (false, false, true), (false, false, false) }),
+            "all gated channels publish once on retirement in the original order across family boundaries");
+
+        foreach (var (name, subscribe) in registrations)
+        {
+            try { using var unexpected = subscribe(); }
+            catch (TargetInvocationException error) when (error.InnerException is ObjectDisposedException) { continue; }
+            throw new InvalidOperationException($"Retired generation accepted {name}");
+        }
+        Check(neighbor.HasDiedSubscribers, "retiring all subscription surfaces leaves the neighboring generation active");
+    }
+
+    private static void IgnoreOwnershipEvent<T>(T value) { }
 }
