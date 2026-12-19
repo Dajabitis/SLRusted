@@ -54,6 +54,12 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} legacy item-use source migration assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_GROUPED_RELOAD_ONLY") == "1")
+            {
+                GroupedReloadSubscriptionTests();
+                Console.WriteLine($"PASS: {assertions} grouped reload assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_GROUPED_ITEM_USE_ONLY") == "1")
             {
                 GroupedItemUseSubscriptionTests();
@@ -404,7 +410,7 @@ internal static unsafe partial class Program
         var gunLog = new List<string>();
         gunPlugin.Events.ShotFired(e => gunLog.Add($"shot:{e.Serial}:{e.AmmoType}:{e.Bullets}"));
         gunPlugin.Events.AttachmentChanged(e => gunLog.Add($"attach:{e.OldCode}->{e.NewCode}"));
-        gunPlugin.Events.ReloadStarted(e => gunLog.Add($"reload:{e.Unloading}"));
+        gunPlugin.Events.Reload.Started(e => gunLog.Add($"reload:{e.Unloading}"));
         gunPlugin.DispatchShotFiredTyped(new ShotFiredEvent(1, NetId, PlayerId, 7, 42,
             ItemTypeId.GunFsp9, ItemTypeId.Ammo9, 1));
         gunPlugin.DispatchAttachmentChangedTyped(new AttachmentChangedEvent(1, NetId, PlayerId, 7, 42,
@@ -559,6 +565,9 @@ internal static unsafe partial class Program
             EventKind.ItemUseActivated => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Activated)) is not null,
             EventKind.ItemUseCompleted => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Completed)) is not null,
             EventKind.ItemUseCancelled => typeof(ItemUseSubscriptions).GetMethod(nameof(ItemUseSubscriptions.Cancelled)) is not null,
+            EventKind.ReloadStarted => typeof(ReloadSubscriptions).GetMethod(nameof(ReloadSubscriptions.Started)) is not null,
+            EventKind.ReloadCompleted => typeof(ReloadSubscriptions).GetMethod(nameof(ReloadSubscriptions.Completed)) is not null,
+            EventKind.ReloadCancelled => typeof(ReloadSubscriptions).GetMethod(nameof(ReloadSubscriptions.Cancelled)) is not null,
             _ => typeof(IPluginEvents).GetMethod(kind.ToString()) is not null,
         };
         Check(eventKindValues.Length == 77

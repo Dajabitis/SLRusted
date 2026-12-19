@@ -81,14 +81,8 @@ public interface IPluginEvents
     /// <summary>Subscribes after a firearm's attachment code changes. Informational only.</summary>
     IDisposable AttachmentChanged(Action<AttachmentChangedEvent> handler, int priority = 0);
 
-    /// <summary>Subscribes when a firearm reload/unload starts. Informational only.</summary>
-    IDisposable ReloadStarted(Action<ReloadStartedEvent> handler, int priority = 0);
-
-    /// <summary>Subscribes when a firearm reload/unload completes. Informational only.</summary>
-    IDisposable ReloadCompleted(Action<ReloadCompletedEvent> handler, int priority = 0);
-
-    /// <summary>Subscribes when a firearm reload/unload is cancelled. Informational only.</summary>
-    IDisposable ReloadCancelled(Action<ReloadCancelledEvent> handler, int priority = 0);
+    /// <summary>Typed firearm reload/unload subscriptions owned by this plugin generation.</summary>
+    ReloadSubscriptions Reload { get; }
 
     /// <summary>Subscribes after a door interaction toggles the door. Informational only.</summary>
     IDisposable DoorInteracted(Action<DoorInteractedEvent> handler, int priority = 0);
@@ -463,9 +457,9 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     public ItemUseSubscriptions ItemUse => itemUse;
     readonly EventChannel<ShotFiredEvent> shotFiredHandlers;
     readonly EventChannel<AttachmentChangedEvent> attachmentChangedHandlers;
-    readonly EventChannel<ReloadStartedEvent> reloadStartedHandlers;
-    readonly EventChannel<ReloadCompletedEvent> reloadCompletedHandlers;
-    readonly EventChannel<ReloadCancelledEvent> reloadCancelledHandlers;
+    private readonly ReloadSubscriptions reload;
+
+    public ReloadSubscriptions Reload => reload;
     readonly EventChannel<DoorInteractedEvent> doorInteractedHandlers;
     readonly EventChannel<ElevatorUsedEvent> elevatorUsedHandlers;
     readonly EventChannel<LockerToggledEvent> lockerToggledHandlers;
@@ -542,9 +536,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         itemUse = new ItemUseSubscriptions(publishInterest);
         shotFiredHandlers = new EventChannel<ShotFiredEvent>(() => DamageInterestChanged?.Invoke());
         attachmentChangedHandlers = new EventChannel<AttachmentChangedEvent>(() => DamageInterestChanged?.Invoke());
-        reloadStartedHandlers = new EventChannel<ReloadStartedEvent>(() => DamageInterestChanged?.Invoke());
-        reloadCompletedHandlers = new EventChannel<ReloadCompletedEvent>(() => DamageInterestChanged?.Invoke());
-        reloadCancelledHandlers = new EventChannel<ReloadCancelledEvent>(() => DamageInterestChanged?.Invoke());
+        reload = new ReloadSubscriptions(publishInterest);
         doorInteractedHandlers = new EventChannel<DoorInteractedEvent>(() => DamageInterestChanged?.Invoke());
         elevatorUsedHandlers = new EventChannel<ElevatorUsedEvent>(() => DamageInterestChanged?.Invoke());
         lockerToggledHandlers = new EventChannel<LockerToggledEvent>(() => DamageInterestChanged?.Invoke());
@@ -652,15 +644,6 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
 
     public IDisposable AttachmentChanged(Action<AttachmentChangedEvent> handler, int priority = 0) =>
         attachmentChangedHandlers.Subscribe(handler, priority);
-
-    public IDisposable ReloadStarted(Action<ReloadStartedEvent> handler, int priority = 0) =>
-        reloadStartedHandlers.Subscribe(handler, priority);
-
-    public IDisposable ReloadCompleted(Action<ReloadCompletedEvent> handler, int priority = 0) =>
-        reloadCompletedHandlers.Subscribe(handler, priority);
-
-    public IDisposable ReloadCancelled(Action<ReloadCancelledEvent> handler, int priority = 0) =>
-        reloadCancelledHandlers.Subscribe(handler, priority);
 
     public IDisposable DoorInteracted(Action<DoorInteractedEvent> handler, int priority = 0) =>
         doorInteractedHandlers.Subscribe(handler, priority);
@@ -844,12 +827,10 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
     internal bool HasItemUseCancelledSubscribers => itemUse.CancelledChannel.HasSubscribers;
     internal bool HasShotFiredSubscribers => shotFiredHandlers.HasSubscribers;
     internal bool HasAttachmentChangedSubscribers => attachmentChangedHandlers.HasSubscribers;
-    internal bool HasReloadSubscribers =>
-        reloadStartedHandlers.HasSubscribers || reloadCompletedHandlers.HasSubscribers
-        || reloadCancelledHandlers.HasSubscribers;
-    internal bool HasReloadStartedSubscribers => reloadStartedHandlers.HasSubscribers;
-    internal bool HasReloadCompletedSubscribers => reloadCompletedHandlers.HasSubscribers;
-    internal bool HasReloadCancelledSubscribers => reloadCancelledHandlers.HasSubscribers;
+    internal bool HasReloadSubscribers => reload.HasSubscribers;
+    internal bool HasReloadStartedSubscribers => reload.StartedChannel.HasSubscribers;
+    internal bool HasReloadCompletedSubscribers => reload.CompletedChannel.HasSubscribers;
+    internal bool HasReloadCancelledSubscribers => reload.CancelledChannel.HasSubscribers;
     internal bool HasDoorInteractedSubscribers => doorInteractedHandlers.HasSubscribers;
     internal bool HasElevatorUsedSubscribers => elevatorUsedHandlers.HasSubscribers;
     internal bool HasLockerToggledSubscribers => lockerToggledHandlers.HasSubscribers;
@@ -996,13 +977,13 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         attachmentChangedHandlers.Dispatch(value, onError);
 
     internal void DispatchReloadStarted(ReloadStartedEvent value, Action<Exception> onError) =>
-        reloadStartedHandlers.Dispatch(value, onError);
+        reload.StartedChannel.Dispatch(value, onError);
 
     internal void DispatchReloadCompleted(ReloadCompletedEvent value, Action<Exception> onError) =>
-        reloadCompletedHandlers.Dispatch(value, onError);
+        reload.CompletedChannel.Dispatch(value, onError);
 
     internal void DispatchReloadCancelled(ReloadCancelledEvent value, Action<Exception> onError) =>
-        reloadCancelledHandlers.Dispatch(value, onError);
+        reload.CancelledChannel.Dispatch(value, onError);
 
     internal void DispatchDoorInteracted(DoorInteractedEvent value, Action<Exception> onError) =>
         doorInteractedHandlers.Dispatch(value, onError);
@@ -1160,9 +1141,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         itemUse.Clear();
         shotFiredHandlers.Clear();
         attachmentChangedHandlers.Clear();
-        reloadStartedHandlers.Clear();
-        reloadCompletedHandlers.Clear();
-        reloadCancelledHandlers.Clear();
+        reload.Clear();
         doorInteractedHandlers.Clear();
         elevatorUsedHandlers.Clear();
         lockerToggledHandlers.Clear();
