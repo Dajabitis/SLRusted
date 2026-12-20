@@ -1,0 +1,1 @@
+{"id": "witness.local.item-completed", "apiVersion": 1, "dependencies": [], "entryAssembly": "ItemUseCompletedWitness.dll", "entryType": "ItemCompletedIdleWitness"}
