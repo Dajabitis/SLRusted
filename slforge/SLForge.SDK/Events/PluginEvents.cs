@@ -354,21 +354,24 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
             foreach (var entry in snapshot)
             {
                 if (!TryEnter(entry)) continue;
-                var state = capture(value);
                 try
                 {
-                    entry.Handler(value);
-                    if (validate is not null && !validate(value, state))
+                    var state = capture(value);
+                    try
+                    {
+                        entry.Handler(value);
+                        if (validate is not null && !validate(value, state))
+                        {
+                            restore(value, state);
+                            onError(new ArgumentOutOfRangeException(nameof(value),
+                                "Staged mutation left invalid argument state; handler changes were rolled back"));
+                        }
+                    }
+                    catch (Exception error)
                     {
                         restore(value, state);
-                        onError(new ArgumentOutOfRangeException(nameof(value),
-                            "Staged mutation left invalid argument state; handler changes were rolled back"));
+                        onError(error);
                     }
-                }
-                catch (Exception error)
-                {
-                    restore(value, state);
-                    onError(error);
                 }
                 finally { Exit(entry); }
             }
