@@ -11,6 +11,7 @@ internal static unsafe partial class Program
         NamedNotificationsShareChannels();
         GameProducerAndNamedSubscriptionsShareAds();
         PlayerHealedSharesOneChannel();
+        ItemPickedUpSharesOneChannel();
         ExamplePluginReleasesOnlyItsGeneration();
     }
 
@@ -94,6 +95,35 @@ internal static unsafe partial class Program
         Expect<ObjectDisposedException>(() => current.Events.Subscribe(key, static _ => { }));
         Expect<ObjectDisposedException>(() => current.Events.PlayerHealed(static _ => { }));
         neighbor.ClearEventSubscriptions();
+    }
+
+    private static void ItemPickedUpSharesOneChannel()
+    {
+        var plugin = new CountingPlugin();
+        var key = PluginNotifications.ItemPickedUp;
+        var payload = new ItemPickedUpEvent(0, 0, -3, 0, 65535, default, 61, true, ItemPickupSource.Locker);
+        var seen = new List<(string Registration, ItemPickedUpEvent Payload)>();
+        var interest = new List<bool>();
+        plugin.DamageInterestChanged += () => interest.Add(plugin.HasItemPickedUpSubscribers);
+
+        using var keyed = plugin.Events.Subscribe(key, value => seen.Add(("key", value)), priority: 5);
+        Check(plugin.HasItemPickedUpSubscribers && plugin.HasSubscribers(key) && interest.SequenceEqual(new[] { true }),
+            "a keyed pickup alone enables the existing producer's interest");
+        using var named = plugin.Events.ItemPickedUp(value => seen.Add(("named", value)));
+        plugin.DispatchItemPickedUpTyped(payload);
+        Check(seen.SequenceEqual(new[] { ("key", payload), ("named", payload) }),
+            "one pickup producer preserves priority and the identical payload across subscription styles");
+
+        keyed.Dispose();
+        plugin.DispatchItemPickedUpTyped(payload);
+        Check(seen.Count == 3 && seen[^1] == ("named", payload) &&
+            interest.SequenceEqual(new[] { true, true, true }),
+            "disposing one registration leaves the other on the same live channel");
+        named.Dispose();
+        Check(!plugin.HasItemPickedUpSubscribers && !plugin.HasSubscribers(key) &&
+            interest.SequenceEqual(new[] { true, true, true, false }),
+            "the last pickup subscription clears existing interest");
+        plugin.ClearEventSubscriptions();
     }
 
     private static void ExamplePluginReleasesOnlyItsGeneration()

@@ -40,6 +40,9 @@ public static class PluginNotifications
     /// <summary>Observes a committed increase through the central health setter.</summary>
     public static PluginNotification<PlayerHealedEvent> PlayerHealed { get; } = new(nameof(PlayerHealed));
 
+    /// <summary>Observes a completed pickup transfer. Informational only.</summary>
+    public static PluginNotification<ItemPickedUpEvent> ItemPickedUp { get; } = new(nameof(ItemPickedUp));
+
     static PluginNotifications()
     {
         // Require CLR type initialization, including every SDK key above, before the first seal.

@@ -56,8 +56,9 @@ internal static unsafe class PickupContracts
             Require(notify(token, &payload) == 0, "An accepted pickup must not require complete ADS identity.");
             string suffix = "0,0,-3,0,65535,25,61,1,3";
             string[] lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-            Require(lines.SequenceEqual(new[] { "a-fails:typed:" + suffix, "a-fails:virtual:" + suffix,
-                "z-last:typed:" + suffix, "z-last:virtual:" + suffix }), "Pickup payload, order, hidden slot or virtual dispatch changed.");
+            Require(lines.SequenceEqual(new[] { "a-fails:key:" + suffix, "a-fails:typed:" + suffix, "a-fails:virtual:" + suffix,
+                "z-last:key:" + suffix, "z-last:typed:" + suffix, "z-last:virtual:" + suffix }),
+                "Pickup payload, keyed/named order, hidden slot or virtual dispatch changed.");
             Require(costs.SequenceEqual(new[] { "a-fails:item_picked_up", "z-last:item_picked_up" }) &&
                 errors.SequenceEqual(new[] { "a-fails:item_picked_up:expected pickup failure" }), "Neighbor delivery or per-owner accounting changed.");
 
@@ -108,6 +109,7 @@ public abstract class PickupProbeBase : Plugin
         enabledOwner = ReadTag() ?? throw new InvalidOperationException("Missing activation owner.");
         enabledThread = Environment.CurrentManagedThreadId;
         Events.ItemPickedUp(value => Trace("typed", value));
+        Events.Subscribe(PluginNotifications.ItemPickedUp, value => Trace("key", value), priority: 5);
     }
 
     public override void OnItemPickedUp(ItemPickedUpEvent value) => Trace("virtual", value);

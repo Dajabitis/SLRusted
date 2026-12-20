@@ -564,7 +564,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         connectionOpeningHandlers = CreateChannel<ConnectionOpeningEvent>();
         ConnectionOpenedChannel = CreateNotificationChannel(PluginNotifications.ConnectionOpened);
         ConnectionClosedChannel = CreateNotificationChannel(PluginNotifications.ConnectionClosed);
-        ItemPickedUpChannel = CreateChannel<ItemPickedUpEvent>(publishInterest);
+        ItemPickedUpChannel = CreateNotificationChannel(PluginNotifications.ItemPickedUp);
         ItemDroppedChannel = CreateChannel<ItemDroppedEvent>(publishInterest);
         ItemSelectedChannel = CreateChannel<ItemSelectedEvent>(publishInterest);
         ItemRemovedChannel = CreateChannel<ItemRemovedEvent>(publishInterest);
