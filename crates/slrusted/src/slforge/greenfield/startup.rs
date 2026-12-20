@@ -180,8 +180,8 @@ impl ManagedRuntime {
         match (self.sealed_empty_roster, self.flush_interest.is_some()) {
             (false, true) => "ADS, ItemPickedUp and PlayerHealed",
             (false, false) => "ADS and ItemPickedUp",
-            (true, true) => "PlayerHealed (ADS native-only: sealed empty roster)",
-            (true, false) => "none (ADS native-only: sealed empty roster)",
+            (true, true) => "PlayerHealed (ADS native-only: sealed empty roster; ItemPickedUp native-only)",
+            (true, false) => "none (ADS native-only: sealed empty roster; ItemPickedUp native-only)",
         }
     }
 
