@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -198,10 +198,30 @@ class ContractTest(unittest.TestCase):
         for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
             self.assertEqual(rendered[filename], outputs(old)[filename])
 
+    def test_completed_tail_has_two_borrows_and_no_new_interest(self):
+        old = self.notification_prefix(35)
+        check_extension(old, self.spec)
+        prior, new = outputs(old), outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 288", prior["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 296", new["wire.rs"])
+        self.assertIn(b"offset_of!(Events, item_use_completed) == 288", new["wire.rs"])
+        self.assertIn(b"*const ItemUseCompletedV1, *const u8, *const u8) -> i32", new["wire.rs"])
+        self.assertIn(b"nint, ItemUseCompletedV1*, byte*, byte*, int> ItemUseCompleted", new["Wire.cs"])
+        self.assertEqual(layout(self.spec["records"]["ItemUseCompletedV1"]),
+                         ([0, 4, 8, 12, 16, 24, 28, 32, 40, 48, 52], 56, 8))
+        self.assertNotIn(b"ItemUseCompleted = 35", new["Wire.cs"])
+        for f in ("command_wire.rs", "Commands.g.cs", "provider.rs"):
+            self.assertEqual(prior[f], new[f])
+        for key in ("required", "publishes_interest"):
+            bad = copy.deepcopy(self.spec)
+            bad["notifications"][-1][key] = True
+            with self.assertRaises(ValueError):
+                validate(bad)
+
     def test_inventory_state_post_preserves_264_and_uses_owned_scalar_rows(self):
         old = self.notification_prefix(32)
         check_extension(old, self.spec)
-        prior, new = outputs(old), outputs(self.spec)
+        prior, new = outputs(old), outputs(self.notification_prefix(35))
         self.assertIn(b"size_of::<Events>() == 264", prior["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 288", new["wire.rs"])
         for event, slot, payload in (

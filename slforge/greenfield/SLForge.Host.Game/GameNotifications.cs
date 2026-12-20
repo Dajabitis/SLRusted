@@ -253,6 +253,18 @@ public sealed class GameNotifications
                 plugin.LegacyPocketDimensionFailed?.Invoke(payload);
             }, "pocket_dimension_failed", eager: false);
 
+    internal void ItemUseCompleted(ItemUseCompletedV1 value, string? id, string? snapshot) =>
+        Deliver((value, id, snapshot), static v => new ItemUseCompletedEvent(v.value.ConnectionId,
+                v.value.NetId, v.value.PlayerId, v.value.Incarnation, v.value.Serial,
+                (SLForge.SDK.Features.Items.ItemTypeId)v.value.ItemType, v.id, v.snapshot,
+                v.value.InstanceGeneration, v.value.TypeGeneration),
+            static plugin => plugin.LegacyItemUseCompleted is not null || plugin.HasItemUseCompletedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchItemUseCompletedTyped(payload);
+                plugin.LegacyItemUseCompleted?.Invoke(payload);
+            }, "item_use_completed", eager: false);
+
     internal void ItemSelected(ItemSelectedPostV1 value) =>
         Deliver(value, static v => new ItemSelectedEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.PreviousSerial, (SLForge.SDK.Features.Items.ItemTypeId)v.PreviousType, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),

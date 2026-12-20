@@ -114,6 +114,10 @@ def validate(spec):
                 require("DecisionStatus" in statuses, "staged decision needs DecisionStatus")
                 require(row.get("required") is False, "staged decision must be optional")
                 require(row.get("input") != row.get("proposal"), "staged decision needs distinct input and proposal")
+            elif group == "notifications" and row.get("shape") == "borrowed_utf8_pair":
+                parameters, keys = ("payload",), {"shape", "payload", "publishes_interest"}
+                require(row.get("required") is False and row.get("publishes_interest") is False,
+                        "borrowed notification must be optional and non-publishing")
             elif group == "notifications":
                 parameters, keys = ("payload",), {"payload"}
                 if "publishes_interest" in row:
@@ -194,6 +198,7 @@ def owner_groups(spec):
 
 
 def render_owner_routes(groups, notifications):
+    borrowed = {row["name"] for row in notifications if row.get("shape") == "borrowed_utf8_pair"}
     owner_only = {row["name"] for row in notifications if row.get("shape") == "owner_notification"}
     lines = ["// Derived from wire.json; projection and admission remain hand-written."]
     for name, members in sorted(groups.items()):
@@ -201,6 +206,8 @@ def render_owner_routes(groups, notifications):
         for slot in members:
             rust = snake(slot)
             projector = "" if slot in owner_only else f", project_{rust}"
+            if slot in borrowed:
+                projector += ", borrowed_utf8_pair"
             lines.append(f"    {slot}, {rust}, publish_{rust}{projector};")
         lines.extend(["}", ""])
     return "\n".join(lines).encode("utf-8")
@@ -395,6 +402,9 @@ def render_tables(spec):
             elif row.get("shape") == "staged_decision":
                 ra = f'*const {row["input"]}, *mut {row["proposal"]}'
                 ca = f'{row["input"]}*, {row["proposal"]}*'
+            elif row.get("shape") == "borrowed_utf8_pair":
+                ra = f'*const {row["payload"]}, *const u8, *const u8'
+                ca = f'{row["payload"]}*, byte*, byte*'
             elif key == "notifications":
                 ra, ca = f'*const {row["payload"]}', f'{row["payload"]}*'
             elif row["shape"] == "read":
