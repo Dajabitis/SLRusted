@@ -17,7 +17,12 @@ internal static unsafe partial class Program
     {
         if (args is ["--production-startup", ..])
         {
-            ProductionStartupContracts.Run(args);
+            try { ProductionStartupContracts.Run(args); }
+            catch (Exception failure)
+            {
+                Console.Error.WriteLine(failure);
+                Environment.ExitCode = 1;
+            }
             return;
         }
         if (args is ["--partial-enable-rollback", ..])

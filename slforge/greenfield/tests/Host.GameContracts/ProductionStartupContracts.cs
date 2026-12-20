@@ -95,7 +95,13 @@ internal static unsafe class ProductionStartupContracts
                 Need(cleanup is (int)GameOwnerStatus.Ok or (int)GameOwnerStatus.UnknownOwner, "Startup cleanup remained pending.");
             }
         }
-        finally { Console.SetOut(oldOut); Console.SetError(oldError); }
+        finally
+        {
+            Console.SetOut(oldOut);
+            Console.SetError(oldError);
+            oldOut.Write(output.ToString());
+            oldError.Write(errors.ToString());
+        }
 
         var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
         const string prefix = "SLFORGE_ADS_OWNER:";
@@ -137,6 +143,8 @@ internal static unsafe class ProductionStartupContracts
                 "A scope with Embedded OFF incorrectly reserved the external package's normal data.");
         }
         finally { offHost.Plugins.StopAll(); }
+        foreach (var row in Costs)
+            Console.WriteLine($"SLFORGE_ADS_COST:{row.Token}:{row.Plugin}:{row.Operation}:{row.Nanoseconds}");
         Console.WriteLine($"PASS: production component, {Id}; 1 ctor, 1 enable, 2 ordered ADS, 1 disable; one generation, 2 duplicate origins, 2 collectible contexts, 4 attributed plugin calls, no post-stop delivery");
 
         (string Plugins,string Dependencies,string Configs,string Data) Scope(string name) =>
