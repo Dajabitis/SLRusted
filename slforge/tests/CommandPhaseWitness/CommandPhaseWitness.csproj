@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK" HintPath="$(SLForgeSdkPath)" Private="false" />
+  </ItemGroup>
+  <Target Name="RequireCandidateSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(SLForgeSdkPath)' == '' Or !Exists('$(SLForgeSdkPath)')" Text="Supply the exact candidate SDK DLL by SLForgeSdkPath." />
+  </Target>
+</Project>

@@ -32,6 +32,7 @@ struct Harness {
 mod greenfield_healed_boot;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod owner_work_phase;
+mod command_queue_fixture;
 mod cosmetic_fixture;
 mod light_fixture;
 mod marker_fixture;
@@ -392,11 +393,15 @@ impl Harness {
     }
 
     fn command(&mut self, sender: Sender, query: &str) -> String {
+        self.command_with_permissions(sender, query, 0)
+    }
+
+    fn command_with_permissions(&mut self, sender: Sender, query: &str, permissions: u64) -> String {
         // Deliberately use the real two-phase permission check, not an execute-only bus event.
         let mut roles = ServerRoles::default();
         roles.on_player_added(PLAYER);
         let player = roles.get_mut(PLAYER).unwrap();
-        player.permissions = 0;
+        player.permissions = permissions;
         player.remote_admin = true;
         let mut ctx = Ctx {
             handlers: &Handlers::new(),
