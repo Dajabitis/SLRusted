@@ -115,8 +115,10 @@ public sealed class PluginManager<T> where T : class
         var errors = new List<Exception>();
         foreach (Prepared item in pending.Values.OrderByDescending(item => item.Owner.Number).ToArray())
         {
-            if (item.Session?.IsRetired != true) continue;
-            try { ReleaseContext(item); }
+            try
+            {
+                if (item.Session?.IsRetired == true) ReleaseContext(item);
+            }
             catch (Exception error) { errors.Add(error); }
         }
         foreach (Prepared item in active.Values.OrderByDescending(item => item.Owner.Number).ToArray())

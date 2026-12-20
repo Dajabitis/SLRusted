@@ -9,10 +9,12 @@ internal static class Program
     private static void Main(string[] args)
     {
         if (args is ["--dependency-graph"]) { DependencyEdgesProtectProviders(); return; }
+        if (args is ["--stop-acknowledgement-failure"]) { FailedAcknowledgementDoesNotBlockIndependentStops(); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DeclaredIdentityIsCheckedBeforeOpening();
         ResolutionFailureReleasesTheOpenedContext();
         UnconfirmedRetirementNeverEnablesTheReplacement();
+        FailedAcknowledgementDoesNotBlockIndependentStops();
         CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
     }
 
@@ -78,6 +80,54 @@ internal static class Program
             try { action(); throw new Exception($"Missing refusal: {reason}."); }
             catch (InvalidOperationException failure) when (failure.Message.Contains(reason, StringComparison.Ordinal)) { }
         }
+    }
+
+    private static void FailedAcknowledgementDoesNotBlockIndependentStops()
+    {
+        var provider = new ProbeSession { IsRetired = true };
+        var independent = new ProbeSession { IsRetired = true };
+        var consumer = new ProbeSession();
+        var loader = new PluginManager<object>((owner, _) => owner.Id switch
+        {
+            "provider" => provider,
+            "independent" => independent,
+            "consumer" => consumer,
+            _ => throw new InvalidOperationException("Unexpected plugin."),
+        });
+        var contextsReleased = new List<string>();
+        PluginImageSource Source(string id) =>
+            new(() => NewContext(id, () => contextsReleased.Add(id)), ResolveProbe);
+        loader.Load("provider", Source("provider"));
+        loader.Load("consumer", Source("consumer") with { RequiredIds = ["provider"] });
+        loader.Load("independent", Source("independent"));
+        try { loader.Unload("consumer"); throw new InvalidOperationException("Missing refusal."); }
+        catch (InvalidOperationException failure) when (failure.Message.Contains("was not released", StringComparison.Ordinal)) { }
+
+        var probeFailure = new InvalidDataException("expected retirement acknowledgement probe failure");
+        consumer.RetirementProbeFailure = probeFailure;
+        try { loader.StopAll(); throw new InvalidOperationException("Missing stop failure."); }
+        catch (AggregateException failure)
+        {
+            Require(failure.InnerExceptions.Any(error => ReferenceEquals(error, probeFailure)) &&
+                failure.InnerExceptions.Any(error => error.Message.Contains("still requires 'provider'", StringComparison.Ordinal)),
+                "Stop should report the failed probe and the still-blocked provider.");
+        }
+
+        Require(independent.Retires == 1 && provider.Retires == 0 && consumer.Retires == 1 &&
+            contextsReleased.SequenceEqual(["independent"]) && loader.HasPendingRetirements,
+            "Refused acknowledgement must preserve the consumer and provider, but stop the independent plugin.");
+        using (var view = loader.EnterCallbacks())
+            Require(view.Count == 1 && view[0].Owner.Id == "provider", "Unexpected owner remained visible after partial stop.");
+
+        consumer.RetirementProbeFailure = null;
+        consumer.IsRetired = true;
+        loader.StopAll();
+        Require(provider.Retires == 1 && consumer.Retires == 1 && independent.Retires == 1 &&
+            contextsReleased.SequenceEqual(["independent", "consumer", "provider"]) && !loader.HasPendingRetirements,
+            "Retry should release the acknowledged consumer before its provider without repeating retirement.");
+        using (var view = loader.EnterCallbacks())
+            Require(view.Count == 0, "Retry did not finish shutting down the roster.");
+        Console.WriteLine("PASS: failed retirement acknowledgement is isolated; retry releases dependent before provider");
     }
 
     private static void DeclaredIdentityIsCheckedBeforeOpening()
@@ -213,7 +263,13 @@ internal static class Program
     {
         internal int Enables { get; private set; }
         internal int Retires { get; private set; }
-        public bool IsRetired { get; set; }
+        private bool retired;
+        internal Exception? RetirementProbeFailure { get; set; }
+        public bool IsRetired
+        {
+            get => RetirementProbeFailure is { } failure ? throw failure : retired;
+            set => retired = value;
+        }
         public object Enable() { Enables++; return this; }
         public void Retire() { Retires++; }
     }
