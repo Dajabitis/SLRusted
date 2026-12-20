@@ -40,6 +40,32 @@ class ContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "field"):
             validate(edit)
 
+    def test_derived_identifier_collisions_are_rejected(self):
+        for name in ("Events", "Services", "ReadStatus", "Self"):
+            edit = copy.deepcopy(self.spec)
+            edit["records"][name] = [["u32", "value"]]
+            with self.assertRaisesRegex(ValueError, "record"):
+                validate(edit)
+        for name in ("HasRequired", "ContractMajor", "GameIngress", "Type"):
+            edit = copy.deepcopy(self.spec)
+            edit["notifications"][0]["name"] = name
+            with self.assertRaisesRegex(ValueError, "slot"):
+                validate(edit)
+        for field in ("type", "ref", "match", "item_picked_up"):
+            edit = copy.deepcopy(self.spec)
+            edit["records"]["ItemPickedUp"][0][1] = field
+            with self.assertRaisesRegex(ValueError, "reserved field"):
+                validate(edit)
+
+    def test_published_error_status_numbers_cannot_be_reinterpreted(self):
+        edit = copy.deepcopy(self.spec)
+        edit["statuses"]["ReadStatus"]["Unavailable"] = 17
+        with self.assertRaisesRegex(ValueError, "changed published ReadStatus"):
+            check_extension(self.spec, edit)
+        edit["statuses"]["ReadStatus"]["Unavailable"] = 1
+        with self.assertRaisesRegex(ValueError, "duplicate status"):
+            validate(edit)
+
     def test_pinned_outputs_match_the_contract(self):
         root = Path(__file__).with_name("expected")
         for path, data in outputs(self.spec).items():

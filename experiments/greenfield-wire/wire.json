@@ -1,5 +1,9 @@
 {
   "major": 1,
+  "statuses": {
+    "NotificationStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
+    "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4}
+  },
   "records": {
     "ItemPickedUp": [
       ["i32", "connection_id"],

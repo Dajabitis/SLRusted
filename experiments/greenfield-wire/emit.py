@@ -11,6 +11,13 @@ SCALARS = {
     "f32": ("float", 4), "f64": ("double", 8),
 }
 
+RUST_RESERVED = set("""abstract as async await become box break const continue crate do dyn else enum
+extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
+return self static struct super trait true try type typeof unsafe unsized use virtual where while
+yield""".split())
+TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self"}
+MEMBER_NAMES = {"Bytes", "Major", "ContractMajor", "HasRequired", "Events", "Services", "GameIngress"}
+
 
 def require(condition, message):
     if not condition:
@@ -38,27 +45,36 @@ def pascal(name):
 
 
 def validate(spec):
-    require(set(spec) == {"major", "records", "notifications", "reads"}, "contract keys")
+    require(set(spec) == {"major", "records", "notifications", "reads", "statuses"}, "contract keys")
     require(type(spec["major"]) is int and 0 < spec["major"] <= 0xffffffff, "major")
+    statuses = spec["statuses"]
+    require(set(statuses) == {"NotificationStatus", "ReadStatus"}, "status families")
+    for family, members in statuses.items():
+        require(isinstance(members, dict) and members.get("Ok") == 0, f"{family}: missing Ok=0")
+        require(all(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in {family, "Self"}
+                    and type(code) is int and -(2**31) <= code < 2**31 for name, code in members.items())
+                and len(set(members.values())) == len(members), f"{family}: invalid or duplicate status")
     records = spec["records"]
     require(isinstance(records, dict), "records")
     for record, fields in records.items():
-        require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", record) and fields, f"record {record}")
+        require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", record) and record not in TYPE_NAMES and fields, f"record {record}")
         used = set()
         for scalar, field in fields:
             require(scalar in SCALARS and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*", field),
                     f"field {record}.{field}")
+            require(field not in RUST_RESERVED and pascal(field) != record, f"reserved field {record}.{field}")
             require(pascal(field) not in used, f"repeated field {record}.{field}")
             used.add(pascal(field))
     for group in ("notifications", "reads"):
         slots = spec[group]
         require(isinstance(slots, list), group)
         parameters = ("payload",) if group == "notifications" else ("handle", "result")
-        names = {"Bytes", "Major"}
+        names = set(MEMBER_NAMES)
         for row in slots:
             require(set(row) == {"name", "required", *parameters}, f"shape of {group} row")
             name = row["name"]
-            require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in names, f"slot {name}")
+            require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in names and snake(name) not in RUST_RESERVED,
+                    f"slot {name}")
             require(type(row["required"]) is bool and all(row[p] in records for p in parameters),
                     f"signature of {name}")
             names.add(name)
@@ -69,6 +85,9 @@ def check_extension(old, new):
     validate(old)
     validate(new)
     require(old["major"] == new["major"], "different major needs distinct negotiation")
+    for family, codes in old["statuses"].items():
+        require(all(new["statuses"][family].get(name) == code for name, code in codes.items()),
+                f"changed published {family} status")
     for name, fields in old["records"].items():
         require(new["records"].get(name) == fields, f"changed published record {name}")
     for key in ("notifications", "reads"):
@@ -96,6 +115,14 @@ def outputs(spec):
     rp = [notice, "use super::wire::*;", ""]
     cp = [notice, "using SLForge.Greenfield.Wire;", "", "namespace SLForge.Greenfield.Game;",
           "", "internal static unsafe class EventProvider", "{"]
+    for family, statuses in sorted(spec["statuses"].items()):
+        rust += ["#[repr(i32)]", f"pub(crate) enum {family} {{"]
+        cs += [f"internal enum {family} : int", "{"]
+        for name, code in sorted(statuses.items(), key=lambda pair: pair[1]):
+            rust.append(f"    {name} = {code},")
+            cs.append(f"    {name} = {code},")
+        rust += ["}", ""]
+        cs += ["}", ""]
     for name, fields in sorted(spec["records"].items()):
         offsets, size, alignment = layout(fields)
         rust += ["#[repr(C)]", "#[derive(Clone, Copy)]", f"pub(crate) struct {name} {{"]
