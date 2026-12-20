@@ -65,6 +65,71 @@ public sealed class GameNotifications
             "item_dropped", eager: false);
     }
 
+    internal void GeneratorStarted(PlayerIncarnationIdentity player, uint generatorNetId)
+    {
+        Deliver((player, generatorNetId),
+            static s => new GeneratorStartedEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation, s.generatorNetId, 1),
+            static plugin => plugin.LegacyGeneratorStarted is not null || plugin.HasGeneratorStartedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchGeneratorStartedTyped(value);
+                plugin.LegacyGeneratorStarted?.Invoke(value);
+            },
+            "generator_started", eager: false);
+    }
+
+    internal void GeneratorEngaged(PlayerIncarnationIdentity? player, uint generatorNetId)
+    {
+        Deliver((player, generatorNetId),
+            static s => new GeneratorEngagedEvent(s.generatorNetId, s.player),
+            static plugin => plugin.LegacyGeneratorEngaged is not null || plugin.HasGeneratorEngagedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchGeneratorEngagedTyped(value);
+                plugin.LegacyGeneratorEngaged?.Invoke(value);
+            },
+            "generator_engaged", eager: false);
+    }
+
+    internal void GeneratorUnlocked(PlayerIncarnationIdentity player, uint generatorNetId)
+    {
+        Deliver((player, generatorNetId),
+            static s => new GeneratorUnlockedEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation, s.generatorNetId),
+            static plugin => plugin.LegacyGeneratorUnlocked is not null || plugin.HasGeneratorUnlockedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchGeneratorUnlockedTyped(value);
+                plugin.LegacyGeneratorUnlocked?.Invoke(value);
+            },
+            "generator_unlocked", eager: false);
+    }
+
+    internal void GeneratorDoorToggled(PlayerIncarnationIdentity player, uint generatorNetId, bool flag)
+    {
+        Deliver((player, generatorNetId, flag),
+            static s => new GeneratorDoorToggledEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation, s.generatorNetId, s.flag),
+            static plugin => plugin.LegacyGeneratorDoorToggled is not null || plugin.HasGeneratorDoorToggledSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchGeneratorDoorToggledTyped(value);
+                plugin.LegacyGeneratorDoorToggled?.Invoke(value);
+            },
+            "generator_door_toggled", eager: false);
+    }
+
+    internal void GeneratorActivationStopped(PlayerIncarnationIdentity player, uint generatorNetId, bool flag)
+    {
+        Deliver((player, generatorNetId, flag),
+            static s => new GeneratorActivationStoppedEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation, s.generatorNetId, s.flag),
+            static plugin => plugin.LegacyGeneratorActivationStopped is not null || plugin.HasGeneratorActivationStoppedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchGeneratorActivationStoppedTyped(value);
+                plugin.LegacyGeneratorActivationStopped?.Invoke(value);
+            },
+            "generator_activation_stopped", eager: false);
+    }
+
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,
         Predicate<Plugin> interested, Action<Plugin, TEvent> publish, string operation, bool eager)
     {

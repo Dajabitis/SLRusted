@@ -84,6 +84,58 @@ internal struct FirearmAdsChanged
     [FieldOffset(27)] internal byte Reserved;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct GeneratorActivationStopped
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint GeneratorNetId;
+    [FieldOffset(28)] internal int ViaCancelButton;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct GeneratorDoorToggled
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint GeneratorNetId;
+    [FieldOffset(28)] internal int Opened;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct GeneratorEngaged
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint GeneratorNetId;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct GeneratorStarted
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint GeneratorNetId;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct GeneratorUnlocked
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint GeneratorNetId;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct ItemDropped
 {
@@ -153,6 +205,11 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, int> TrySealEmptyRoster;
     internal delegate* unmanaged[Cdecl]<nint, BeforeDamageInput*, BeforeDamageProposal*, int> BeforeDamage;
     internal delegate* unmanaged[Cdecl]<nint, ItemDropped*, int> ItemDropped;
+    internal delegate* unmanaged[Cdecl]<nint, GeneratorStarted*, int> GeneratorStarted;
+    internal delegate* unmanaged[Cdecl]<nint, GeneratorEngaged*, int> GeneratorEngaged;
+    internal delegate* unmanaged[Cdecl]<nint, GeneratorUnlocked*, int> GeneratorUnlocked;
+    internal delegate* unmanaged[Cdecl]<nint, GeneratorDoorToggled*, int> GeneratorDoorToggled;
+    internal delegate* unmanaged[Cdecl]<nint, GeneratorActivationStopped*, int> GeneratorActivationStopped;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

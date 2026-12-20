@@ -108,6 +108,10 @@ def validate(spec):
                 require(row.get("input") != row.get("proposal"), "staged decision needs distinct input and proposal")
             elif group == "notifications":
                 parameters, keys = ("payload",), {"payload"}
+                if "publishes_interest" in row:
+                    require(row["publishes_interest"] is False and row.get("required") is False,
+                            "non-publishing notification must be optional")
+                    keys.add("publishes_interest")
             elif row.get("shape") == "read":
                 parameters, keys = ("handle", "result"), {"shape", "handle", "result"}
             else:
@@ -234,7 +238,7 @@ def render_tables(spec):
         rust += ["#[repr(u32)]", "pub(crate) enum EventSlot {"]
         cs += ["internal enum EventSlot : uint", "{"]
         for position, row in enumerate(spec["notifications"]):
-            if "payload" not in row:  # Neither cold proofs nor staged decisions are notification interest bits.
+            if "payload" not in row or not row.get("publishes_interest", True):
                 continue
             rust.append(f"    {row['name']} = {position},")
             cs.append(f"    {row['name']} = {position},")

@@ -70,6 +70,43 @@
       ["u32", "pickup_net_id"],
       ["i32", "reason"]
     ],
+    "GeneratorStarted": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "generator_net_id"]
+    ],
+    "GeneratorEngaged": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "generator_net_id"]
+    ],
+    "GeneratorUnlocked": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "generator_net_id"]
+    ],
+    "GeneratorDoorToggled": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "generator_net_id"],
+      ["i32", "opened"]
+    ],
+    "GeneratorActivationStopped": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "generator_net_id"],
+      ["i32", "via_cancel_button"]
+    ],
     "EntityHandle": [
       ["u32", "id"],
       ["u32", "generation"]
@@ -86,7 +123,12 @@
     {"name": "PlayerHealed", "payload": "PlayerHealed", "required": false},
     {"name": "TrySealEmptyRoster", "shape": "owner_proof", "proof": "SealedEmptyRoster", "marker": "0x53454D50", "required": false},
     {"name": "BeforeDamage", "shape": "staged_decision", "input": "BeforeDamageInput", "proposal": "BeforeDamageProposal", "required": false},
-    {"name": "ItemDropped", "payload": "ItemDropped", "required": false}
+    {"name": "ItemDropped", "payload": "ItemDropped", "required": false},
+    {"name": "GeneratorStarted", "payload": "GeneratorStarted", "required": false, "publishes_interest": false},
+    {"name": "GeneratorEngaged", "payload": "GeneratorEngaged", "required": false, "publishes_interest": false},
+    {"name": "GeneratorUnlocked", "payload": "GeneratorUnlocked", "required": false, "publishes_interest": false},
+    {"name": "GeneratorDoorToggled", "payload": "GeneratorDoorToggled", "required": false, "publishes_interest": false},
+    {"name": "GeneratorActivationStopped", "payload": "GeneratorActivationStopped", "required": false, "publishes_interest": false}
   ],
   "services": [
     {"name": "TryGetEffectiveViewPosition", "shape": "read", "handle": "EntityHandle", "result": "Vec3f", "required": false},

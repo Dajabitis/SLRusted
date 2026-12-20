@@ -15,5 +15,10 @@ internal static unsafe class EventProvider
         TrySealEmptyRoster = &GameIngress.TrySealEmptyRoster,
         BeforeDamage = null,
         ItemDropped = &GameIngress.ItemDropped,
+        GeneratorStarted = &GameIngress.GeneratorStarted,
+        GeneratorEngaged = &GameIngress.GeneratorEngaged,
+        GeneratorUnlocked = &GameIngress.GeneratorUnlocked,
+        GeneratorDoorToggled = &GameIngress.GeneratorDoorToggled,
+        GeneratorActivationStopped = &GameIngress.GeneratorActivationStopped,
     };
 }

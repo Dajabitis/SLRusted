@@ -11,6 +11,36 @@ class ContractTest(unittest.TestCase):
     def setUp(self):
         self.spec = read(Path(__file__).with_name("wire.json"))
 
+    def prefix_before_generators(self):
+        old = copy.deepcopy(self.spec)
+        for row in old["notifications"][6:]:
+            del old["records"][row["payload"]]
+        old["notifications"] = old["notifications"][:6]
+        return old
+
+    def test_generator_group_is_typed_append_only_and_not_published_interest(self):
+        old = self.prefix_before_generators()
+        check_extension(old, self.spec)
+        generated, previous = outputs(self.spec), outputs(old)
+        prefix = dict(self.spec, managed_prefix={"notifications": "ItemDropped", "services": "SetEventInterestWord"})
+        for name in ("Wire.cs", "EventProvider.cs"):
+            self.assertEqual(outputs(prefix)[name], previous[name])
+        self.assertEqual(generated["provider.rs"], previous["provider.rs"])
+        self.assertIn(b"size_of::<Events>() == 96", generated["wire.rs"])
+        route_names = ("GeneratorStarted", "GeneratorEngaged", "GeneratorUnlocked",
+                       "GeneratorDoorToggled", "GeneratorActivationStopped")
+        self.assertEqual(tuple(row["name"] for row in self.spec["notifications"][6:]), route_names)
+        for row, name, pos in zip(self.spec["notifications"][6:], route_names, range(56, 97, 8)):
+            self.assertEqual(row, {"name": name, "payload": name, "required": False, "publishes_interest": False})
+            self.assertIn(f"*const {name}) -> i32".encode(), generated["wire.rs"])
+            self.assertIn(f"== {pos});".encode(), generated["wire.rs"])
+            self.assertNotIn(f"{name} = ".encode(), generated["Wire.cs"])
+        for invalid in (True, None, 0):
+            changed = copy.deepcopy(self.spec)
+            changed["notifications"][-1]["publishes_interest"] = invalid
+            with self.assertRaisesRegex(ValueError, "non-publishing notification"):
+                validate(changed)
+
     def test_existing_payload_cannot_change_even_at_same_width(self):
         edit = copy.deepcopy(self.spec)
         edit["records"]["ItemPickedUp"][0][0] = "u32"
@@ -172,7 +202,8 @@ class ContractTest(unittest.TestCase):
             outputs(required)
 
     def test_staged_decision_preserves_old_prefix_and_has_no_default_registration(self):
-        old = copy.deepcopy(self.spec)
+        old = self.prefix_before_generators()
+        del old["records"]["ItemDropped"]
         old["notifications"] = old["notifications"][:5]
         row = old["notifications"].pop()
         self.assertEqual(row, {"name": "BeforeDamage", "shape": "staged_decision",
@@ -218,11 +249,12 @@ class ContractTest(unittest.TestCase):
             validate(changed)
 
     def test_drop_extends_the_staged_decision_without_reusing_its_ordinal(self):
-        old = copy.deepcopy(self.spec)
+        historical = self.prefix_before_generators()
+        old = copy.deepcopy(historical)
         self.assertEqual(old["notifications"].pop()["name"], "ItemDropped")
         del old["records"]["ItemDropped"]
-        check_extension(old, self.spec)
-        output = outputs(self.spec)
+        check_extension(old, historical)
+        output = outputs(historical)
         self.assertIn(b"Events, before_damage) == 40", output["wire.rs"])
         self.assertIn(b"Events, item_dropped) == 48", output["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 56", output["wire.rs"])

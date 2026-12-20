@@ -88,7 +88,7 @@ pub(super) unsafe fn subscribe_notification<E: Send + 'static>(
 /// # Safety
 /// The typed callback and context must belong to this exact live owner and
 /// permit a synchronous borrow of the supplied payload.
-unsafe fn forward_item_notification<T>(
+unsafe fn forward_notification<T>(
     callbacks: &OwnerCallbacks,
     notify: unsafe extern "C" fn(*mut c_void, *const T) -> i32,
     context: *mut c_void,
@@ -134,7 +134,7 @@ pub(super) unsafe fn publish_item_pickup(
     let Some(notify) = events.item_picked_up else { return Ok(()) };
     let value = item_pickup_payload(event);
     // SAFETY: these are the exact owner's bound callback, context and stack payload.
-    unsafe { forward_item_notification(callbacks, notify, context, &value, "item pickup") }
+    unsafe { forward_notification(callbacks, notify, context, &value, "item pickup") }
 }
 
 /// # Safety
@@ -157,7 +157,109 @@ pub(super) unsafe fn publish_item_drop(
         reason: event.reason,
     };
     // SAFETY: these are the exact owner's bound callback, context and stack payload.
-    unsafe { forward_item_notification(callbacks, notify, context, &value, "item drop") }
+    unsafe { forward_notification(callbacks, notify, context, &value, "item drop") }
+}
+
+/// # Safety
+/// Table, callback guard and context belong to this exact live managed owner.
+pub(super) unsafe fn publish_generator_started(
+    callbacks: &OwnerCallbacks,
+    events: &wire::Events,
+    context: *mut c_void,
+    event: &sl_plugin_api::GeneratorStarted,
+) -> Result<(), String> {
+    let Some(notify) = events.generator_started else { return Err("unsupported generator callback".into()) };
+    let value = wire::GeneratorStarted {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        generator_net_id: event.generator_net_id,
+    };
+    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
+    unsafe { forward_notification(callbacks, notify, context, &value, "generator_started") }
+}
+
+/// # Safety
+/// Table, callback guard and context belong to this exact live managed owner.
+pub(super) unsafe fn publish_generator_engaged(
+    callbacks: &OwnerCallbacks,
+    events: &wire::Events,
+    context: *mut c_void,
+    event: &sl_plugin_api::GeneratorEngaged,
+) -> Result<(), String> {
+    let Some(notify) = events.generator_engaged else { return Err("unsupported generator callback".into()) };
+    let value = wire::GeneratorEngaged {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        generator_net_id: event.generator_net_id,
+    };
+    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
+    unsafe { forward_notification(callbacks, notify, context, &value, "generator_engaged") }
+}
+
+/// # Safety
+/// Table, callback guard and context belong to this exact live managed owner.
+pub(super) unsafe fn publish_generator_unlocked(
+    callbacks: &OwnerCallbacks,
+    events: &wire::Events,
+    context: *mut c_void,
+    event: &sl_plugin_api::GeneratorUnlocked,
+) -> Result<(), String> {
+    let Some(notify) = events.generator_unlocked else { return Err("unsupported generator callback".into()) };
+    let value = wire::GeneratorUnlocked {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        generator_net_id: event.generator_net_id,
+    };
+    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
+    unsafe { forward_notification(callbacks, notify, context, &value, "generator_unlocked") }
+}
+
+/// # Safety
+/// Table, callback guard and context belong to this exact live managed owner.
+pub(super) unsafe fn publish_generator_door_toggled(
+    callbacks: &OwnerCallbacks,
+    events: &wire::Events,
+    context: *mut c_void,
+    event: &sl_plugin_api::GeneratorDoorToggled,
+) -> Result<(), String> {
+    let Some(notify) = events.generator_door_toggled else { return Err("unsupported generator callback".into()) };
+    let value = wire::GeneratorDoorToggled {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        generator_net_id: event.generator_net_id,
+        opened: i32::from(event.opened),
+    };
+    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
+    unsafe { forward_notification(callbacks, notify, context, &value, "generator_door_toggled") }
+}
+
+/// # Safety
+/// Table, callback guard and context belong to this exact live managed owner.
+pub(super) unsafe fn publish_generator_activation_stopped(
+    callbacks: &OwnerCallbacks,
+    events: &wire::Events,
+    context: *mut c_void,
+    event: &sl_plugin_api::GeneratorActivationStopped,
+) -> Result<(), String> {
+    let Some(notify) = events.generator_activation_stopped else { return Err("unsupported generator callback".into()) };
+    let value = wire::GeneratorActivationStopped {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        generator_net_id: event.generator_net_id,
+        via_cancel_button: i32::from(event.via_cancel_button),
+    };
+    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
+    unsafe { forward_notification(callbacks, notify, context, &value, "generator_activation_stopped") }
 }
 
 fn validate_healed_interest(has_slot: bool, published: Option<u64>) -> Result<(), &'static str> {

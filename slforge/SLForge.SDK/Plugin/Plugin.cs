@@ -76,6 +76,27 @@ public abstract partial class Plugin
     internal Action<ItemPickedUpEvent>? LegacyItemPickedUp { get; }
     internal Action<ItemDroppedEvent>? LegacyItemDropped { get; }
     internal Action<PlayerHealedEvent>? LegacyPlayerHealed { get; }
+    internal Action<GeneratorStartedEvent>? LegacyGeneratorStarted { get; private set; }
+    internal Action<GeneratorEngagedEvent>? LegacyGeneratorEngaged { get; private set; }
+    internal Action<GeneratorUnlockedEvent>? LegacyGeneratorUnlocked { get; private set; }
+    internal Action<GeneratorDoorToggledEvent>? LegacyGeneratorDoorToggled { get; private set; }
+    internal Action<GeneratorActivationStoppedEvent>? LegacyGeneratorActivationStopped { get; private set; }
+
+    // Called only during opted-in Greenfield generation activation; no hot-path reflection.
+    internal void BindGeneratorLegacy()
+    {
+        Action<GeneratorStartedEvent> handler0 = OnGeneratorStarted;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyGeneratorStarted = handler0;
+        Action<GeneratorEngagedEvent> handler1 = OnGeneratorEngaged;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyGeneratorEngaged = handler1;
+        Action<GeneratorUnlockedEvent> handler2 = OnGeneratorUnlocked;
+        if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyGeneratorUnlocked = handler2;
+        Action<GeneratorDoorToggledEvent> handler3 = OnGeneratorDoorToggled;
+        if (handler3.Method.DeclaringType != typeof(Plugin)) LegacyGeneratorDoorToggled = handler3;
+        Action<GeneratorActivationStoppedEvent> handler4 = OnGeneratorActivationStopped;
+        if (handler4.Method.DeclaringType != typeof(Plugin)) LegacyGeneratorActivationStopped = handler4;
+    }
+
 
     internal bool HasItemPickedUpSubscribers => subscriptions.ItemPickedUpChannel.HasSubscribers;
     internal bool HasItemDroppedSubscribers => subscriptions.ItemDroppedChannel.HasSubscribers;
@@ -538,7 +559,7 @@ public abstract partial class Plugin
 
     /// <summary>
     /// Starts asynchronous work whose first segment runs on the owner thread.
-    /// Continuations after incomplete awaits run on the thread pool — post back
+    /// Continuations after incomplete awaits run on the thread pool вЂ” post back
     /// through this method (or <see cref="TryPostToOwner"/>) before touching live
     /// game state again. Prefer <c>ConfigureAwait(false)</c> inside such work.
     /// Never block on the returned task from the owner thread: it needs a later drain.

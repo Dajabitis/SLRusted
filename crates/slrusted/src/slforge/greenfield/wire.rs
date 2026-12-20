@@ -125,6 +125,105 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct GeneratorActivationStopped {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) generator_net_id: u32,
+    pub(crate) via_cancel_button: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<GeneratorActivationStopped>() == 32);
+    assert!(core::mem::align_of::<GeneratorActivationStopped>() == 8);
+    assert!(core::mem::offset_of!(GeneratorActivationStopped, connection_id) == 0);
+    assert!(core::mem::offset_of!(GeneratorActivationStopped, net_id) == 4);
+    assert!(core::mem::offset_of!(GeneratorActivationStopped, player_id) == 8);
+    assert!(core::mem::offset_of!(GeneratorActivationStopped, incarnation) == 16);
+    assert!(core::mem::offset_of!(GeneratorActivationStopped, generator_net_id) == 24);
+    assert!(core::mem::offset_of!(GeneratorActivationStopped, via_cancel_button) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratorDoorToggled {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) generator_net_id: u32,
+    pub(crate) opened: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<GeneratorDoorToggled>() == 32);
+    assert!(core::mem::align_of::<GeneratorDoorToggled>() == 8);
+    assert!(core::mem::offset_of!(GeneratorDoorToggled, connection_id) == 0);
+    assert!(core::mem::offset_of!(GeneratorDoorToggled, net_id) == 4);
+    assert!(core::mem::offset_of!(GeneratorDoorToggled, player_id) == 8);
+    assert!(core::mem::offset_of!(GeneratorDoorToggled, incarnation) == 16);
+    assert!(core::mem::offset_of!(GeneratorDoorToggled, generator_net_id) == 24);
+    assert!(core::mem::offset_of!(GeneratorDoorToggled, opened) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratorEngaged {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) generator_net_id: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<GeneratorEngaged>() == 32);
+    assert!(core::mem::align_of::<GeneratorEngaged>() == 8);
+    assert!(core::mem::offset_of!(GeneratorEngaged, connection_id) == 0);
+    assert!(core::mem::offset_of!(GeneratorEngaged, net_id) == 4);
+    assert!(core::mem::offset_of!(GeneratorEngaged, player_id) == 8);
+    assert!(core::mem::offset_of!(GeneratorEngaged, incarnation) == 16);
+    assert!(core::mem::offset_of!(GeneratorEngaged, generator_net_id) == 24);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratorStarted {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) generator_net_id: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<GeneratorStarted>() == 32);
+    assert!(core::mem::align_of::<GeneratorStarted>() == 8);
+    assert!(core::mem::offset_of!(GeneratorStarted, connection_id) == 0);
+    assert!(core::mem::offset_of!(GeneratorStarted, net_id) == 4);
+    assert!(core::mem::offset_of!(GeneratorStarted, player_id) == 8);
+    assert!(core::mem::offset_of!(GeneratorStarted, incarnation) == 16);
+    assert!(core::mem::offset_of!(GeneratorStarted, generator_net_id) == 24);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratorUnlocked {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) generator_net_id: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<GeneratorUnlocked>() == 32);
+    assert!(core::mem::align_of::<GeneratorUnlocked>() == 8);
+    assert!(core::mem::offset_of!(GeneratorUnlocked, connection_id) == 0);
+    assert!(core::mem::offset_of!(GeneratorUnlocked, net_id) == 4);
+    assert!(core::mem::offset_of!(GeneratorUnlocked, player_id) == 8);
+    assert!(core::mem::offset_of!(GeneratorUnlocked, incarnation) == 16);
+    assert!(core::mem::offset_of!(GeneratorUnlocked, generator_net_id) == 24);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct ItemDropped {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -238,15 +337,25 @@ pub(crate) struct Events {
     pub(crate) try_seal_empty_roster: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     pub(crate) before_damage: Option<unsafe extern "C" fn(*mut c_void, *const BeforeDamageInput, *mut BeforeDamageProposal) -> i32>,
     pub(crate) item_dropped: Option<unsafe extern "C" fn(*mut c_void, *const ItemDropped) -> i32>,
+    pub(crate) generator_started: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorStarted) -> i32>,
+    pub(crate) generator_engaged: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorEngaged) -> i32>,
+    pub(crate) generator_unlocked: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorUnlocked) -> i32>,
+    pub(crate) generator_door_toggled: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorDoorToggled) -> i32>,
+    pub(crate) generator_activation_stopped: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorActivationStopped) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 56);
+    assert!(core::mem::size_of::<Events>() == 96);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
     assert!(core::mem::offset_of!(Events, try_seal_empty_roster) == 32);
     assert!(core::mem::offset_of!(Events, before_damage) == 40);
     assert!(core::mem::offset_of!(Events, item_dropped) == 48);
+    assert!(core::mem::offset_of!(Events, generator_started) == 56);
+    assert!(core::mem::offset_of!(Events, generator_engaged) == 64);
+    assert!(core::mem::offset_of!(Events, generator_unlocked) == 72);
+    assert!(core::mem::offset_of!(Events, generator_door_toggled) == 80);
+    assert!(core::mem::offset_of!(Events, generator_activation_stopped) == 88);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

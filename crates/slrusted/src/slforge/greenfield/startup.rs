@@ -166,6 +166,11 @@ impl ManagedRuntime {
         if events.firearm_ads_changed.is_none() {
             return Err("this greenfield configuration requires committed firearm ADS".into());
         }
+        let generator_requested = std::env::var_os("SLFORGE_PRIVATE_GENERATOR_COHORT")
+            .is_some_and(|value| value == "1");
+        if generator_requested && !complete_generator_cohort(&events) {
+            return Err("private Greenfield generator cohort requested but its full event prefix is unsupported".into());
+        }
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
             self.flush_interest = Some(self.loader
@@ -195,9 +200,31 @@ impl ManagedRuntime {
             }
         }
         if let Some(id) = unsafe {
-            events::subscribe_healed(bus, self.callbacks.view(), &events, &self.events, scope)
+            events::subscribe_healed(bus, self.callbacks.view(), &events, &self.events, scope.clone())
         }? {
             self.routes.push(id);
+        }
+        if generator_requested {
+            self.routes.push(unsafe {
+                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
+                    scope.clone(), "generator_started", events::publish_generator_started)
+            }?);
+            self.routes.push(unsafe {
+                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
+                    scope.clone(), "generator_engaged", events::publish_generator_engaged)
+            }?);
+            self.routes.push(unsafe {
+                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
+                    scope.clone(), "generator_unlocked", events::publish_generator_unlocked)
+            }?);
+            self.routes.push(unsafe {
+                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
+                    scope.clone(), "generator_door_toggled", events::publish_generator_door_toggled)
+            }?);
+            self.routes.push(unsafe {
+                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
+                    scope.clone(), "generator_activation_stopped", events::publish_generator_activation_stopped)
+            }?);
         }
         self.bound = Some(events);
         Ok(())
@@ -384,5 +411,56 @@ mod tests {
             assert_ne!(absolute_scope(Path::new("/work/Plugins")).unwrap(), absolute_scope(Path::new("/work/plugins")).unwrap());
             assert!(absolute_scope(Path::new("/work/a/../b")).is_err());
         }
+    }
+}
+
+fn complete_generator_cohort(table: &wire::Events) -> bool {
+    table.bytes >= 96
+        && table.generator_started.is_some()
+        && table.generator_engaged.is_some()
+        && table.generator_unlocked.is_some()
+        && table.generator_door_toggled.is_some()
+        && table.generator_activation_stopped.is_some()
+}
+
+#[cfg(test)]
+mod generator_cohort_tests {
+    use super::*;
+    unsafe extern "C" fn unused<T>(_: *mut c_void, _: *const T) -> i32 { unreachable!() }
+
+    #[test]
+    fn generator_cohort_requires_whole_prefix_and_every_typed_callback() {
+        let mut table = wire::Events {
+            bytes: 96,
+            major: wire::MAJOR,
+            item_picked_up: Some(unused),
+            generator_started: Some(unused),
+            generator_engaged: Some(unused),
+            generator_unlocked: Some(unused),
+            generator_door_toggled: Some(unused),
+            generator_activation_stopped: Some(unused),
+            ..Default::default()
+        };
+        let extent = size_of::<wire::Events>();
+        for bytes in [40, 48, 56, 64, 72, 80, 88, 96] {
+            table.bytes = bytes;
+            let bound = unsafe { prefix::bind_events((&raw const table).cast(), extent) }.unwrap();
+            assert_eq!(complete_generator_cohort(&bound), bytes == 96);
+        }
+        table.generator_started = None;
+        assert!(!complete_generator_cohort(&table));
+        table.generator_started = Some(unused);
+        table.generator_engaged = None;
+        assert!(!complete_generator_cohort(&table));
+        table.generator_engaged = Some(unused);
+        table.generator_unlocked = None;
+        assert!(!complete_generator_cohort(&table));
+        table.generator_unlocked = Some(unused);
+        table.generator_door_toggled = None;
+        assert!(!complete_generator_cohort(&table));
+        table.generator_door_toggled = Some(unused);
+        table.generator_activation_stopped = None;
+        assert!(!complete_generator_cohort(&table));
+        table.generator_activation_stopped = Some(unused);
     }
 }

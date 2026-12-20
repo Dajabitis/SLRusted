@@ -57,6 +57,8 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
                 plugin.DataDirectory = storage.Data;
             }
             plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default));
+            if (SLForge.Greenfield.Game.GameIngress.GeneratorCohortRequested)
+                plugin.BindGeneratorLegacy();
             interest?.BeginEnable(plugin);
             enteredEnable = true;
             plugin.OnEnabled();
