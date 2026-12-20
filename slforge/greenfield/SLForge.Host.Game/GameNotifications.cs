@@ -19,6 +19,14 @@ public sealed class GameNotifications
         this.recordFailure = recordFailure;
     }
 
+    public void FirearmAdsChanged(PlayerIncarnationIdentity player, ushort serial, int itemType, bool aimed)
+    {
+        if (!player.IsComplete) throw new ArgumentException("Firearm ADS requires a live player identity.", nameof(player));
+        Deliver(PluginNotifications.FirearmAdsChanged, (player, serial, itemType, aimed),
+            static state => new FirearmAdsChangedEvent(state.player, state.serial, state.itemType, state.aimed),
+            "firearm_ads_changed");
+    }
+
     // Only for committed, subscription-only notifications whose payload is lazy in the original route.
     internal void Deliver<TState, TEvent>(PluginNotification<TEvent> notification, TState state,
         Func<TState, TEvent> makePayload, string operation)
