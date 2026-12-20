@@ -253,6 +253,36 @@ public sealed class GameNotifications
                 plugin.LegacyPocketDimensionFailed?.Invoke(payload);
             }, "pocket_dimension_failed", eager: false);
 
+    internal void ItemSelected(ItemSelectedPostV1 value) =>
+        Deliver(value, static v => new ItemSelectedEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.PreviousSerial, (SLForge.SDK.Features.Items.ItemTypeId)v.PreviousType, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),
+            static plugin => plugin.LegacyItemSelected is not null || plugin.HasItemSelectedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchItemSelectedTyped(payload);
+                plugin.LegacyItemSelected?.Invoke(payload);
+            }, "item_selected", eager: false);
+
+    internal void ItemRemoved(ItemRemovedPostV1 value) =>
+        Deliver(value, static v => new ItemRemovedEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, (ItemRemovalCause)v.Cause),
+            static plugin => plugin.LegacyItemRemoved is not null || plugin.HasItemRemovedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchItemRemovedTyped(payload);
+                plugin.LegacyItemRemoved?.Invoke(payload);
+            }, "item_removed", eager: false);
+
+    internal void AttachmentChanged(AttachmentChangedPostV1 value) =>
+        Deliver(value, static v => new AttachmentChangedEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, v.OldCode, v.NewCode),
+            static plugin => plugin.LegacyAttachmentChanged is not null || plugin.HasAttachmentChangedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchAttachmentChangedTyped(payload);
+                plugin.LegacyAttachmentChanged?.Invoke(payload);
+            }, "attachment_changed", eager: false);
+
     internal void ItemUseStarted(ItemUsePostV1 value) =>
         Deliver(value, static v => new ItemUseStartedEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),

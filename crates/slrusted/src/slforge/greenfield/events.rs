@@ -269,6 +269,48 @@ fn project_pocket_dimension_failed(event: &sl_plugin_api::PocketDimensionFailed)
     pocket_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
 }
 
+fn project_item_selected(event: &sl_plugin_api::ItemSelected) -> wire::ItemSelectedPostV1 {
+    wire::ItemSelectedPostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        previous_serial: event.previous_serial,
+        previous_type: event.previous_type,
+    }
+}
+
+fn project_item_removed(event: &sl_plugin_api::ItemRemoved) -> wire::ItemRemovedPostV1 {
+    wire::ItemRemovedPostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        cause: event.cause,
+        reserved_tail: 0,
+    }
+}
+
+fn project_attachment_changed(event: &sl_plugin_api::AttachmentChanged) -> wire::AttachmentChangedPostV1 {
+    wire::AttachmentChangedPostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        old_code: event.old_code,
+        new_code: event.new_code,
+    }
+}
+
 fn project_item_use_started(event: &sl_plugin_api::ItemUseStarted) -> wire::ItemUsePostV1 {
     wire::ItemUsePostV1 {
         connection_id: event.connection_id,

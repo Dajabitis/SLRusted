@@ -154,6 +154,20 @@ public abstract partial class Plugin
         if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyPocketDimensionFailed = handler2;
     }
 
+    internal Action<ItemSelectedEvent>? LegacyItemSelected { get; private set; }
+    internal Action<ItemRemovedEvent>? LegacyItemRemoved { get; private set; }
+    internal Action<AttachmentChangedEvent>? LegacyAttachmentChanged { get; private set; }
+
+    internal void BindInventoryStatePostLegacy()
+    {
+        Action<ItemSelectedEvent> handler0 = OnItemSelected;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyItemSelected = handler0;
+        Action<ItemRemovedEvent> handler1 = OnItemRemoved;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyItemRemoved = handler1;
+        Action<AttachmentChangedEvent> handler2 = OnAttachmentChanged;
+        if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyAttachmentChanged = handler2;
+    }
+
     internal void BindItemLifecyclePostLegacy()
     {
         Action<ItemUseStartedEvent> handler0 = OnItemUseStarted;

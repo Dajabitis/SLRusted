@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -198,10 +198,36 @@ class ContractTest(unittest.TestCase):
         for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
             self.assertEqual(rendered[filename], outputs(old)[filename])
 
+    def test_inventory_state_post_preserves_264_and_uses_owned_scalar_rows(self):
+        old = self.notification_prefix(32)
+        check_extension(old, self.spec)
+        prior, new = outputs(old), outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 264", prior["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 288", new["wire.rs"])
+        for event, slot, payload in (
+            ("ItemSelected", "item_selected", "ItemSelectedPostV1"),
+            ("ItemRemoved", "item_removed", "ItemRemovedPostV1"),
+            ("AttachmentChanged", "attachment_changed", "AttachmentChangedPostV1"),
+        ):
+            offset = {"ItemSelected": 264, "ItemRemoved": 272, "AttachmentChanged": 280}[event]
+            self.assertIn(f"offset_of!(Events, {slot}) == {offset}".encode(), new["wire.rs"])
+            self.assertEqual(layout(self.spec["records"][payload]), ([0, 4, 8, 12, 16, 24, 28, 32, 36], 40, 8))
+            self.assertNotIn(f"{event} = ".encode(), new["Wire.cs"])
+            bad = copy.deepcopy(self.spec)
+            bad["event_offers"]["InventoryStatePost"].remove(event)
+            with self.assertRaises(ValueError):
+                validate(bad)
+        previous = dict(self.spec, managed_prefix={"notifications": "ConnectionOpening", "services": "ResolveCommandSender"})
+        for f in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(new[f], prior[f])
+        for f in ("Wire.cs", "EventProvider.cs"):
+            # Scope-specific provider guard helpers are intentionally absent from a projection.
+            self.assertEqual(outputs(previous)[f], outputs(dict(old, managed_prefix=previous["managed_prefix"]))[f])
+
     def test_connection_opening_reserves_one_staged_tail(self):
         old = self.notification_prefix(31)
         check_extension(old, self.spec)
-        generated = outputs(self.spec)
+        generated = outputs(self.notification_prefix(32))
         self.assertIn(b"size_of::<Events>() == 264", generated["wire.rs"])
         self.assertIn(b"offset_of!(Events, connection_opening) == 256", generated["wire.rs"])
         self.assertIn(b"*const ConnectionOpeningInput, *mut ConnectionOpeningProposal", generated["wire.rs"])

@@ -13,6 +13,12 @@ owner_notification_group! { subscribe_generator_cohort;
     GeneratorActivationStopped, generator_activation_stopped, publish_generator_activation_stopped, project_generator_activation_stopped;
 }
 
+owner_notification_group! { subscribe_inventory_state_post;
+    ItemSelected, item_selected, publish_item_selected, project_item_selected;
+    ItemRemoved, item_removed, publish_item_removed, project_item_removed;
+    AttachmentChanged, attachment_changed, publish_attachment_changed, project_attachment_changed;
+}
+
 owner_notification_group! { subscribe_item_lifecycle_post;
     ItemUseStarted, item_use_started, publish_item_use_started, project_item_use_started;
     ItemUseActivated, item_use_activated, publish_item_use_activated, project_item_use_activated;
