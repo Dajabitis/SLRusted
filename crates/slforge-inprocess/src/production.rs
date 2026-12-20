@@ -896,13 +896,12 @@ fn callbacks_require_the_owner_and_retire_only_outside_a_call() {
     assert!(callbacks.check().is_ok());
     assert!(!callbacks.game_state_allowed());
 
-    let other = Arc::clone(callbacks);
-    assert!(std::thread::spawn(move || {
-        other.with_call(|| ()).is_err() && !other.game_state_allowed()
-    }).join().unwrap());
-
     callbacks.with_call(|| {
         assert!(callbacks.game_state_allowed());
+        let other = Arc::clone(callbacks);
+        assert!(std::thread::spawn(move || {
+            other.with_call(|| ()).is_err() && !other.game_state_allowed()
+        }).join().unwrap());
         assert!(owner.retire_if_idle().is_err());
         callbacks.with_call(|| assert!(!callbacks.game_state_allowed())).unwrap();
         assert!(callbacks.game_state_allowed());

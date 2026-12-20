@@ -108,6 +108,7 @@ fn hybrid_terminal_stop_continues_after_local_cleanup_error() {
     let plugins = root.join("plugins");
     assert!(plugins.join("negotiation/plugin.json").is_file());
     let cfg = SlForgeSettings {
+        managed_backend: Default::default(),
         enabled: true,
         mode: Mode::Hybrid,
         host: root.join("host/SLForge.InProcess.dll"),

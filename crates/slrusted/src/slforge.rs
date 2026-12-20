@@ -1414,6 +1414,8 @@ unsafe fn drain_service_events(
 }
 
 pub struct Runtime {
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    greenfield: Option<greenfield::startup::ManagedRuntime>,
     linked: Option<native::Linked>,
     host: Option<Arc<Host>>,
     plugin_roots: Vec<PathBuf>,
@@ -1461,8 +1463,10 @@ impl Runtime {
             pending_rejections: 0,
             last_request_id: 0,
         }));
-        // From here every error retires the native graph and releases the claim.
+        // Release the claim only when managed shutdown is confirmed.
         let mut runtime = Self {
+            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            greenfield: None,
             host: None,
             plugin_roots: Vec::new(),
             service_ctx: Some(Rc::clone(&service_ctx)),
@@ -1502,6 +1506,21 @@ impl Runtime {
         server: &mut MirrorServer,
         service_ctx: Rc<RefCell<ServiceContext>>,
     ) -> Result<(), String> {
+        if settings.managed_backend == sl_config::slforge::ManagedBackend::Greenfield {
+            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            {
+                let owner = greenfield::startup::ManagedRuntime::bind(&settings.nethost, &settings.host)?;
+                let api = Rc::new(RefCell::new(GameApiContext::new(owner.callback_view())));
+                let game = issue_token(TokenContext::Game(Rc::clone(&api)))?;
+                self.game_api = Some(api);
+                let live = self.greenfield.insert(owner);
+                live.start(game, scopes, server.plugin_events())?;
+                crate::log("SLForge: greenfield startup complete; committed ADS comes from the greenfield host");
+                return Ok(());
+            }
+            #[cfg(not(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little")))]
+            return Err("this build has no greenfield managed backend; named fallback is disabled".into());
+        }
         let service_token = issue_token(TokenContext::Service(Rc::clone(&service_ctx)))?;
         let dispatch = Some((
             service_call as ServiceCallFn,
@@ -1611,7 +1630,7 @@ impl Runtime {
 
     /// Idempotent after success. If the managed host refuses to stop, tokens and the runtime
     /// claim stay live so a retry can still clean up; only game pointers are hidden immediately.
-    fn stop(&mut self, bus: Option<&mut sl_plugin_api::EventBus>) {
+    fn stop(&mut self, mut bus: Option<&mut sl_plugin_api::EventBus>) {
         if self.shutdown {
             return;
         }
@@ -1619,6 +1638,18 @@ impl Runtime {
             && let Ok(mut game_api) = game_api.try_borrow_mut()
         {
             let _ = game_api.clear();
+        }
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        if let Some(owner) = self.greenfield.as_mut() {
+            match owner.stop(bus.as_deref_mut()) {
+                Ok(true) => crate::log("SLForge: greenfield shutdown acknowledged"),
+                Ok(false) => crate::log("SLForge: greenfield startup did not leave a managed owner"),
+                Err(error) => {
+                    crate::log(format!("SLForge greenfield shutdown incomplete: {error}"));
+                    return;
+                }
+            }
+            self.greenfield = None;
         }
         if let Some(host) = self.host.as_ref()
             && let Err(error) = host.shutdown()
@@ -1643,6 +1674,10 @@ impl Runtime {
 
     /// Drain per-plugin call costs for the adaptive scheduler. No game state is exposed here.
     pub fn take_cost_snapshot(&self) -> Vec<slforge_inprocess::cost::CostSnapshot> {
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        if let Some(owner) = &self.greenfield {
+            return owner.take_costs();
+        }
         self.host
             .as_ref()
             .map(|host| host.take_cost_snapshot())
@@ -1653,6 +1688,25 @@ impl Runtime {
         self.host
             .as_ref()
             .is_some_and(|host| host.has_pending_work())
+    }
+
+    fn report_costs(&self) {
+        let costs = self.take_cost_snapshot();
+        if costs.is_empty() {
+            crate::log("SLForge cost attribution is empty or unavailable");
+        }
+        for sample in costs {
+            crate::log(format!(
+                "SLForge cost {}/{}: calls={} total_ns={} max_ns={} rejected={} dropped={}",
+                sample.plugin_id,
+                sample.operation,
+                sample.calls,
+                sample.total_ns,
+                sample.max_ns,
+                sample.rejections,
+                sample.dropped_records
+            ));
+        }
     }
 
     pub fn command(&self, command: &str) -> bool {
@@ -1668,6 +1722,15 @@ impl Runtime {
             return true;
         }
         let subcommand = words.next().map(str::to_ascii_lowercase);
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        if self.greenfield.is_some() {
+            match (subcommand.as_deref(), words.next()) {
+                (Some("status"), None) => crate::log("SLForge: greenfield managed backend; ADS route"),
+                (Some("costs"), None) => self.report_costs(),
+                _ => crate::log("SLForge: this greenfield backend only exposes status and costs"),
+            }
+            return true;
+        }
         if self.host.is_none()
             && let (Some(linked), Some(ctx)) = (&self.linked, &self.service_ctx)
         {
@@ -1724,22 +1787,7 @@ impl Runtime {
         }
         let request = match (subcommand.as_deref(), words.next(), words.next()) {
             (Some("costs"), None, None) => {
-                let costs = self.take_cost_snapshot();
-                if costs.is_empty() {
-                    crate::log("SLForge cost attribution is empty or unavailable");
-                }
-                for sample in costs {
-                    crate::log(format!(
-                        "SLForge cost {}/{}: calls={} total_ns={} max_ns={} rejected={} dropped={}",
-                        sample.plugin_id,
-                        sample.operation,
-                        sample.calls,
-                        sample.total_ns,
-                        sample.max_ns,
-                        sample.rejections,
-                        sample.dropped_records
-                    ));
-                }
+                self.report_costs();
                 return true;
             }
             (Some("disable"), Some(id), None) => module_id(id).map(|id| (2, id.to_string())),
@@ -1878,6 +1926,15 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         self.shutdown();
         if !self.shutdown {
+            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            if let Some(pending) = self.greenfield.take() {
+                // A failed terminal Drop cannot retry. Keep this single claimant and its native
+                // callbacks alive until process exit instead of guessing that managed code stopped.
+                crate::log("SLForge: greenfield shutdown unconfirmed; no further runtime may start in this process");
+                std::mem::forget(pending);
+                self.retire_linked(None);
+                return;
+            }
             // The managed host refused to stop twice. Force-release the claim so a
             // leaked manager cannot brick every later start until process restart;
             // retire tokens so no stale callback can reach game state afterwards.
@@ -2319,6 +2376,7 @@ mod tests {
             embedded_root: None,
         };
         let settings = SlForgeSettings {
+            managed_backend: Default::default(),
             enabled: true,
             mode: Default::default(),
             host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
@@ -2505,6 +2563,7 @@ mod tests {
             embedded_root: None,
         };
         let settings = SlForgeSettings {
+            managed_backend: Default::default(),
             enabled: true,
             mode: Default::default(),
             host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")
@@ -2988,6 +3047,7 @@ mod tests {
         let plugin_dir = std::env::temp_dir().join(format!("slforge-empty-{}", std::process::id()));
         std::fs::create_dir_all(&plugin_dir).unwrap();
         let settings = SlForgeSettings {
+            managed_backend: Default::default(),
             enabled: true,
             mode: Default::default(),
             host: dir.join("SLForge.InProcess.dll"),

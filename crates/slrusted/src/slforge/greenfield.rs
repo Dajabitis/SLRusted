@@ -7,6 +7,7 @@ pub(super) mod interest;
 mod prefix;
 mod provider;
 mod reads;
+pub(super) mod startup;
 mod wire;
 
 #[cfg(test)]

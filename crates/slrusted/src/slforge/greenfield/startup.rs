@@ -1,0 +1,244 @@
+use super::interest::EventInterestOwner;
+use super::{events, prefix, provider, wire};
+use core::ffi::c_void;
+use netcorehost::{hostfxr::ManagedFunction, pdcstr};
+use sl_config::slforge::ManagedScope;
+use sl_plugin_api::{EventBus, FirearmAdsChanged, SubscriptionId};
+use slforge_inprocess::cost::{self, CostRegistry, CostSnapshot};
+use slforge_inprocess::production::{CostSinkFn, OwnedCallbacks, OwnerCallbacks};
+use std::mem::size_of;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+type Start = unsafe extern "system" fn(isize, isize, *const c_void, usize, *const u8, usize) -> i32;
+type Get = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
+type SetCost = unsafe extern "system" fn(isize, usize, CostSinkFn) -> i32;
+type Stop = unsafe extern "system" fn(isize) -> i32;
+
+// Only InternalError can leave this attempt partly created. AlreadyBound belongs to somebody else.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManagedState {
+    NotStarted,
+    Partial,
+    Started,
+    Unrecognized(i32),
+}
+
+pub(in crate::slforge) struct ManagedRuntime {
+    callbacks: OwnedCallbacks,
+    events: EventInterestOwner,
+    start: ManagedFunction<Start>,
+    get: ManagedFunction<Get>,
+    stop: ManagedFunction<Stop>,
+    set_cost: ManagedFunction<SetCost>,
+    costs: Arc<CostRegistry>,
+    cost_token: usize,
+    bound: Option<Arc<wire::Events>>,
+    lifetime: Option<Arc<()>>,
+    subscription: Option<SubscriptionId>,
+    state: ManagedState,
+}
+
+impl ManagedRuntime {
+    pub(in crate::slforge) fn bind(nethost: &Path, assembly: &Path) -> Result<Self, String> {
+        if !nethost.is_absolute() || !assembly.is_absolute()
+            || assembly.file_name().and_then(|f| f.to_str()) != Some("SLForge.Host.Game.dll")
+        {
+            return Err("explicit nethost and SLForge.Host.Game.dll paths are required".into());
+        }
+        let config = assembly.with_extension("runtimeconfig.json");
+        let deps = assembly.with_extension("deps.json");
+        let files = [nethost, assembly, &config, &deps];
+        for file in files {
+            if !file.is_file() {
+                return Err(format!("missing greenfield host input: {}", file.display()));
+            }
+        }
+        // SAFETY: this is the explicitly configured trusted assembly. No named backend is consulted.
+        let loader = unsafe {
+            slforge_inprocess::load_trusted_component(nethost, assembly, &config)
+        }?;
+        let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
+        let start = loader.get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartGameHost"))
+            .map_err(|error| format!("StartGameHost: {error}"))?;
+        let get = loader.get_function_with_unmanaged_callers_only::<Get>(name, pdcstr!("GetGameEvents"))
+            .map_err(|error| format!("GetGameEvents: {error}"))?;
+        let stop = loader.get_function_with_unmanaged_callers_only::<Stop>(name, pdcstr!("StopGameHost"))
+            .map_err(|error| format!("StopGameHost: {error}"))?;
+        let set_cost = loader.get_function_with_unmanaged_callers_only::<SetCost>(name, pdcstr!("SetGameCostSink"))
+            .map_err(|error| format!("SetGameCostSink: {error}"))?;
+        let events = EventInterestOwner::new()?;
+        let costs = Arc::new(CostRegistry::default());
+        let cost_token = cost::issue_sink(Arc::clone(&costs))?;
+        Ok(Self {
+            callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
+            start, get, stop, bound: None, lifetime: None, subscription: None,
+            state: ManagedState::NotStarted,
+        })
+    }
+
+    pub(in crate::slforge) fn take_costs(&self) -> Vec<CostSnapshot> {
+        self.costs.take_snapshot()
+    }
+
+    pub(in crate::slforge) fn callback_view(&self) -> Arc<OwnerCallbacks> {
+        Arc::clone(self.callbacks.view())
+    }
+
+    pub(in crate::slforge) fn start(
+        &mut self,
+        game: *mut (),
+        mut scopes: Vec<ManagedScope>,
+        bus: &mut EventBus,
+    ) -> Result<(), String> {
+        if self.state != ManagedState::NotStarted || game.is_null() || game.addr() == self.events.token().addr() {
+            return Err("greenfield start requires two fresh, distinct owners".into());
+        }
+        for scope in &mut scopes {
+            scope.plugins = absolute_scope(&scope.plugins)?;
+            scope.configs = absolute_scope(&scope.configs)?;
+            scope.data = absolute_scope(&scope.data)?;
+            for dependency in &mut scope.dependencies {
+                *dependency = absolute_scope(dependency)?;
+            }
+            scope.embedded_root = scope.embedded_root.as_deref().map(absolute_scope).transpose()?;
+        }
+        let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
+        if inventory.len() > 64 * 1024 {
+            return Err("managed scope inventory exceeds 64 KiB".into());
+        }
+        let id = self.events.token().addr() as isize;
+        let services = provider::services();
+        // SAFETY: the managed entry copies the bounded tables/scopes; opaque IDs are never dereferenced.
+        let status = unsafe { (self.start)(id, game.addr() as isize, (&raw const services).cast(),
+            size_of::<wire::Services>(), inventory.as_ptr(), inventory.len()) };
+        self.state = match status {
+            0 => ManagedState::Started,
+            2 | 5 => ManagedState::NotStarted,
+            4 => ManagedState::Partial,
+            other => ManagedState::Unrecognized(other),
+        };
+        if status != 0 {
+            return Err(format!("StartGameHost refused: {status}"));
+        }
+
+        // The managed instance is live but no native event has been admitted yet.
+        let cost_status = unsafe { (self.set_cost)(id, self.cost_token, cost::record_cost) };
+        if cost_status != 0 {
+            return Err(format!("SetGameCostSink refused: {cost_status}"));
+        }
+        let mut table = wire::Events::default();
+        let capacity = size_of::<wire::Events>();
+        // SAFETY: only this owner's successfully started component receives the output prefix.
+        let result = unsafe { (self.get)(id, (&raw mut table).cast(), capacity) };
+        if result != 0 {
+            return Err(format!("GetGameEvents refused: {result}"));
+        }
+        let events = Arc::new(unsafe { prefix::bind_events((&raw const table).cast(), capacity) }
+            .map_err(|why| format!("invalid managed event prefix: {why:?}"))?);
+        if events.firearm_ads_changed.is_none() {
+            return Err("this greenfield configuration requires committed firearm ADS".into());
+        }
+        let lifetime = Arc::new(());
+        self.subscription = Some(unsafe { subscribe_ads(bus, self.callbacks.view(), &events,
+            self.events.token(), Arc::downgrade(&lifetime)) }?);
+        self.lifetime = Some(lifetime);
+        self.bound = Some(events);
+        Ok(())
+    }
+
+    pub(in crate::slforge) fn stop(&mut self, bus: Option<&mut EventBus>) -> Result<bool, String> {
+        self.callbacks.retire_if_idle()?;
+        self.lifetime = None;
+        if let (Some(bus), Some(id)) = (bus, self.subscription.take()) {
+            bus.unsubscribe(id);
+        }
+        self.bound = None;
+        match self.state {
+            ManagedState::NotStarted => return Ok(false),
+            ManagedState::Unrecognized(code) => return Err(format!("unrecognized startup code {code}; ownership uncertain")),
+            ManagedState::Partial | ManagedState::Started => {}
+        }
+        // SAFETY: admission is closed, no callback is live, and this ID belongs to this startup attempt.
+        let result = unsafe { (self.stop)(self.events.token().addr() as isize) };
+        if result == 0 || (result == 1 && self.state == ManagedState::Partial) {
+            self.state = ManagedState::NotStarted;
+            Ok(result == 0)
+        } else {
+            Err(format!("StopGameHost not acknowledged: {result}; owner retained"))
+        }
+    }
+}
+
+impl Drop for ManagedRuntime {
+    fn drop(&mut self) {
+        cost::release_sink(self.cost_token);
+    }
+}
+
+/// # Safety
+/// Keep the managed event owner alive until the scoped registration has expired and callbacks drain.
+pub(super) unsafe fn subscribe_ads(
+    bus: &mut EventBus,
+    callbacks: &Arc<OwnerCallbacks>,
+    table: &Arc<wire::Events>,
+    owner: *mut c_void,
+    lifetime: std::sync::Weak<()>,
+) -> Result<SubscriptionId, String> {
+    let events = Arc::downgrade(table);
+    let callbacks = Arc::downgrade(callbacks);
+    let token = owner.addr();
+    bus.subscribe_scoped(None, 0, lifetime, move |event: &mut FirearmAdsChanged| {
+        let (Some(events), Some(callbacks)) = (events.upgrade(), callbacks.upgrade()) else { return };
+        // SAFETY: a scoped registration and local strong borrows survive this synchronous call.
+        if let Err(error) = unsafe {
+            events::publish_firearm_ads(&callbacks, &events, std::ptr::without_provenance_mut(token), event)
+        } {
+            crate::log(format!("SLForge greenfield ADS: {error}"));
+        }
+    }).map_err(|error| error.to_string())
+}
+
+fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
+    let invalid = || format!("expected an explicit local absolute scope without traversal: {}", path.display());
+    if !path.is_absolute() || path.parent().is_none() {
+        return Err(invalid());
+    }
+    let mut parts = path.components();
+    #[cfg(windows)]
+    let mut clean = {
+        use std::path::Prefix;
+        let Some(Component::Prefix(prefix)) = parts.next() else { return Err(invalid()) };
+        let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else { return Err(invalid()) };
+        PathBuf::from(format!("{}:\\", char::from(drive)))
+    };
+    #[cfg(not(windows))]
+    let mut clean = PathBuf::from("/");
+    if parts.next() != Some(Component::RootDir) { return Err(invalid()); }
+    for part in parts {
+        let Component::Normal(name) = part else { return Err(invalid()) };
+        clean.push(name);
+    }
+    Ok(clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn managed_scopes_require_local_explicit_paths() {
+        assert!(absolute_scope(Path::new("relative/Plugins")).is_err());
+        #[cfg(windows)]
+        {
+            assert_eq!(absolute_scope(Path::new(r"\\?\D:\Scope\Plugins")).unwrap(), Path::new(r"D:\Scope\Plugins"));
+            for invalid in [r"D:\", r"D:\scope\..\other", r"\\server\share\Plugins", r"\\.\Pipe\Plugins"] {
+                assert!(absolute_scope(Path::new(invalid)).is_err(), "{invalid}");
+            }
+        }
+        #[cfg(unix)]
+        {
+            assert_ne!(absolute_scope(Path::new("/work/Plugins")).unwrap(), absolute_scope(Path::new("/work/plugins")).unwrap());
+            assert!(absolute_scope(Path::new("/work/a/../b")).is_err());
+        }
+    }
+}
