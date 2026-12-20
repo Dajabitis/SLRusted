@@ -26,7 +26,9 @@ internal static unsafe partial class Program
         var owner = GCHandle.Alloc(host.Notifications);
         try
         {
-            host.Plugins.Load(SampleId, EmbeddedPackages.CaptureStandalone(scope, SampleId, sha256, typeof(Plugin)));
+            var package = EmbeddedPackages.CaptureStandalone(scope, SampleId, sha256, typeof(Plugin));
+            VerifyAliasRejectedBeforeOpen(host, package);
+            host.Plugins.Load(SampleId, package);
             host.Plugins.Load(NeighborId, CreateObserverSource());
             var old = Observe(host, SampleId);
             var neighbor = Observe(host, NeighborId);
@@ -77,6 +79,28 @@ internal static unsafe partial class Program
             delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> publish = &GameIngress.FirearmAdsChanged;
             Require(publish(GCHandle.ToIntPtr(owner), &value) == (int)NotificationStatus.Ok &&
                 attempts.SequenceEqual(recipients), "wrong ADS delivery order or recipients");
+        }
+    }
+
+    private static void VerifyAliasRejectedBeforeOpen(GameHost host, SLForge.Host.Loader.PluginImageSource package)
+    {
+        const string alias = "example.aliased";
+        bool opened = false;
+        var observed = package with { CreateContext = () => { opened = true; return package.CreateContext(); } };
+        try
+        {
+            host.Plugins.Load(alias, observed);
+            throw new InvalidOperationException("An alias was admitted instead of the embedded manifest ID.");
+        }
+        catch (InvalidDataException error) when (error.Message.Contains(SampleId, StringComparison.Ordinal) &&
+            error.Message.Contains(alias, StringComparison.Ordinal))
+        {
+            using var active = host.Plugins.EnterCallbacks();
+            Require(!opened && active.Count == 0, "alias created a plugin context or changed the active set");
+        }
+        finally
+        {
+            UnloadIfActive(host, alias);
         }
     }
 
