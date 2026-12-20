@@ -2,11 +2,12 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+
+from boot_provenance import boot_environment, read_object, verify_inputs
 
 CASE = ("slforge::tests::public_api::pickup_boot::"
         "committed_search_pickup_is_delivered_once_and_survives_managed_stop")
@@ -14,11 +15,8 @@ PROBE = "FixturePlugin.dll"
 PLUGIN_ID = "witness.pickup"
 FIELDS = ["connection_id", "net_id", "player_id", "incarnation", "serial",
           "item_type", "pickup_net_id", "from_locker", "source"]
-
-
-def sha(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+DATA_FILES = {"schema/schema.json", "world/identities.json", "world/mapgen.json",
+              "world/roles.json", "world/items.json"}
 
 
 def decode_fields(payload):
@@ -29,7 +27,7 @@ def decode_fields(payload):
     return dict(zip(FIELDS, values))
 
 
-def run(args, image, name, host, subscribed):
+def run(args, image, name, host, subscribed, host_sha256, environment):
     run_dir = args.output / name
     run_dir.mkdir()
     for part in ["configs", "data", "plugins"]:
@@ -42,7 +40,7 @@ def run(args, image, name, host, subscribed):
             "id": PLUGIN_ID, "apiVersion": 1, "entryAssembly": PROBE, "entryType": "PickupWitness",
         }), encoding="utf-8")
 
-    env = dict(os.environ, SLFORGE_PUBLIC_API_FIXTURE=str(run_dir), SLRUSTED_TEST_DATA=str(args.data),
+    env = dict(environment, SLFORGE_PUBLIC_API_FIXTURE=str(run_dir), SLRUSTED_TEST_DATA=str(args.data),
                SLFORGE_NETHOST=str(args.nethost), SLFORGE_GAMEPLAY_HOST=str(host), SLFORGE_PICKUP_CASE=name)
     # This selector calls the ordinary search/update path in the Rust Session; no sockets.
     with (run_dir / "stdout.txt").open("wb") as out, (run_dir / "stderr.txt").open("wb") as err:
@@ -73,7 +71,7 @@ def run(args, image, name, host, subscribed):
     elif rows or "ItemPickedUp native-only" not in output:
         raise ValueError(f"{run_dir}: the empty owner did not prove the route was absent")
     receipt["managed_order"] = [row[2] for row in rows]
-    receipt["host_sha256"] = sha(host)
+    receipt["host_sha256"] = host_sha256
     return receipt
 
 
@@ -82,22 +80,35 @@ def main():
     for key in ["test-bin", "named-host", "green-host", "nethost", "data", "fixture", "output"]:
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--fixture-sha256", required=True, help="hash of the one FixturePlugin build used for both arms")
+    parser.add_argument("--manifest", type=lambda s: Path(s).resolve(), required=True,
+                        help="version 1 boot pins with managed keys named and green; green-empty reuses green")
     args = parser.parse_args()
-    data_files = ["schema/schema.json", "world/identities.json", "world/mapgen.json",
-                  "world/roles.json", "world/items.json"]
-    for path in [args.test_bin, args.named_host, args.green_host, args.nethost, args.fixture,
-                 *(args.data / name for name in data_files)]:
-        if not path.is_file():
-            raise FileNotFoundError(path)
+    hosts = {
+        "named": (args.named_host, "SLForge.InProcess.dll"),
+        "green": (args.green_host, "SLForge.Host.Game.dll"),
+    }
+    native = {"test_bin": args.test_bin, "nethost": args.nethost}
+    if any(args.output.is_relative_to(root) for root in [args.data, *(path.parent for path, _ in hosts.values())]):
+        raise ValueError("The output must be separate from the pinned input directories")
+    environment = boot_environment()
     image = args.fixture.read_bytes()
-    if args.fixture.name != PROBE or hashlib.sha256(image).hexdigest() != args.fixture_sha256.lower():
+    fixture_sha256 = hashlib.sha256(image).hexdigest()
+    if args.fixture.name != PROBE or fixture_sha256 != args.fixture_sha256.lower():
         raise ValueError("the pickup witness must be the same SHA-pinned FixturePlugin.dll")
-    if sha(args.named_host) == sha(args.green_host):
+    manifest_bytes = args.manifest.read_bytes()
+    manifest = read_object(manifest_bytes)
+    verify_inputs(manifest, native, hosts, args.data, DATA_FILES)
+    host_hashes = {product: manifest["managed"][product][entry] for product, (_, entry) in hosts.items()}
+    if len(set(host_hashes.values())) != 2:
         raise ValueError("expected distinct exact Named and Greenfield products")
     args.output.mkdir()
-    cases = [run(args, image, name, host, subscribed) for name, host, subscribed in [
-        ("named", args.named_host, True), ("green", args.green_host, True), ("green-empty", args.green_host, False),
-    ]]
+    (args.output / "input-manifest.json").write_bytes(manifest_bytes)
+    cases = [
+        run(args, image, case, hosts[product][0], subscribed, host_hashes[product], environment)
+        for case, product, subscribed in [
+            ("named", "named", True), ("green", "green", True), ("green-empty", "green", False),
+        ]
+    ]
     # Absolute running-game IDs belong to each process. Each managed payload
     # already matched those exact IDs; compare the gameplay stimulus/outcome here.
     signatures = [
@@ -107,9 +118,12 @@ def main():
     ]
     if any(signature != signatures[0] for signature in signatures[1:]):
         raise ValueError(f"the search stimulus or observed transfer changed between arms: {signatures}")
+    # The summary attests the pinned application inputs, not the installed CLR's loaded modules.
+    verify_inputs(manifest, native, hosts, args.data, DATA_FILES)
     result = {
-        "test_bin_sha256": sha(args.test_bin), "nethost_sha256": sha(args.nethost),
-        "fixture_sha256": args.fixture_sha256.lower(), "data_sha256": {name: sha(args.data / name) for name in data_files},
+        "test_bin_sha256": manifest["native"]["test_bin"], "nethost_sha256": manifest["native"]["nethost"],
+        "input_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        "fixture_sha256": fixture_sha256, "data_sha256": manifest["data"],
         "cases": cases,
     }
     (args.output / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
