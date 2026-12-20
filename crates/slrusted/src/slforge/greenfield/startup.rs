@@ -144,6 +144,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let item_lifecycle_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST")
             .is_some_and(|value| value == "1");
+        let pocket_requested = std::env::var_os("SLFORGE_PRIVATE_POCKET_POST")
+            .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -188,6 +190,9 @@ impl ManagedRuntime {
         }
         if damage_requested && (events.bytes < 56 || events.before_damage.is_none()) {
             return Err("explicit Greenfield BeforeDamage unsupported: expected negotiated >=56 and non-null +40".into());
+        }
+        if pocket_requested && !events.has_pocket_post_offer() {
+            return Err("private Greenfield pocket post cohort requested but its full event prefix is unsupported".into());
         }
         if item_lifecycle_requested && !events.has_item_lifecycle_post_offer() {
             return Err("private Greenfield item lifecycle post cohort requested but its full event prefix is unsupported".into());
@@ -300,6 +305,11 @@ impl ManagedRuntime {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_item_lifecycle_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if pocket_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_pocket_post(&mut self.routes, bus, self.callbacks.view(),
+                &events, self.events.token(), &scope) }?;
         }
         self.bound = Some(events);
         Ok(())

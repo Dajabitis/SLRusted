@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -171,13 +171,13 @@ class ContractTest(unittest.TestCase):
     def test_item_lifecycle_232_offer_preserves_all_historical_profiles(self):
         old = self.notification_prefix(22)
         check_extension(old, self.spec)
-        rendered = outputs(self.spec)
+        rendered = outputs(self.notification_prefix(28))
         rows = [("ItemUseStarted", "item_use_started"), ("ItemUseActivated", "item_use_activated"),
                 ("ItemUseCancelled", "item_use_cancelled"), ("ReloadStarted", "reload_started"),
                 ("ReloadCompleted", "reload_completed"), ("ReloadCancelled", "reload_cancelled")]
         names = [name for name, _ in rows]
         self.assertEqual(self.spec["event_offers"]["ItemLifecyclePost"], names)
-        self.assertEqual(self.spec["notifications"][22:], [
+        self.assertEqual(self.spec["notifications"][22:28], [
             {"name": name, "payload": "ItemUsePostV1" if i < 3 else "ReloadPostV1",
              "required": False, "publishes_interest": False} for i, name in enumerate(names)])
         self.assertEqual(layout(self.spec["records"]["ItemUsePostV1"]), ([0, 4, 8, 12, 16, 24, 28], 32, 8))
@@ -192,6 +192,38 @@ class ContractTest(unittest.TestCase):
                 validate(bad)
         for last in ("TrySealEmptyRoster", "BeforeDamage", "ItemDropped", "GeneratorActivationStopped",
                      "LockerToggled", "RoundRestarted", "PlayerJoined", "Scp914CycleCompleted"):
+            prefix = {"notifications": last, "services": "ResolveCommandSender"}
+            self.assertEqual(outputs(managed_view(dict(old, managed_prefix=prefix))),
+                             outputs(managed_view(dict(self.spec, managed_prefix=prefix))))
+        for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(rendered[filename], outputs(old)[filename])
+
+    def test_pocket_post_offer_preserves_all_existing_views(self):
+        old = self.notification_prefix(28)
+        check_extension(old, self.spec)
+        rendered = outputs(self.spec)
+        names = ["PocketDimensionCaptured", "PocketDimensionEscaped", "PocketDimensionFailed"]
+        self.assertEqual(self.spec["event_offers"]["PocketPost"], names)
+        self.assertEqual(self.spec["owner_notification_groups"]["pocket_post"], names)
+        self.assertEqual(self.spec["records"]["PocketCapturePostV1"],
+                         [["PlayerIdentityV1", "victim"], ["PlayerIdentityV1", "attacker"]])
+        self.assertIn(b"size_of::<PocketCapturePostV1>() == 48", rendered["wire.rs"])
+        self.assertIn(b"align_of::<PocketCapturePostV1>() == 8", rendered["wire.rs"])
+        self.assertIn(b"offset_of!(PocketCapturePostV1, attacker) == 24", rendered["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 256", rendered["wire.rs"])
+        for i, (name, field, payload) in enumerate(zip(names,
+                ["pocket_dimension_captured", "pocket_dimension_escaped", "pocket_dimension_failed"],
+                ["PocketCapturePostV1", "PlayerIdentityV1", "PlayerIdentityV1"])):
+            self.assertEqual(self.spec["notifications"][28 + i],
+                {"name": name, "payload": payload, "required": False, "publishes_interest": False})
+            self.assertIn(f"offset_of!(Events, {field}) == {232 + 8*i}".encode(), rendered["wire.rs"])
+            self.assertNotIn(f"{name} = ".encode(), rendered["Wire.cs"])
+            bad = copy.deepcopy(self.spec)
+            bad["event_offers"]["PocketPost"].remove(name)
+            with self.assertRaises(ValueError):
+                validate(bad)
+        for last in ("TrySealEmptyRoster", "BeforeDamage", "ItemDropped", "GeneratorActivationStopped",
+                    "LockerToggled", "RoundRestarted", "PlayerJoined", "Scp914CycleCompleted", "ReloadCancelled"):
             prefix = {"notifications": last, "services": "ResolveCommandSender"}
             self.assertEqual(outputs(managed_view(dict(old, managed_prefix=prefix))),
                              outputs(managed_view(dict(self.spec, managed_prefix=prefix))))

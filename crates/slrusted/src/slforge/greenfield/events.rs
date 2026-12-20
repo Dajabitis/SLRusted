@@ -248,6 +248,27 @@ fn project_locker_toggled(event: &sl_plugin_api::LockerToggled) -> wire::LockerT
     }
 }
 
+fn pocket_identity(connection_id: i32, net_id: u32, player_id: i32, incarnation: u64) -> wire::PlayerIdentityV1 {
+    wire::PlayerIdentityV1 { connection_id, net_id, player_id, reserved: 0, incarnation }
+}
+
+fn project_pocket_dimension_captured(event: &sl_plugin_api::PocketDimensionCaptured) -> wire::PocketCapturePostV1 {
+    wire::PocketCapturePostV1 {
+        victim: pocket_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        attacker: pocket_identity(event.attacker_connection_id, event.attacker_net_id,
+            event.attacker_player_id, event.attacker_incarnation),
+    }
+}
+
+fn project_pocket_dimension_escaped(event: &sl_plugin_api::PocketDimensionEscaped) -> wire::PlayerIdentityV1 {
+    pocket_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
+}
+
+fn project_pocket_dimension_failed(event: &sl_plugin_api::PocketDimensionFailed) -> wire::PlayerIdentityV1 {
+    // Native captured this incarnation before death changed the role.
+    pocket_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
+}
+
 fn project_item_use_started(event: &sl_plugin_api::ItemUseStarted) -> wire::ItemUsePostV1 {
     wire::ItemUsePostV1 {
         connection_id: event.connection_id,

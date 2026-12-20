@@ -27,6 +27,12 @@ owner_notification_group! { subscribe_player_arrival;
     PlayerJoined, player_joined, publish_player_joined, project_player_joined;
 }
 
+owner_notification_group! { subscribe_pocket_post;
+    PocketDimensionCaptured, pocket_dimension_captured, publish_pocket_dimension_captured, project_pocket_dimension_captured;
+    PocketDimensionEscaped, pocket_dimension_escaped, publish_pocket_dimension_escaped, project_pocket_dimension_escaped;
+    PocketDimensionFailed, pocket_dimension_failed, publish_pocket_dimension_failed, project_pocket_dimension_failed;
+}
+
 owner_notification_group! { subscribe_round_cohort;
     RoundStarted, round_started, publish_round_started, project_round_started;
     RoundEnded, round_ended, publish_round_ended, project_round_ended;

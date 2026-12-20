@@ -224,6 +224,35 @@ public sealed class GameNotifications
         return (damage, cancelled);
     }
 
+    internal void PocketDimensionCaptured(PocketCapturePostV1 value) =>
+        Deliver(value, static v => new PocketDimensionCapturedEvent(v.Victim.ConnectionId, v.Victim.NetId, v.Victim.PlayerId, v.Victim.Incarnation,
+                v.Attacker.ConnectionId < 0 ? null : v.Attacker.ConnectionId,
+                v.Attacker.NetId, v.Attacker.PlayerId, v.Attacker.Incarnation),
+            static plugin => plugin.LegacyPocketDimensionCaptured is not null || plugin.HasPocketDimensionCapturedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchPocketDimensionCapturedTyped(payload);
+                plugin.LegacyPocketDimensionCaptured?.Invoke(payload);
+            }, "pocket_dimension_captured", eager: false);
+
+    internal void PocketDimensionEscaped(PlayerIdentityV1 value) =>
+        Deliver(value, static v => new PocketDimensionEscapedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),
+            static plugin => plugin.LegacyPocketDimensionEscaped is not null || plugin.HasPocketDimensionEscapedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchPocketDimensionEscapedTyped(payload);
+                plugin.LegacyPocketDimensionEscaped?.Invoke(payload);
+            }, "pocket_dimension_escaped", eager: false);
+
+    internal void PocketDimensionFailed(PlayerIdentityV1 value) =>
+        Deliver(value, static v => new PocketDimensionFailedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),
+            static plugin => plugin.LegacyPocketDimensionFailed is not null || plugin.HasPocketDimensionFailedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchPocketDimensionFailedTyped(payload);
+                plugin.LegacyPocketDimensionFailed?.Invoke(payload);
+            }, "pocket_dimension_failed", eager: false);
+
     internal void ItemUseStarted(ItemUsePostV1 value) =>
         Deliver(value, static v => new ItemUseStartedEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),

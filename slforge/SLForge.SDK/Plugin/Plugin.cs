@@ -132,6 +132,20 @@ public abstract partial class Plugin
     internal Action<ReloadCompletedEvent>? LegacyReloadCompleted { get; private set; }
     internal Action<ReloadCancelledEvent>? LegacyReloadCancelled { get; private set; }
 
+    internal Action<PocketDimensionCapturedEvent>? LegacyPocketDimensionCaptured { get; private set; }
+    internal Action<PocketDimensionEscapedEvent>? LegacyPocketDimensionEscaped { get; private set; }
+    internal Action<PocketDimensionFailedEvent>? LegacyPocketDimensionFailed { get; private set; }
+
+    internal void BindPocketPostLegacy()
+    {
+        Action<PocketDimensionCapturedEvent> handler0 = OnPocketDimensionCaptured;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyPocketDimensionCaptured = handler0;
+        Action<PocketDimensionEscapedEvent> handler1 = OnPocketDimensionEscaped;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyPocketDimensionEscaped = handler1;
+        Action<PocketDimensionFailedEvent> handler2 = OnPocketDimensionFailed;
+        if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyPocketDimensionFailed = handler2;
+    }
+
     internal void BindItemLifecyclePostLegacy()
     {
         Action<ItemUseStartedEvent> handler0 = OnItemUseStarted;

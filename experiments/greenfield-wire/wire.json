@@ -456,6 +456,7 @@
     "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
     "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
+    "PocketCapturePostV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"]],
     "RoundStarted": [
       ["i32", "players_spawned"]
     ],
@@ -728,9 +729,13 @@
     {"name":"ItemUseCancelled","payload":"ItemUsePostV1","required":false,"publishes_interest":false},
     {"name":"ReloadStarted","payload":"ReloadPostV1","required":false,"publishes_interest":false},
     {"name":"ReloadCompleted","payload":"ReloadPostV1","required":false,"publishes_interest":false},
-    {"name":"ReloadCancelled","payload":"ReloadPostV1","required":false,"publishes_interest":false}
+    {"name":"ReloadCancelled","payload":"ReloadPostV1","required":false,"publishes_interest":false},
+    {"name":"PocketDimensionCaptured","payload":"PocketCapturePostV1","required":false,"publishes_interest":false},
+    {"name":"PocketDimensionEscaped","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"PocketDimensionFailed","payload":"PlayerIdentityV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "pocket_post": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],
     "item_lifecycle_post": ["ItemUseStarted","ItemUseActivated","ItemUseCancelled","ReloadStarted","ReloadCompleted","ReloadCancelled"],
     "scp914_post": ["Scp914Activated","Scp914KnobChanged","Scp914CycleCompleted"],
     "player_arrival": ["PlayerAdded","PlayerJoined"],
@@ -770,6 +775,7 @@
       "PlayerAdded",
       "PlayerJoined"
     ],
+    "PocketPost": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],
     "ItemLifecyclePost": ["ItemUseStarted", "ItemUseActivated", "ItemUseCancelled", "ReloadStarted", "ReloadCompleted", "ReloadCancelled"],
     "Scp914Post": [
       "Scp914Activated",

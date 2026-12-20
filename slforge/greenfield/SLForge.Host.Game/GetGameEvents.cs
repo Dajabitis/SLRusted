@@ -29,6 +29,7 @@ public static unsafe partial class GameIngress
             bound = Max(bound, EventProvider.OfferArrival(ref advertised, owner.ArrivalEnabled, capacity));
             bound = Max(bound, EventProvider.OfferScp914Post(ref advertised, owner.Scp914PostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferItemLifecyclePost(ref advertised, owner.ItemLifecyclePostEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferPocketPost(ref advertised, owner.PocketPostEnabled, capacity));
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
             if (owner.BeforeDamageEnabled && used >= 56) advertised.BeforeDamage = &BeforeDamage;

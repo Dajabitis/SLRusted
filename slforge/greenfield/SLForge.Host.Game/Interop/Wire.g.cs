@@ -271,6 +271,13 @@ internal struct PlayerIdentityV1
     [FieldOffset(16)] internal ulong Incarnation;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 48)]
+internal struct PocketCapturePostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Victim;
+    [FieldOffset(24)] internal PlayerIdentityV1 Attacker;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct ReloadPostV1
 {
@@ -410,6 +417,9 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, ReloadPostV1*, int> ReloadStarted;
     internal delegate* unmanaged[Cdecl]<nint, ReloadPostV1*, int> ReloadCompleted;
     internal delegate* unmanaged[Cdecl]<nint, ReloadPostV1*, int> ReloadCancelled;
+    internal delegate* unmanaged[Cdecl]<nint, PocketCapturePostV1*, int> PocketDimensionCaptured;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PocketDimensionEscaped;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PocketDimensionFailed;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

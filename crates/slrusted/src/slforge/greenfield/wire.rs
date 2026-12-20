@@ -482,6 +482,19 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct PocketCapturePostV1 {
+    pub(crate) victim: PlayerIdentityV1,
+    pub(crate) attacker: PlayerIdentityV1,
+}
+const _: () = {
+    assert!(core::mem::size_of::<PocketCapturePostV1>() == 48);
+    assert!(core::mem::align_of::<PocketCapturePostV1>() == 8);
+    assert!(core::mem::offset_of!(PocketCapturePostV1, victim) == 0);
+    assert!(core::mem::offset_of!(PocketCapturePostV1, attacker) == 24);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct ReloadPostV1 {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -707,9 +720,12 @@ pub(crate) struct Events {
     pub(crate) reload_started: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
     pub(crate) reload_completed: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
     pub(crate) reload_cancelled: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
+    pub(crate) pocket_dimension_captured: Option<unsafe extern "C" fn(*mut c_void, *const PocketCapturePostV1) -> i32>,
+    pub(crate) pocket_dimension_escaped: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) pocket_dimension_failed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 232);
+    assert!(core::mem::size_of::<Events>() == 256);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -738,6 +754,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, reload_started) == 208);
     assert!(core::mem::offset_of!(Events, reload_completed) == 216);
     assert!(core::mem::offset_of!(Events, reload_cancelled) == 224);
+    assert!(core::mem::offset_of!(Events, pocket_dimension_captured) == 232);
+    assert!(core::mem::offset_of!(Events, pocket_dimension_escaped) == 240);
+    assert!(core::mem::offset_of!(Events, pocket_dimension_failed) == 248);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -799,6 +818,12 @@ impl Events {
         self.bytes >= 160
             && self.player_added.is_some()
             && self.player_joined.is_some()
+    }
+    pub(crate) fn has_pocket_post_offer(&self) -> bool {
+        self.bytes >= 256
+            && self.pocket_dimension_captured.is_some()
+            && self.pocket_dimension_escaped.is_some()
+            && self.pocket_dimension_failed.is_some()
     }
     pub(crate) fn has_item_lifecycle_post_offer(&self) -> bool {
         self.bytes >= 232
