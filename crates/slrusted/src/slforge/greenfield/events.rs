@@ -41,6 +41,14 @@ pub(super) unsafe fn publish_firearm_ads(
     }
 }
 
+fn validate_healed_interest(has_slot: bool, published: Option<u64>) -> Result<(), &'static str> {
+    match (has_slot, published) {
+        (true, None) => Err("managed PlayerHealed provider has not published its interest"),
+        (false, Some(mask)) if mask & interest::HEALED != 0 => Err("PlayerHealed interest without a callback"),
+        _ => Ok(()),
+    }
+}
+
 /// Register against this instance only; callers retain the table and owner until teardown.
 /// The word is published on subscription changes, not queried across the ABI on each event.
 ///
@@ -53,14 +61,8 @@ pub(super) unsafe fn subscribe_healed(
     table: &Arc<wire::Events>,
     owner: &interest::EventInterestOwner,
 ) -> Result<Option<SubscriptionId>, String> {
-    let mask = owner.snapshot().ok_or("managed event owner has not published its interest")?;
-    let Some(notify) = table.player_healed else {
-        return if mask & interest::HEALED == 0 {
-            Ok(None)
-        } else {
-            Err("PlayerHealed interest without a callback".into())
-        };
-    };
+    validate_healed_interest(table.player_healed.is_some(), owner.snapshot())?;
+    let Some(notify) = table.player_healed else { return Ok(None) };
     let table = Arc::downgrade(table);
     let host = Arc::downgrade(host);
     let word = owner.reader();
@@ -100,6 +102,20 @@ pub(super) unsafe fn subscribe_healed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_events_prefix_does_not_require_a_new_interest_publisher() {
+        for (has_slot, published, valid) in [
+            (false, None, true),
+            (false, Some(0), true),
+            (false, Some(interest::HEALED), false),
+            (true, None, false),
+            (true, Some(0), true),
+            (true, Some(interest::HEALED), true),
+        ] {
+            assert_eq!(validate_healed_interest(has_slot, published).is_ok(), valid);
+        }
+    }
 
     #[test]
     fn ads_wire_owns_only_scalars_and_preserves_a_signed_player_id() {
