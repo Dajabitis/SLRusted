@@ -135,6 +135,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let facility_requested = std::env::var_os("SLFORGE_PRIVATE_FACILITY_COHORT")
             .is_some_and(|value| value == "1");
+        let round_requested = std::env::var_os("SLFORGE_PRIVATE_ROUND_COHORT")
+            .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -176,6 +178,9 @@ impl ManagedRuntime {
         }
         if facility_requested && !complete_facility_cohort(&events) {
             return Err("private Greenfield facility cohort requested but its full event prefix is unsupported".into());
+        }
+        if round_requested && !complete_round_cohort(&events) {
+            return Err("private Greenfield round cohort requested but its full event prefix is unsupported".into());
         }
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
@@ -233,6 +238,11 @@ impl ManagedRuntime {
         if facility_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_facility_cohort(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if round_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_round_cohort(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         self.bound = Some(events);
@@ -423,6 +433,11 @@ mod tests {
     }
 }
 
+fn complete_round_cohort(table: &wire::Events) -> bool {
+    table.bytes >= 144 && table.round_started.is_some()
+        && table.round_ended.is_some() && table.round_restarted.is_some()
+}
+
 fn complete_facility_cohort(table: &wire::Events) -> bool {
     table.bytes >= 120 && table.door_interacted.is_some()
         && table.elevator_used.is_some() && table.locker_toggled.is_some()
@@ -441,6 +456,32 @@ fn complete_generator_cohort(table: &wire::Events) -> bool {
 mod generator_cohort_tests {
     use super::*;
     unsafe extern "C" fn unused<T>(_: *mut c_void, _: *const T) -> i32 { unreachable!() }
+
+    #[test]
+    fn round_cohort_requires_whole_prefix_and_every_callback() {
+        unsafe extern "C" fn owner_only(_: *mut c_void) -> i32 { unreachable!() }
+        let mut table = wire::Events {
+            bytes: 144, major: wire::MAJOR, item_picked_up: Some(unused),
+            round_started: Some(unused), round_ended: Some(unused), round_restarted: Some(owner_only),
+            ..Default::default()
+        };
+        let extent = size_of::<wire::Events>();
+        for bytes in [40, 48, 56, 96, 120, 128, 136, 144] {
+            table.bytes = bytes;
+            let bound = unsafe { prefix::bind_events((&raw const table).cast(), extent) }.unwrap();
+            assert_eq!(complete_round_cohort(&bound), bytes == 144);
+            assert!(!complete_facility_cohort(&bound));
+            assert!(!complete_generator_cohort(&bound));
+        }
+        table.round_started = None;
+        assert!(!complete_round_cohort(&table));
+        table.round_started = Some(unused);
+        table.round_ended = None;
+        assert!(!complete_round_cohort(&table));
+        table.round_ended = Some(unused);
+        table.round_restarted = None;
+        assert!(!complete_round_cohort(&table));
+    }
 
     #[test]
     fn facility_cohort_requires_whole_prefix_and_every_typed_callback() {

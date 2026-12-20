@@ -65,6 +65,10 @@ mod reads {
     unavailable_list!(list_rooms, RoomRow);
     unavailable_list!(list_doors, DoorRow);
     unavailable_list!(list_pickups, PickupRow);
+    pub(super) unsafe extern "C" fn resolve_command_sender(
+        _: *mut c_void, _: i32, _: u64, _: *mut wire::CommandSenderRow,
+    ) -> i32 { ReadStatus::Unavailable as i32 }
+
     pub(super) unsafe extern "C" fn try_get_effective_view_position(context: *mut c_void, entity: EntityHandle, out: *mut Vec3f) -> i32 {
         if context.is_null() || out.is_null() { return 3; }
         // SAFETY: context is borrowed from the probe_services stack frame, not provided by a plugin.

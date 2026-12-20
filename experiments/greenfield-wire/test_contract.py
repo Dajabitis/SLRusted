@@ -12,8 +12,41 @@ class ContractTest(unittest.TestCase):
     def setUp(self):
         self.spec = read(Path(__file__).with_name("wire.json"))
 
-    def prefix_before_facility(self):
+    def prefix_before_round(self):
         old = copy.deepcopy(self.spec)
+        del old["owner_notification_groups"]["round_cohort"]
+        for row in old["notifications"][14:]:
+            if "payload" in row:
+                del old["records"][row["payload"]]
+        old["notifications"] = old["notifications"][:14]
+        return old
+
+    def test_round_tail_has_two_typed_rows_and_a_nonproof_owner_signal(self):
+        old = self.prefix_before_round()
+        check_extension(old, self.spec)
+        generated = outputs(self.spec)
+        wire = generated["wire.rs"]
+        self.assertIn(b"size_of::<Events>() == 144", wire)
+        for name, pos in [("round_started", 120), ("round_ended", 128), ("round_restarted", 136)]:
+            self.assertIn(f"offset_of!(Events, {name}) == {pos}".encode(), wire)
+        self.assertIn(b"round_restarted: Option<unsafe extern \"C\" fn(*mut c_void) -> i32>", wire)
+        self.assertNotIn(b"struct RoundRestarted", wire)
+        self.assertNotIn(b"RoundRestarted = 16", wire)
+        self.assertIn(b"RoundRestarted, round_restarted, publish_round_restarted;", generated["notification_routes.rs"])
+        self.assertEqual(generated["provider.rs"], outputs(old)["provider.rs"])
+        for filename in ("command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(generated[filename], outputs(old)[filename])
+        projection = dict(self.spec, managed_prefix={"notifications": "LockerToggled",
+                                                     "services": "ResolveCommandSender"})
+        for filename in ("Wire.cs", "EventProvider.cs"):
+            self.assertEqual(outputs(projection)[filename], outputs(old)[filename])
+        bad = copy.deepcopy(self.spec)
+        bad["notifications"][-1]["required"] = True
+        with self.assertRaisesRegex(ValueError, "owner-only notification"):
+            validate(bad)
+
+    def prefix_before_facility(self):
+        old = self.prefix_before_round()
         del old["owner_notification_groups"]["facility_cohort"]
         for row in old["notifications"][11:]:
             del old["records"][row["payload"]]
@@ -23,7 +56,8 @@ class ContractTest(unittest.TestCase):
     def test_facility_tail_keeps_order_layout_and_interest_unchanged(self):
         old = self.prefix_before_facility()
         check_extension(old, self.spec)
-        output = outputs(self.spec)
+        historical = self.prefix_before_round()
+        output = outputs(historical)
         self.assertIn(b"size_of::<Events>() == 120", output["wire.rs"])
         self.assertEqual(self.spec["owner_notification_groups"]["facility_cohort"],
                          ["DoorInteracted", "ElevatorUsed", "LockerToggled"])
@@ -36,12 +70,12 @@ class ContractTest(unittest.TestCase):
             self.assertIn(f"offset_of!(Events, {rust}) == {slot}".encode(), output["wire.rs"])
             self.assertNotIn(f"{name} = ".encode(), output["Wire.cs"])
         prefix = dict(self.spec, managed_prefix={"notifications": "GeneratorActivationStopped",
-                                                 "services": "ListPickups"})
+                                                 "services": "ResolveCommandSender"})
         for name in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(prefix)[name], outputs(old)[name])
 
     def prefix_before_generators(self):
-        old = copy.deepcopy(self.spec)
+        old = self.prefix_before_round()
         del old["owner_notification_groups"]
         for row in old["notifications"][6:]:
             del old["records"][row["payload"]]
@@ -53,7 +87,7 @@ class ContractTest(unittest.TestCase):
         historical = self.prefix_before_facility()
         check_extension(old, self.spec)
         generated, previous = outputs(historical), outputs(old)
-        prefix = dict(self.spec, managed_prefix={"notifications": "ItemDropped", "services": "ListPickups"})
+        prefix = dict(self.spec, managed_prefix={"notifications": "ItemDropped", "services": "ResolveCommandSender"})
         for name in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(prefix)[name], previous[name])
         self.assertEqual(generated["provider.rs"], previous["provider.rs"])
@@ -68,7 +102,7 @@ class ContractTest(unittest.TestCase):
             self.assertNotIn(f"{name} = ".encode(), generated["Wire.cs"])
         for invalid in (True, None, 0):
             changed = copy.deepcopy(self.spec)
-            changed["notifications"][-1]["publishes_interest"] = invalid
+            changed["notifications"][10]["publishes_interest"] = invalid
             with self.assertRaisesRegex(ValueError, "non-publishing notification"):
                 validate(changed)
 
@@ -366,7 +400,11 @@ class ContractTest(unittest.TestCase):
         for name in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(frozen_outputs[name], outputs(old_view)[name])
         self.assertIn(b"size_of::<Services>() == 24", outputs(old)["wire.rs"])
-        self.assertIn(b"size_of::<Services>() == 56", outputs(self.spec)["wire.rs"])
+        list_prefix = managed_view(dict(self.spec, managed_prefix={
+            "notifications": "LockerToggled", "services": "ListPickups"
+        }))
+        self.assertIn(b"size_of::<Services>() == 56", outputs(list_prefix)["wire.rs"])
+        self.assertIn(b"size_of::<Services>() == 64", outputs(self.spec)["wire.rs"])
         self.assertEqual([x["name"] for x in managed_view(frozen)["services"]],
                          ["TryGetEffectiveViewPosition", "SetEventInterestWord"])
         records = self.spec["records"]

@@ -269,6 +269,18 @@ internal struct RosterRow
     [FieldOffset(12)] internal int PlayerId;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 4)]
+internal struct RoundEnded
+{
+    [FieldOffset(0)] internal int Winner;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 4)]
+internal struct RoundStarted
+{
+    [FieldOffset(0)] internal int PlayersSpawned;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 12)]
 internal struct Vec3f
 {
@@ -313,6 +325,9 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, DoorInteracted*, int> DoorInteracted;
     internal delegate* unmanaged[Cdecl]<nint, ElevatorUsed*, int> ElevatorUsed;
     internal delegate* unmanaged[Cdecl]<nint, LockerToggled*, int> LockerToggled;
+    internal delegate* unmanaged[Cdecl]<nint, RoundStarted*, int> RoundStarted;
+    internal delegate* unmanaged[Cdecl]<nint, RoundEnded*, int> RoundEnded;
+    internal delegate* unmanaged[Cdecl]<nint, int> RoundRestarted;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

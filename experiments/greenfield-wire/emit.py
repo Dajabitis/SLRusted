@@ -106,6 +106,9 @@ def validate(spec):
                         and int(marker, 16) > 65535, "owner proof marker must differ from ordinary statuses")
                 require(row.get("required") is False, "owner proof must be optional")
                 proofs.add(name)
+            elif group == "notifications" and row.get("shape") == "owner_notification":
+                parameters, keys = (), {"shape"}
+                require(row.get("required") is False, "owner-only notification must be optional")
             elif group == "notifications" and row.get("shape") == "staged_decision":
                 parameters, keys = ("input", "proposal"), {"shape", "input", "proposal"}
                 require("DecisionStatus" in statuses, "staged decision needs DecisionStatus")
@@ -152,8 +155,9 @@ def owner_groups(spec):
             require(isinstance(slot, str) and slot in slots and slot not in seen,
                     "unknown or duplicate owner notification")
             index, row = slots[slot]
-            require(not row["required"] and row.get("publishes_interest") is False
-                    and row.get("payload") == slot, "owner glue needs optional non-interest typed notification")
+            require(not row["required"] and (row.get("shape") == "owner_notification"
+                    or (row.get("publishes_interest") is False and row.get("payload") == slot)),
+                    "owner glue needs optional non-interest typed notification")
             positions.append(index)
             seen.add(slot)
         require(positions == list(range(positions[0], positions[0] + len(positions))),
@@ -161,13 +165,15 @@ def owner_groups(spec):
     return groups
 
 
-def render_owner_routes(groups):
+def render_owner_routes(groups, notifications):
+    owner_only = {row["name"] for row in notifications if row.get("shape") == "owner_notification"}
     lines = ["// Derived from wire.json; projection and admission remain hand-written."]
     for name, members in sorted(groups.items()):
         lines.append(f"owner_notification_group! {{ subscribe_{name};")
         for slot in members:
             rust = snake(slot)
-            lines.append(f"    {slot}, {rust}, publish_{rust}, project_{rust};")
+            projector = "" if slot in owner_only else f", project_{rust}"
+            lines.append(f"    {slot}, {rust}, publish_{rust}{projector};")
         lines.extend(["}", ""])
     return "\n".join(lines).encode("utf-8")
 
@@ -288,7 +294,7 @@ def outputs(spec):
     files = render_tables(spec)
     groups = owner_groups(spec)
     if groups:
-        files["notification_routes.rs"] = render_owner_routes(groups)
+        files["notification_routes.rs"] = render_owner_routes(groups, spec["notifications"])
     if "managed_prefix" in spec:
         managed = render_tables(managed_view(spec))
         for name in ("Wire.cs", "EventProvider.cs"):
@@ -352,7 +358,7 @@ def render_tables(spec):
         cs += ["[StructLayout(LayoutKind.Sequential)]", f"internal unsafe struct {table}", "{",
                "    internal uint Bytes;", "    internal uint Major;"]
         for row in rows:
-            if row.get("shape") == "owner_proof":
+            if row.get("shape") in {"owner_proof", "owner_notification"}:
                 ra, ca = "", ""
             elif row.get("shape") == "staged_decision":
                 ra = f'*const {row["input"]}, *mut {row["proposal"]}'

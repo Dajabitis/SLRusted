@@ -88,6 +88,20 @@ public abstract partial class Plugin
     internal Action<ElevatorUsedEvent>? LegacyElevatorUsed { get; private set; }
     internal Action<LockerToggledEvent>? LegacyLockerToggled { get; private set; }
 
+    internal Action<RoundStartedEvent>? LegacyRoundStarted { get; private set; }
+    internal Action<RoundEndedEvent>? LegacyRoundEnded { get; private set; }
+    internal Action<RoundRestartedEvent>? LegacyRoundRestarted { get; private set; }
+
+    internal void BindRoundLegacy()
+    {
+        Action<RoundStartedEvent> handler0 = OnRoundStarted;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyRoundStarted = handler0;
+        Action<RoundEndedEvent> handler1 = OnRoundEnded;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyRoundEnded = handler1;
+        Action<RoundRestartedEvent> handler2 = OnRoundRestarted;
+        if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyRoundRestarted = handler2;
+    }
+
     internal void BindFacilityLegacy()
     {
         Action<DoorInteractedEvent> handler0 = OnDoorInteracted;
@@ -583,7 +597,7 @@ public abstract partial class Plugin
 
     /// <summary>
     /// Starts asynchronous work whose first segment runs on the owner thread.
-    /// Continuations after incomplete awaits run on the thread pool вЂ” post back
+    /// Continuations after incomplete awaits run on the thread pool РІР‚вЂќ post back
     /// through this method (or <see cref="TryPostToOwner"/>) before touching live
     /// game state again. Prefer <c>ConfigureAwait(false)</c> inside such work.
     /// Never block on the returned task from the owner thread: it needs a later drain.

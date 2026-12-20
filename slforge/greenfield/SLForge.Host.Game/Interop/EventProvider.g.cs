@@ -23,5 +23,8 @@ internal static unsafe class EventProvider
         DoorInteracted = &GameIngress.DoorInteracted,
         ElevatorUsed = &GameIngress.ElevatorUsed,
         LockerToggled = &GameIngress.LockerToggled,
+        RoundStarted = &GameIngress.RoundStarted,
+        RoundEnded = &GameIngress.RoundEnded,
+        RoundRestarted = &GameIngress.RoundRestarted,
     };
 }

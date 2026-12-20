@@ -17,17 +17,19 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private readonly GameEventInterest? interest;
     private readonly bool generatorCohortEnabled;
     private readonly bool facilityCohortEnabled;
+    private readonly bool roundCohortEnabled;
     private Plugin? plugin;
     private bool cleaned;
     private bool interestNeedsRetry;
     private bool enteredEnable;
     private bool enabled;
 
-    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices, GameEventInterest? interest, bool generatorCohortEnabled = false, bool facilityCohortEnabled = false)
+    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices, GameEventInterest? interest, bool generatorCohortEnabled = false, bool facilityCohortEnabled = false, bool roundCohortEnabled = false)
     {
         this.interest = interest;
         this.generatorCohortEnabled = generatorCohortEnabled;
         this.facilityCohortEnabled = facilityCohortEnabled;
+        this.roundCohortEnabled = roundCohortEnabled;
         this.owner = owner;
         this.entryType = entryType;
         this.nativeServices = nativeServices;
@@ -38,14 +40,14 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) => Bind(generation, entryType, null, null);
 
     internal static unsafe IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType,
-        NativeGameServices? nativeServices, GameEventInterest? interest, bool generatorCohortEnabled = false, bool facilityCohortEnabled = false)
+        NativeGameServices? nativeServices, GameEventInterest? interest, bool generatorCohortEnabled = false, bool facilityCohortEnabled = false, bool roundCohortEnabled = false)
     {
         if (Volatile.Read(ref SlForgeGame.ApiReady) != 0 || SlForgeNative.Call != null || SlForgeNative.Drain != null)
             throw new InvalidOperationException("This session cannot own native game or service registrations.");
         if (!typeof(Plugin).IsAssignableFrom(entryType) || entryType.IsAbstract ||
             entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidDataException("A concrete SDK plugin with a public parameterless constructor is required.");
-        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, generatorCohortEnabled, facilityCohortEnabled);
+        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, generatorCohortEnabled, facilityCohortEnabled, roundCohortEnabled);
     }
 
     public Plugin Enable()
@@ -66,6 +68,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             if (generatorCohortEnabled)
                 plugin.BindGeneratorLegacy();
             if (facilityCohortEnabled) plugin.BindFacilityLegacy();
+            if (roundCohortEnabled) plugin.BindRoundLegacy();
             interest?.BeginEnable(plugin);
             enteredEnable = true;
             plugin.OnEnabled();
