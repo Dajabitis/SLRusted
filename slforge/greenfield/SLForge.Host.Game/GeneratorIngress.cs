@@ -13,9 +13,6 @@ namespace SLForge.Greenfield.Game;
 
 public static unsafe partial class GameIngress
 {
-    internal static bool GeneratorCohortRequested =>
-        Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_GENERATOR_COHORT") == "1";
-
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int GeneratorStarted(nint context, GeneratorStartedInput* input) =>
         GeneratorNotification(context, input, static (notifications, value) =>
@@ -80,7 +77,11 @@ public static unsafe partial class GameIngress
         try
         {
             if (!ManagedEventOwner.TryEnter(context, out var owner)) return (int)NotificationStatus.HostError;
-            try { return (int)publish(owner.Notifications, *input); }
+            try
+            {
+                if (!owner.GeneratorCohortEnabled) return (int)NotificationStatus.HostError;
+                return (int)publish(owner.Notifications, *input);
+            }
             finally { owner.Exit(); }
         }
         catch (Exception) { return (int)NotificationStatus.HostError; }

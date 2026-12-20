@@ -130,6 +130,8 @@ impl ManagedRuntime {
             }
             scope.embedded_root = scope.embedded_root.as_deref().map(absolute_scope).transpose()?;
         }
+        let generator_requested = std::env::var_os("SLFORGE_PRIVATE_GENERATOR_COHORT")
+            .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -166,8 +168,6 @@ impl ManagedRuntime {
         if events.firearm_ads_changed.is_none() {
             return Err("this greenfield configuration requires committed firearm ADS".into());
         }
-        let generator_requested = std::env::var_os("SLFORGE_PRIVATE_GENERATOR_COHORT")
-            .is_some_and(|value| value == "1");
         if generator_requested && !complete_generator_cohort(&events) {
             return Err("private Greenfield generator cohort requested but its full event prefix is unsupported".into());
         }

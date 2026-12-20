@@ -19,6 +19,9 @@ public sealed class GameHost
     {
         PluginNotifications.SealAndGetCount();
         nativeServices = native;
+        // Capture configuration before plugin construction and keep it for this owner only.
+        GeneratorCohortEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_GENERATOR_COHORT") == "1";
         Plugins = new PluginManager<Plugin>(bind ?? BindNativeSession);
         if (native?.HasEventInterestPublisher == true)
             EventInterest = new GameEventInterest(Plugins, native, recordFailure);
@@ -27,7 +30,7 @@ public sealed class GameHost
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
@@ -44,5 +47,6 @@ public sealed class GameHost
     public PluginManager<Plugin> Plugins { get; }
     public GameNotifications Notifications { get; }
     internal GameEventInterest? EventInterest { get; }
+    internal bool GeneratorCohortEnabled { get; }
     internal OwnerWorkPump OwnerWork { get; }
 }
