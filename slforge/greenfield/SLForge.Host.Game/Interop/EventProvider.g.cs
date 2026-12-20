@@ -20,5 +20,8 @@ internal static unsafe class EventProvider
         GeneratorUnlocked = &GameIngress.GeneratorUnlocked,
         GeneratorDoorToggled = &GameIngress.GeneratorDoorToggled,
         GeneratorActivationStopped = &GameIngress.GeneratorActivationStopped,
+        DoorInteracted = &GameIngress.DoorInteracted,
+        ElevatorUsed = &GameIngress.ElevatorUsed,
+        LockerToggled = &GameIngress.LockerToggled,
     };
 }

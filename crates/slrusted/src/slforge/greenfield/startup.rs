@@ -132,6 +132,8 @@ impl ManagedRuntime {
         }
         let generator_requested = std::env::var_os("SLFORGE_PRIVATE_GENERATOR_COHORT")
             .is_some_and(|value| value == "1");
+        let facility_requested = std::env::var_os("SLFORGE_PRIVATE_FACILITY_COHORT")
+            .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -171,6 +173,9 @@ impl ManagedRuntime {
         if generator_requested && !complete_generator_cohort(&events) {
             return Err("private Greenfield generator cohort requested but its full event prefix is unsupported".into());
         }
+        if facility_requested && !complete_facility_cohort(&events) {
+            return Err("private Greenfield facility cohort requested but its full event prefix is unsupported".into());
+        }
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
             self.flush_interest = Some(self.loader
@@ -205,26 +210,14 @@ impl ManagedRuntime {
             self.routes.push(id);
         }
         if generator_requested {
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_started", events::publish_generator_started)
-            }?);
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_engaged", events::publish_generator_engaged)
-            }?);
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_unlocked", events::publish_generator_unlocked)
-            }?);
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_door_toggled", events::publish_generator_door_toggled)
-            }?);
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_activation_stopped", events::publish_generator_activation_stopped)
-            }?);
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_generator_cohort(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if facility_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_facility_cohort(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         self.bound = Some(events);
         Ok(())
@@ -414,6 +407,11 @@ mod tests {
     }
 }
 
+fn complete_facility_cohort(table: &wire::Events) -> bool {
+    table.bytes >= 120 && table.door_interacted.is_some()
+        && table.elevator_used.is_some() && table.locker_toggled.is_some()
+}
+
 fn complete_generator_cohort(table: &wire::Events) -> bool {
     table.bytes >= 96
         && table.generator_started.is_some()
@@ -427,6 +425,30 @@ fn complete_generator_cohort(table: &wire::Events) -> bool {
 mod generator_cohort_tests {
     use super::*;
     unsafe extern "C" fn unused<T>(_: *mut c_void, _: *const T) -> i32 { unreachable!() }
+
+    #[test]
+    fn facility_cohort_requires_whole_prefix_and_every_typed_callback() {
+        let mut table = wire::Events {
+            bytes: 120, major: wire::MAJOR, item_picked_up: Some(unused),
+            door_interacted: Some(unused), elevator_used: Some(unused), locker_toggled: Some(unused),
+            ..Default::default()
+        };
+        let extent = size_of::<wire::Events>();
+        for bytes in [40, 48, 56, 96, 104, 112, 120] {
+            table.bytes = bytes;
+            let bound = unsafe { prefix::bind_events((&raw const table).cast(), extent) }.unwrap();
+            assert_eq!(complete_facility_cohort(&bound), bytes == 120);
+            assert!(!complete_generator_cohort(&bound), "independent capability");
+        }
+        table.door_interacted = None;
+        assert!(!complete_facility_cohort(&table));
+        table.door_interacted = Some(unused);
+        table.elevator_used = None;
+        assert!(!complete_facility_cohort(&table));
+        table.elevator_used = Some(unused);
+        table.locker_toggled = None;
+        assert!(!complete_facility_cohort(&table));
+    }
 
     #[test]
     fn generator_cohort_requires_whole_prefix_and_every_typed_callback() {

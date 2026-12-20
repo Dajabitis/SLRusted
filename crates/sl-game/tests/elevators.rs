@@ -34,7 +34,15 @@ const THROWER: i32 = 1;
 
 #[test]
 fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    observe_elevator_routes(|_, _, _| {});
+}
+
+pub fn observe_elevator_routes(
+    mut hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::ElevatorUsed>),
+) {
+    let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
+    let root = pinned.as_ref().map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -45,6 +53,7 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
         root.join("world/roles.json"),
     ];
     if paths.iter().any(|p| !p.exists()) {
+        assert!(pinned.is_none(), "required facility route test data missing from {}", root.display());
         eprintln!("skipped: extracted data missing");
         return;
     }
@@ -216,6 +225,12 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
         .unwrap()
         .asset_id
         .unwrap();
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output = observed.clone();
+    server.plugin_events().subscribe::<sl_plugin_api::ElevatorUsed>(move |event| {
+        output.lock().unwrap().push(*event);
+    }).unwrap();
+    hook(&mut server, "start", None);
     for (ride, rate) in [60.0, 24.0, 120.0].into_iter().enumerate() {
         let dt = 1.0 / rate;
         let (door, start_at) = session.elevators().chamber(0).unwrap();
@@ -235,6 +250,17 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
             &doors,
         ));
         assert!(session.elevator_interact(THROWER, door, &mut world, &doors));
+        assert_eq!(observed.lock().unwrap().len(), ride, "before owner tick {ride}");
+        let player = players.get(THROWER).unwrap();
+        let elevator_event = sl_plugin_api::ElevatorUsed {
+            connection_id: THROWER, net_id: player.net_id, player_id: player.player_id,
+            player_incarnation: session.plugin_player_incarnation(THROWER),
+            elevator_net_id: door, collider_id: -1,
+        };
+        assert!(elevator_event.net_id != 0 && elevator_event.player_incarnation != 0);
+        hook(&mut server, "before", None);
+        let mut first_tick = true;
+
         let mut primed = None;
         if ride == 2 {
             let inv = session.inventories_mut().unwrap();
@@ -364,6 +390,18 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
                 ));
             }
             session.update_with_simulation(&players, &mut world, &mut server, &[], t, t, dt);
+            let routes = observed.lock().unwrap();
+            assert_eq!(routes.len(), ride + 1, "exactly one event by first tick, no duplicate");
+            assert_eq!(routes[ride], elevator_event);
+            if first_tick {
+                println!("FACILITY_NATIVE_ROUTE kind=27 ride={ride} first_owner_tick={t} payload={elevator_event:?}");
+                first_tick = false;
+                drop(routes);
+                hook(&mut server, "first", Some(elevator_event));
+            } else {
+                drop(routes);
+                hook(&mut server, "repeat", None);
+            }
             let at = session.elevators().chamber(0).unwrap().1;
             let seq = session.elevators().states()[0].1;
             departed |= seq == Sequence::MovingAway;
@@ -492,6 +530,7 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
         "decoded {wire_updates} pickup RPCs and one HE effect at {:?}",
         blasts[0]
     );
+    hook(&mut server, "stop", None);
 }
 
 /// The look angle is synced relative to the waypoint the player stands in

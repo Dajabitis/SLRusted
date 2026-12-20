@@ -1,4 +1,4 @@
-"""Emit x64 C ABI declarations; no game code, parser dependency or runtime registration."""
+"""Emit x64 C ABI declarations and opt-in typed owner glue; no domain policy."""
 import argparse
 import json
 import re
@@ -14,6 +14,7 @@ SCALARS = {
 # These are the files the game code compiles. The lab has no separate maintained mirror.
 CONSUMERS = {
     "wire.rs": Path("crates/slrusted/src/slforge/greenfield/wire.rs"),
+    "notification_routes.rs": Path("crates/slrusted/src/slforge/greenfield/notification_routes.rs"),
     "provider.rs": Path("crates/slrusted/src/slforge/greenfield/provider.rs"),
     "Wire.cs": Path("slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs"),
     "EventProvider.cs": Path("slforge/greenfield/SLForge.Host.Game/Interop/EventProvider.g.cs"),
@@ -64,7 +65,7 @@ def service_rows(spec):
 
 def validate(spec):
     common = {"major", "records", "notifications", "statuses"}
-    require(set(spec) - {"managed_prefix"} in (common | {"reads"}, common | {"services"}), "contract keys")
+    require(set(spec) - {"managed_prefix", "owner_notification_groups"} in (common | {"reads"}, common | {"services"}), "contract keys")
     require(type(spec["major"]) is int and 0 < spec["major"] <= 0xffffffff, "major")
     statuses = spec["statuses"]
     required_families = {"NotificationStatus", "ReadStatus"}
@@ -129,6 +130,44 @@ def validate(spec):
             require(type(row["required"]) is bool and all(row[p] in records for p in parameters),
                     f"signature of {name}")
             names.add(name)
+    owner_groups(spec)
+
+
+def owner_groups(spec):
+    """Cold code-generation metadata only; never part of managed or wire prefix projections."""
+    if "owner_notification_groups" not in spec:
+        return {}
+    groups = spec["owner_notification_groups"]
+    require(isinstance(groups, dict) and groups, "owner notification groups")
+    slots = {row["name"]: (i, row) for i, row in enumerate(spec["notifications"])}
+    seen = set()
+    for name, members in groups.items():
+        require(re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*", name)
+                and name not in RUST_RESERVED, "owner notification group name")
+        require(isinstance(members, list) and members, "owner notification group members")
+        positions = []
+        for slot in members:
+            require(isinstance(slot, str) and slot in slots and slot not in seen,
+                    "unknown or duplicate owner notification")
+            index, row = slots[slot]
+            require(not row["required"] and row.get("publishes_interest") is False
+                    and row.get("payload") == slot, "owner glue needs optional non-interest typed notification")
+            positions.append(index)
+            seen.add(slot)
+        require(positions == list(range(positions[0], positions[0] + len(positions))),
+                "owner notification group must keep contiguous wire order")
+    return groups
+
+
+def render_owner_routes(groups):
+    lines = ["// Derived from wire.json; projection and admission remain hand-written."]
+    for name, members in sorted(groups.items()):
+        lines.append(f"owner_notification_group! {{ subscribe_{name};")
+        for slot in members:
+            rust = snake(slot)
+            lines.append(f"    {slot}, {rust}, publish_{rust}, project_{rust};")
+        lines.extend(["}", ""])
+    return "\n".join(lines).encode("utf-8")
 
 
 def check_extension(old, new):
@@ -207,6 +246,9 @@ def managed_view(spec):
 def outputs(spec):
     validate(spec)
     files = render_tables(spec)
+    groups = owner_groups(spec)
+    if groups:
+        files["notification_routes.rs"] = render_owner_routes(groups)
     if "managed_prefix" in spec:
         managed = render_tables(managed_view(spec))
         for name in ("Wire.cs", "EventProvider.cs"):

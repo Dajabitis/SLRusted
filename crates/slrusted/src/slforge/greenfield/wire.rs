@@ -88,6 +88,29 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct DoorInteracted {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) door_net_id: u32,
+    pub(crate) collider_id: i32,
+    pub(crate) opened: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<DoorInteracted>() == 40);
+    assert!(core::mem::align_of::<DoorInteracted>() == 8);
+    assert!(core::mem::offset_of!(DoorInteracted, connection_id) == 0);
+    assert!(core::mem::offset_of!(DoorInteracted, net_id) == 4);
+    assert!(core::mem::offset_of!(DoorInteracted, player_id) == 8);
+    assert!(core::mem::offset_of!(DoorInteracted, incarnation) == 16);
+    assert!(core::mem::offset_of!(DoorInteracted, door_net_id) == 24);
+    assert!(core::mem::offset_of!(DoorInteracted, collider_id) == 28);
+    assert!(core::mem::offset_of!(DoorInteracted, opened) == 32);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct DoorRow {
     pub(crate) handle: EntityHandle,
     pub(crate) component: u32,
@@ -109,6 +132,27 @@ const _: () = {
     assert!(core::mem::offset_of!(DoorRow, card_required) == 24);
     assert!(core::mem::offset_of!(DoorRow, damageable) == 28);
     assert!(core::mem::offset_of!(DoorRow, position) == 32);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ElevatorUsed {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) elevator_net_id: u32,
+    pub(crate) collider_id: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ElevatorUsed>() == 32);
+    assert!(core::mem::align_of::<ElevatorUsed>() == 8);
+    assert!(core::mem::offset_of!(ElevatorUsed, connection_id) == 0);
+    assert!(core::mem::offset_of!(ElevatorUsed, net_id) == 4);
+    assert!(core::mem::offset_of!(ElevatorUsed, player_id) == 8);
+    assert!(core::mem::offset_of!(ElevatorUsed, incarnation) == 16);
+    assert!(core::mem::offset_of!(ElevatorUsed, elevator_net_id) == 24);
+    assert!(core::mem::offset_of!(ElevatorUsed, collider_id) == 28);
 };
 
 #[repr(C)]
@@ -310,6 +354,31 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct LockerToggled {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) locker_net_id: u32,
+    pub(crate) chamber: u32,
+    pub(crate) collider_id: i32,
+    pub(crate) opened: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<LockerToggled>() == 40);
+    assert!(core::mem::align_of::<LockerToggled>() == 8);
+    assert!(core::mem::offset_of!(LockerToggled, connection_id) == 0);
+    assert!(core::mem::offset_of!(LockerToggled, net_id) == 4);
+    assert!(core::mem::offset_of!(LockerToggled, player_id) == 8);
+    assert!(core::mem::offset_of!(LockerToggled, incarnation) == 16);
+    assert!(core::mem::offset_of!(LockerToggled, locker_net_id) == 24);
+    assert!(core::mem::offset_of!(LockerToggled, chamber) == 28);
+    assert!(core::mem::offset_of!(LockerToggled, collider_id) == 32);
+    assert!(core::mem::offset_of!(LockerToggled, opened) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct PickupRow {
     pub(crate) handle: EntityHandle,
     pub(crate) item_type: i32,
@@ -446,9 +515,12 @@ pub(crate) struct Events {
     pub(crate) generator_unlocked: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorUnlocked) -> i32>,
     pub(crate) generator_door_toggled: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorDoorToggled) -> i32>,
     pub(crate) generator_activation_stopped: Option<unsafe extern "C" fn(*mut c_void, *const GeneratorActivationStopped) -> i32>,
+    pub(crate) door_interacted: Option<unsafe extern "C" fn(*mut c_void, *const DoorInteracted) -> i32>,
+    pub(crate) elevator_used: Option<unsafe extern "C" fn(*mut c_void, *const ElevatorUsed) -> i32>,
+    pub(crate) locker_toggled: Option<unsafe extern "C" fn(*mut c_void, *const LockerToggled) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 96);
+    assert!(core::mem::size_of::<Events>() == 120);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -460,6 +532,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, generator_unlocked) == 72);
     assert!(core::mem::offset_of!(Events, generator_door_toggled) == 80);
     assert!(core::mem::offset_of!(Events, generator_activation_stopped) == 88);
+    assert!(core::mem::offset_of!(Events, door_interacted) == 96);
+    assert!(core::mem::offset_of!(Events, elevator_used) == 104);
+    assert!(core::mem::offset_of!(Events, locker_toggled) == 112);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

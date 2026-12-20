@@ -107,6 +107,33 @@
       ["u32", "generator_net_id"],
       ["i32", "via_cancel_button"]
     ],
+    "DoorInteracted": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "door_net_id"],
+      ["i32", "collider_id"],
+      ["i32", "opened"]
+    ],
+    "ElevatorUsed": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "elevator_net_id"],
+      ["i32", "collider_id"]
+    ],
+    "LockerToggled": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "locker_net_id"],
+      ["u32", "chamber"],
+      ["i32", "collider_id"],
+      ["i32", "opened"]
+    ],
     "EntityHandle": [
       ["u32", "id"],
       ["u32", "generation"]
@@ -148,7 +175,18 @@
     {"name": "GeneratorUnlocked", "payload": "GeneratorUnlocked", "required": false, "publishes_interest": false},
     {"name": "GeneratorDoorToggled", "payload": "GeneratorDoorToggled", "required": false, "publishes_interest": false},
     {"name": "GeneratorActivationStopped", "payload": "GeneratorActivationStopped", "required": false, "publishes_interest": false}
+,
+    {"name": "DoorInteracted", "payload": "DoorInteracted", "required": false, "publishes_interest": false},
+    {"name": "ElevatorUsed", "payload": "ElevatorUsed", "required": false, "publishes_interest": false},
+    {"name": "LockerToggled", "payload": "LockerToggled", "required": false, "publishes_interest": false}
   ],
+  "owner_notification_groups": {
+    "facility_cohort": ["DoorInteracted", "ElevatorUsed", "LockerToggled"],
+    "generator_cohort": [
+      "GeneratorStarted", "GeneratorEngaged", "GeneratorUnlocked",
+      "GeneratorDoorToggled", "GeneratorActivationStopped"
+    ]
+  },
   "services": [
     {"name": "TryGetEffectiveViewPosition", "shape": "read", "handle": "EntityHandle", "result": "Vec3f", "required": false},
     {"name": "SetEventInterestWord", "shape": "interest_word", "required": false},

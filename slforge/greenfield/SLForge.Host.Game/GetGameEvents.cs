@@ -20,12 +20,21 @@ public static unsafe partial class GameIngress
                 return (int)GameOwnerStatus.InternalError;
             if (output == null || capacity < 8) return (int)GameOwnerStatus.InvalidOutput;
 
-            bool cohort = owner.GeneratorCohortEnabled && capacity >= (nuint)sizeof(Events);
+            bool cohort = owner.GeneratorCohortEnabled && capacity >= 96;
+            bool facility = owner.FacilityCohortEnabled && capacity >= 120;
             // Never advertise a fragment of the private cohort or change the default 56-byte table.
-            nuint bound = cohort ? (nuint)sizeof(Events) : (nuint)56;
+            nuint bound = facility ? (nuint)120 : cohort ? (nuint)96 : (nuint)56;
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
             Events advertised = EventProvider.Create();
+            if (!cohort)
+            {
+                advertised.GeneratorStarted = null;
+                advertised.GeneratorEngaged = null;
+                advertised.GeneratorUnlocked = null;
+                advertised.GeneratorDoorToggled = null;
+                advertised.GeneratorActivationStopped = null;
+            }
             if (owner.EventInterest is null) advertised.PlayerHealed = null;
             Events prefix = default;
             Buffer.MemoryCopy(&advertised, &prefix, (long)sizeof(Events), (long)used);
