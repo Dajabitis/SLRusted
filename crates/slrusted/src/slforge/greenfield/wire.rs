@@ -154,6 +154,23 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct CustomEffectProposal {
+    pub(crate) intensity: f32,
+    pub(crate) duration: f32,
+    pub(crate) heal_per_sec: f32,
+    pub(crate) cancelled: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<CustomEffectProposal>() == 16);
+    assert!(core::mem::align_of::<CustomEffectProposal>() == 4);
+    assert!(core::mem::offset_of!(CustomEffectProposal, intensity) == 0);
+    assert!(core::mem::offset_of!(CustomEffectProposal, duration) == 4);
+    assert!(core::mem::offset_of!(CustomEffectProposal, heal_per_sec) == 8);
+    assert!(core::mem::offset_of!(CustomEffectProposal, cancelled) == 12);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct DoorInteracted {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -862,9 +879,10 @@ pub(crate) struct Events {
     pub(crate) item_removed: Option<unsafe extern "C" fn(*mut c_void, *const ItemRemovedPostV1) -> i32>,
     pub(crate) attachment_changed: Option<unsafe extern "C" fn(*mut c_void, *const AttachmentChangedPostV1) -> i32>,
     pub(crate) item_use_completed: Option<unsafe extern "C" fn(*mut c_void, *const ItemUseCompletedV1, *const u8, *const u8) -> i32>,
+    pub(crate) before_custom_effect_applied: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1, *const u8, i32, *mut CustomEffectProposal) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 296);
+    assert!(core::mem::size_of::<Events>() == 304);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -901,6 +919,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, item_removed) == 272);
     assert!(core::mem::offset_of!(Events, attachment_changed) == 280);
     assert!(core::mem::offset_of!(Events, item_use_completed) == 288);
+    assert!(core::mem::offset_of!(Events, before_custom_effect_applied) == 296);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

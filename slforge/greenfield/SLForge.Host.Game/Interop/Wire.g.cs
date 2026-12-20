@@ -100,6 +100,15 @@ internal struct ConnectionOpeningProposal
     [FieldOffset(0)] internal int Cancelled;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 16)]
+internal struct CustomEffectProposal
+{
+    [FieldOffset(0)] internal float Intensity;
+    [FieldOffset(4)] internal float Duration;
+    [FieldOffset(8)] internal float HealPerSec;
+    [FieldOffset(12)] internal int Cancelled;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct DoorInteracted
 {
@@ -495,6 +504,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, ItemRemovedPostV1*, int> ItemRemoved;
     internal delegate* unmanaged[Cdecl]<nint, AttachmentChangedPostV1*, int> AttachmentChanged;
     internal delegate* unmanaged[Cdecl]<nint, ItemUseCompletedV1*, byte*, byte*, int> ItemUseCompleted;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, byte*, int, CustomEffectProposal*, int> BeforeCustomEffectApplied;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

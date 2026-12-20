@@ -152,6 +152,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let opening_requested = std::env::var_os("SLFORGE_PRIVATE_CONNECTION_OPENING")
             .is_some_and(|value| value == "1");
+        let custom_effect_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT")
+            .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -218,6 +220,7 @@ impl ManagedRuntime {
         if round_requested && !events.has_round_offer() {
             return Err("private Greenfield round cohort requested but its full event prefix is unsupported".into());
         }
+        let custom_effect_admitted = super::before_custom_effect::admit(custom_effect_requested, &events)?;
         let opening_admitted = super::connection_opening::admit(opening_requested, &events)?;
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
@@ -342,6 +345,14 @@ impl ManagedRuntime {
             }?;
             self.routes.push(route);
         }
+        if custom_effect_admitted && !self.sealed_empty_roster {
+            let route = unsafe {
+                super::before_custom_effect::subscribe(
+                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                )
+            }?;
+            self.routes.push(route);
+        }
         self.bound = Some(events);
         Ok(())
     }
@@ -357,6 +368,11 @@ impl ManagedRuntime {
             table.connection_opening.is_some(),
             table.pocket_dimension_captured.is_some() && table.pocket_dimension_escaped.is_some()
                 && table.pocket_dimension_failed.is_some()))
+    }
+
+    #[cfg(test)]
+    pub(in crate::slforge) fn before_custom_effect_test_offer(&self) -> Option<(u32, bool, bool)> {
+        self.bound.as_ref().map(|t| (t.bytes, t.before_custom_effect_applied.is_some(), t.item_use_completed.is_some()))
     }
 
     pub(in crate::slforge) fn routes_label(&self) -> &'static str {

@@ -36,6 +36,8 @@ public sealed class GameHost
         PocketPostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_POCKET_POST") == "1";
         ConnectionOpeningEnabled = native is not null &&
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_CONNECTION_OPENING") == "1";
+        BeforeCustomEffectEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT") == "1";
         Plugins = new PluginManager<Plugin>(bind ?? BindNativeSession);
         if (native?.HasEventInterestPublisher == true)
             EventInterest = new GameEventInterest(Plugins, native, recordFailure);
@@ -45,7 +47,7 @@ public sealed class GameHost
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled, ItemLifecyclePostEnabled, PocketPostEnabled, ConnectionOpeningEnabled, InventoryStatePostEnabled, ItemUseCompletedEnabled);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled, ItemLifecyclePostEnabled, PocketPostEnabled, ConnectionOpeningEnabled, InventoryStatePostEnabled, ItemUseCompletedEnabled, BeforeCustomEffectEnabled);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
@@ -64,6 +66,7 @@ public sealed class GameHost
     internal GameEventInterest? EventInterest { get; }
     internal bool GeneratorCohortEnabled { get; }
     internal bool ConnectionOpeningEnabled { get; }
+    internal bool BeforeCustomEffectEnabled { get; }
     internal bool BeforeDamageEnabled { get; }
     internal bool FacilityCohortEnabled { get; }
     internal bool RoundCohortEnabled { get; }

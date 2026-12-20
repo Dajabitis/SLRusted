@@ -45,6 +45,7 @@ internal static unsafe class EventProvider
         ItemRemoved = &GameIngress.ItemRemoved,
         AttachmentChanged = &GameIngress.AttachmentChanged,
         ItemUseCompleted = &GameIngress.ItemUseCompleted,
+        BeforeCustomEffectApplied = null,
     };
 
     internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)

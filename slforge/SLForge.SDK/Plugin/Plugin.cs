@@ -98,6 +98,14 @@ public abstract partial class Plugin
         if (handler.Method.DeclaringType != typeof(Plugin)) LegacyConnectionOpening = handler;
     }
 
+    internal Action<BeforeCustomEffectAppliedEvent>? LegacyBeforeCustomEffectApplied { get; private set; }
+
+    internal void BindBeforeCustomEffectLegacy()
+    {
+        Action<BeforeCustomEffectAppliedEvent> handler = OnBeforeCustomEffectApplied;
+        if (handler.Method.DeclaringType != typeof(Plugin)) LegacyBeforeCustomEffectApplied = handler;
+    }
+
     internal void BindBeforeDamageLegacy()
     {
         Action<BeforeDamageEvent> handler = OnBeforeDamage;

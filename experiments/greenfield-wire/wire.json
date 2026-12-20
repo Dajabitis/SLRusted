@@ -26,6 +26,7 @@
     }
   },
   "records": {
+    "CustomEffectProposal": [["f32","intensity"],["f32","duration"],["f32","heal_per_sec"],["i32","cancelled"]],
     "ConnectionOpeningInput": [["i32", "connection_id"]],
     "ConnectionOpeningProposal": [["i32", "cancelled"]],
     "ItemPickedUp": [
@@ -743,7 +744,8 @@
     {"name":"ItemSelected","payload":"ItemSelectedPostV1","required":false,"publishes_interest":false},
     {"name":"ItemRemoved","payload":"ItemRemovedPostV1","required":false,"publishes_interest":false},
     {"name":"AttachmentChanged","payload":"AttachmentChangedPostV1","required":false,"publishes_interest":false},
-    {"name":"ItemUseCompleted","shape":"borrowed_utf8_pair","payload":"ItemUseCompletedV1","required":false,"publishes_interest":false}
+    {"name":"ItemUseCompleted","shape":"borrowed_utf8_pair","payload":"ItemUseCompletedV1","required":false,"publishes_interest":false},
+    {"name":"BeforeCustomEffectApplied","shape":"staged_decision_utf8","input":"PlayerIdentityV1","proposal":"CustomEffectProposal","required":false}
   ],
   "owner_notification_groups": {
     "item_use_completed": ["ItemUseCompleted"],

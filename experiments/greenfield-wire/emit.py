@@ -109,7 +109,7 @@ def validate(spec):
             elif group == "notifications" and row.get("shape") == "owner_notification":
                 parameters, keys = (), {"shape"}
                 require(row.get("required") is False, "owner-only notification must be optional")
-            elif group == "notifications" and row.get("shape") == "staged_decision":
+            elif group == "notifications" and row.get("shape") in {"staged_decision", "staged_decision_utf8"}:
                 parameters, keys = ("input", "proposal"), {"shape", "input", "proposal"}
                 require("DecisionStatus" in statuses, "staged decision needs DecisionStatus")
                 require(row.get("required") is False, "staged decision must be optional")
@@ -260,7 +260,7 @@ def managed_view(spec):
     notifications = through(spec["notifications"], ends["notifications"])
     services = through(service_rows(spec), ends["services"])
     records = {row["payload"] for row in notifications if "payload" in row}
-    decisions = [row for row in notifications if row.get("shape") == "staged_decision"]
+    decisions = [row for row in notifications if row.get("shape") in {"staged_decision", "staged_decision_utf8"}]
     for row in decisions:
         records.update((row["input"], row["proposal"]))
     for row in services:
@@ -399,9 +399,12 @@ def render_tables(spec):
         for row in rows:
             if row.get("shape") in {"owner_proof", "owner_notification"}:
                 ra, ca = "", ""
-            elif row.get("shape") == "staged_decision":
+            elif row.get("shape") in {"staged_decision", "staged_decision_utf8"}:
                 ra = f'*const {row["input"]}, *mut {row["proposal"]}'
                 ca = f'{row["input"]}*, {row["proposal"]}*'
+                if row["shape"] == "staged_decision_utf8":
+                    ra = f'*const {row["input"]}, *const u8, i32, *mut {row["proposal"]}'
+                    ca = f'{row["input"]}*, byte*, int, {row["proposal"]}*'
             elif row.get("shape") == "borrowed_utf8_pair":
                 ra = f'*const {row["payload"]}, *const u8, *const u8'
                 ca = f'{row["payload"]}*, byte*, byte*'
@@ -447,7 +450,7 @@ def render_tables(spec):
     cp += ["    internal static Events Create() => new()", "    {", "        Bytes = (uint)sizeof(Events),",
            f"        Major = {major},"]
     for row in spec["notifications"]:
-        target = "null" if row.get("shape") == "staged_decision" else f'&GameIngress.{row["name"]}'
+        target = "null" if row.get("shape") in {"staged_decision", "staged_decision_utf8"} else f'&GameIngress.{row["name"]}'
         cp.append(f'        {row["name"]} = {target},')
     cp += ["    };"]
     for name, (end, members) in offers.items():
