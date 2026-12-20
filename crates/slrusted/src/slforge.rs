@@ -1515,7 +1515,7 @@ impl Runtime {
                 self.game_api = Some(api);
                 let live = self.greenfield.insert(owner);
                 live.start(game, scopes, server.plugin_events())?;
-                crate::log("SLForge: greenfield startup complete; committed ADS comes from the greenfield host");
+                crate::log(format!("SLForge: greenfield startup complete; managed routes: {}", live.routes_label()));
                 return Ok(());
             }
             #[cfg(not(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little")))]
@@ -1684,6 +1684,13 @@ impl Runtime {
             .unwrap_or_default()
     }
 
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    pub(crate) fn flush_event_interest(&mut self) {
+        if let Some(owner) = &mut self.greenfield {
+            owner.flush_event_interest();
+        }
+    }
+
     pub fn has_pending_work(&self) -> bool {
         self.host
             .as_ref()
@@ -1723,9 +1730,9 @@ impl Runtime {
         }
         let subcommand = words.next().map(str::to_ascii_lowercase);
         #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
-        if self.greenfield.is_some() {
+        if let Some(owner) = &self.greenfield {
             match (subcommand.as_deref(), words.next()) {
-                (Some("status"), None) => crate::log("SLForge: greenfield managed backend; ADS route"),
+                (Some("status"), None) => crate::log(format!("SLForge: greenfield managed routes: {}", owner.routes_label())),
                 (Some("costs"), None) => self.report_costs(),
                 _ => crate::log("SLForge: this greenfield backend only exposes status and costs"),
             }

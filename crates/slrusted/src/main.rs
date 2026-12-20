@@ -4629,6 +4629,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             physics_was_settled,
             physics_settled,
         ) {
+            // Poll once per gameplay tick, not once per network iteration or event.
+            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            if let Some(runtime) = &mut slforge {
+                runtime.flush_event_interest();
+            }
             if adaptive_physics {
                 let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
                 session.set_pickup_physics_deadline(frame_start + period);

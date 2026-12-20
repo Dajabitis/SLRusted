@@ -33,6 +33,10 @@ pub(super) fn observe_crossing(host: &OwnerCallbacks, event: &wire::PlayerHealed
     CROSSINGS.with_borrow_mut(|rows| rows.push((host.game_state_allowed(), status, payload)));
 }
 
+pub(in crate::slforge) fn take_crossings() -> Vec<(bool, i32, String)> {
+    CROSSINGS.with_borrow_mut(std::mem::take)
+}
+
 fn path(key: &str) -> PathBuf {
     let path = PathBuf::from(std::env::var_os(key).expect(key));
     assert!(path.is_absolute() && path.is_file(), "{key}");
@@ -120,7 +124,9 @@ pub(in crate::slforge) fn run(host: &Arc<Host>, game: *mut ()) {
     let interested = subscriptions != 0;
     assert_eq!(published, if interested { HEALED } else { 0 });
     let mut bus = EventBus::default();
-    let registration = unsafe { events::subscribe_healed(&mut bus, &host.owner_callbacks(), &bound, &owner) }.unwrap().unwrap();
+    let lifetime = Arc::new(());
+    let registration = unsafe { events::subscribe_healed(&mut bus, &host.owner_callbacks(), &bound, &owner,
+        Arc::downgrade(&lifetime)) }.unwrap().unwrap();
     assert!(!host.game_state_allowed());
     assert!(CROSSINGS.with_borrow(Vec::is_empty));
     assert_eq!(bus.dispatch(&mut event), 1);

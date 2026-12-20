@@ -60,6 +60,7 @@ pub(super) unsafe fn subscribe_healed(
     callbacks: &Arc<OwnerCallbacks>,
     table: &Arc<wire::Events>,
     owner: &interest::EventInterestOwner,
+    lifetime: std::sync::Weak<()>,
 ) -> Result<Option<SubscriptionId>, String> {
     validate_healed_interest(table.player_healed.is_some(), owner.snapshot())?;
     let Some(notify) = table.player_healed else { return Ok(None) };
@@ -67,9 +68,9 @@ pub(super) unsafe fn subscribe_healed(
     let callbacks = Arc::downgrade(callbacks);
     let word = owner.reader();
     let token = owner.token().addr();
-    let subscription = bus.subscribe(move |event: &mut PlayerHealed| {
+    let subscription = bus.subscribe_scoped(None, 0, lifetime, move |event: &mut PlayerHealed| {
         let Some(word) = word.upgrade() else { return };
-        if word.load(Ordering::Acquire) & interest::HEALED == 0 {
+        if !interest::should_deliver_healed(word.load(Ordering::Acquire)) {
             return;
         }
         let (Some(_provider), Some(callbacks)) = (table.upgrade(), callbacks.upgrade()) else { return };

@@ -1,7 +1,7 @@
 use super::interest::EventInterestOwner;
 use super::{events, prefix, provider, wire};
 use core::ffi::c_void;
-use netcorehost::{hostfxr::ManagedFunction, pdcstr};
+use netcorehost::{hostfxr::{AssemblyDelegateLoader, ManagedFunction}, pdcstr};
 use sl_config::slforge::ManagedScope;
 use sl_plugin_api::{EventBus, FirearmAdsChanged, SubscriptionId};
 use slforge_inprocess::cost::{self, CostRegistry, CostSnapshot};
@@ -14,6 +14,7 @@ type Start = unsafe extern "system" fn(isize, isize, *const c_void, usize, *cons
 type Get = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
 type SetCost = unsafe extern "system" fn(isize, usize, CostSinkFn) -> i32;
 type Stop = unsafe extern "system" fn(isize) -> i32;
+type FlushInterest = unsafe extern "system" fn(isize) -> i32;
 
 // Only InternalError can leave this attempt partly created. AlreadyBound belongs to somebody else.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +36,10 @@ pub(in crate::slforge) struct ManagedRuntime {
     cost_token: usize,
     bound: Option<Arc<wire::Events>>,
     lifetime: Option<Arc<()>>,
-    subscription: Option<SubscriptionId>,
+    routes: Vec<SubscriptionId>,
+    loader: AssemblyDelegateLoader,
+    flush_interest: Option<ManagedFunction<FlushInterest>>,
+    last_flush_error: Option<i32>,
     state: ManagedState,
 }
 
@@ -72,7 +76,8 @@ impl ManagedRuntime {
         let cost_token = cost::issue_sink(Arc::clone(&costs))?;
         Ok(Self {
             callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
-            start, get, stop, bound: None, lifetime: None, subscription: None,
+            start, get, stop, bound: None, lifetime: None, routes: Vec::new(),
+            loader, flush_interest: None, last_flush_error: None,
             state: ManagedState::NotStarted,
         })
     }
@@ -139,19 +144,55 @@ impl ManagedRuntime {
         if events.firearm_ads_changed.is_none() {
             return Err("this greenfield configuration requires committed firearm ADS".into());
         }
+        if events.player_healed.is_some() {
+            let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
+            self.flush_interest = Some(self.loader
+                .get_function_with_unmanaged_callers_only::<FlushInterest>(name, pdcstr!("FlushEventInterest"))
+                .map_err(|why| format!("PlayerHealed requires FlushEventInterest: {why}"))?);
+        }
         let lifetime = Arc::new(());
-        self.subscription = Some(unsafe { subscribe_ads(bus, self.callbacks.view(), &events,
-            self.events.token(), Arc::downgrade(&lifetime)) }?);
+        let scope = Arc::downgrade(&lifetime);
         self.lifetime = Some(lifetime);
+        // Keep each successful subscription immediately, including when a later registration fails.
+        self.routes.push(unsafe { subscribe_ads(bus, self.callbacks.view(), &events,
+            self.events.token(), scope.clone()) }?);
+        if let Some(id) = unsafe {
+            events::subscribe_healed(bus, self.callbacks.view(), &events, &self.events, scope)
+        }? {
+            self.routes.push(id);
+        }
         self.bound = Some(events);
         Ok(())
+    }
+
+    pub(in crate::slforge) fn routes_label(&self) -> &'static str {
+        if self.flush_interest.is_some() { "ADS and PlayerHealed" } else { "ADS" }
+    }
+
+    /// A worker may change its subscriptions; only the owner thread can publish that new mask.
+    pub(in crate::slforge) fn flush_event_interest(&mut self) {
+        let Some(flush) = &self.flush_interest else { return };
+        // SAFETY: token and delegate belong to this started owner. No game-state borrow is exposed.
+        let status = unsafe { flush(self.events.token().addr() as isize) };
+        let error = (status != 0).then_some(status);
+        if self.last_flush_error != error {
+            self.events.set_poll_failed(error.is_some());
+            if let Some(code) = error {
+                crate::log(format!("SLForge: event interest refresh failed ({code}); retrying next gameplay tick"));
+            }
+            self.last_flush_error = error;
+        }
     }
 
     pub(in crate::slforge) fn stop(&mut self, bus: Option<&mut EventBus>) -> Result<bool, String> {
         self.callbacks.retire_if_idle()?;
         self.lifetime = None;
-        if let (Some(bus), Some(id)) = (bus, self.subscription.take()) {
-            bus.unsubscribe(id);
+        self.flush_interest = None;
+        if let Some(bus) = bus {
+            for id in self.routes.drain(..).rev() { bus.unsubscribe(id); }
+        } else {
+            // The expired scope makes each handler inert; the event bus prunes it on dispatch.
+            self.routes.clear();
         }
         self.bound = None;
         match self.state {

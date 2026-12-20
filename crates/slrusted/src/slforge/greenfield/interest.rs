@@ -6,6 +6,13 @@ use std::sync::{Arc, Weak};
 
 pub(super) const HEALED: u64 = 1 << (EventSlot::PlayerHealed as u32);
 const UNPUBLISHED: u64 = 1 << 63;
+// A failed owner poll cannot prove there are no subscribers. Fail open to the managed roster
+// until it synchronizes again. Only the native owner uses this bit; it is never accepted on the wire.
+const POLL_FAILED: u64 = 1 << 62;
+
+pub(super) fn should_deliver_healed(word: u64) -> bool {
+    word & (HEALED | POLL_FAILED) != 0
+}
 
 /// Owner-thread registration. Subscriptions keep only a weak view of this particular owner's word.
 pub(super) struct EventInterestOwner {
@@ -25,8 +32,16 @@ impl EventInterestOwner {
     }
 
     pub(super) fn snapshot(&self) -> Option<u64> {
-        let bits = self.published.load(Ordering::Acquire);
+        let bits = self.published.load(Ordering::Acquire) & !POLL_FAILED;
         (bits != UNPUBLISHED).then_some(bits)
+    }
+
+    pub(super) fn set_poll_failed(&self, failed: bool) {
+        if failed {
+            self.published.fetch_or(POLL_FAILED, Ordering::AcqRel);
+        } else {
+            self.published.fetch_and(!POLL_FAILED, Ordering::AcqRel);
+        }
     }
 
     pub(super) fn reader(&self) -> Weak<AtomicU64> {
@@ -72,7 +87,8 @@ pub(super) unsafe extern "C" fn set_event_interest_word(
     if index != 0 || mask & !HEALED != 0 {
         return InterestStatus::InvalidArgument as i32;
     }
-    word.store(mask, Ordering::Release);
+    // A publisher may run during a retry. Only a successful owner poll clears a pending fault.
+    let _ = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| Some((old & POLL_FAILED) | mask));
     InterestStatus::Ok as i32
 }
 
@@ -80,6 +96,27 @@ pub(super) unsafe extern "C" fn set_event_interest_word(
 mod tests {
     use super::*;
     use super::super::super::{resolve_token, TokenKind};
+
+    #[test]
+    fn failed_refresh_cannot_turn_stale_zero_into_a_false_negative() {
+        let owner = EventInterestOwner::new().unwrap();
+        let observed = owner.reader().upgrade().unwrap();
+        let publish = |mask| unsafe { set_event_interest_word(owner.token(), 0, mask) };
+        assert_eq!(publish(0), InterestStatus::Ok as i32);
+        assert!(!should_deliver_healed(observed.load(Ordering::Acquire)));
+        owner.set_poll_failed(true);
+        assert_eq!(owner.snapshot(), Some(0));
+        assert!(should_deliver_healed(observed.load(Ordering::Acquire)));
+        assert_eq!(publish(POLL_FAILED), InterestStatus::InvalidArgument as i32);
+        assert_eq!(publish(0), InterestStatus::Ok as i32);
+        assert!(should_deliver_healed(observed.load(Ordering::Acquire)));
+        owner.set_poll_failed(false);
+        assert!(!should_deliver_healed(observed.load(Ordering::Acquire)));
+        assert_eq!(publish(HEALED), InterestStatus::Ok as i32);
+        owner.set_poll_failed(true);
+        owner.set_poll_failed(false);
+        assert!(should_deliver_healed(observed.load(Ordering::Acquire)));
+    }
 
     #[test]
     fn word_is_published_by_its_live_owner_only() {
