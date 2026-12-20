@@ -1,0 +1,24 @@
+{
+  "major": 1,
+  "records": {
+    "ItemPickedUp": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "serial"],
+      ["i32", "item_type"],
+      ["u32", "pickup_net_id"],
+      ["u32", "previous_serial"],
+      ["i32", "previous_type"],
+      ["i32", "source"],
+      ["i32", "from_locker"],
+      ["i32", "reason"],
+      ["i32", "cause"]
+    ]
+  },
+  "notifications": [
+    {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true}
+  ],
+  "reads": []
+}
