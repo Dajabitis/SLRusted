@@ -1,7 +1,7 @@
 //! Standard Rust test source. No game, managed runtime, network or external crate.
 #[path = "expected/wire.rs"]
 mod wire;
-mod prefix;
+#[path = "../../crates/slrusted/src/slforge/greenfield/prefix.rs"] mod prefix;
 
 use core::{ffi::c_void, mem::size_of, sync::atomic::{AtomicUsize, Ordering}};
 use prefix::{bind_events, BindError};
