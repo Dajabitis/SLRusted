@@ -42,8 +42,8 @@ public static class PluginNotifications
         // Require CLR type initialization, including every SDK key above, before the first seal.
     }
 
-    // Every generation indexes the same immutable catalog. The lock is used only at startup,
-    // never to publish or subscribe; slots are SDK-local and are not wire IDs.
+    // Declaration and generation construction share this lock; publication and subscription do not.
+    // All generations index the same SDK-local slots, which are never wire IDs.
     internal static int SealAndGetCount()
     {
         lock (catalogGate)

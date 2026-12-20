@@ -4,8 +4,8 @@
 
 ## Create and install
 
-1. Use a project targeting the matching SLForge SDK. For embedded packaging, start from [the embedded project template](../../SLForge.ManifestTool/templates/EmbeddedPlugin.csproj.example), reference the matching SDK, and point the template's import at the installed ManifestTool targets. Put the example source in the project.
-2. Set `SLForgePluginId` to `example.aim-counter` and `SLForgePluginEntryType` to `Example.AimCounterPlugin`. The ID belongs in the manifest settings, not in the C# class or DLL file name. The template embeds the manifest; do not maintain a second JSON.
+1. Open [AimCounterPlugin.csproj](AimCounterPlugin.csproj). In the configured developer shell, `SLForgeSdkAssembly` is the full path to the matching SDK DLL and `SLForgeInstalledTargets` is the installed ManifestTool directory. The checked-in project already has the source and imports the standard [embedded targets](../../SLForge.ManifestTool/SLForge.EmbeddedManifest.targets); no project edit is needed for this example.
+2. A normal build of that project requests ID `example.aim-counter` and entry type `Example.AimCounterPlugin`. Both values are set in one place in the project. Its SDK reference is not private-copied; the manifest is embedded during the build. Do not maintain a second JSON.
 3. On a server configured for this experimental embedded format, deploy the resulting plugin DLL into `Plugins/`. A library that the plugin actually needs goes into `Dependencies/`, not beside the plugin as another candidate. The example needs no private library. The server supplies the SDK: do not ship a private copy.
 
 This directory is source, not a built distribution. The same file is linked by the existing SDK test project. The example uses the experimental SDK; compatibility with an old installed SDK is not implied.

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <SLForgeEmbedPluginManifest>true</SLForgeEmbedPluginManifest>
+    <SLForgePluginId>example.aim-counter</SLForgePluginId>
+    <SLForgePluginEntryType>Example.AimCounterPlugin</SLForgePluginEntryType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(SLForgeSdkAssembly)" Private="false" />
+  </ItemGroup>
+  <Import Project="$(SLForgeInstalledTargets)/SLForge.EmbeddedManifest.targets" />
+</Project>
