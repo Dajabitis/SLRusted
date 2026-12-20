@@ -20,13 +20,17 @@ internal static unsafe partial class Program
             VerifyScopedNativeReadSemantics();
             return;
         }
-        if (args.Length != 0)
+        if (args is ["--pickup-wire"])
         {
-            if (args.Length != 3 || args[0] != "--aim-counter-reload" || !Path.IsPathFullyQualified(args[1]))
-                throw new ArgumentException("Expected --aim-counter-reload <absolute package scope> <SHA-256>.");
-            VerifyAimCounterPackage(args[1], args[2]);
+            PickupContracts.Run();
             return;
         }
+        if (args is ["--aim-counter-reload", var package, var digest] && Path.IsPathFullyQualified(package))
+        {
+            VerifyAimCounterPackage(package, digest);
+            return;
+        }
+        if (args.Length != 0) throw new ArgumentException("Unknown game contract selector or missing absolute package scope.");
 
         var failures = new List<Exception>();
         var attempts = new List<string>();
