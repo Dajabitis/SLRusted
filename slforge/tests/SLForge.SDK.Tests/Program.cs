@@ -96,6 +96,12 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} grouped item-use assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_CAPTURE_INFLIGHT_ONLY") == "1")
+            {
+                StagedCaptureInFlightTests();
+                Console.WriteLine($"PASS: {assertions} staged capture in-flight assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_ROOM_ZONE_AND_FOG_ONLY") == "1")
             {
                 RoomKnownZoneTests();
