@@ -5,6 +5,18 @@ Named backend. It does not record a new functional run or timing result.
 The last verified experimental startup baseline is `f93adcc4`; the pinned
 Embedded candidate `17fb1ea4` and previous releases are not changed.
 
+## Event matrix
+
+See [slforge-event-migration.csv](slforge-event-migration.csv): 82 public game
+events, 77 stable numeric IDs, 79 Named ABI entries (player/connection lifecycle
+multiplexes kinds). Each row includes the old route, installed or source-only
+new route, evidence and removal eligibility. Stable IDs are never reassigned.
+
+For a new event or a route status change, update its row in the same source
+commit. Keep the last actually executed result distinct from inspected source,
+future test recipes and a fixture-only ABI slot. Audit command, service, policy
+and native-only hooks separately; they are not extra public event IDs.
+
 ## One owner, then removal
 
 1. Migrate one route at a time. An installed backend takes exclusive ownership
