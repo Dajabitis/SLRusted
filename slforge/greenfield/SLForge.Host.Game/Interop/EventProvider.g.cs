@@ -41,6 +41,9 @@ internal static unsafe class EventProvider
         PocketDimensionEscaped = &GameIngress.PocketDimensionEscaped,
         PocketDimensionFailed = &GameIngress.PocketDimensionFailed,
         ConnectionOpening = null,
+        ItemSelected = &GameIngress.ItemSelected,
+        ItemRemoved = &GameIngress.ItemRemoved,
+        AttachmentChanged = &GameIngress.AttachmentChanged,
     };
 
     internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)
@@ -77,6 +80,15 @@ internal static unsafe class EventProvider
         if (enabled && capacity >= 160) return 160;
         events.PlayerAdded = null;
         events.PlayerJoined = null;
+        return 0;
+    }
+
+    internal static nuint OfferInventoryStatePost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 288) return 288;
+        events.ItemSelected = null;
+        events.ItemRemoved = null;
+        events.AttachmentChanged = null;
         return 0;
     }
 

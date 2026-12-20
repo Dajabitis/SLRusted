@@ -16,6 +16,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyScp914RetiredOffer();
         VerifyItemLifecycleRetiredOffer();
         VerifyPocketRetiredOffer();
+        VerifyInventoryStateOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
     }
@@ -256,6 +257,58 @@ internal static unsafe class EmptyRosterContracts
                 offer.PocketDimensionFailed(token, &subject) == (int)NotificationStatus.HostError,
                 "A copied Pocket pointer accepted a valid row after owner retirement");
             Console.WriteLine("PASS: retired Pocket post offer rejects all three copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyInventoryStateOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_INVENTORY_STATE_POST";
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        const nint token = 8631;
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8632, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 287) == 0 && offer.Bytes < 264 &&
+                offer.ItemSelected == null && offer.ItemRemoved == null && offer.AttachmentChanged == null,
+                "Partial InventoryState offer became visible");
+            Check(get(token, &offer, 288) == 0 && offer.Bytes == 288 &&
+                offer.ConnectionOpening == null && offer.PocketDimensionEscaped == null &&
+                offer.ItemSelected != null && offer.ItemRemoved != null && offer.AttachmentChanged != null,
+                "Full InventoryState offer missing");
+            var selected = new ItemSelectedPostV1 { ConnectionId = 1, PreviousSerial = 65536 };
+            var removed = new ItemRemovedPostV1 { ConnectionId = 1, Cause = 5 };
+            var attachments = new AttachmentChangedPostV1 { ConnectionId = 1, Reserved = 1 };
+            Check(offer.ItemSelected(token, &selected) == (int)NotificationStatus.InvalidInput &&
+                offer.ItemRemoved(token, &removed) == (int)NotificationStatus.InvalidInput &&
+                offer.AttachmentChanged(token, &attachments) == (int)NotificationStatus.InvalidInput,
+                "Invalid InventoryState rows accepted by a live owner");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "InventoryState owner did not retire");
+            attached = false;
+            selected.PreviousSerial = 3;
+            removed.Cause = 0;
+            attachments.Reserved = 0;
+            Check(offer.ItemSelected(token, &selected) == (int)NotificationStatus.HostError &&
+                offer.ItemRemoved(token, &removed) == (int)NotificationStatus.HostError &&
+                offer.AttachmentChanged(token, &attachments) == (int)NotificationStatus.HostError,
+                "Retired owner accepted one of its copied callbacks");
+            Console.WriteLine("PASS: InventoryState short/full offers and three retired callbacks");
         }
         finally
         {

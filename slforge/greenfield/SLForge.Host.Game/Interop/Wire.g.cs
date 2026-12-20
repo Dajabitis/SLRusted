@@ -39,6 +39,20 @@ internal enum ReadStatus : int
     HostError = 5,
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct AttachmentChangedPostV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal uint OldCode;
+    [FieldOffset(36)] internal uint NewCode;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 64)]
 internal struct BeforeDamageInput
 {
@@ -223,6 +237,34 @@ internal struct ItemPickedUp
     [FieldOffset(48)] internal int FromLocker;
     [FieldOffset(52)] internal int Reason;
     [FieldOffset(56)] internal int Cause;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct ItemRemovedPostV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal int Cause;
+    [FieldOffset(36)] internal uint ReservedTail;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct ItemSelectedPostV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal uint PreviousSerial;
+    [FieldOffset(36)] internal int PreviousType;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 32)]
@@ -433,6 +475,9 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PocketDimensionEscaped;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PocketDimensionFailed;
     internal delegate* unmanaged[Cdecl]<nint, ConnectionOpeningInput*, ConnectionOpeningProposal*, int> ConnectionOpening;
+    internal delegate* unmanaged[Cdecl]<nint, ItemSelectedPostV1*, int> ItemSelected;
+    internal delegate* unmanaged[Cdecl]<nint, ItemRemovedPostV1*, int> ItemRemoved;
+    internal delegate* unmanaged[Cdecl]<nint, AttachmentChangedPostV1*, int> AttachmentChanged;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

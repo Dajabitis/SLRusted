@@ -38,6 +38,33 @@ pub(crate) enum ReadStatus {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct AttachmentChangedPostV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) old_code: u32,
+    pub(crate) new_code: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<AttachmentChangedPostV1>() == 40);
+    assert!(core::mem::align_of::<AttachmentChangedPostV1>() == 8);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, net_id) == 4);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, player_id) == 8);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, reserved) == 12);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, incarnation) == 16);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, item_type) == 28);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, old_code) == 32);
+    assert!(core::mem::offset_of!(AttachmentChangedPostV1, new_code) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct BeforeDamageInput {
     pub(crate) victim_incarnation: u64,
     pub(crate) attacker_incarnation: u64,
@@ -389,6 +416,60 @@ const _: () = {
     assert!(core::mem::offset_of!(ItemPickedUp, from_locker) == 48);
     assert!(core::mem::offset_of!(ItemPickedUp, reason) == 52);
     assert!(core::mem::offset_of!(ItemPickedUp, cause) == 56);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ItemRemovedPostV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) cause: i32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ItemRemovedPostV1>() == 40);
+    assert!(core::mem::align_of::<ItemRemovedPostV1>() == 8);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, net_id) == 4);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, player_id) == 8);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, reserved) == 12);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, incarnation) == 16);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, item_type) == 28);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, cause) == 32);
+    assert!(core::mem::offset_of!(ItemRemovedPostV1, reserved_tail) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ItemSelectedPostV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) previous_serial: u32,
+    pub(crate) previous_type: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ItemSelectedPostV1>() == 40);
+    assert!(core::mem::align_of::<ItemSelectedPostV1>() == 8);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, net_id) == 4);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, player_id) == 8);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, reserved) == 12);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, incarnation) == 16);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, item_type) == 28);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, previous_serial) == 32);
+    assert!(core::mem::offset_of!(ItemSelectedPostV1, previous_type) == 36);
 };
 
 #[repr(C)]
@@ -746,9 +827,12 @@ pub(crate) struct Events {
     pub(crate) pocket_dimension_escaped: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) pocket_dimension_failed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) connection_opening: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionOpeningInput, *mut ConnectionOpeningProposal) -> i32>,
+    pub(crate) item_selected: Option<unsafe extern "C" fn(*mut c_void, *const ItemSelectedPostV1) -> i32>,
+    pub(crate) item_removed: Option<unsafe extern "C" fn(*mut c_void, *const ItemRemovedPostV1) -> i32>,
+    pub(crate) attachment_changed: Option<unsafe extern "C" fn(*mut c_void, *const AttachmentChangedPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 264);
+    assert!(core::mem::size_of::<Events>() == 288);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -781,6 +865,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, pocket_dimension_escaped) == 240);
     assert!(core::mem::offset_of!(Events, pocket_dimension_failed) == 248);
     assert!(core::mem::offset_of!(Events, connection_opening) == 256);
+    assert!(core::mem::offset_of!(Events, item_selected) == 264);
+    assert!(core::mem::offset_of!(Events, item_removed) == 272);
+    assert!(core::mem::offset_of!(Events, attachment_changed) == 280);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -842,6 +929,12 @@ impl Events {
         self.bytes >= 160
             && self.player_added.is_some()
             && self.player_joined.is_some()
+    }
+    pub(crate) fn has_inventory_state_post_offer(&self) -> bool {
+        self.bytes >= 288
+            && self.item_selected.is_some()
+            && self.item_removed.is_some()
+            && self.attachment_changed.is_some()
     }
     pub(crate) fn has_pocket_post_offer(&self) -> bool {
         self.bytes >= 256

@@ -142,6 +142,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let scp914_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_POST")
             .is_some_and(|value| value == "1");
+        let inventory_state_requested = std::env::var_os("SLFORGE_PRIVATE_INVENTORY_STATE_POST")
+            .is_some_and(|value| value == "1");
         let item_lifecycle_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST")
             .is_some_and(|value| value == "1");
         let pocket_requested = std::env::var_os("SLFORGE_PRIVATE_POCKET_POST")
@@ -195,6 +197,9 @@ impl ManagedRuntime {
         }
         if pocket_requested && !events.has_pocket_post_offer() {
             return Err("private Greenfield pocket post cohort requested but its full event prefix is unsupported".into());
+        }
+        if inventory_state_requested && !events.has_inventory_state_post_offer() {
+            return Err("private Greenfield inventory state post cohort requested but its full event prefix is unsupported".into());
         }
         if item_lifecycle_requested && !events.has_item_lifecycle_post_offer() {
             return Err("private Greenfield item lifecycle post cohort requested but its full event prefix is unsupported".into());
@@ -302,6 +307,11 @@ impl ManagedRuntime {
         if scp914_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_scp914_post(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if inventory_state_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_inventory_state_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if item_lifecycle_requested {

@@ -455,6 +455,9 @@
     "Scp914Activated": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","setting"]],
     "Scp914KnobChanged": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","previous"],["i32","current"]],
     "Scp914CycleCompleted": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","setting"],["i32","mode"]],
+    "ItemSelectedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["u32","previous_serial"],["i32","previous_type"]],
+    "ItemRemovedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","cause"],["u32","reserved_tail"]],
+    "AttachmentChangedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["u32","old_code"],["u32","new_code"]],
     "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
     "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
@@ -735,9 +738,13 @@
     {"name":"PocketDimensionCaptured","payload":"PocketCapturePostV1","required":false,"publishes_interest":false},
     {"name":"PocketDimensionEscaped","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
     {"name":"PocketDimensionFailed","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
-    {"name":"ConnectionOpening","shape":"staged_decision","input":"ConnectionOpeningInput","proposal":"ConnectionOpeningProposal","required":false}
+    {"name":"ConnectionOpening","shape":"staged_decision","input":"ConnectionOpeningInput","proposal":"ConnectionOpeningProposal","required":false},
+    {"name":"ItemSelected","payload":"ItemSelectedPostV1","required":false,"publishes_interest":false},
+    {"name":"ItemRemoved","payload":"ItemRemovedPostV1","required":false,"publishes_interest":false},
+    {"name":"AttachmentChanged","payload":"AttachmentChangedPostV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "inventory_state_post": ["ItemSelected","ItemRemoved","AttachmentChanged"],
     "pocket_post": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],
     "item_lifecycle_post": ["ItemUseStarted","ItemUseActivated","ItemUseCancelled","ReloadStarted","ReloadCompleted","ReloadCancelled"],
     "scp914_post": ["Scp914Activated","Scp914KnobChanged","Scp914CycleCompleted"],
@@ -778,6 +785,7 @@
       "PlayerAdded",
       "PlayerJoined"
     ],
+    "InventoryStatePost": ["ItemSelected","ItemRemoved","AttachmentChanged"],
     "PocketPost": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],
     "ItemLifecyclePost": ["ItemUseStarted", "ItemUseActivated", "ItemUseCancelled", "ReloadStarted", "ReloadCompleted", "ReloadCancelled"],
     "Scp914Post": [
