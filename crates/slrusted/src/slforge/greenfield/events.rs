@@ -85,6 +85,25 @@ pub(super) unsafe fn subscribe_notification<E: Send + 'static>(
     }).map_err(|error| error.to_string())
 }
 
+/// # Safety
+/// The typed callback and context must belong to this exact live owner and
+/// permit a synchronous borrow of the supplied payload.
+unsafe fn forward_item_notification<T>(
+    callbacks: &OwnerCallbacks,
+    notify: unsafe extern "C" fn(*mut c_void, *const T) -> i32,
+    context: *mut c_void,
+    payload: &T,
+    event: &'static str,
+) -> Result<(), String> {
+    // SAFETY: the owner guard covers the entire synchronous borrow.
+    let status = callbacks.with_call(|| unsafe { notify(context, payload) })?;
+    if status == wire::NotificationStatus::Ok as i32 {
+        Ok(())
+    } else {
+        Err(format!("managed {event} failed: {status}"))
+    }
+}
+
 fn item_pickup_payload(event: &ItemPickedUp) -> wire::ItemPickedUp {
     wire::ItemPickedUp {
         connection_id: event.connection_id,
@@ -114,13 +133,8 @@ pub(super) unsafe fn publish_item_pickup(
 ) -> Result<(), String> {
     let Some(notify) = events.item_picked_up else { return Ok(()) };
     let value = item_pickup_payload(event);
-    // SAFETY: managed code synchronously borrows the stack value under the callback guard.
-    let status = callbacks.with_call(|| unsafe { notify(context, &value) })?;
-    if status == wire::NotificationStatus::Ok as i32 {
-        Ok(())
-    } else {
-        Err(format!("managed item pickup failed: {status}"))
-    }
+    // SAFETY: these are the exact owner's bound callback, context and stack payload.
+    unsafe { forward_item_notification(callbacks, notify, context, &value, "item pickup") }
 }
 
 /// # Safety
@@ -142,13 +156,8 @@ pub(super) unsafe fn publish_item_drop(
         pickup_net_id: event.pickup_net_id,
         reason: event.reason,
     };
-    // SAFETY: managed code synchronously borrows the stack value under the callback guard.
-    let status = callbacks.with_call(|| unsafe { notify(context, &value) })?;
-    if status == wire::NotificationStatus::Ok as i32 {
-        Ok(())
-    } else {
-        Err(format!("managed item drop failed: {status}"))
-    }
+    // SAFETY: these are the exact owner's bound callback, context and stack payload.
+    unsafe { forward_item_notification(callbacks, notify, context, &value, "item drop") }
 }
 
 fn validate_healed_interest(has_slot: bool, published: Option<u64>) -> Result<(), &'static str> {

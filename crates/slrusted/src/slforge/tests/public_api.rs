@@ -30,6 +30,8 @@ struct Harness {
 
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod greenfield_healed_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod owner_work_phase;
 mod cosmetic_fixture;
 mod light_fixture;
 mod marker_fixture;
