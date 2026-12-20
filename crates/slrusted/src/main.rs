@@ -3099,18 +3099,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                     .transpose()
                 {
                     Ok(_owner_scope) => {
-                        if !sf.try_drain_greenfield_owner_work() {
-                            let now = driver.now();
-                            sf.command_with_game_api(
-                                "slforge drain",
-                                &mut session,
-                                &mut world,
-                                &mut doors,
-                                &mut driver.mirror,
-                                &players,
-                                now,
-                            );
-                        }
+                        let now = driver.now();
+                        sf.drain_owner_work_in_command_phase(
+                            &mut session,
+                            &mut world,
+                            &mut doors,
+                            &mut driver.mirror,
+                            &players,
+                            now,
+                        );
                     }
                     Err(err) => log(format!("SLForge owner queue deferred: {err}")),
                 }

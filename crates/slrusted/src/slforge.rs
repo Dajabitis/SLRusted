@@ -1701,16 +1701,39 @@ impl Runtime {
             .is_some_and(|host| host.has_pending_work())
     }
 
-    /// Called only inside the command phase. True means Greenfield owns the drain.
-    pub(crate) fn try_drain_greenfield_owner_work(&self) -> bool {
+    /// Automatic drain only, inside the caller's existing plugin command scope.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drain_owner_work_in_command_phase(
+        &mut self,
+        session: &mut Session,
+        world: &mut World,
+        doors: &mut Doors,
+        server: &mut MirrorServer,
+        players: &Players,
+        now: f64,
+    ) {
         #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
         if let Some(owner) = &self.greenfield {
-            if let Err(error) = owner.drain_owner_work() {
-                crate::log(format!("SLForge: {error}"));
-            }
-            return true;
+            self.with_published_command_api(
+                session, world, doors, server, players, now, |published| {
+                    if !published {
+                        static DEFERRED_DRAINS: std::sync::atomic::AtomicU64 =
+                            std::sync::atomic::AtomicU64::new(0);
+                        let deferred =
+                            DEFERRED_DRAINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if deferred.is_multiple_of(1200) {
+                            crate::log("SLForge: Greenfield owner queue deferred; game state not published");
+                        }
+                        return;
+                    }
+                    if let Err(error) = owner.drain_owner_work() {
+                        crate::log(format!("SLForge: {error}"));
+                    }
+                },
+            );
+            return;
         }
-        false
+        self.command_with_game_api("slforge drain", session, world, doors, server, players, now);
     }
 
     fn report_costs(&self) {
@@ -1858,19 +1881,19 @@ impl Runtime {
         true
     }
 
-    /// Game state is published only for this direct console command, never while the
-    /// server's event bus or a gameplay system is borrowed for event dispatch.
+    /// Publish game state only in the command phase, never while the event bus
+    /// or a gameplay system is borrowed for event dispatch.
     #[allow(clippy::too_many_arguments)]
-    pub fn command_with_game_api(
-        &mut self,
-        command: &str,
+    fn with_published_command_api<R>(
+        &self,
         session: &mut Session,
         world: &mut World,
         doors: &mut Doors,
         server: &mut MirrorServer,
         players: &Players,
         now: f64,
-    ) -> bool {
+        call: impl FnOnce(bool) -> R,
+    ) -> R {
         let mut published = false;
         if let Some(game_api) = self.game_api.as_ref()
             && let Ok(mut game_api) = game_api.try_borrow_mut()
@@ -1882,35 +1905,7 @@ impl Runtime {
                 game_api.doors = doors;
             }
         }
-        let is_drain = {
-            let mut parts = command.split_whitespace();
-            parts
-                .next()
-                .is_some_and(|f| f.eq_ignore_ascii_case("slforge"))
-                && parts
-                    .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("drain"))
-                && parts.next().is_none()
-        };
-        if !published && is_drain {
-            // Never silently swallow a drain: run it unpublished (callbacks that
-            // need game state fail per-call) and say why, throttled to ~10 s.
-            static DRAIN_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if skipped.is_multiple_of(1200) {
-                crate::log(
-                    "SLForge drain running without published game state (publication failed or borrowed)",
-                );
-            }
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
-            return match result {
-                Ok(handled) => handled,
-                Err(payload) => std::panic::resume_unwind(payload),
-            };
-        }
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(published)));
         if published
             && let Some(game_api) = self.game_api.as_ref()
             && let Ok(mut game_api) = game_api.try_borrow_mut()
@@ -1919,9 +1914,46 @@ impl Runtime {
             crate::log("SLForge: failed to unpublish game API after command; phase may be stuck");
         }
         match result {
-            Ok(handled) => handled,
+            Ok(value) => value,
             Err(payload) => std::panic::resume_unwind(payload),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn command_with_game_api(
+        &mut self,
+        command: &str,
+        session: &mut Session,
+        world: &mut World,
+        doors: &mut Doors,
+        server: &mut MirrorServer,
+        players: &Players,
+        now: f64,
+    ) -> bool {
+        self.with_published_command_api(session, world, doors, server, players, now, |published| {
+            let is_drain = {
+                let mut parts = command.split_whitespace();
+                parts
+                    .next()
+                    .is_some_and(|f| f.eq_ignore_ascii_case("slforge"))
+                    && parts
+                        .next()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("drain"))
+                    && parts.next().is_none()
+            };
+            if !published && is_drain {
+                // Preserve the console and Named drain: callbacks that need game
+                // state fail per-call when publication is unavailable.
+                static DRAIN_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let skipped = DRAIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if skipped.is_multiple_of(1200) {
+                    crate::log(
+                        "SLForge drain running without published game state (publication failed or borrowed)",
+                    );
+                }
+            }
+            self.command(command)
+        })
     }
     pub fn note_player_added(&mut self, conn: i32) {
         if let Some(api) = self.game_api.as_ref() {
