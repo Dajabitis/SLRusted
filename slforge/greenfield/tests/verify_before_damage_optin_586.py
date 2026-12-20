@@ -74,7 +74,7 @@ def case_run(root, name, exe, host, probe):
     env=dict(boot_environment(),SLFORGE_PUBLIC_API_FIXTURE=str(stage),SLRUSTED_TEST_DATA=str(PRACTICE),
              SLFORGE_NETHOST=str(OLD/"inputs/nethost.dll"),SLFORGE_GAMEPLAY_HOST=str(host),SLFORGE_BEFORE_DAMAGE_CASE=name)
     for flag in ("SLFORGE_PRIVATE_GENERATOR_COHORT", "SLFORGE_PRIVATE_FACILITY_COHORT",
-                 "SLFORGE_PRIVATE_GREENFIELD_COMMANDS"):
+                 "SLFORGE_PRIVATE_GREENFIELD_COMMANDS", "SLFORGE_PRIVATE_BEFORE_DAMAGE"):
         env.pop(flag, None)
     if name == "current96-reserved":
         env["SLFORGE_PRIVATE_GENERATOR_COHORT"] = "1"

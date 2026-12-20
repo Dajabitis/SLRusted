@@ -135,6 +135,7 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let facility_requested = std::env::var_os("SLFORGE_PRIVATE_FACILITY_COHORT")
             .is_some_and(|value| value == "1");
+        let damage_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_DAMAGE").is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -176,6 +177,9 @@ impl ManagedRuntime {
         }
         if facility_requested && !complete_facility_cohort(&events) {
             return Err("private Greenfield facility cohort requested but its full event prefix is unsupported".into());
+        }
+        if damage_requested && (events.bytes < 56 || events.before_damage.is_none()) {
+            return Err("explicit Greenfield BeforeDamage unsupported: expected negotiated >=56 and non-null +40".into());
         }
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
@@ -237,8 +241,19 @@ impl ManagedRuntime {
             unsafe { events::subscribe_facility_cohort(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
+        if damage_requested && !self.sealed_empty_roster {
+            let route = unsafe {
+                super::before_damage_probe::subscribe(
+                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                    #[cfg(test)]
+                    super::before_damage_probe::requested_fault().unwrap_or(false),
+                )
+            }?;
+            self.routes.extend(route);
+        }
         #[cfg(test)]
-        if let Some(inject_fault) = super::before_damage_probe::requested_fault()
+        if !damage_requested
+            && let Some(inject_fault) = super::before_damage_probe::requested_fault()
             && let Some(id) = unsafe {
                 super::before_damage_probe::subscribe(
                     bus, self.callbacks.view(), &events, self.events.token(), damage_probe_scope, inject_fault)

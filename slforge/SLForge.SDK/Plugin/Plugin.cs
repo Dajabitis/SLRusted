@@ -88,6 +88,14 @@ public abstract partial class Plugin
     internal Action<ElevatorUsedEvent>? LegacyElevatorUsed { get; private set; }
     internal Action<LockerToggledEvent>? LegacyLockerToggled { get; private set; }
 
+    internal Action<BeforeDamageEvent>? LegacyBeforeDamage { get; private set; }
+
+    internal void BindBeforeDamageLegacy()
+    {
+        Action<BeforeDamageEvent> handler = OnBeforeDamage;
+        if (handler.Method.DeclaringType != typeof(Plugin)) LegacyBeforeDamage = handler;
+    }
+
     internal void BindFacilityLegacy()
     {
         Action<DoorInteractedEvent> handler0 = OnDoorInteracted;

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(BeforeDamageSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedBeforeDamageSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(BeforeDamageSdkAssembly)' == '' or !Exists('$(BeforeDamageSdkAssembly)')"
+           Text="BeforeDamageSdkAssembly must be the exact private BeforeDamage candidate SDK." />
+  </Target>
+</Project>

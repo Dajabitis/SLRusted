@@ -3,6 +3,8 @@ using SLForge.Host.Loader;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Items;
 using SLForge.SDK.Plugin;
+using SLForge.SDK.Native;
+using SLForge.Greenfield.Wire;
 
 namespace SLForge.Host.Game;
 
@@ -162,6 +164,64 @@ public sealed class GameNotifications
                 plugin.LegacyLockerToggled?.Invoke(value);
             },
             "locker_toggled", eager: false);
+
+    // BeforeDamage is a synchronous decision, not a notification. Each interested
+    // generation gets a fresh event staged from the previous accepted proposal.
+    internal (double Damage, bool Cancelled) BeforeDamage(in BeforeDamageInput input, double damage, bool cancelled)
+    {
+        const string operation = "before_damage";
+        using var active = plugins.EnterCallbacks();
+        for (int i = 0, count = active.Count; i < count; i++)
+        {
+            ActivePlugin<Plugin> item = active[i];
+            var plugin = item.Instance;
+            var legacy = plugin.LegacyBeforeDamage;
+            if (legacy is null && !plugin.HasDamageSubscribers) continue;
+
+            var args = BeforeDamageEvent.FromHost(input.Victim, input.VictimNetId, input.VictimPlayerId, input.VictimIncarnation,
+                input.HasAttacker != 0 ? input.Attacker : null, input.AttackerNetId, input.AttackerPlayerId, input.AttackerIncarnation,
+                damage, cancelled, (DamageKind)input.KindTag, (DamageTranslation)input.Translation,
+                input.VictimRole, input.VictimIsScp != 0, input.VictimGodMode != 0);
+            long started = Stopwatch.GetTimestamp();
+            object? previous = SlForgeNative.SubscriptionTag;
+            try
+            {
+                SlForgeNative.SubscriptionTag = item.Owner;
+                plugin.DispatchDamageTyped(args); // The SDK restores each failed typed handler's own changes.
+                if (legacy is not null)
+                {
+                    var beforeVirtual = (args.Damage, args.IsCancelled);
+                    try { legacy(args); }
+                    catch (Exception error)
+                    {
+                        args.RestoreState(beforeVirtual.Damage, beforeVirtual.IsCancelled);
+                        try { recordFailure(item.Owner.Id, operation, error); }
+                        catch (Exception) { /* Diagnostics cannot stop evaluation. */ }
+                    }
+                }
+
+                // Preserve an untouched native value (including the -1 sentinel).
+                // A committed veto remains sticky even if an amount is rejected.
+                cancelled |= args.IsCancelled;
+                if (!args.Damage.Equals(damage) &&
+                    (!double.IsFinite(args.Damage) || args.Damage is < 0 or > BeforeDamageEvent.MaxDamage))
+                    throw new ArgumentOutOfRangeException(nameof(args.Damage), "Invalid damage value.");
+                damage = args.Damage;
+            }
+            catch (Exception error)
+            {
+                try { recordFailure(item.Owner.Id, operation, error); }
+                catch (Exception) { /* Diagnostics cannot stop evaluation. */ }
+            }
+            finally
+            {
+                SlForgeNative.SubscriptionTag = previous;
+                try { recordCost(item.Owner.Id, operation, started); }
+                catch (Exception) { /* Timing is best effort. */ }
+            }
+        }
+        return (damage, cancelled);
+    }
 
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,
         Predicate<Plugin> interested, Action<Plugin, TEvent> publish, string operation, bool eager)

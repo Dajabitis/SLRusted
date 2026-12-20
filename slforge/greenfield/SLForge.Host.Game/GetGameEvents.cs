@@ -27,6 +27,7 @@ public static unsafe partial class GameIngress
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
             Events advertised = EventProvider.Create();
+            if (owner.BeforeDamageEnabled && used >= 56) advertised.BeforeDamage = &BeforeDamage;
             if (!cohort)
             {
                 advertised.GeneratorStarted = null;

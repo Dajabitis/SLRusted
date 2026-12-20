@@ -6,7 +6,6 @@ pub(super) mod healed_probe;
 mod commands;
 mod command_wire;
 mod events;
-#[cfg(test)]
 mod before_damage_probe;
 #[cfg(test)]
 pub(super) use before_damage_probe::take_before_damage_crossings;

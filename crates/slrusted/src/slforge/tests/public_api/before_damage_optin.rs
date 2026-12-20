@@ -10,6 +10,19 @@ use std::sync::Mutex;
 fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_BEFORE_DAMAGE_CASE").expect("private decision case");
+    if case == "reject-old-provider" {
+        assert_eq!(std::env::var("SLFORGE_PRIVATE_BEFORE_DAMAGE").as_deref(), Ok("1"));
+        let error = std::panic::catch_unwind(|| Harness::with_managed_backend(false, ManagedBackend::Greenfield))
+            .err().expect("explicit unsupported provider unexpectedly started");
+        let text = error.downcast_ref::<String>().map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or_default();
+        assert!(text.contains("explicit Greenfield BeforeDamage unsupported"), "{text}");
+        assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
+        TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
+        assert_eq!(take_before_damage_crossings(), (0, 0));
+        println!("SLFORGE_BEFORE_DAMAGE_UNSUPPORTED");
+        return;
+    }
     let (backend, has_policy, fault, offer) = match case.as_str() {
         "named" => (ManagedBackend::Named, true, false, None),
         "green48-optin" => (ManagedBackend::Greenfield, true, false, Some((48, true, false))),
@@ -20,8 +33,14 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
         "current56-reserved" => (ManagedBackend::Greenfield, false, false, Some((56, false, true))),
         "current96-reserved" => (ManagedBackend::Greenfield, false, false, Some((96, false, true))),
         "current120-reserved" => (ManagedBackend::Greenfield, false, false, Some((120, false, true))),
+        "current56-active" => (ManagedBackend::Greenfield, true, false, Some((56, true, true))),
+        "current96-active" => (ManagedBackend::Greenfield, true, false, Some((96, true, true))),
+        "current120-active" => (ManagedBackend::Greenfield, true, false, Some((120, true, true))),
+        "current56-fault" => (ManagedBackend::Greenfield, true, true, Some((56, true, true))),
+        "current56-idle" => (ManagedBackend::Greenfield, true, false, Some((56, true, true))),
         _ => panic!("unexpected case: {case}"),
     };
+    let eligible = has_policy && case != "current56-idle";
     let (mut game, _) = Harness::with_managed_backend(false, backend);
     assert_eq!(game.runtime.host.is_some(), backend == ManagedBackend::Named);
     assert_eq!(game.runtime.greenfield.as_ref().and_then(|owner| owner.before_damage_probe_offer()), offer);
@@ -53,16 +72,16 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     }).unwrap();
 
     game.damage(10.0);
-    let committed_amount = if has_policy && !fault { 5.0 } else { 10.0 };
+    let committed_amount = if eligible && !fault { 5.0 } else { 10.0 };
     assert_eq!(game.health(), health - committed_amount, "ordinary decision or atomic native fallback");
     let mut before = vec![(committed_amount, false)];
-    if has_policy {
+    if eligible {
         game.damage(99.0);
         before.push((99.0, true));
         assert_eq!(game.health(), health - committed_amount, "valid independent managed veto was lost");
     }
     game.damage(37.0);
-    before.push((if has_policy && !fault { 18.5 } else { 37.0 }, true));
+    before.push((if eligible && !fault { 18.5 } else { 37.0 }, true));
     assert_eq!(game.health(), health - committed_amount, "sticky earlier native veto was lost");
     game.damage(-1.0);
     before.push((-1.0, true));
@@ -73,7 +92,7 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     assert_eq!(faults, if fault { 2 } else { 0 });
     let mut costs = game.runtime.take_cost_snapshot()
         .into_iter().filter(|cost| cost.operation == "before_damage");
-    if has_policy {
+    if eligible {
         let cost = costs.next().expect("real managed DamageModifier cost row");
         assert_eq!((cost.plugin_id.as_str(), cost.calls, cost.rejections, cost.dropped_records),
             ("conformance.damage", before.len() as u64, 0, 0));
@@ -98,7 +117,7 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     println!("SLFORGE_BEFORE_DAMAGE_OPTIN={}", serde_json::json!({
         "case": case, "offer": offer, "decisions": before,
         "greenfield_crossings": crossings, "injected_after_success": faults,
-        "managed_calls": if has_policy { expected.len() - 1 } else { 0 },
+        "managed_calls": if eligible { expected.len() - 1 } else { 0 },
         "health_removed_before_stop": committed_amount,
         "health_removed_after_stop": 10.0, "native_after_stop": expected.last(),
     }));

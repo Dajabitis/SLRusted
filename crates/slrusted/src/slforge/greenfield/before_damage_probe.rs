@@ -1,4 +1,4 @@
-//! Test-only bridge for archived staged-decision parity; never publishes a production route.
+//! Synchronous BeforeDamage bridge; installed only by explicit owner opt-in.
 use super::wire::{BeforeDamageInput, BeforeDamageProposal, DecisionStatus, Events};
 use core::ffi::c_void;
 use sl_plugin_api::{BeforeDamage, Cancellable, EventBus, MAX_PLUGIN_DAMAGE, SubscriptionId};
@@ -16,10 +16,11 @@ pub(in crate::slforge) fn take_before_damage_crossings() -> (usize, usize) {
     (CROSSINGS.with(|n| n.replace(0)), FAULTS.with(|n| n.replace(0)))
 }
 
+#[cfg(test)]
 pub(super) fn requested_fault() -> Option<bool> {
     match std::env::var("SLFORGE_BEFORE_DAMAGE_CASE").as_deref() {
         Ok("green48-optin" | "green40-short" | "green56-reserved" | "current56-reserved" | "current96-reserved" | "current120-reserved") => Some(false),
-        Ok("green48-fault") => Some(true),
+        Ok("green48-fault" | "current56-fault") => Some(true),
         _ => None,
     }
 }
@@ -77,7 +78,7 @@ pub(super) unsafe fn subscribe(
     table: &Arc<Events>,
     owner: *mut c_void,
     lifetime: Weak<()>,
-    inject_fault: bool,
+    #[cfg(test)] inject_fault: bool,
 ) -> Result<Option<SubscriptionId>, String> {
     let Some(decide) = table.before_damage else { return Ok(None); };
     let table = Arc::downgrade(table);
@@ -86,6 +87,7 @@ pub(super) unsafe fn subscribe(
     let route = bus.subscribe_scoped(None, 0, lifetime, move |event: &mut BeforeDamage| {
         let (Some(_table), Some(callbacks)) = (table.upgrade(), callbacks.upgrade()) else { return; };
         let input = snapshot(event);
+        #[cfg(test)]
         let original_damage = event.damage();
         let mut proposal = BeforeDamageProposal {
             damage: f64::from(event.damage()),
@@ -101,6 +103,7 @@ pub(super) unsafe fn subscribe(
         // Corrupt only after the real managed callback returns OK. Exercise both
         // a native non-vetoed hit and one whose earlier native stage vetoed it.
         // This is a response-validation fault, not defective managed behavior.
+        #[cfg(test)]
         if inject_fault && matches!(&status, Ok(code) if *code == DecisionStatus::Ok as i32)
             && (original_damage == 10.0 || original_damage == 37.0)
         {
