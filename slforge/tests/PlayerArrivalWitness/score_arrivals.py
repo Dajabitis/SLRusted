@@ -6,6 +6,13 @@ from pathlib import Path
 TAGS = re.compile(r"ARRIVAL:(enabled|disabled|(?:added|joined):(?:typed|virtual):-?\d+:\d+:-?\d+:\d+)(?![\w:])")
 NATIVE_JOIN = re.compile(r"\bplayer (-?\d+) joined on connection (-?\d+) \(net id (\d+)\)")
 NATIVE_DUPLICATE = re.compile(r"\bconnection (-?\d+) asked for a second player\b")
+COST = re.compile(r"SLForge cost ([^/\s]+)/(player_added|player_joined): "
+                  r"calls=(\d+) total_ns=\d+ max_ns=\d+ rejected=(\d+) dropped=(\d+)")
+ANY_COST = re.compile(r"SLForge cost (?:[^/\s]+/[^:\s]+: calls=|attribution is empty or unavailable)")
+ARRIVAL_COST_LINE = re.compile(r"SLForge cost [^/\s]+/(?:player_added|player_joined):")
+OLD_REFUSAL = "private Greenfield player arrival requested but its full event prefix is unsupported"
+GREEN_READY = "SLForge: greenfield startup complete;"
+OWNER = "witness.local.player-arrival"
 ORDER = ["added:typed", "added:virtual", "joined:typed", "joined:virtual"]
 
 def need(ok, detail):
@@ -23,7 +30,7 @@ def read(path):
     need(joins[0].start() < duplicate.start() < joins[1].start(),
          f"{path}: duplicate was not refused between real admissions")
     need(duplicate.group(1) == joins[0].group(2), f"{path}: wrong duplicate peer")
-    return rows, [(int(conn), int(net), int(player)) for player, conn, net in
+    return text, rows, [(int(conn), int(net), int(player)) for player, conn, net in
                   (m.groups() for m in joins)]
 
 def active(rows, native_ids):
@@ -41,16 +48,40 @@ def active(rows, native_ids):
         epochs.append(epoch)
     need(epochs[0] != epochs[1], "reconnect reused a player incarnation")
 
+def costs(text, delivered):
+    second_join = list(NATIVE_JOIN.finditer(text))[-1].end()
+    need(ANY_COST.search(text, second_join), "owner-thread cost command produced no observed receipt")
+    values = COST.findall(text, second_join)
+    need(len(values) == len(ARRIVAL_COST_LINE.findall(text)),
+         "arrival cost was malformed or preceded the controlled snapshot")
+    expected = [(OWNER, fact, "2", "0", "0") for fact in ("player_added", "player_joined")]
+    need(sorted(values) == (expected if delivered else []), "wrong per-route cost rows")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("named", "green", "off", "no_probe"):
+    for key in ("named", "green", "off", "no_probe", "old_off", "old_request"):
         parser.add_argument(key, type=Path)
     args = parser.parse_args()
-    active(*read(args.named))
-    active(*read(args.green))
-    need(read(args.off)[0] == ["enabled", "disabled"], "off route delivered or fixture did not boot")
-    need(not read(args.no_probe)[0], "unsubscribed arm loaded a probe")
-    print("PASS arrival callbacks: Named, Greenfield, off, no probe; native admissions and duplicate refusal matched; cost/old-provider receipts separate")
+    for path in (args.named, args.green):
+        text, markers, native = read(path)
+        active(markers, native)
+        costs(text, delivered=True)
+    for path, enabled in ((args.off, True), (args.no_probe, False), (args.old_off, True)):
+        text, markers, _ = read(path)
+        need(GREEN_READY in text and OLD_REFUSAL not in text, f"{path}: Greenfield did not start")
+        need(markers == (["enabled", "disabled"] if enabled else []), f"{path}: unexpected callback or roster")
+        costs(text, delivered=False)
+    text, markers, _ = read(args.old_request)
+    need(text.count(OLD_REFUSAL) == 1 and GREEN_READY not in text,
+         "old producer did not produce the precise capability refusal")
+    # Refusal precedes a real client trajectory. Startup may construct and clean up
+    # a plugin, but no arrival callback or registered Greenfield route can run.
+    need(text.index(OLD_REFUSAL) < NATIVE_JOIN.search(text).start() and
+         markers in ([], ["enabled", "disabled"]) and not ARRIVAL_COST_LINE.search(text),
+         "old producer delivered, charged, or left the witness enabled")
+    print("PASS arrival callbacks, native negative, observed per-route costs, off/no-probe, and old producer")
+
 
 if __name__ == "__main__":
     main()

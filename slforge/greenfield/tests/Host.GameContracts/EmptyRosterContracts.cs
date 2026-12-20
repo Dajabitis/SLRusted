@@ -12,6 +12,7 @@ internal static unsafe class EmptyRosterContracts
     internal static void Run(string scope)
     {
         VerifyLifecycleGates();
+        VerifyArrivalRetiredOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
     }
@@ -60,6 +61,48 @@ internal static unsafe class EmptyRosterContracts
         live.Plugins.Unload("idle");
         Check(Proof(next) == 0, "A previously populated owner was reclassified as empty at startup.");
         Check(ManagedEventOwner.StopHost(next) == GameOwnerStatus.Ok, "New host did not stop.");
+    }
+
+    // Scope-only negative: no synthetic positive delivery and no game-loop claim.
+    private static void VerifyArrivalRetiredOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_PLAYER_ARRIVAL";
+        const nint token = 8614;
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8615, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            Events offer = default;
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Check(get(token, &offer, (nuint)sizeof(Events)) == 0 && offer.Bytes == 160 &&
+                offer.PlayerAdded != null && offer.PlayerJoined != null, "Arrival offer not live");
+            PlayerIdentityV1 invalid = default;
+            Check(offer.PlayerAdded(token, &invalid) == (int)NotificationStatus.InvalidInput &&
+                offer.PlayerJoined(token, &invalid) == (int)NotificationStatus.InvalidInput,
+                "Live callback did not reach payload validation");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Arrival owner did not retire");
+            attached = false;
+            PlayerIdentityV1 valid = new() { ConnectionId = 3, NetId = 4, PlayerId = 5, Incarnation = 6 };
+            Check(offer.PlayerAdded(token, &valid) == (int)NotificationStatus.HostError &&
+                offer.PlayerJoined(token, &valid) == (int)NotificationStatus.HostError,
+                "A copied arrival pointer accepted a valid row after owner retirement");
+            Console.WriteLine("PASS: retired Arrival offer rejects both copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
     }
 
     private static void VerifyRefusedPackages(string root)

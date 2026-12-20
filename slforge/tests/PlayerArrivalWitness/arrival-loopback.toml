@@ -32,3 +32,8 @@ check = "connected"
 do = "assert"
 bot = 0
 check = "no_duplicate_spawns"
+
+# Existing owner-thread console diagnostic drains the real managed cost registry.
+[[steps]]
+do = "console"
+line = "slforge costs"

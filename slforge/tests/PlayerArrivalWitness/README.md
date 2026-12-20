@@ -16,7 +16,23 @@ Score complete server stdout in all four real-play arms: two native admissions,
 exactly one same-connection refusal between them, within-arm connection/net/player
 matching for both callbacks, and no extra callbacks. Incarnation is checked
 across the managed facts and reconnect (the native CLI log has no incarnation).
-The scorer does not infer a zero cost from missing callbacks; exact cost rows need
-an independent installed test sink. Old-provider refusal, post-stop delivery on a
-still-running process and authenticated success remain separate, not covered here.
-No runtime run or synthetic bus delivery.
+After the second native join the fixture sends the existing owner-thread
+slforge costs command. Score kept, complete server logs (SLBOT_KEEP_SERVER_DIR=1)
+with positional arguments named, green, off, no_probe, old_off, old_request.
+Expect 2 calls each for witness.local.player-arrival/player_added and
+player_joined in active arms, not 4 calls for typed + virtual; zero rejection
+or dropped records. Off/empty/old-off need an observed snapshot and no arrival
+rows. Use the same physically pinned pre-Arrival Greenfield product inventory
+(e.g. verified ab9026c managed Game/Loader/SDK closure) for old-off and
+old-request, the same newer native binary, and no Named fallback or other
+private cohorts. Verify file hashes, bot report/exit and the complete server
+logs independently; old-request refuses the managed capability before otherwise
+normal native client joins, not necessarily before the game server starts.
+
+The live CLI does not offer a Greenfield-only hot stop: its supported admin
+operations are status/costs, and quit stops game and owner together. The
+existing Host.GameContracts --empty-roster selector additionally checks that
+both actual copied Arrival function pointers reject the retired real owner
+token, without a synthetic positive delivery. This is separate managed
+scope evidence, not a third live client after owner-only stop. Authenticated
+success remains unverified. No runtime run or simulated happy-path bus delivery.
