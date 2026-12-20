@@ -12,19 +12,98 @@ class ContractTest(unittest.TestCase):
     def setUp(self):
         self.spec = read(Path(__file__).with_name("wire.json"))
 
-    def prefix_before_round(self):
+    def notification_prefix(self, count):
         old = copy.deepcopy(self.spec)
-        del old["owner_notification_groups"]["round_cohort"]
-        for row in old["notifications"][14:]:
-            if "payload" in row:
-                del old["records"][row["payload"]]
-        old["notifications"] = old["notifications"][:14]
+        removed = old["notifications"][count:]
+        old["notifications"] = old["notifications"][:count]
+        retained_names = {row["name"] for row in old["notifications"]}
+        for group, members in list(old["owner_notification_groups"].items()):
+            if retained_names.isdisjoint(members):
+                del old["owner_notification_groups"][group]
+            else:
+                self.assertTrue(retained_names.issuperset(members), group)
+        if not old["owner_notification_groups"]:
+            del old["owner_notification_groups"]
+        retained_records = managed_view(dict(old, managed_prefix={
+            "notifications": old["notifications"][-1]["name"],
+            "services": old["services"][-1]["name"],
+        }))["records"]
+        for name in {row["payload"] for row in removed if "payload" in row} - retained_records.keys():
+            del old["records"][name]
         return old
+
+    def prefix_before_round(self):
+        return self.notification_prefix(14)
+
+    def test_player_arrival_is_an_independent_complete_optional_tail(self):
+        previous = self.notification_prefix(17)
+        check_extension(previous, self.spec)
+        old, generated = outputs(previous), outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 144", old["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 160", generated["wire.rs"])
+        names = ["PlayerAdded", "PlayerJoined"]
+        self.assertEqual(self.spec["owner_notification_groups"]["player_arrival"], names)
+        self.assertEqual(self.spec["notifications"][17:], [
+            {"name": name, "payload": "PlayerIdentityV1", "required": False,
+             "publishes_interest": False} for name in names
+        ])
+        self.assertEqual(layout(self.spec["records"]["PlayerIdentityV1"]), ([0, 4, 8, 12, 16], 24, 8))
+        for name, rust, offset in zip(names, ["player_added", "player_joined"], [144, 152]):
+            self.assertIn(f"offset_of!(Events, {rust}) == {offset}".encode(), generated["wire.rs"])
+            self.assertIn(f"{rust}: Option<unsafe extern \"C\" fn(*mut c_void, *const PlayerIdentityV1)".encode(),
+                          generated["wire.rs"])
+            self.assertNotIn(f"{name} = ".encode(), generated["Wire.cs"])
+        for last, count, size in [
+            ("ItemDropped", 6, 56), ("GeneratorActivationStopped", 11, 96),
+            ("LockerToggled", 14, 120), ("RoundRestarted", 17, 144),
+        ]:
+            with self.subTest(profile=last):
+                historical = outputs(self.notification_prefix(count))
+                self.assertIn(f"size_of::<Events>() == {size}".encode(), historical["wire.rs"])
+                prefix = {"notifications": last, "services": "ResolveCommandSender"}
+                # For Rust, compare projected layout and tables, not new routing code.
+                self.assertEqual(outputs(managed_view(dict(self.spec, managed_prefix=prefix))),
+                                 outputs(managed_view(dict(previous, managed_prefix=prefix))))
+                projected = outputs(dict(self.spec, managed_prefix=prefix))
+                for filename in ("Wire.cs", "EventProvider.cs"):
+                    self.assertEqual(projected[filename], historical[filename])
+        for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(generated[filename], old[filename])
+        for missing in names:
+            partial = copy.deepcopy(self.spec)
+            partial["notifications"] = [row for row in partial["notifications"] if row["name"] != missing]
+            with self.assertRaises(ValueError):
+                validate(partial)
+
+        # Match the production gates structurally; these are not installed-host tests.
+        root = Path(__file__).resolve().parents[2]
+        host = root / "slforge/greenfield/SLForge.Host.Game"
+        advertisement = (host / "GetGameEvents.cs").read_text()
+        self.assertIn("bool arrival = owner.ArrivalEnabled && capacity >= 160;", advertisement)
+        self.assertIn("arrival ? (nuint)160 : round ? (nuint)144 : facility ? (nuint)120 : cohort ? (nuint)96 : (nuint)56",
+                      advertisement)
+        for flag, slots in (
+            ("cohort", ("GeneratorStarted", "GeneratorEngaged", "GeneratorUnlocked",
+                        "GeneratorDoorToggled", "GeneratorActivationStopped")),
+            ("facility", ("DoorInteracted", "ElevatorUsed", "LockerToggled")),
+            ("round", ("RoundStarted", "RoundEnded", "RoundRestarted")),
+            ("arrival", tuple(names)),
+        ):
+            block = advertisement.split(f"if (!{flag})", 1)[1].split("}", 1)[0]
+            for slot in slots:
+                self.assertIn(f"advertised.{slot} = null;", block)
+        self.assertIn('ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable('
+                      '"SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";', (host / "GameHost.cs").read_text())
+        startup = (root / "crates/slrusted/src/slforge/greenfield/startup.rs").read_text()
+        self.assertIn('let arrival_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_ARRIVAL")', startup)
+        self.assertIn("if arrival_requested && (events.bytes < 160 || events.player_added.is_none() || "
+                      "events.player_joined.is_none())", startup)
 
     def test_round_tail_has_two_typed_rows_and_a_nonproof_owner_signal(self):
         old = self.prefix_before_round()
-        check_extension(old, self.spec)
-        generated = outputs(self.spec)
+        round_spec = self.notification_prefix(17)
+        check_extension(old, round_spec)
+        generated = outputs(round_spec)
         wire = generated["wire.rs"]
         self.assertIn(b"size_of::<Events>() == 144", wire)
         for name, pos in [("round_started", 120), ("round_ended", 128), ("round_restarted", 136)]:
@@ -40,18 +119,13 @@ class ContractTest(unittest.TestCase):
                                                      "services": "ResolveCommandSender"})
         for filename in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(projection)[filename], outputs(old)[filename])
-        bad = copy.deepcopy(self.spec)
+        bad = copy.deepcopy(round_spec)
         bad["notifications"][-1]["required"] = True
         with self.assertRaisesRegex(ValueError, "owner-only notification"):
             validate(bad)
 
     def prefix_before_facility(self):
-        old = self.prefix_before_round()
-        del old["owner_notification_groups"]["facility_cohort"]
-        for row in old["notifications"][11:]:
-            del old["records"][row["payload"]]
-        old["notifications"] = old["notifications"][:11]
-        return old
+        return self.notification_prefix(11)
 
     def test_facility_tail_keeps_order_layout_and_interest_unchanged(self):
         old = self.prefix_before_facility()
@@ -75,12 +149,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(outputs(prefix)[name], outputs(old)[name])
 
     def prefix_before_generators(self):
-        old = self.prefix_before_round()
-        del old["owner_notification_groups"]
-        for row in old["notifications"][6:]:
-            del old["records"][row["payload"]]
-        old["notifications"] = old["notifications"][:6]
-        return old
+        return self.notification_prefix(6)
 
     def test_generator_group_is_typed_append_only_and_not_published_interest(self):
         old = self.prefix_before_generators()
