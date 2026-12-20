@@ -6,12 +6,57 @@ namespace SLForge.Greenfield.Tests;
 
 internal static class Program
 {
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args is ["--dependency-graph"]) { DependencyEdgesProtectProviders(); return; }
+        if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DeclaredIdentityIsCheckedBeforeOpening();
         ResolutionFailureReleasesTheOpenedContext();
         UnconfirmedRetirementNeverEnablesTheReplacement();
         CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
+    }
+
+    private static void DependencyEdgesProtectProviders()
+    {
+        var sessions = new Dictionary<string, ProbeSession>(StringComparer.Ordinal);
+        PluginGeneration? childOwner = null;
+        var loader = new PluginManager<object>((owner, _) =>
+        {
+            var session = new ProbeSession { IsRetired = owner.Id != "child" };
+            sessions[owner.Id] = session;
+            if (owner.Id == "child") childOwner = owner;
+            return session;
+        });
+        int contexts = 0;
+        var baseImage = new PluginImageSource(
+            () => { contexts++; return NewContext("dependency", () => { }); }, ResolveProbe);
+        var child = baseImage with { RequiredIds = ["base"] };
+        Reject(() => loader.Load("child", child), "requires live");
+        Reject(() => loader.Load("self", baseImage with { RequiredIds = ["self"] }), "requires live");
+        try { loader.Load("duplicate", baseImage with { RequiredIds = ["base", "base"] }); throw new Exception("Duplicate edge accepted."); }
+        catch (InvalidDataException) { }
+        Require(contexts == 0, "Invalid dependency metadata opened an ALC.");
+        loader.Load("base", baseImage);
+        loader.Load("child", child);
+        loader.Load("neighbor", baseImage);
+        Reject(() => loader.Unload("base"), "still requires");
+        Reject(() => loader.Reload("base", baseImage), "still requires");
+        Reject(() => loader.Reload("child", baseImage), "Dependency changes");
+        Require(contexts == 3 && sessions["neighbor"].Retires == 0, "Rejected transitions affected a healthy plugin.");
+        Reject(() => loader.Unload("child"), "was not released");
+        Reject(() => loader.Unload("base"), "still requires");
+        sessions["child"].IsRetired = true;
+        loader.CompleteRetirement(childOwner!);
+        loader.Unload("base");
+        using (var view = loader.EnterCallbacks())
+            Require(view.Count == 1 && view[0].Owner.Id == "neighbor", "Old edges or unrelated generations changed.");
+        loader.Unload("neighbor");
+
+        static void Reject(Action action, string reason)
+        {
+            try { action(); throw new Exception($"Missing refusal: {reason}."); }
+            catch (InvalidOperationException failure) when (failure.Message.Contains(reason, StringComparison.Ordinal)) { }
+        }
     }
 
     private static void DeclaredIdentityIsCheckedBeforeOpening()

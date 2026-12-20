@@ -14,6 +14,6 @@ internal static class PinnedPluginImage
                 entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
                 throw new InvalidDataException("Entry must be a concrete plugin with a public parameterless constructor.");
             return entryType;
-        }) { DeclaredId = manifest.Id };
+        }) { DeclaredId = manifest.Id, RequiredIds = [.. manifest.Dependencies ?? []] };
     }
 }

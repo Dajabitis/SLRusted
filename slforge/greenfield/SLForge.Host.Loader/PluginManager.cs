@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Runtime.ExceptionServices;
 using System.Runtime.Loader;
 
@@ -31,6 +32,7 @@ public interface IPluginSession<out T> where T : class
 public sealed record PluginImageSource(Func<AssemblyLoadContext> CreateContext, Func<AssemblyLoadContext, Type> ResolveEntry)
 {
     public string? DeclaredId { get; init; }
+    public ImmutableArray<string> RequiredIds { get; init; } = [];
 }
 
 public readonly record struct ActivePlugin<T>(PluginGeneration Owner, T Instance) where T : class;
@@ -62,6 +64,7 @@ public sealed class PluginManager<T> where T : class
     {
         using var transition = EnterLifecycle();
         Prepared previous = active[id];
+        RequireNoDependents(id);
         active.Remove(id);
         Retire(previous);
     }
@@ -70,6 +73,10 @@ public sealed class PluginManager<T> where T : class
     {
         using var transition = EnterLifecycle();
         Prepared previous = active[id];
+        RequireNoDependents(id);
+        if (replacementSource.RequiredIds.IsDefault ||
+            !previous.Source.RequiredIds.SequenceEqual(replacementSource.RequiredIds, StringComparer.Ordinal))
+            throw new InvalidOperationException("Dependency changes require an explicit unload and load.");
         Prepared replacement = Prepare(id, replacementSource);
         active.Remove(id);
         try { Retire(previous); }
@@ -115,6 +122,11 @@ public sealed class PluginManager<T> where T : class
     {
         if (source.DeclaredId is { } declared && !StringComparer.Ordinal.Equals(declared, id))
             throw new InvalidDataException($"Package declares '{declared}', not '{id}'.");
+        if (source.RequiredIds.IsDefault || source.RequiredIds.Distinct(StringComparer.Ordinal).Count() != source.RequiredIds.Length)
+            throw new InvalidDataException("A package supplied missing or duplicate dependency metadata.");
+        foreach (string required in source.RequiredIds)
+            if (string.IsNullOrWhiteSpace(required) || StringComparer.Ordinal.Equals(required, id) || !active.ContainsKey(required))
+                throw new InvalidOperationException($"Plugin '{id}' requires live plugin '{required}'.");
         AssemblyLoadContext context = source.CreateContext();
         if (context is not { IsCollectible: true } ||
             active.Values.Any(item => ReferenceEquals(item.Context, context)) ||
@@ -189,6 +201,14 @@ public sealed class PluginManager<T> where T : class
         try { Activate(Prepare(id, previousSource)); }
         catch (Exception rollback) { throw new AggregateException("Replacement and rollback both failed.", failure, rollback); }
         throw new InvalidOperationException("Previous code reactivated as a fresh generation; internal state is not restored.", failure);
+    }
+
+    private void RequireNoDependents(string provider)
+    {
+        // An unacknowledged retired consumer may still hold a callback or service from its provider.
+        foreach (Prepared candidate in active.Values.Concat(pending.Values))
+            if (candidate.Source.RequiredIds.Contains(provider, StringComparer.Ordinal))
+                throw new InvalidOperationException($"Plugin '{candidate.Owner.Id}' still requires '{provider}'.");
     }
 
     private bool HasPending(string id) => pending.Values.Any(item => StringComparer.Ordinal.Equals(item.Owner.Id, id));
