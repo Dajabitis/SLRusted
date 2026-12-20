@@ -23,7 +23,7 @@ RUST_RESERVED = set("""abstract as async await become box break const continue c
 extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
 return self static struct super trait true try type typeof unsafe unsized use virtual where while
 yield""".split())
-TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot", "WireProof"}
+TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "DecisionStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot", "WireProof"}
 MEMBER_NAMES = {"Bytes", "Major", "ContractMajor", "HasRequired", "Events", "Services", "GameIngress"}
 
 
@@ -68,7 +68,7 @@ def validate(spec):
     require(type(spec["major"]) is int and 0 < spec["major"] <= 0xffffffff, "major")
     statuses = spec["statuses"]
     required_families = {"NotificationStatus", "ReadStatus"}
-    require(required_families <= set(statuses) <= required_families | {"InterestStatus"}, "status families")
+    require(required_families <= set(statuses) <= required_families | {"InterestStatus", "DecisionStatus"}, "status families")
     for family, members in statuses.items():
         require(isinstance(members, dict) and members.get("Ok") == 0, f"{family}: missing Ok=0")
         require(all(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in {family, "Self"}
@@ -101,6 +101,11 @@ def validate(spec):
                         and int(marker, 16) > 65535, "owner proof marker must differ from ordinary statuses")
                 require(row.get("required") is False, "owner proof must be optional")
                 proofs.add(name)
+            elif group == "notifications" and row.get("shape") == "staged_decision":
+                parameters, keys = ("input", "proposal"), {"shape", "input", "proposal"}
+                require("DecisionStatus" in statuses, "staged decision needs DecisionStatus")
+                require(row.get("required") is False, "staged decision must be optional")
+                require(row.get("input") != row.get("proposal"), "staged decision needs distinct input and proposal")
             elif group == "notifications":
                 parameters, keys = ("payload",), {"payload"}
             elif row.get("shape") == "read":
@@ -161,10 +166,15 @@ def managed_view(spec):
     notifications = through(spec["notifications"], ends["notifications"])
     services = through(service_rows(spec), ends["services"])
     records = {row["payload"] for row in notifications if "payload" in row}
+    decisions = [row for row in notifications if row.get("shape") == "staged_decision"]
+    for row in decisions:
+        records.update((row["input"], row["proposal"]))
     for row in services:
         if row["shape"] == "read":
             records.update((row["handle"], row["result"]))
     statuses = dict(spec["statuses"])
+    if not decisions:
+        statuses.pop("DecisionStatus", None)
     if not any(row["shape"] == "interest_word" for row in services):
         statuses.pop("InterestStatus", None)
     view = {"major": spec["major"], "records": {k: spec["records"][k] for k in records},
@@ -224,7 +234,7 @@ def render_tables(spec):
         rust += ["#[repr(u32)]", "pub(crate) enum EventSlot {"]
         cs += ["internal enum EventSlot : uint", "{"]
         for position, row in enumerate(spec["notifications"]):
-            if row.get("shape") == "owner_proof":  # Cold operation, never an interest bit.
+            if "payload" not in row:  # Neither cold proofs nor staged decisions are notification interest bits.
                 continue
             rust.append(f"    {row['name']} = {position},")
             cs.append(f"    {row['name']} = {position},")
@@ -238,6 +248,9 @@ def render_tables(spec):
         for row in rows:
             if row.get("shape") == "owner_proof":
                 ra, ca = "", ""
+            elif row.get("shape") == "staged_decision":
+                ra = f'*const {row["input"]}, *mut {row["proposal"]}'
+                ca = f'{row["input"]}*, {row["proposal"]}*'
             elif key == "notifications":
                 ra, ca = f'*const {row["payload"]}', f'{row["payload"]}*'
             elif row["shape"] == "read":
@@ -267,7 +280,8 @@ def render_tables(spec):
     cp += ["    internal static Events Create() => new()", "    {", "        Bytes = (uint)sizeof(Events),",
            f"        Major = {major},"]
     for row in spec["notifications"]:
-        cp.append(f'        {row["name"]} = &GameIngress.{row["name"]},')
+        target = "null" if row.get("shape") == "staged_decision" else f'&GameIngress.{row["name"]}'
+        cp.append(f'        {row["name"]} = {target},')
     cp += ["    };", "}", ""]
     return {name: "\n".join(lines).encode("utf-8") for name, lines in
             (("wire.rs", rust), ("Wire.cs", cs), ("provider.rs", rp), ("EventProvider.cs", cp))}

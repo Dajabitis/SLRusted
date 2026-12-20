@@ -21,7 +21,7 @@ internal static unsafe class Program
                 NativeLibrary.GetExport(library, "probe_healed_services");
             Events now = EventProvider.Create();
             int capacity = sizeof(Events);
-            Require(capacity == 48 && now.Bytes == 48 && sizeof(Services) == 24, "managed/physical events prefix");
+            Require(capacity == 56 && now.Bytes == 56 && now.BeforeDamage == null && sizeof(Services) == 24, "managed/physical events prefix");
             Require(inspect(&now, (nuint)capacity, Token, 1) == 15 && GameIngress.AdsCalls == 1, "events/current ADS");
 
             Require(inspect(&now, (nuint)capacity, Token, 2) == 15 && GameIngress.HealedCalls == 1, "events/current Healed");
@@ -35,6 +35,13 @@ internal static unsafe class Program
             Require(inspect(beforeDrop, 40, Token, 0) == 7 &&
                 inspect(beforeDrop, 40, Token, 3) == 0 && GameIngress.DropCalls == 1,
                 "events/full previous prefix does not offer drop");
+
+            Events damageOnly = now;
+            damageOnly.Bytes = 48;
+            damageOnly.BeforeDamage = &GameIngress.BeforeDamage;
+            Require(inspect(&damageOnly, 48, Token, 3) == 0 &&
+                inspect(&damageOnly, 48, Token, 4) == 1 && GameIngress.DropCalls == 1,
+                "events/damage-only prefix exposes the decision, never the drop callback");
 
             // This older allocation ends after the mandatory pickup callback.
             nint* old = stackalloc nint[2];
@@ -126,6 +133,10 @@ internal static unsafe class GameIngress
 {
     internal static int HealedCalls { get; private set; }
     internal static int DropCalls { get; private set; }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int BeforeDamage(nint token, BeforeDamageInput* row, BeforeDamageProposal* proposal) =>
+        (int)DecisionStatus.HostError;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int TrySealEmptyRoster(nint token) => (int)NotificationStatus.HostError;

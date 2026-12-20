@@ -23,8 +23,8 @@ internal static unsafe class GameEventOfferChecks
         dropped.Reason = 10;
         if (drop(liveToken, &dropped) != (int)NotificationStatus.InvalidInput)
             throw new InvalidOperationException("Bad drop reason accepted.");
-        byte* buffer = stackalloc byte[56];
-        var bytes = new Span<byte>(buffer, 56);
+        byte* buffer = stackalloc byte[64];
+        var bytes = new Span<byte>(buffer, 64);
         bytes.Fill(0x5c);
         if (get(liveToken, null, 24) != (int)GameOwnerStatus.InvalidOutput ||
             get(0, buffer, 24) != (int)GameOwnerStatus.UnknownOwner)
@@ -33,7 +33,7 @@ internal static unsafe class GameEventOfferChecks
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.InvalidOutput)
                 throw new InvalidOperationException("Offered prefix without the required slot.");
         CheckCanary(bytes, 0);
-        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 56 })
+        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 55, 56, 64 })
         {
             bytes.Fill(0x5c);
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.Ok)
@@ -42,7 +42,8 @@ internal static unsafe class GameEventOfferChecks
             if (*(uint*)buffer != (uint)written || *(uint*)(buffer + 4) != Events.ContractMajor ||
                 *(nint*)(buffer + 8) == 0 || written >= 24 && *(nint*)(buffer + 16) == 0 ||
                 written >= 32 && (*(nint*)(buffer + 24) != 0) != hasInterestPublisher ||
-                written >= 48 && *(nint*)(buffer + 40) == 0)
+                written >= 48 && *(nint*)(buffer + 40) != 0 ||
+                written >= 56 && *(nint*)(buffer + 48) == 0)
                 throw new InvalidOperationException("Incorrect event slots in produced prefix.");
             CheckCanary(bytes, written);
         }

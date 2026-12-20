@@ -6,6 +6,13 @@ pub(crate) const MAJOR: u32 = 1;
 pub(crate) const SEALED_EMPTY_ROSTER_PROOF: i32 = 0x53454D50;
 
 #[repr(i32)]
+pub(crate) enum DecisionStatus {
+    Ok = 0,
+    InvalidInput = 1,
+    HostError = 2,
+}
+
+#[repr(i32)]
 pub(crate) enum InterestStatus {
     Ok = 0,
     UnknownOwner = 1,
@@ -27,6 +34,56 @@ pub(crate) enum ReadStatus {
     InvalidArgument = 3,
     BufferTooSmall = 4,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct BeforeDamageInput {
+    pub(crate) victim_incarnation: u64,
+    pub(crate) attacker_incarnation: u64,
+    pub(crate) victim: i32,
+    pub(crate) victim_net_id: u32,
+    pub(crate) victim_player_id: i32,
+    pub(crate) attacker: i32,
+    pub(crate) attacker_net_id: u32,
+    pub(crate) attacker_player_id: i32,
+    pub(crate) has_attacker: i32,
+    pub(crate) kind_tag: i32,
+    pub(crate) translation: i32,
+    pub(crate) victim_role: i32,
+    pub(crate) victim_is_scp: i32,
+    pub(crate) victim_god_mode: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<BeforeDamageInput>() == 64);
+    assert!(core::mem::align_of::<BeforeDamageInput>() == 8);
+    assert!(core::mem::offset_of!(BeforeDamageInput, victim_incarnation) == 0);
+    assert!(core::mem::offset_of!(BeforeDamageInput, attacker_incarnation) == 8);
+    assert!(core::mem::offset_of!(BeforeDamageInput, victim) == 16);
+    assert!(core::mem::offset_of!(BeforeDamageInput, victim_net_id) == 20);
+    assert!(core::mem::offset_of!(BeforeDamageInput, victim_player_id) == 24);
+    assert!(core::mem::offset_of!(BeforeDamageInput, attacker) == 28);
+    assert!(core::mem::offset_of!(BeforeDamageInput, attacker_net_id) == 32);
+    assert!(core::mem::offset_of!(BeforeDamageInput, attacker_player_id) == 36);
+    assert!(core::mem::offset_of!(BeforeDamageInput, has_attacker) == 40);
+    assert!(core::mem::offset_of!(BeforeDamageInput, kind_tag) == 44);
+    assert!(core::mem::offset_of!(BeforeDamageInput, translation) == 48);
+    assert!(core::mem::offset_of!(BeforeDamageInput, victim_role) == 52);
+    assert!(core::mem::offset_of!(BeforeDamageInput, victim_is_scp) == 56);
+    assert!(core::mem::offset_of!(BeforeDamageInput, victim_god_mode) == 60);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct BeforeDamageProposal {
+    pub(crate) damage: f64,
+    pub(crate) cancelled: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<BeforeDamageProposal>() == 16);
+    assert!(core::mem::align_of::<BeforeDamageProposal>() == 8);
+    assert!(core::mem::offset_of!(BeforeDamageProposal, damage) == 0);
+    assert!(core::mem::offset_of!(BeforeDamageProposal, cancelled) == 8);
+};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -167,7 +224,7 @@ pub(crate) enum EventSlot {
     ItemPickedUp = 0,
     FirearmAdsChanged = 1,
     PlayerHealed = 2,
-    ItemDropped = 4,
+    ItemDropped = 5,
 }
 
 #[repr(C)]
@@ -179,15 +236,17 @@ pub(crate) struct Events {
     pub(crate) firearm_ads_changed: Option<unsafe extern "C" fn(*mut c_void, *const FirearmAdsChanged) -> i32>,
     pub(crate) player_healed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerHealed) -> i32>,
     pub(crate) try_seal_empty_roster: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub(crate) before_damage: Option<unsafe extern "C" fn(*mut c_void, *const BeforeDamageInput, *mut BeforeDamageProposal) -> i32>,
     pub(crate) item_dropped: Option<unsafe extern "C" fn(*mut c_void, *const ItemDropped) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 48);
+    assert!(core::mem::size_of::<Events>() == 56);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
     assert!(core::mem::offset_of!(Events, try_seal_empty_roster) == 32);
-    assert!(core::mem::offset_of!(Events, item_dropped) == 40);
+    assert!(core::mem::offset_of!(Events, before_damage) == 40);
+    assert!(core::mem::offset_of!(Events, item_dropped) == 48);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

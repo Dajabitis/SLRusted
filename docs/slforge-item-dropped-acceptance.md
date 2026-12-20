@@ -14,6 +14,23 @@ dynamic interest. Game ingress borrows one scalar snapshot, validates only
 the drop fields, and delivers through the existing notification pipeline. The
 SDK catalog key aliases the earlier subscription API.
 
+## Wire compatibility and quarantine
+
+Byte 40 belongs to the existing optional three-argument staged BeforeDamage
+signature (input and proposal), and byte 48 belongs to the optional
+two-argument ItemDropped callback. The Drop provider leaves byte 40 null:
+this experiment does not enable BeforeDamage. A 40-byte peer has neither
+slot; a 48-byte canonical peer may have BeforeDamage, never Drop; a 56-byte
+peer may have Drop. Slot shape and ordinal are checked against the reviewed
+BeforeDamage schema, not inferred from peer size alone.
+
+**Do not compile, deploy or pair binaries from superseded draft 917533e3.**
+That unbuilt draft put ItemDropped at byte 40, where BeforeDamage belongs
+under the same ABI major; a mixed callback can use the wrong signature.
+Discard all draft binaries if any were built elsewhere. Separate isolated
+worktrees are not endorsing arbitrary sibling binary combinations. Keep
+the compatibility check pinned to the canonical BeforeDamage prefix.
+
 ## Required evidence before retiring the Named route
 
 - Pin the candidate revision, binary provenance, owner choice, config and one
@@ -34,8 +51,9 @@ SDK catalog key aliases the earlier subscription API.
   and catalog subscribe APIs share channel order and disposal, typed priority
   matches Named, the legacy virtual follows typed handlers, and failures do
   not block a neighboring plugin. Compare empty sealed versus nonempty owner.
-- Confirm old 16/24/32/40-byte prefixes still work without this registration
-  and full 48-byte prefixes include it. Check malformed/null rows, unknown
+- Confirm old 16/24/32/40-byte prefixes still work without this registration,
+  48-byte canonical prefixes expose only the optional staged decision
+  (no Drop), and full 56-byte prefixes can include Drop. Check malformed/null rows, unknown
   owner and out-of-range reason, exact tail boundaries and normal cleanup.
 - After stop, confirm an actual native drop can still commit but cannot reach
   the retired managed owner. Include failed startup rollback if registration

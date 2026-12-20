@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             validate(edit)
 
     def test_derived_identifier_collisions_are_rejected(self):
-        for name in ("Events", "Services", "ReadStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot"):
+        for name in ("Events", "Services", "ReadStatus", "DecisionStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot"):
             edit = copy.deepcopy(self.spec)
             edit["records"][name] = [["u32", "value"]]
             with self.assertRaisesRegex(ValueError, "record"):
@@ -149,25 +149,85 @@ class ContractTest(unittest.TestCase):
             outputs(bad)
 
     def test_cold_proof_is_optional_immutable_and_not_an_event_interest_bit(self):
-        before = copy.deepcopy(self.spec)
+        published = copy.deepcopy(self.spec)
+        published["notifications"] = published["notifications"][:4]
+        before = copy.deepcopy(published)
         proof = before["notifications"].pop()
         self.assertEqual((proof["name"], proof["marker"]), ("TrySealEmptyRoster", "0x53454D50"))
-        check_extension(before, self.spec)
+        check_extension(before, published)
         self.assertEqual(outputs(before)["provider.rs"], outputs(self.spec)["provider.rs"])
         self.assertNotIn(b"TrySealEmptyRoster = 3", outputs(self.spec)["wire.rs"])
         self.assertNotIn(b"TrySealEmptyRoster = 3", outputs(self.spec)["Wire.cs"])
-        changed = copy.deepcopy(self.spec)
+        changed = copy.deepcopy(published)
         changed["notifications"][-1]["marker"] = "0x50455246"
         with self.assertRaisesRegex(ValueError, "changed published notifications prefix"):
-            check_extension(self.spec, changed)
+            check_extension(published, changed)
         for marker in ("0x00000000", "0x00000001", "0xFFFFFFFF"):
             changed["notifications"][-1]["marker"] = marker
             with self.assertRaisesRegex(ValueError, "owner proof marker"):
                 outputs(changed)
-        required = copy.deepcopy(self.spec)
+        required = copy.deepcopy(published)
         required["notifications"][-1]["required"] = True
         with self.assertRaisesRegex(ValueError, "owner proof must be optional"):
             outputs(required)
+
+    def test_staged_decision_preserves_old_prefix_and_has_no_default_registration(self):
+        old = copy.deepcopy(self.spec)
+        old["notifications"] = old["notifications"][:5]
+        row = old["notifications"].pop()
+        self.assertEqual(row, {"name": "BeforeDamage", "shape": "staged_decision",
+                               "input": "BeforeDamageInput", "proposal": "BeforeDamageProposal", "required": False})
+        for key in ("input", "proposal"):
+            del old["records"][row[key]]
+        del old["statuses"]["DecisionStatus"]
+        check_extension(old, self.spec)
+        prefix = dict(self.spec, managed_prefix={"notifications": "TrySealEmptyRoster", "services": "SetEventInterestWord"})
+        generated, previous = outputs(self.spec), outputs(old)
+        self.assertEqual(generated["provider.rs"], previous["provider.rs"])
+        for name in ("Wire.cs", "EventProvider.cs"):
+            self.assertEqual(outputs(prefix)[name], previous[name])
+        self.assertEqual(self.spec["statuses"]["DecisionStatus"], {"Ok": 0, "InvalidInput": 1, "HostError": 2})
+        self.assertEqual(layout(self.spec["records"]["BeforeDamageInput"]),
+                         ([0, 8, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60], 64, 8))
+        self.assertEqual(layout(self.spec["records"]["BeforeDamageProposal"]), ([0, 8], 16, 8))
+        self.assertIn(b"*const BeforeDamageInput, *mut BeforeDamageProposal) -> i32", generated["wire.rs"])
+        self.assertIn(b"Events, before_damage) == 40", generated["wire.rs"])
+        self.assertIn(b"nint, BeforeDamageInput*, BeforeDamageProposal*, int> BeforeDamage", generated["Wire.cs"])
+        self.assertIn(b"BeforeDamage = null,", generated["EventProvider.cs"])
+        self.assertNotIn(b"BeforeDamage = 4", generated["wire.rs"])
+        self.assertNotIn(b"BeforeDamage = 4", generated["Wire.cs"])
+        changed = copy.deepcopy(self.spec)
+        changed["notifications"].insert(3, changed["notifications"].pop(4))
+        with self.assertRaisesRegex(ValueError, "changed published notifications prefix"):
+            check_extension(old, changed)
+
+    def test_staged_decision_rejects_required_or_aliased_records_and_missing_status(self):
+        for key, value, error in [
+            ("required", True, "staged decision must be optional"),
+            ("proposal", "BeforeDamageInput", "distinct input and proposal"),
+            ("proposal", "Unpublished", "signature of BeforeDamage"),
+        ]:
+            with self.subTest(key=key, value=value):
+                changed = copy.deepcopy(self.spec)
+                changed["notifications"][4][key] = value
+                with self.assertRaisesRegex(ValueError, error):
+                    validate(changed)
+        changed = copy.deepcopy(self.spec)
+        del changed["statuses"]["DecisionStatus"]
+        with self.assertRaisesRegex(ValueError, "needs DecisionStatus"):
+            validate(changed)
+
+    def test_drop_extends_the_staged_decision_without_reusing_its_ordinal(self):
+        old = copy.deepcopy(self.spec)
+        self.assertEqual(old["notifications"].pop()["name"], "ItemDropped")
+        del old["records"]["ItemDropped"]
+        check_extension(old, self.spec)
+        output = outputs(self.spec)
+        self.assertIn(b"Events, before_damage) == 40", output["wire.rs"])
+        self.assertIn(b"Events, item_dropped) == 48", output["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 56", output["wire.rs"])
+        self.assertIn(b"BeforeDamage = null,", output["EventProvider.cs"])
+        self.assertIn(b"ItemDropped = &GameIngress.ItemDropped,", output["EventProvider.cs"])
 
     def test_pinned_outputs_match_the_contract(self):
         root = Path(__file__).resolve().parents[2]

@@ -13,6 +13,7 @@ internal static unsafe class EventProvider
         FirearmAdsChanged = &GameIngress.FirearmAdsChanged,
         PlayerHealed = &GameIngress.PlayerHealed,
         TrySealEmptyRoster = &GameIngress.TrySealEmptyRoster,
+        BeforeDamage = null,
         ItemDropped = &GameIngress.ItemDropped,
     };
 }

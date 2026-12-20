@@ -2,6 +2,7 @@
   "major": 1,
   "statuses": {
     "NotificationStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
+    "DecisionStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
     "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4},
     "InterestStatus": {"Ok": 0, "UnknownOwner": 1, "InvalidArgument": 3}
   },
@@ -39,6 +40,26 @@
       ["f32", "amount"],
       ["f32", "health_after"]
     ],
+    "BeforeDamageInput": [
+      ["u64", "victim_incarnation"],
+      ["u64", "attacker_incarnation"],
+      ["i32", "victim"],
+      ["u32", "victim_net_id"],
+      ["i32", "victim_player_id"],
+      ["i32", "attacker"],
+      ["u32", "attacker_net_id"],
+      ["i32", "attacker_player_id"],
+      ["i32", "has_attacker"],
+      ["i32", "kind_tag"],
+      ["i32", "translation"],
+      ["i32", "victim_role"],
+      ["i32", "victim_is_scp"],
+      ["i32", "victim_god_mode"]
+    ],
+    "BeforeDamageProposal": [
+      ["f64", "damage"],
+      ["i32", "cancelled"]
+    ],
     "ItemDropped": [
       ["i32", "connection_id"],
       ["u32", "net_id"],
@@ -64,6 +85,7 @@
     {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false},
     {"name": "PlayerHealed", "payload": "PlayerHealed", "required": false},
     {"name": "TrySealEmptyRoster", "shape": "owner_proof", "proof": "SealedEmptyRoster", "marker": "0x53454D50", "required": false},
+    {"name": "BeforeDamage", "shape": "staged_decision", "input": "BeforeDamageInput", "proposal": "BeforeDamageProposal", "required": false},
     {"name": "ItemDropped", "payload": "ItemDropped", "required": false}
   ],
   "services": [

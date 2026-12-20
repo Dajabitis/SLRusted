@@ -35,6 +35,7 @@ unsafe extern "C" fn inspect_events(address: *const c_void, extent: usize, token
         // SAFETY: this is the same strictly synchronous owner and borrowed row as the ADS case.
         if unsafe { notify(token, &row) } != 0 { return -10; }
     }
+    if deliver == 4 { return i32::from(events.before_damage.is_some()); }
     if deliver == 3 {
         let Some(notify) = events.item_dropped else { return 0 };
         let row = wire::ItemDropped {

@@ -8,6 +8,13 @@ internal static class WireProof
     internal const int SealedEmptyRoster = 0x53454D50;
 }
 
+internal enum DecisionStatus : int
+{
+    Ok = 0,
+    InvalidInput = 1,
+    HostError = 2,
+}
+
 internal enum InterestStatus : int
 {
     Ok = 0,
@@ -29,6 +36,32 @@ internal enum ReadStatus : int
     Unavailable = 2,
     InvalidArgument = 3,
     BufferTooSmall = 4,
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 64)]
+internal struct BeforeDamageInput
+{
+    [FieldOffset(0)] internal ulong VictimIncarnation;
+    [FieldOffset(8)] internal ulong AttackerIncarnation;
+    [FieldOffset(16)] internal int Victim;
+    [FieldOffset(20)] internal uint VictimNetId;
+    [FieldOffset(24)] internal int VictimPlayerId;
+    [FieldOffset(28)] internal int Attacker;
+    [FieldOffset(32)] internal uint AttackerNetId;
+    [FieldOffset(36)] internal int AttackerPlayerId;
+    [FieldOffset(40)] internal int HasAttacker;
+    [FieldOffset(44)] internal int KindTag;
+    [FieldOffset(48)] internal int Translation;
+    [FieldOffset(52)] internal int VictimRole;
+    [FieldOffset(56)] internal int VictimIsScp;
+    [FieldOffset(60)] internal int VictimGodMode;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 16)]
+internal struct BeforeDamageProposal
+{
+    [FieldOffset(0)] internal double Damage;
+    [FieldOffset(8)] internal int Cancelled;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 8)]
@@ -106,7 +139,7 @@ internal enum EventSlot : uint
     ItemPickedUp = 0,
     FirearmAdsChanged = 1,
     PlayerHealed = 2,
-    ItemDropped = 4,
+    ItemDropped = 5,
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -118,6 +151,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> FirearmAdsChanged;
     internal delegate* unmanaged[Cdecl]<nint, PlayerHealed*, int> PlayerHealed;
     internal delegate* unmanaged[Cdecl]<nint, int> TrySealEmptyRoster;
+    internal delegate* unmanaged[Cdecl]<nint, BeforeDamageInput*, BeforeDamageProposal*, int> BeforeDamage;
     internal delegate* unmanaged[Cdecl]<nint, ItemDropped*, int> ItemDropped;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
