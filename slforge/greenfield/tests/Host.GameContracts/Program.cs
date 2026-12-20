@@ -38,6 +38,7 @@ internal static unsafe partial class Program
         ManagedEventOwner.Attach(token, host.Notifications);
         try
         {
+            GameEventOfferChecks.Verify(token);
             VerifyAds(host, token, attempts, failures);
             VerifyOwnerLifecycle(host, token);
         }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using SLForge.Host.Loader;
 using SLForge.SDK.Events;
+using SLForge.SDK.Features.Items;
 using SLForge.SDK.Plugin;
 
 namespace SLForge.Host.Game;
@@ -22,22 +23,38 @@ public sealed class GameNotifications
     public void FirearmAdsChanged(PlayerIncarnationIdentity player, ushort serial, int itemType, bool aimed)
     {
         if (player.ConnectionId < 0 || !player.IsComplete) throw new ArgumentException("Firearm ADS requires a live player identity.", nameof(player));
-        Deliver(PluginNotifications.FirearmAdsChanged, (player, serial, itemType, aimed),
+        Deliver((player, serial, itemType, aimed),
             static state => new FirearmAdsChangedEvent(state.player, state.serial, state.itemType, state.aimed),
-            "firearm_ads_changed");
+            static plugin => plugin.HasSubscribers(PluginNotifications.FirearmAdsChanged),
+            static (plugin, value) => plugin.PublishNotification(PluginNotifications.FirearmAdsChanged, value),
+            "firearm_ads_changed", eager: false);
     }
 
-    // Only for committed, subscription-only notifications whose payload is lazy in the original route.
-    internal void Deliver<TState, TEvent>(PluginNotification<TEvent> notification, TState state,
-        Func<TState, TEvent> makePayload, string operation)
+    internal void ItemPickedUp(PlayerIncarnationIdentity player, uint serial, ItemTypeId itemType, uint pickupNetId,
+        bool fromLocker, ItemPickupSource source)
+    {
+        Deliver((player, serial, itemType, pickupNetId, fromLocker, source),
+            static s => new ItemPickedUpEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation,
+                s.serial, s.itemType, s.pickupNetId, s.fromLocker, s.source),
+            static plugin => plugin.LegacyItemPickedUp is not null || plugin.HasItemPickedUpSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchItemPickedUpTyped(value);
+                plugin.LegacyItemPickedUp?.Invoke(value);
+            },
+            "item_picked_up", eager: true);
+    }
+
+    private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,
+        Predicate<Plugin> interested, Action<Plugin, TEvent> publish, string operation, bool eager)
     {
         using var active = plugins.EnterCallbacks();
-        bool materialized = false;
-        TEvent payload = default!;
+        bool materialized = eager;
+        TEvent payload = eager ? makePayload(state) : default!;
         for (int i = 0, count = active.Count; i < count; i++)
         {
             ActivePlugin<Plugin> item = active[i];
-            if (!item.Instance.HasSubscribers(notification)) continue;
+            if (!interested(item.Instance)) continue;
             long started = Stopwatch.GetTimestamp();
             object? previous = SlForgeNative.SubscriptionTag;
             try
@@ -48,7 +65,7 @@ public sealed class GameNotifications
                     payload = makePayload(state);
                     materialized = true;
                 }
-                item.Instance.PublishNotification(notification, payload);
+                publish(item.Instance, payload);
             }
             catch (Exception error)
             {

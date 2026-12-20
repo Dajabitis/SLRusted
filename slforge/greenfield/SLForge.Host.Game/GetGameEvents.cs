@@ -1,0 +1,34 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using SLForge.Greenfield.Wire;
+
+namespace SLForge.Greenfield.Game;
+
+public static unsafe partial class GameIngress
+{
+    // The trusted native consumer supplies writable storage of exactly 'capacity' bytes.
+    // The immutable table is copied; no provider buffer or managed object pointer escapes.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int GetGameEvents(nint token, void* output, nuint capacity)
+    {
+        try
+        {
+            GameOwnerStatus admission = ManagedEventOwner.Lookup(token, out _);
+            if (admission != GameOwnerStatus.Ok) return (int)admission;
+            if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !BitConverter.IsLittleEndian)
+                return (int)GameOwnerStatus.InternalError;
+            if (output == null || capacity < 8) return (int)GameOwnerStatus.InvalidOutput;
+
+            int used = (int)(capacity < (nuint)sizeof(Events) ? capacity : (nuint)sizeof(Events));
+            used -= used % sizeof(nint);
+            Events advertised = EventProvider.Create();
+            Events prefix = default;
+            Buffer.MemoryCopy(&advertised, &prefix, (long)sizeof(Events), (long)used);
+            if (!prefix.HasRequired) return (int)GameOwnerStatus.InvalidOutput;
+            prefix.Bytes = (uint)used;
+            Buffer.MemoryCopy(&prefix, output, (long)used, (long)used);
+            return (int)GameOwnerStatus.Ok;
+        }
+        catch (Exception) { return (int)GameOwnerStatus.InternalError; }
+    }
+}
