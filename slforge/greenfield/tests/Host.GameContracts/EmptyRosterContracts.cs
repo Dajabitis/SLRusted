@@ -17,6 +17,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyItemLifecycleRetiredOffer();
         VerifyPocketRetiredOffer();
         VerifyInventoryStateOffer();
+        VerifyItemCompletedOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
     }
@@ -309,6 +310,73 @@ internal static unsafe class EmptyRosterContracts
                 offer.AttachmentChanged(token, &attachments) == (int)NotificationStatus.HostError,
                 "Retired owner accepted one of its copied callbacks");
             Console.WriteLine("PASS: InventoryState short/full offers and three retired callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyItemCompletedOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_ITEM_USE_COMPLETED";
+        const nint token = 8640;
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8641, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 295) == 0 && offer.Bytes == 56 && offer.ItemUseCompleted == null,
+                "Partial completion offer accepted");
+            Check(get(token, &offer, 296) == 0 && offer.Bytes == 296 && offer.ItemUseCompleted != null &&
+                offer.AttachmentChanged == null, "Full standalone completion offer missing");
+
+            // Every non-null pointer has enough backing storage for the claimed
+            // length, even if a future regression decodes before rejecting it.
+            byte bad = 0xff;
+            var row = new ItemUseCompletedV1 { ConnectionId = 1, Serial = 1, TypeBytes = 1 };
+            int invalid = (int)NotificationStatus.InvalidInput;
+            Check(offer.ItemUseCompleted(token, &row, null, null) == invalid,
+                "Vanilla accepted inconsistent length");
+            row.InstanceGeneration = 1;
+            Check(offer.ItemUseCompleted(token, &row, &bad, null) == invalid,
+                "Incomplete custom generations accepted");
+            row.TypeGeneration = 2;
+            Check(offer.ItemUseCompleted(token, &row, null, null) == invalid &&
+                offer.ItemUseCompleted(token, &row, &bad, null) == invalid,
+                "Null or invalid UTF-8 id accepted");
+            byte* bigType = stackalloc byte[129];
+            byte* bigState = stackalloc byte[16385];
+            new Span<byte>(bigType, 129).Fill((byte)'a');
+            new Span<byte>(bigState, 16385).Fill((byte)'a');
+            row.TypeBytes = 129;
+            Check(offer.ItemUseCompleted(token, &row, bigType, null) == invalid,
+                "Oversized id was accepted");
+            row.TypeBytes = 1;
+            row.StateBytes = 1;
+            Check(offer.ItemUseCompleted(token, &row, bigType, &bad) == invalid,
+                "Invalid UTF-8 state was accepted");
+            row.StateBytes = 16385;
+            Check(offer.ItemUseCompleted(token, &row, bigType, bigState) == invalid,
+                "Oversized state was accepted");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Completion scope did not retire");
+            attached = false;
+            row = new() { ConnectionId = 1, Serial = 1 };
+            Check(offer.ItemUseCompleted(token, &row, null, null) == (int)NotificationStatus.HostError,
+                "Retired completion pointer admitted a valid vanilla row");
+            Console.WriteLine("PASS: completion short/full offer, bounded malformed data and retired scope");
         }
         finally
         {
