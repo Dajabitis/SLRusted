@@ -125,6 +125,29 @@ public abstract partial class Plugin
     internal Action<Scp914KnobChangedEvent>? LegacyScp914KnobChanged { get; private set; }
     internal Action<Scp914CycleCompletedEvent>? LegacyScp914CycleCompleted { get; private set; }
 
+    internal Action<ItemUseStartedEvent>? LegacyItemUseStarted { get; private set; }
+    internal Action<ItemUseActivatedEvent>? LegacyItemUseActivated { get; private set; }
+    internal Action<ItemUseCancelledEvent>? LegacyItemUseCancelled { get; private set; }
+    internal Action<ReloadStartedEvent>? LegacyReloadStarted { get; private set; }
+    internal Action<ReloadCompletedEvent>? LegacyReloadCompleted { get; private set; }
+    internal Action<ReloadCancelledEvent>? LegacyReloadCancelled { get; private set; }
+
+    internal void BindItemLifecyclePostLegacy()
+    {
+        Action<ItemUseStartedEvent> handler0 = OnItemUseStarted;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyItemUseStarted = handler0;
+        Action<ItemUseActivatedEvent> handler1 = OnItemUseActivated;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyItemUseActivated = handler1;
+        Action<ItemUseCancelledEvent> handler2 = OnItemUseCancelled;
+        if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyItemUseCancelled = handler2;
+        Action<ReloadStartedEvent> handler3 = OnReloadStarted;
+        if (handler3.Method.DeclaringType != typeof(Plugin)) LegacyReloadStarted = handler3;
+        Action<ReloadCompletedEvent> handler4 = OnReloadCompleted;
+        if (handler4.Method.DeclaringType != typeof(Plugin)) LegacyReloadCompleted = handler4;
+        Action<ReloadCancelledEvent> handler5 = OnReloadCancelled;
+        if (handler5.Method.DeclaringType != typeof(Plugin)) LegacyReloadCancelled = handler5;
+    }
+
     internal void BindScp914PostLegacy()
     {
         Action<Scp914ActivatedEvent> handler0 = OnScp914Activated;

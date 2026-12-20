@@ -213,6 +213,18 @@ internal struct ItemPickedUp
     [FieldOffset(56)] internal int Cause;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct ItemUsePostV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct LockerToggled
 {
@@ -257,6 +269,20 @@ internal struct PlayerIdentityV1
     [FieldOffset(8)] internal int PlayerId;
     [FieldOffset(12)] internal uint Reserved;
     [FieldOffset(16)] internal ulong Incarnation;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct ReloadPostV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal int Unloading;
+    [FieldOffset(36)] internal uint ReservedTail;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 40)]
@@ -378,6 +404,12 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, Scp914Activated*, int> Scp914Activated;
     internal delegate* unmanaged[Cdecl]<nint, Scp914KnobChanged*, int> Scp914KnobChanged;
     internal delegate* unmanaged[Cdecl]<nint, Scp914CycleCompleted*, int> Scp914CycleCompleted;
+    internal delegate* unmanaged[Cdecl]<nint, ItemUsePostV1*, int> ItemUseStarted;
+    internal delegate* unmanaged[Cdecl]<nint, ItemUsePostV1*, int> ItemUseActivated;
+    internal delegate* unmanaged[Cdecl]<nint, ItemUsePostV1*, int> ItemUseCancelled;
+    internal delegate* unmanaged[Cdecl]<nint, ReloadPostV1*, int> ReloadStarted;
+    internal delegate* unmanaged[Cdecl]<nint, ReloadPostV1*, int> ReloadCompleted;
+    internal delegate* unmanaged[Cdecl]<nint, ReloadPostV1*, int> ReloadCancelled;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

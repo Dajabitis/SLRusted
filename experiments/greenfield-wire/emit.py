@@ -146,9 +146,11 @@ def event_offers(spec):
     require(isinstance(offers, dict), "event offers")
     slots = {row["name"]: (i, row) for i, row in enumerate(spec["notifications"])}
     seen = set()
+    groups = spec.get("owner_notification_groups", {})
     for name, members in offers.items():
         require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name), "event offer name")
         require(isinstance(members, list) and members, "event offer members")
+        require(not groups or members in groups.values(), "event offer must match its complete owner route group")
         positions = []
         for slot in members:
             require(isinstance(slot, str) and slot in slots and slot not in seen,

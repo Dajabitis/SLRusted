@@ -14,6 +14,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyLifecycleGates();
         VerifyArrivalRetiredOffer();
         VerifyScp914RetiredOffer();
+        VerifyItemLifecycleRetiredOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
     }
@@ -152,6 +153,63 @@ internal static unsafe class EmptyRosterContracts
             if (attached) ManagedEventOwner.StopHost(token);
             Environment.SetEnvironmentVariable(flag, previous);
         }
+    }
+
+    private static void VerifyItemLifecycleRetiredOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST";
+        const nint token = 8618;
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8619, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            Events shortOffer = default, offer = default;
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Check(get(token, &shortOffer, 231) == 0 && shortOffer.Bytes == 56 &&
+                shortOffer.ItemUseStarted == null && shortOffer.ReloadCancelled == null,
+                "Partial item offer advertised");
+            Check(get(token, &offer, (nuint)sizeof(Events)) == 0 && offer.Bytes == 232 &&
+                offer.ItemUseStarted != null && offer.ItemUseActivated != null &&
+                offer.ItemUseCancelled != null && offer.ReloadStarted != null &&
+                offer.ReloadCompleted != null && offer.ReloadCancelled != null,
+                "Item lifecycle offer not live");
+            ItemUsePostV1 item = new() { ConnectionId = 3, NetId = 4, PlayerId = 5, Incarnation = 6, Serial = 7, ItemType = 14 };
+            ReloadPostV1 reload = new() { ConnectionId = 3, NetId = 4, PlayerId = 5, Incarnation = 6, Serial = 8, ItemType = 41 };
+            item.Reserved = reload.ReservedTail = 1;
+            CheckItemLifecycleStatus(offer, token, &item, &reload, NotificationStatus.InvalidInput);
+            item.Reserved = reload.ReservedTail = 0;
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Item lifecycle owner did not retire");
+            attached = false;
+            CheckItemLifecycleStatus(offer, token, &item, &reload, NotificationStatus.HostError);
+            Console.WriteLine("PASS: retired item lifecycle offer rejects all six copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void CheckItemLifecycleStatus(Events offer, nint token, ItemUsePostV1* item,
+        ReloadPostV1* reload, NotificationStatus status)
+    {
+        Check(offer.ItemUseStarted(token, item) == (int)status &&
+            offer.ItemUseActivated(token, item) == (int)status &&
+            offer.ItemUseCancelled(token, item) == (int)status &&
+            offer.ReloadStarted(token, reload) == (int)status &&
+            offer.ReloadCompleted(token, reload) == (int)status &&
+            offer.ReloadCancelled(token, reload) == (int)status,
+            $"Unexpected item lifecycle callback status, expected {status}");
     }
 
     private static void VerifyRefusedPackages(string root)

@@ -13,6 +13,15 @@ owner_notification_group! { subscribe_generator_cohort;
     GeneratorActivationStopped, generator_activation_stopped, publish_generator_activation_stopped, project_generator_activation_stopped;
 }
 
+owner_notification_group! { subscribe_item_lifecycle_post;
+    ItemUseStarted, item_use_started, publish_item_use_started, project_item_use_started;
+    ItemUseActivated, item_use_activated, publish_item_use_activated, project_item_use_activated;
+    ItemUseCancelled, item_use_cancelled, publish_item_use_cancelled, project_item_use_cancelled;
+    ReloadStarted, reload_started, publish_reload_started, project_reload_started;
+    ReloadCompleted, reload_completed, publish_reload_completed, project_reload_completed;
+    ReloadCancelled, reload_cancelled, publish_reload_cancelled, project_reload_cancelled;
+}
+
 owner_notification_group! { subscribe_player_arrival;
     PlayerAdded, player_added, publish_player_added, project_player_added;
     PlayerJoined, player_joined, publish_player_joined, project_player_joined;

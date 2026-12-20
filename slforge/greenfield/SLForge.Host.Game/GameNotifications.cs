@@ -224,6 +224,66 @@ public sealed class GameNotifications
         return (damage, cancelled);
     }
 
+    internal void ItemUseStarted(ItemUsePostV1 value) =>
+        Deliver(value, static v => new ItemUseStartedEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),
+            static plugin => plugin.LegacyItemUseStarted is not null || plugin.HasItemUseStartedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchItemUseStartedTyped(payload);
+                plugin.LegacyItemUseStarted?.Invoke(payload);
+            }, "item_use_started", eager: false);
+
+    internal void ItemUseActivated(ItemUsePostV1 value) =>
+        Deliver(value, static v => new ItemUseActivatedEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),
+            static plugin => plugin.LegacyItemUseActivated is not null || plugin.HasItemUseActivatedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchItemUseActivatedTyped(payload);
+                plugin.LegacyItemUseActivated?.Invoke(payload);
+            }, "item_use_activated", eager: false);
+
+    internal void ItemUseCancelled(ItemUsePostV1 value) =>
+        Deliver(value, static v => new ItemUseCancelledEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),
+            static plugin => plugin.LegacyItemUseCancelled is not null || plugin.HasItemUseCancelledSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchItemUseCancelledTyped(payload);
+                plugin.LegacyItemUseCancelled?.Invoke(payload);
+            }, "item_use_cancelled", eager: false);
+
+    internal void ReloadStarted(ReloadPostV1 value) =>
+        Deliver(value, static v => new ReloadStartedEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, v.Unloading != 0),
+            static plugin => plugin.LegacyReloadStarted is not null || plugin.HasReloadStartedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchReloadStartedTyped(payload);
+                plugin.LegacyReloadStarted?.Invoke(payload);
+            }, "reload_started", eager: false);
+
+    internal void ReloadCompleted(ReloadPostV1 value) =>
+        Deliver(value, static v => new ReloadCompletedEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, v.Unloading != 0),
+            static plugin => plugin.LegacyReloadCompleted is not null || plugin.HasReloadCompletedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchReloadCompletedTyped(payload);
+                plugin.LegacyReloadCompleted?.Invoke(payload);
+            }, "reload_completed", eager: false);
+
+    internal void ReloadCancelled(ReloadPostV1 value) =>
+        Deliver(value, static v => new ReloadCancelledEvent(v.ConnectionId, v.NetId, v.PlayerId,
+                v.Incarnation, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType, v.Unloading != 0),
+            static plugin => plugin.LegacyReloadCancelled is not null || plugin.HasReloadCancelledSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchReloadCancelledTyped(payload);
+                plugin.LegacyReloadCancelled?.Invoke(payload);
+            }, "reload_cancelled", eager: false);
+
     internal void Scp914Activated(SLForge.Greenfield.Wire.Scp914Activated value) =>
         Deliver(value, static v => new Scp914ActivatedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation, (Scp914Setting)v.Setting),
             static plugin => plugin.LegacyScp914Activated is not null || plugin.HasScp914ActivatedSubscribers,

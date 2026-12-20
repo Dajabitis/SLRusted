@@ -19,6 +19,13 @@ internal static unsafe class GameEventOfferChecks
             isolated.Scp914Activated == null || isolated.Scp914KnobChanged == null ||
             isolated.Scp914CycleCompleted == null || isolated.BeforeDamage != null)
             throw new InvalidOperationException("High offer enabled unrelated slots or accepted an incomplete cohort.");
+        Events itemOffer = EventProvider.Create();
+        if (EventProvider.OfferItemLifecyclePost(ref itemOffer, false, 232) != 0 ||
+            itemOffer.ItemUseStarted != null || itemOffer.ItemUseActivated != null ||
+            itemOffer.ItemUseCancelled != null || itemOffer.ReloadStarted != null ||
+            itemOffer.ReloadCompleted != null || itemOffer.ReloadCancelled != null ||
+            itemOffer.Scp914Activated == null)
+            throw new InvalidOperationException("Disabled item offer did not mask exactly its own six slots.");
         delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
         delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> notify = &GameIngress.FirearmAdsChanged;
         FirearmAdsChanged badRow = default;
@@ -34,8 +41,8 @@ internal static unsafe class GameEventOfferChecks
         dropped.Reason = 10;
         if (drop(liveToken, &dropped) != (int)NotificationStatus.InvalidInput)
             throw new InvalidOperationException("Bad drop reason accepted.");
-        byte* buffer = stackalloc byte[192];
-        var bytes = new Span<byte>(buffer, 192);
+        byte* buffer = stackalloc byte[240];
+        var bytes = new Span<byte>(buffer, 240);
         bytes.Fill(0x5c);
         if (get(liveToken, null, 24) != (int)GameOwnerStatus.InvalidOutput ||
             get(0, buffer, 24) != (int)GameOwnerStatus.UnknownOwner)
@@ -44,7 +51,7 @@ internal static unsafe class GameEventOfferChecks
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.InvalidOutput)
                 throw new InvalidOperationException("Offered prefix without the required slot.");
         CheckCanary(bytes, 0);
-        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 55, 56, 64, 88, 95, 96, 112, 119, 120, 143, 144, 159, 160, 183, 184, 192 })
+        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 55, 56, 64, 88, 95, 96, 112, 119, 120, 143, 144, 159, 160, 183, 184, 192, 231, 232, 240 })
         {
             bytes.Fill(0x5c);
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.Ok)

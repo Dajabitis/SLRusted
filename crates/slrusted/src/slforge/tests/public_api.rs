@@ -60,6 +60,8 @@ mod scene_fixture;
 mod scp914_outcome_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod scp914_post_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod item_lifecycle_post_boot;
 mod waiting_for_players_fixture;
 
 impl Harness {

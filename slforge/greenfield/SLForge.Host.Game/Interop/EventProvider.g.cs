@@ -31,6 +31,12 @@ internal static unsafe class EventProvider
         Scp914Activated = &GameIngress.Scp914Activated,
         Scp914KnobChanged = &GameIngress.Scp914KnobChanged,
         Scp914CycleCompleted = &GameIngress.Scp914CycleCompleted,
+        ItemUseStarted = &GameIngress.ItemUseStarted,
+        ItemUseActivated = &GameIngress.ItemUseActivated,
+        ItemUseCancelled = &GameIngress.ItemUseCancelled,
+        ReloadStarted = &GameIngress.ReloadStarted,
+        ReloadCompleted = &GameIngress.ReloadCompleted,
+        ReloadCancelled = &GameIngress.ReloadCancelled,
     };
 
     internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)
@@ -67,6 +73,18 @@ internal static unsafe class EventProvider
         if (enabled && capacity >= 160) return 160;
         events.PlayerAdded = null;
         events.PlayerJoined = null;
+        return 0;
+    }
+
+    internal static nuint OfferItemLifecyclePost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 232) return 232;
+        events.ItemUseStarted = null;
+        events.ItemUseActivated = null;
+        events.ItemUseCancelled = null;
+        events.ReloadStarted = null;
+        events.ReloadCompleted = null;
+        events.ReloadCancelled = null;
         return 0;
     }
 

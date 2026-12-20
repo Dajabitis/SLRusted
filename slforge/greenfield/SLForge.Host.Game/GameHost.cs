@@ -30,6 +30,7 @@ public sealed class GameHost
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_COHORT") == "1";
         ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";
         Scp914PostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SCP914_POST") == "1";
+        ItemLifecyclePostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST") == "1";
         Plugins = new PluginManager<Plugin>(bind ?? BindNativeSession);
         if (native?.HasEventInterestPublisher == true)
             EventInterest = new GameEventInterest(Plugins, native, recordFailure);
@@ -39,7 +40,7 @@ public sealed class GameHost
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled, ItemLifecyclePostEnabled);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
@@ -62,6 +63,7 @@ public sealed class GameHost
     internal bool RoundCohortEnabled { get; }
     internal bool ArrivalEnabled { get; }
     internal bool Scp914PostEnabled { get; }
+    internal bool ItemLifecyclePostEnabled { get; }
     internal OwnerWorkPump OwnerWork { get; }
     internal GameCommandDispatcher Commands { get; }
 }

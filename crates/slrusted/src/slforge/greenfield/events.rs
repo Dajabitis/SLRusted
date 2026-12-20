@@ -248,6 +248,84 @@ fn project_locker_toggled(event: &sl_plugin_api::LockerToggled) -> wire::LockerT
     }
 }
 
+fn project_item_use_started(event: &sl_plugin_api::ItemUseStarted) -> wire::ItemUsePostV1 {
+    wire::ItemUsePostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+    }
+}
+
+fn project_item_use_activated(event: &sl_plugin_api::ItemUseActivated) -> wire::ItemUsePostV1 {
+    wire::ItemUsePostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+    }
+}
+
+fn project_item_use_cancelled(event: &sl_plugin_api::ItemUseCancelled) -> wire::ItemUsePostV1 {
+    wire::ItemUsePostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+    }
+}
+
+fn project_reload_started(event: &sl_plugin_api::ReloadStarted) -> wire::ReloadPostV1 {
+    wire::ReloadPostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        unloading: i32::from(event.unloading),
+        reserved_tail: 0,
+    }
+}
+
+fn project_reload_completed(event: &sl_plugin_api::ReloadCompleted) -> wire::ReloadPostV1 {
+    wire::ReloadPostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        unloading: i32::from(event.unloading),
+        reserved_tail: 0,
+    }
+}
+
+fn project_reload_cancelled(event: &sl_plugin_api::ReloadCancelled) -> wire::ReloadPostV1 {
+    wire::ReloadPostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        unloading: i32::from(event.unloading),
+        reserved_tail: 0,
+    }
+}
+
 fn project_scp914_activated(event: &sl_plugin_api::Scp914Activated) -> wire::Scp914Activated {
     wire::Scp914Activated {
         connection_id: event.connection_id,

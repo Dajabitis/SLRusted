@@ -371,6 +371,29 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct ItemUsePostV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ItemUsePostV1>() == 32);
+    assert!(core::mem::align_of::<ItemUsePostV1>() == 8);
+    assert!(core::mem::offset_of!(ItemUsePostV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(ItemUsePostV1, net_id) == 4);
+    assert!(core::mem::offset_of!(ItemUsePostV1, player_id) == 8);
+    assert!(core::mem::offset_of!(ItemUsePostV1, reserved) == 12);
+    assert!(core::mem::offset_of!(ItemUsePostV1, incarnation) == 16);
+    assert!(core::mem::offset_of!(ItemUsePostV1, serial) == 24);
+    assert!(core::mem::offset_of!(ItemUsePostV1, item_type) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct LockerToggled {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -455,6 +478,33 @@ const _: () = {
     assert!(core::mem::offset_of!(PlayerIdentityV1, player_id) == 8);
     assert!(core::mem::offset_of!(PlayerIdentityV1, reserved) == 12);
     assert!(core::mem::offset_of!(PlayerIdentityV1, incarnation) == 16);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ReloadPostV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) unloading: i32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ReloadPostV1>() == 40);
+    assert!(core::mem::align_of::<ReloadPostV1>() == 8);
+    assert!(core::mem::offset_of!(ReloadPostV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(ReloadPostV1, net_id) == 4);
+    assert!(core::mem::offset_of!(ReloadPostV1, player_id) == 8);
+    assert!(core::mem::offset_of!(ReloadPostV1, reserved) == 12);
+    assert!(core::mem::offset_of!(ReloadPostV1, incarnation) == 16);
+    assert!(core::mem::offset_of!(ReloadPostV1, serial) == 24);
+    assert!(core::mem::offset_of!(ReloadPostV1, item_type) == 28);
+    assert!(core::mem::offset_of!(ReloadPostV1, unloading) == 32);
+    assert!(core::mem::offset_of!(ReloadPostV1, reserved_tail) == 36);
 };
 
 #[repr(C)]
@@ -651,9 +701,15 @@ pub(crate) struct Events {
     pub(crate) scp914_activated: Option<unsafe extern "C" fn(*mut c_void, *const Scp914Activated) -> i32>,
     pub(crate) scp914_knob_changed: Option<unsafe extern "C" fn(*mut c_void, *const Scp914KnobChanged) -> i32>,
     pub(crate) scp914_cycle_completed: Option<unsafe extern "C" fn(*mut c_void, *const Scp914CycleCompleted) -> i32>,
+    pub(crate) item_use_started: Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
+    pub(crate) item_use_activated: Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
+    pub(crate) item_use_cancelled: Option<unsafe extern "C" fn(*mut c_void, *const ItemUsePostV1) -> i32>,
+    pub(crate) reload_started: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
+    pub(crate) reload_completed: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
+    pub(crate) reload_cancelled: Option<unsafe extern "C" fn(*mut c_void, *const ReloadPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 184);
+    assert!(core::mem::size_of::<Events>() == 232);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -676,6 +732,12 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, scp914_activated) == 160);
     assert!(core::mem::offset_of!(Events, scp914_knob_changed) == 168);
     assert!(core::mem::offset_of!(Events, scp914_cycle_completed) == 176);
+    assert!(core::mem::offset_of!(Events, item_use_started) == 184);
+    assert!(core::mem::offset_of!(Events, item_use_activated) == 192);
+    assert!(core::mem::offset_of!(Events, item_use_cancelled) == 200);
+    assert!(core::mem::offset_of!(Events, reload_started) == 208);
+    assert!(core::mem::offset_of!(Events, reload_completed) == 216);
+    assert!(core::mem::offset_of!(Events, reload_cancelled) == 224);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -737,6 +799,15 @@ impl Events {
         self.bytes >= 160
             && self.player_added.is_some()
             && self.player_joined.is_some()
+    }
+    pub(crate) fn has_item_lifecycle_post_offer(&self) -> bool {
+        self.bytes >= 232
+            && self.item_use_started.is_some()
+            && self.item_use_activated.is_some()
+            && self.item_use_cancelled.is_some()
+            && self.reload_started.is_some()
+            && self.reload_completed.is_some()
+            && self.reload_cancelled.is_some()
     }
     pub(crate) fn has_scp914_post_offer(&self) -> bool {
         self.bytes >= 184

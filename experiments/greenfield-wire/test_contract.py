@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -117,13 +117,13 @@ class ContractTest(unittest.TestCase):
     def test_scp914_post_is_a_strict_independent_184_byte_tail(self):
         old = self.notification_prefix(19)
         check_extension(old, self.spec)
-        rendered = outputs(self.spec)
+        rendered = outputs(self.notification_prefix(22))
         prior = outputs(old)
         wire = rendered["wire.rs"]
         names = ["Scp914Activated", "Scp914KnobChanged", "Scp914CycleCompleted"]
         self.assertEqual(self.spec["owner_notification_groups"]["scp914_post"], names)
         self.assertIn(b"size_of::<Events>() == 184", wire)
-        self.assertEqual(self.spec["notifications"][19:], [
+        self.assertEqual(self.spec["notifications"][19:22], [
             {"name": name, "payload": name, "required": False, "publishes_interest": False}
             for name in names])
         for name, field, slot, offsets in zip(names,
@@ -167,6 +167,36 @@ class ContractTest(unittest.TestCase):
         for name in ("scp914_activated", "scp914_knob_changed", "scp914_cycle_completed"):
             self.assertIn(f"self.{name}.is_some()", gate)
         self.assertLess(startup.index("if scp914_requested &&"), startup.index("events::subscribe_scp914_post"))
+
+    def test_item_lifecycle_232_offer_preserves_all_historical_profiles(self):
+        old = self.notification_prefix(22)
+        check_extension(old, self.spec)
+        rendered = outputs(self.spec)
+        rows = [("ItemUseStarted", "item_use_started"), ("ItemUseActivated", "item_use_activated"),
+                ("ItemUseCancelled", "item_use_cancelled"), ("ReloadStarted", "reload_started"),
+                ("ReloadCompleted", "reload_completed"), ("ReloadCancelled", "reload_cancelled")]
+        names = [name for name, _ in rows]
+        self.assertEqual(self.spec["event_offers"]["ItemLifecyclePost"], names)
+        self.assertEqual(self.spec["notifications"][22:], [
+            {"name": name, "payload": "ItemUsePostV1" if i < 3 else "ReloadPostV1",
+             "required": False, "publishes_interest": False} for i, name in enumerate(names)])
+        self.assertEqual(layout(self.spec["records"]["ItemUsePostV1"]), ([0, 4, 8, 12, 16, 24, 28], 32, 8))
+        self.assertEqual(layout(self.spec["records"]["ReloadPostV1"]), ([0, 4, 8, 12, 16, 24, 28, 32, 36], 40, 8))
+        self.assertIn(b"size_of::<Events>() == 232", rendered["wire.rs"])
+        for i, (name, field) in enumerate(rows):
+            self.assertIn(f"offset_of!(Events, {field}) == {184 + i * 8}".encode(), rendered["wire.rs"])
+            self.assertNotIn(f"{name} = ".encode(), rendered["Wire.cs"])
+            bad = copy.deepcopy(self.spec)
+            bad["event_offers"]["ItemLifecyclePost"].remove(name)
+            with self.assertRaises(ValueError):
+                validate(bad)
+        for last in ("TrySealEmptyRoster", "BeforeDamage", "ItemDropped", "GeneratorActivationStopped",
+                     "LockerToggled", "RoundRestarted", "PlayerJoined", "Scp914CycleCompleted"):
+            prefix = {"notifications": last, "services": "ResolveCommandSender"}
+            self.assertEqual(outputs(managed_view(dict(old, managed_prefix=prefix))),
+                             outputs(managed_view(dict(self.spec, managed_prefix=prefix))))
+        for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(rendered[filename], outputs(old)[filename])
 
     def test_round_tail_has_two_typed_rows_and_a_nonproof_owner_signal(self):
         old = self.prefix_before_round()
