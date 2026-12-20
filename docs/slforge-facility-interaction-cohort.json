@@ -1,0 +1,120 @@
+{
+  "kind": "review_descriptor_not_wire_input",
+  "base": "5861351c3c46e662107200ba7f9b93c346a4187c",
+  "status": "source fixture only; no compile, runtime evidence, cutover, or assigned ABI",
+  "contract": {
+    "numbered_ids": [
+      26,
+      27,
+      28
+    ],
+    "existing_schema": "experiments/greenfield-wire/wire.json",
+    "existing_emitter": "experiments/greenfield-wire/emit.py",
+    "future_gate": "UNASSIGNED",
+    "future_offsets": "UNASSIGNED",
+    "classification": "immutable post notifications; never cancellable"
+  },
+  "shared": {
+    "fields": [
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ]
+    ],
+    "nullable_actor": false,
+    "partial_actor": "Ordinary CLI Door currently copies zero for missing player handle and does not add a completeness gate; do not silently tighten on migration. Session-drained variants skip actors absent from Players and pending rows are removed on disconnect.",
+    "legacy_owner": "Required Named bindings; crates/slforge-inprocess/src/production.rs uses scoped owner callbacks and existing interest gates; never import global interest plumbing into Greenfield.",
+    "delivery": "PluginManager.cs typed then applicable virtual, one cost in finally, existing priority/error/lifetime policy; future Greenfield use existing approved owner ingress only."
+  },
+  "routes": [
+    {
+      "id": 26,
+      "name": "DoorInteracted",
+      "fields": [
+        [
+          "u32",
+          "door_net_id"
+        ],
+        [
+          "i32",
+          "collider_id"
+        ],
+        [
+          "i32",
+          "opened_0_or_1"
+        ]
+      ],
+      "native": "crates/slrusted/src/main.rs request/changed target state (+ real byte collider), immediately after effective toggle in real command handler; special scp079/scp096/pry routes enqueue and drain from Session with collider -1.",
+      "named": "HostDoorInteracted target=door_net_id, collider signed unchanged, opened=bool, chamber unused(0), cost door_interacted.",
+      "evidence": "GAP: existing container_doors.rs/doors.rs cover geometry/state changes, not actual immediate CLI publication. Do not treat either as an event test. Need one real command route acceptance with deny/no-toggle/new state and separate pending sentinel path. No production instrumentation in this leaf."
+    },
+    {
+      "id": 27,
+      "name": "ElevatorUsed",
+      "fields": [
+        [
+          "u32",
+          "elevator_net_id"
+        ],
+        [
+          "i32",
+          "collider_id"
+        ]
+      ],
+      "native": "Session elevator_interact_with_collider queues only accepted call; Session owner drains actor snapshot. SCP079 elevator path separately enqueues its existing sentinel.",
+      "named": "HostElevatorUsed target=elevator_net_id, collider unchanged including -1, chamber/opened unused(0), cost elevator_used.",
+      "evidence": "Source-only asserted actual stock no-explicit-collider request in crates/sl-game/tests/elevators.rs, three real rates with u8::MAX controls. First chronological owner update one exact actor/door/-1; no duplicates throughout ride. Explicit authored accepted collider and SCP079 not proved."
+    },
+    {
+      "id": 28,
+      "name": "LockerToggled",
+      "fields": [
+        [
+          "u32",
+          "locker_net_id"
+        ],
+        [
+          "u32",
+          "chamber"
+        ],
+        [
+          "i32",
+          "collider_id"
+        ],
+        [
+          "i32",
+          "opened_0_or_1"
+        ]
+      ],
+      "native": "Session locker_interact queues after LockerInteraction::Toggled. It also unlocks/places contents and starts the waypoint; drain is after these steps, not an item-pickup signal.",
+      "named": "HostLockerToggled target=locker_net_id, chamber/collider separate, opened=bool, cost locker_toggled.",
+      "evidence": "Source-only asserted genuine open on animated zero-permission stock medkit chamber via existing lockers.rs. u8::MAX ignored; exact identity/target/chamber/collider and opened=true on first owner update; repeat drain no event. Close, separate denied permissions with observer, and retire remain future. Earlier 24cd0241 Locker ItemPickedUp acceptance is stock stimulus evidence, not proof of LockerToggled."
+    }
+  ],
+  "runtime_evidence_to_collect": {
+    "pinned_data_env": "SLRUSTED_FACILITY_ROUTE_TEST_DATA (strict, no missing-data skip)",
+    "native_test_selectors": [
+      "--test elevators real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint -- --exact --nocapture",
+      "--test lockers lockers_pedestals_and_door_spawns -- --exact --nocapture"
+    ],
+    "raw_markers": "FACILITY_NATIVE_ROUTE kind=27 exact 3; kind=28 exact 1; inspect stdout/stderr/raw exit and exact executable source",
+    "additional_asset_sha256": {
+      "world/elevators.json": "2f8b32a735519ca9cbd2dd66833d812c6953f6bf5a5b2c35a7d71b010ac9a00d",
+      "world/colliders.json": "41bf6cc6d20e15d08431c27f1c880b45d43ef91afaafa880e9fc4a3749bf28c7b",
+      "world/locker_anim.json": "e3066495c62e551075c110fb6f44502852a08172487bf747bf68a39e6531bffd"
+    },
+    "native_then_managed": "Do not allocate offsets until exact integrated generator ABI proof. Use same real fixture stimulus, then one pinned plugin across actual Named and opt-in Greenfield with per-event phase, one crossing, typed/virtual order, fault isolation, no handler/no plugin, reload and post-stop native survival. Compatible only if both immediate and deferred door variants retain their own phase."
+  }
+}

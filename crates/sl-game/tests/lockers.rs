@@ -51,7 +51,9 @@ fn select(session: &mut Session, serial: u16, players: &Players, world: &mut Wor
 
 #[test]
 fn lockers_pedestals_and_door_spawns() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
+    let root = pinned.as_ref().map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     let needed = [
         "schema/schema.json",
         "world/identities.json",
@@ -61,6 +63,7 @@ fn lockers_pedestals_and_door_spawns() {
         "world/items.json",
     ];
     if !locker_fixtures::available(needed.map(|p| root.join(p)).iter().map(|p| p.as_path())) {
+        assert!(pinned.is_none(), "required facility route test data missing from {}", root.display());
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
@@ -577,7 +580,18 @@ fn lockers_pedestals_and_door_spawns() {
     select(&mut session, 0, &players, &mut world);
     let at = session.lockers().chamber_point(medkit, chamber).unwrap();
     session.teleport(1, at, &mut server, 31.0);
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output = observed.clone();
+    server.plugin_events().subscribe::<sl_plugin_api::LockerToggled>(move |event| {
+        if event.locker_net_id == medkit { output.lock().unwrap().push(*event); }
+    }).unwrap();
+    // Reject a collider that does not exist on this stock locker.
+    assert!(matches!(
+        session.locker_interact(1, medkit, u8::MAX, &mut world, &mut server, 31.0),
+        LockerInteraction::Ignored
+    ));
     let opened = session.locker_interact(1, medkit, chamber, &mut world, &mut server, 31.0);
+    assert!(observed.lock().unwrap().is_empty(), "before the first owner drain");
     assert!(
         matches!(opened, LockerInteraction::Toggled { open: true, .. }),
         "{opened:?}"
@@ -632,4 +646,16 @@ fn lockers_pedestals_and_door_spawns() {
         })
         .sum();
     assert_eq!(again, 0);
+    let player = players.get(1).unwrap();
+    let expected = sl_plugin_api::LockerToggled {
+        connection_id: 1, net_id: player.net_id, player_id: player.player_id,
+        player_incarnation: session.plugin_player_incarnation(1),
+        locker_net_id: medkit, chamber: u32::from(chamber), collider_id: i32::from(chamber), opened: true,
+    };
+    assert!(expected.net_id != 0 && expected.player_incarnation != 0);
+    for now in [32.0, 32.125] {
+        session.update_with_simulation(&players, &mut world, &mut server, &[], now, now, 0.125);
+        assert_eq!(observed.lock().unwrap().as_slice(), &[expected]);
+    }
+    println!("FACILITY_NATIVE_ROUTE kind=28 first_owner_tick=32 payload={expected:?}");
 }
