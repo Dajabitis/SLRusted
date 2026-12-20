@@ -18,12 +18,13 @@ internal static unsafe class Program
         {
             var inspect = (delegate* unmanaged[Cdecl]<void*, nuint, nint, uint, int>)NativeLibrary.GetExport(library, "inspect_events");
             var probe = (delegate* unmanaged[Cdecl]<uint, delegate* unmanaged[Cdecl]<void*, nuint, nint, uint, int>, int>)
-                NativeLibrary.GetExport(library, "probe_services");
+                NativeLibrary.GetExport(library, "probe_healed_services");
             Events now = EventProvider.Create();
             int capacity = sizeof(Events);
-            Require(capacity == 24 && now.Bytes == 24 && sizeof(Services) == 16, "managed/physical ADS prefix");
-            Require(inspect(&now, (nuint)capacity, Token, 2) == 0, "events/old managed provider does not offer Healed");
-            Require(inspect(&now, (nuint)capacity, Token, 1) == 3 && GameIngress.AdsCalls == 1, "events/current ADS");
+            Require(capacity == 32 && now.Bytes == 32 && sizeof(Services) == 24, "managed/physical Healed prefix");
+            Require(inspect(&now, (nuint)capacity, Token, 1) == 7 && GameIngress.AdsCalls == 1, "events/current ADS");
+
+            Require(inspect(&now, (nuint)capacity, Token, 2) == 7 && GameIngress.HealedCalls == 1, "events/current Healed");
 
             // This older allocation ends after the mandatory pickup callback.
             nint* old = stackalloc nint[2];
@@ -31,16 +32,23 @@ internal static unsafe class Program
             *(uint*)old = 16;
             Require(inspect(old, 16, Token, 0) == 1, "events/old absent ADS");
 
-            // The newer native reader recognizes the first optional trailing slot. Keep it null;
-            // only the final eight bytes are unknown to both sides of this pair.
-            const int futureCapacity = 40;
-            byte* future = stackalloc byte[futureCapacity];
-            new Span<byte>(future, futureCapacity).Clear();
-            new Span<byte>(future + 32, 8).Fill(0x5c);
-            Buffer.MemoryCopy(&now, future, futureCapacity, capacity);
-            *(uint*)future = futureCapacity;
-            Require(inspect(future, futureCapacity, Token, 0) == 3 && inspect(future, futureCapacity, Token, 2) == 0,
-                "events/future prefix");
+            Events notOffered = now;
+            notOffered.PlayerHealed = null;
+            Require(inspect(&notOffered, (nuint)capacity, Token, 0) == 3 &&
+                inspect(&notOffered, (nuint)capacity, Token, 2) == 0 && GameIngress.HealedCalls == 1,
+                "events/optional Healed absent in a full-length table");
+
+            byte* previous = stackalloc byte[24];
+            Buffer.MemoryCopy(&now, previous, 24L, 24L);
+            *(uint*)previous = 24;
+            Require(inspect(previous, 24, Token, 0) == 3 && inspect(previous, 24, Token, 2) == 0,
+                "events/old absent Healed");
+
+            byte* future = stackalloc byte[capacity + 8];
+            new Span<byte>(future, capacity + 8).Fill(0x5c);
+            Buffer.MemoryCopy(&now, future, (long)capacity + 8, (long)capacity);
+            *(uint*)future = (uint)capacity + 8;
+            Require(inspect(future, (nuint)capacity + 8, Token, 0) == 7, "events/future prefix");
 
             now.Bytes += 8;
             Require(inspect(&now, (nuint)capacity, Token, 1) == -1, "events/bad extent");
@@ -50,9 +58,9 @@ internal static unsafe class Program
             now.Major--;
             now.ItemPickedUp = null;
             Require(inspect(&now, (nuint)capacity, Token, 1) == -3, "events/missing required");
-            Require(GameIngress.AdsCalls == 1 && GameIngress.PickupCalls == 0, "events/rejections did not dispatch");
+            Require(GameIngress.AdsCalls == 1 && GameIngress.HealedCalls == 1 && GameIngress.PickupCalls == 0, "events/rejections did not dispatch");
 
-            foreach (uint index in new uint[] { 0, 1, 2, 3, 4 })
+            foreach (uint index in new uint[] { 0, 1, 2, 3, 4, 5, 6 })
                 Require(probe(index, &ObserveServices) == 0, $"services/{index}");
             return 0;
         }
@@ -69,8 +77,22 @@ internal static unsafe class Program
             if (index == 4) return bound == BindResult.UnsupportedMajor && services.TryGetEffectiveViewPosition == null ? 0 : 12;
             if (bound != BindResult.Ok) return 13;
             if (index == 1) return services.Bytes == 8 && services.TryGetEffectiveViewPosition == null ? 0 : 14;
-            if (index == 0 && extent != 24 || index == 2 && extent != 32) return 19;
-            if (index != 0 && index != 2 || services.Bytes != sizeof(Services) || services.TryGetEffectiveViewPosition == null) return 15;
+            if (index != 0 && index != 2 && index != 5 && index != 6 || services.TryGetEffectiveViewPosition == null) return 15;
+            if (index == 5 || index == 6)
+            {
+                uint expectedBytes = index == 5 ? 16u : (uint)sizeof(Services);
+                if (extent != expectedBytes || services.Bytes != expectedBytes || services.SetEventInterestWord != null) return 19;
+            }
+            else
+            {
+                if (services.Bytes != sizeof(Services) || services.SetEventInterestWord == null) return 20;
+                const nint eventOwner = 0x1841;
+                ulong healed = 1UL << (int)EventSlot.PlayerHealed;
+                if (services.SetEventInterestWord(eventOwner, 0, healed) != (int)InterestStatus.Ok ||
+                    services.SetEventInterestWord(eventOwner, 1, 0) != (int)InterestStatus.InvalidArgument ||
+                    services.SetEventInterestWord(eventOwner, 0, 8) != (int)InterestStatus.InvalidArgument ||
+                    services.SetEventInterestWord(context, 0, 0) != (int)InterestStatus.UnknownOwner) return 21;
+            }
             EntityHandle player = new() { Id = 42, Generation = 9 };
             Vec3f value = default;
             if (services.TryGetEffectiveViewPosition(context, player, &value) != (int)ReadStatus.Ok ||
@@ -92,6 +114,17 @@ internal static unsafe class Program
 
 internal static unsafe class GameIngress
 {
+    internal static int HealedCalls { get; private set; }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int PlayerHealed(nint token, PlayerHealed* row)
+    {
+        HealedCalls++;
+        return token == Program.Token && row != null && row->ConnectionId == 17 && row->NetId == 22 &&
+            row->PlayerId == -3 && row->Incarnation == 4 && row->Amount == 1.5f && row->HealthAfter == 7.25f
+            ? (int)NotificationStatus.Ok : (int)NotificationStatus.InvalidInput;
+    }
+
     internal static int AdsCalls { get; private set; }
     internal static int PickupCalls { get; private set; }
 

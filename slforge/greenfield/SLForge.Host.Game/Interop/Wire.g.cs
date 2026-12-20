@@ -3,6 +3,13 @@ using System.Runtime.InteropServices;
 
 namespace SLForge.Greenfield.Wire;
 
+internal enum InterestStatus : int
+{
+    Ok = 0,
+    UnknownOwner = 1,
+    InvalidArgument = 3,
+}
+
 internal enum NotificationStatus : int
 {
     Ok = 0,
@@ -57,12 +64,30 @@ internal struct ItemPickedUp
     [FieldOffset(56)] internal int Cause;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct PlayerHealed
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal float Amount;
+    [FieldOffset(28)] internal float HealthAfter;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 12)]
 internal struct Vec3f
 {
     [FieldOffset(0)] internal float X;
     [FieldOffset(4)] internal float Y;
     [FieldOffset(8)] internal float Z;
+}
+
+internal enum EventSlot : uint
+{
+    ItemPickedUp = 0,
+    FirearmAdsChanged = 1,
+    PlayerHealed = 2,
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -72,6 +97,7 @@ internal unsafe struct Events
     internal uint Major;
     internal delegate* unmanaged[Cdecl]<nint, ItemPickedUp*, int> ItemPickedUp;
     internal delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> FirearmAdsChanged;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerHealed*, int> PlayerHealed;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }
@@ -82,6 +108,7 @@ internal unsafe struct Services
     internal uint Bytes;
     internal uint Major;
     internal delegate* unmanaged[Cdecl]<nint, EntityHandle, Vec3f*, int> TryGetEffectiveViewPosition;
+    internal delegate* unmanaged[Cdecl]<nint, uint, ulong, int> SetEventInterestWord;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => true;
 }

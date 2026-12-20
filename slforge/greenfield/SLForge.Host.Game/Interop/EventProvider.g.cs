@@ -11,5 +11,6 @@ internal static unsafe class EventProvider
         Major = 1,
         ItemPickedUp = &GameIngress.ItemPickedUp,
         FirearmAdsChanged = &GameIngress.FirearmAdsChanged,
+        PlayerHealed = &GameIngress.PlayerHealed,
     };
 }

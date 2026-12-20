@@ -132,17 +132,18 @@ class ContractTest(unittest.TestCase):
             validate(old)
 
     def test_managed_view_is_the_same_checked_prefix_not_a_second_schema(self):
-        view = managed_view(self.spec)
+        short = dict(self.spec, managed_prefix={"notifications": "FirearmAdsChanged", "services": "TryGetEffectiveViewPosition"})
+        view = managed_view(short)
         self.assertEqual([row["name"] for row in view["notifications"]], ["ItemPickedUp", "FirearmAdsChanged"])
         self.assertEqual([row["name"] for row in view["services"]], ["TryGetEffectiveViewPosition"])
         self.assertNotIn("PlayerHealed", view["records"])
         self.assertNotIn("InterestStatus", view["statuses"])
         check_extension(view, self.spec)
-        bad = copy.deepcopy(self.spec)
+        bad = copy.deepcopy(short)
         bad["notifications"][-1]["required"] = True
         with self.assertRaisesRegex(ValueError, "new required"):
             outputs(bad)
-        bad = copy.deepcopy(self.spec)
+        bad = copy.deepcopy(short)
         bad["managed_prefix"]["services"] = "misspelled endpoint"
         with self.assertRaisesRegex(ValueError, "unknown managed prefix"):
             outputs(bad)

@@ -1,6 +1,5 @@
 {
   "major": 1,
-  "managed_prefix": {"notifications": "FirearmAdsChanged", "services": "TryGetEffectiveViewPosition"},
   "statuses": {
     "NotificationStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
     "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4},
