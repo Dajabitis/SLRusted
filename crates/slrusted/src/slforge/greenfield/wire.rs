@@ -899,6 +899,25 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct StockEffectStateV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) intensity: i32,
+    pub(crate) enabled: i32,
+    pub(crate) name_bytes: i32,
+    pub(crate) reserved: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<StockEffectStateV1>() == 40);
+    assert!(core::mem::align_of::<StockEffectStateV1>() == 8);
+    assert!(core::mem::offset_of!(StockEffectStateV1, actor) == 0);
+    assert!(core::mem::offset_of!(StockEffectStateV1, intensity) == 24);
+    assert!(core::mem::offset_of!(StockEffectStateV1, enabled) == 28);
+    assert!(core::mem::offset_of!(StockEffectStateV1, name_bytes) == 32);
+    assert!(core::mem::offset_of!(StockEffectStateV1, reserved) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Vec3f {
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -1033,9 +1052,10 @@ pub(crate) struct Events {
     pub(crate) player_died: Option<unsafe extern "C" fn(*mut c_void, *const PlayerDiedV1) -> i32>,
     pub(crate) player_handcuffed: Option<unsafe extern "C" fn(*mut c_void, *const HandcuffedPostV1) -> i32>,
     pub(crate) player_handcuffs_removed: Option<unsafe extern "C" fn(*mut c_void, *const HandcuffsRemovedPostV1) -> i32>,
+    pub(crate) effect_state_changed: Option<unsafe extern "C" fn(*mut c_void, *const StockEffectStateV1, *const u8) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 408);
+    assert!(core::mem::size_of::<Events>() == 416);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1086,6 +1106,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, player_died) == 384);
     assert!(core::mem::offset_of!(Events, player_handcuffed) == 392);
     assert!(core::mem::offset_of!(Events, player_handcuffs_removed) == 400);
+    assert!(core::mem::offset_of!(Events, effect_state_changed) == 408);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1123,6 +1144,10 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_stock_effect_state_offer(&self) -> bool {
+        self.bytes >= 416
+            && self.effect_state_changed.is_some()
+    }
     pub(crate) fn has_handcuff_post_offer(&self) -> bool {
         self.bytes >= 408
             && self.player_handcuffed.is_some()

@@ -75,6 +75,10 @@ owner_notification_group! { subscribe_scp914_post;
     Scp914CycleCompleted, scp914_cycle_completed, publish_scp914_cycle_completed, project_scp914_cycle_completed;
 }
 
+owner_notification_group! { subscribe_stock_effect_state;
+    EffectStateChanged, effect_state_changed, publish_effect_state_changed, project_effect_state_changed, borrowed_utf8;
+}
+
 owner_notification_group! { subscribe_warhead_post;
     WarheadStarted, warhead_started, publish_warhead_started, project_warhead_started;
     WarheadDetonated, warhead_detonated, publish_warhead_detonated;

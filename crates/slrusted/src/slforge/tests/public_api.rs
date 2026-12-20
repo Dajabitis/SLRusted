@@ -66,6 +66,7 @@ mod item_lifecycle_post_boot;
 mod connection_opening_boot;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod before_custom_effect_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod stock_effect_named_boot;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod custom_effect_post_boot;

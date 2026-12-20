@@ -253,6 +253,19 @@ public sealed class GameNotifications
                 plugin.LegacyPocketDimensionFailed?.Invoke(payload);
             }, "pocket_dimension_failed", eager: false);
 
+    internal void EffectStateChanged(StockEffectStateV1 value, string name) =>
+        Deliver((value, name), static row =>
+        {
+            var v = row.value;
+            return new EffectStateChangedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId, v.Actor.Incarnation,
+                row.name, (byte)v.Intensity, v.Enabled != 0);
+        }, static plugin => plugin.LegacyEffectStateChanged is not null || plugin.HasEffectSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchEffectTyped(payload);
+                plugin.LegacyEffectStateChanged?.Invoke(payload);
+            }, "effect_changed", eager: false);
+
     internal void CustomEffectApplied(CustomEffectPostV1 value, string type) =>
         Deliver((value, type), static row =>
         {

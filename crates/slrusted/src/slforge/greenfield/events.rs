@@ -407,6 +407,23 @@ fn project_player_died(event: &sl_plugin_api::PlayerDied) -> wire::PlayerDiedV1 
     }
 }
 
+fn project_effect_state_changed(event: &sl_plugin_api::EffectStateChanged) -> (wire::StockEffectStateV1, *const u8) {
+    let name = event.effect_name.as_bytes();
+    (wire::StockEffectStateV1 {
+        actor: wire::PlayerIdentityV1 {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            reserved: 0,
+            incarnation: event.player_incarnation,
+        },
+        intensity: i32::from(event.intensity),
+        enabled: i32::from(event.enabled),
+        name_bytes: i32::try_from(name.len()).unwrap_or(i32::MAX),
+        reserved: 0,
+    }, name.as_ptr())
+}
+
 fn project_custom_effect_applied(event: &sl_plugin_api::CustomEffectApplied) -> (wire::CustomEffectPostV1, *const u8) {
     let id = event.type_id.as_bytes();
     (wire::CustomEffectPostV1 {

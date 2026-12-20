@@ -1,5 +1,6 @@
-//! Named control for the existing after-only stock intensity fact; no new wire.
+//! Same committed stock trajectory for Named and the optional Greenfield transport.
 use super::*;
+use sl_config::slforge::ManagedBackend;
 use sl_plugin_api::EffectStateChanged;
 use std::sync::Mutex;
 const NAME: &str = "MovementBoost";
@@ -8,15 +9,44 @@ fn effect(f: &mut Harness, name:&str, intensity:u8, secs:f32) -> bool {
     f.session.plugin_set_effect(PLAYER,name,intensity,secs,&f.players,&mut f.world,&mut f.server,f.now)
 }
 
+fn refused(log: &Path) {
+    let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
+    let scope = ManagedScope {
+        plugins: root.join("plugins"), dependencies: vec![], configs: root.join("configs"),
+        data: root.join("data"), embedded_root: None,
+    };
+    let settings = SlForgeSettings {
+        enabled: true, mode: Default::default(), plugins: scope.plugins.clone(),
+        managed_backend: ManagedBackend::Greenfield,
+        host: std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap().into(),
+        nethost: std::env::var_os("SLFORGE_NETHOST").unwrap().into(),
+    };
+    let mut server = MirrorServer::new(Default::default());
+    assert!(Runtime::start(&settings, vec![scope], &mut server).is_none());
+    assert_eq!(std::fs::read_to_string(log).unwrap().lines().collect::<Vec<_>>(), ["enable", "disable"]);
+    assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
+    TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
+    println!("STOCK_EFFECT_OLD_REFUSED_AND_RETIRED");
+}
+
 #[test]
-#[ignore = "requires exact Named/SDK and pinned stock Session data; no sockets"]
+#[ignore = "requires exact managed products and pinned stock Session data; no sockets"]
 fn installed_stock_effect_changed_named_control() {
     let _guard=TEST_RUNTIME_LOCK.lock().unwrap();
     let p=PathBuf::from(std::env::var_os("SLFORGE_STOCK_EFFECT_LOG").unwrap());
     assert!(p.is_absolute() && !p.exists() && p.parent().unwrap().is_dir());
     let read=||std::fs::read_to_string(&p).unwrap();
-    let (mut f,_)=Harness::with_map_options(false);
-    assert!(f.runtime.host.is_some() && f.runtime.greenfield.is_none());
+    let case = std::env::var("SLFORGE_STOCK_EFFECT_CASE").expect("explicit installed arm");
+    assert!(matches!(case.as_str(), "named" | "green" | "idle" | "off" | "old-off" | "old-requested"));
+    let requested = matches!(case.as_str(), "green" | "idle" | "old-requested");
+    assert_eq!(std::env::var("SLFORGE_PRIVATE_STOCK_EFFECT_STATE").ok().as_deref(), requested.then_some("1"));
+    if case == "old-requested" { return refused(&p); }
+    let named = case == "named";
+    let delivers = named || case == "green";
+    let backend = if named { ManagedBackend::Named } else { ManagedBackend::Greenfield };
+    let (mut f,_) = Harness::with_managed_backend(false, backend);
+    assert_eq!(f.runtime.host.is_some(), named);
+    assert_eq!(f.runtime.greenfield.is_some(), !named);
     let player=f.connect();
     f.session.set_role(PLAYER,role::CLASS_D,&f.players,&mut f.world,&mut f.server,f.now,&mut rand::thread_rng());
     f.tick(0.01);
@@ -39,7 +69,7 @@ fn installed_stock_effect_changed_named_control() {
             let row=format!("{PLAYER};{};{};{epoch};{NAME};{intensity};{}",player.net_id,player.player_id,u8::from(intensity>0));
             assert_eq!(got,[row.clone()],"{phase}");
             println!("STOCK_EFFECT_NATIVE {phase};{row}");
-            if live {
+            if live && delivers {
                 lines.extend(["typed","virtual"].map(|kind|format!("{kind};{row}")));
                 calls+=1;
             }
@@ -49,7 +79,7 @@ fn installed_stock_effect_changed_named_control() {
         }
         let costs:Vec<_>=f.runtime.take_cost_snapshot().into_iter()
             .filter(|c|c.operation=="effect_changed").collect();
-        if live && edge {
+        if live && edge && delivers {
             let [cost]=costs.as_slice() else { panic!("{phase}: expected exactly one managed cost"); };
             assert_eq!((cost.plugin_id.as_str(),cost.calls,cost.rejections,cost.dropped_records),(WITNESS,1,0,0));
         } else { assert!(costs.is_empty()); }
@@ -86,4 +116,5 @@ fn installed_stock_effect_changed_named_control() {
     check(&f,"retired-native-only",10,true,false);
     assert!(f.server.plugin_events().unsubscribe(sub));
     println!("STOCK_EFFECT_COSTS {calls}");
+    println!("STOCK_EFFECT_PASS case={case}");
 }

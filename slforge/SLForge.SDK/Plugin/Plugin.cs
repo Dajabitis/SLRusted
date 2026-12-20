@@ -208,6 +208,14 @@ public abstract partial class Plugin
     internal Action<PlayerHandcuffedEvent>? LegacyPlayerHandcuffed { get; private set; }
     internal Action<PlayerHandcuffsRemovedEvent>? LegacyPlayerHandcuffsRemoved { get; private set; }
 
+    internal Action<EffectStateChangedEvent>? LegacyEffectStateChanged { get; private set; }
+
+    internal void BindStockEffectStateLegacy()
+    {
+        Action<EffectStateChangedEvent> handler = OnEffectStateChanged;
+        if (handler.Method.DeclaringType != typeof(Plugin)) LegacyEffectStateChanged = handler;
+    }
+
     internal void BindHandcuffPostLegacy()
     {
         Action<PlayerHandcuffedEvent> handler0 = OnPlayerHandcuffed;

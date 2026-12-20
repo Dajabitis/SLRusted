@@ -31,12 +31,25 @@ public sealed class StockEffectIdleWitness : StockEffectLifecycle { }
 
 public sealed class StockEffectWitness : StockEffectLifecycle
 {
+    private EffectStateChangedEvent? first;
+
     public override void OnEnabled()
     {
         base.OnEnabled();
-        Events.EffectStateChanged(v => Record("typed", v));
+        Events.EffectStateChanged(v =>
+        {
+            first ??= v;
+            Record("typed", v);
+        });
     }
     public override void OnEffectStateChanged(EffectStateChangedEvent v) => Record("virtual", v);
+
+    public override void OnDisabled()
+    {
+        if (first is not null && (first.EffectName != "MovementBoost" || first.Intensity != 25 || !first.Enabled))
+            throw new InvalidOperationException("The first event did not retain its owned payload.");
+        base.OnDisabled();
+    }
 
     private void Record(string kind, EffectStateChangedEvent v) =>
         Append(FormattableString.Invariant($"{kind};{v.ConnectionId};{v.NetId};{v.PlayerId};{v.PlayerIncarnation};{v.EffectName};{v.Intensity};{(v.Enabled ? 1 : 0)}"));

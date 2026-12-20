@@ -20,6 +20,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyWarheadOffer();
         VerifyIntercomOffer();
         VerifyHandcuffOffer();
+        VerifyStockEffectStateOffer();
         VerifyItemCompletedOffer();
         VerifyCustomEffectPostOffer();
         VerifyBeforeCustomEffectOffer();
@@ -263,6 +264,74 @@ internal static unsafe class EmptyRosterContracts
                 offer.PocketDimensionFailed(token, &subject) == (int)NotificationStatus.HostError,
                 "A copied Pocket pointer accepted a valid row after owner retirement");
             Console.WriteLine("PASS: retired Pocket post offer rejects all three copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyStockEffectStateOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_STOCK_EFFECT_STATE";
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        const nint token = 8917;
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8918, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 415) == 0 && offer.Bytes == 56 && offer.EffectStateChanged == null,
+                "Short stock effect offer became visible");
+            Check(get(token, &offer, 416) == 0 && offer.Bytes == 416 && offer.EffectStateChanged != null &&
+                offer.PlayerHandcuffed == null && offer.PlayerHandcuffsRemoved == null &&
+                offer.CustomEffectApplied == null && offer.CustomEffectRemoved == null,
+                "Full stock effect offer missing or implicitly enabled an earlier route");
+            var call = offer.EffectStateChanged;
+            var row = new StockEffectStateV1 { Actor = new PlayerIdentityV1 { ConnectionId = 1 }, Intensity = 255 };
+            Check(call(token, &row, null) == (int)NotificationStatus.Ok,
+                "Independent intensity/enabled or empty name was rejected");
+            row.Intensity = 0;
+            row.Enabled = 1;
+            Check(call(token, &row, null) == (int)NotificationStatus.Ok,
+                "Enabled was inferred from intensity");
+            row.Enabled = -1;
+            Check(call(token, &row, null) == (int)NotificationStatus.InvalidInput, "Invalid enabled accepted");
+            row.Enabled = 0;
+            row.Intensity = 256;
+            Check(call(token, &row, null) == (int)NotificationStatus.InvalidInput, "Invalid intensity accepted");
+            row.Intensity = 0;
+            row.Actor.Reserved = 1;
+            Check(call(token, &row, null) == (int)NotificationStatus.InvalidInput, "Dirty identity padding accepted");
+            row.Actor.Reserved = 0;
+            row.Reserved = 1;
+            Check(call(token, &row, null) == (int)NotificationStatus.InvalidInput, "Dirty payload padding accepted");
+            row.Reserved = 0;
+            row.NameBytes = -1;
+            Check(call(token, &row, null) == (int)NotificationStatus.InvalidInput, "Negative name length accepted");
+            row.NameBytes = 4097;
+            Check(call(token, &row, null) == (int)NotificationStatus.InvalidInput, "Oversized name accepted");
+            row.NameBytes = 1;
+            Check(call(token, &row, null) == (int)NotificationStatus.InvalidInput, "Missing borrowed bytes accepted");
+            byte malformedUtf8 = 0xff;
+            Check(call(token, &row, &malformedUtf8) == (int)NotificationStatus.HostError,
+                "Malformed UTF-8 no longer returns the Named handler failure status");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Stock effect owner did not retire");
+            attached = false;
+            Check(call(token, &row, &malformedUtf8) == (int)NotificationStatus.HostError,
+                "Retired owner accepted its copied stock effect callback");
+            Console.WriteLine("PASS: stock effect short/full offers, invalid fields, UTF-8 and retired callback");
         }
         finally
         {

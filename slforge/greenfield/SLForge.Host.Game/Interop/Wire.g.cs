@@ -490,6 +490,16 @@ internal struct Scp914KnobChanged
     [FieldOffset(28)] internal int Current;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct StockEffectStateV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal int Intensity;
+    [FieldOffset(28)] internal int Enabled;
+    [FieldOffset(32)] internal int NameBytes;
+    [FieldOffset(36)] internal uint Reserved;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 12)]
 internal struct Vec3f
 {
@@ -592,6 +602,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, PlayerDiedV1*, int> PlayerDied;
     internal delegate* unmanaged[Cdecl]<nint, HandcuffedPostV1*, int> PlayerHandcuffed;
     internal delegate* unmanaged[Cdecl]<nint, HandcuffsRemovedPostV1*, int> PlayerHandcuffsRemoved;
+    internal delegate* unmanaged[Cdecl]<nint, StockEffectStateV1*, byte*, int> EffectStateChanged;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

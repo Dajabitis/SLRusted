@@ -36,8 +36,25 @@ if __name__=="__main__":
     a=argparse.ArgumentParser(description=__doc__)
     for key in ("stdout","witness","exit"):
         a.add_argument("--"+key,type=Path,required=True)
-    a.add_argument("--expected",choices=("active","silent"),default="active",
-                   help="silent scorer is for a future Greenfield negative arm, not an installed test here")
+    a.add_argument("--expected",choices=("active","silent","old-requested"),required=True)
+    a.add_argument("--case",choices=("named","green","idle","off","old-off","old-requested"),required=True)
+    a.add_argument("--stderr",type=Path)
     p=a.parse_args()
     rd=lambda f:f.read_text(encoding="utf-8-sig")
-    print(json.dumps(score(rd(p.stdout),rd(p.witness),int(rd(p.exit)),p.expected=="active"),indent=2))
+    raw, witness, code = rd(p.stdout), rd(p.witness), int(rd(p.exit))
+    required_mode = "active" if p.case in {"named","green"} else ("old-requested" if p.case=="old-requested" else "silent")
+    if p.expected != required_mode:
+        raise SystemExit("arm and expectation mismatch")
+    if p.case == "old-requested":
+        text = raw + ("\n" + rd(p.stderr) if p.stderr else "")
+        if code != 0 or "test result: ok. 1 passed;" not in raw or witness.splitlines() != ["enable","disable"] \
+                or text.count("STOCK_EFFECT_OLD_REFUSED_AND_RETIRED") != 1 \
+                or "private Greenfield stock effect state requested but its full event prefix is unsupported" not in text \
+                or "STOCK_EFFECT_NATIVE" in raw:
+            raise SystemExit("old provider was not precisely rejected and retired")
+        result = {"old_requested_refused":True,"managed_calls":0}
+    else:
+        if re.findall(r"^STOCK_EFFECT_PASS case=(.+)$",raw,re.M) != [p.case]:
+            raise SystemExit("wrong installed arm")
+        result = score(raw,witness,code,p.expected=="active")
+    print(json.dumps(result,indent=2))

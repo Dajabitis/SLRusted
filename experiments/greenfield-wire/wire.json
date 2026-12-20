@@ -464,6 +464,7 @@
     "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
     "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
+    "StockEffectStateV1": [["PlayerIdentityV1","actor"],["i32","intensity"],["i32","enabled"],["i32","name_bytes"],["u32","reserved"]],
     "HandcuffedPostV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"]],
     "HandcuffsRemovedPostV1": [["PlayerIdentityV1","victim"],["i32","cause"],["u32","reserved_tail"]],
     "WarheadStartedPostV1": [["i32","automatic"]],
@@ -766,9 +767,11 @@
     {"name":"RoleChangeCompleted","shape":"borrowed_utf8","payload":"RoleChangedV1","required":false,"publishes_interest":false},
     {"name":"PlayerDied","payload":"PlayerDiedV1","required":false,"publishes_interest":false},
     {"name":"PlayerHandcuffed","payload":"HandcuffedPostV1","required":false,"publishes_interest":false},
-    {"name":"PlayerHandcuffsRemoved","payload":"HandcuffsRemovedPostV1","required":false,"publishes_interest":false}
+    {"name":"PlayerHandcuffsRemoved","payload":"HandcuffsRemovedPostV1","required":false,"publishes_interest":false},
+    {"name":"EffectStateChanged","shape":"borrowed_utf8","payload":"StockEffectStateV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "stock_effect_state": ["EffectStateChanged"],
     "handcuff_post": ["PlayerHandcuffed","PlayerHandcuffsRemoved"],
     "player_outcome_post": ["RoleChangeCompleted", "PlayerDied"],
     "custom_effect_post": ["CustomEffectApplied","CustomEffectRemoved"],
@@ -795,6 +798,7 @@
     ]
   },
   "event_offers": {
+    "StockEffectState": ["EffectStateChanged"],
     "HandcuffPost": ["PlayerHandcuffed","PlayerHandcuffsRemoved"],
     "PlayerOutcomePost": ["RoleChangeCompleted", "PlayerDied"],
     "CustomEffectPost": ["CustomEffectApplied","CustomEffectRemoved"],
