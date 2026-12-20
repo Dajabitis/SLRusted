@@ -1,0 +1,1 @@
+{"id": "witness.local.decontamination-phase", "apiVersion": 1, "dependencies": [], "entryAssembly": "DecontaminationNamedWitness.dll", "entryType": "DecontaminationNamedWitness"}
