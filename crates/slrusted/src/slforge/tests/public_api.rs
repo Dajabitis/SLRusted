@@ -59,6 +59,10 @@ impl Harness {
     }
 
     fn with_map_options(toys: bool) -> (Self, u32) {
+        Self::with_managed_backend(toys, sl_config::slforge::ManagedBackend::Named)
+    }
+
+    fn with_managed_backend(toys: bool, backend: sl_config::slforge::ManagedBackend) -> (Self, u32) {
         let data = std::env::var_os("SLRUSTED_TEST_DATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
@@ -159,6 +163,7 @@ impl Harness {
             embedded_root: None,
         };
         let settings = SlForgeSettings {
+            managed_backend: backend,
             enabled: true,
             mode: Default::default(),
             host: std::env::var_os("SLFORGE_GAMEPLAY_HOST")

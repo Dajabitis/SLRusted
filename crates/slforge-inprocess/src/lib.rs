@@ -13,7 +13,7 @@ use netcorehost::{
 
 static COUNTER: AtomicI64 = AtomicI64::new(0);
 // The .NET hosting libraries must remain loaded until process exit.
-static HOST: OnceLock<(Hostfxr, libloading::Library)> = OnceLock::new();
+static HOST: OnceLock<(Hostfxr, libloading::Library, Option<std::path::PathBuf>)> = OnceLock::new();
 static HOST_INIT: Mutex<()> = Mutex::new(());
 
 #[repr(C)]
@@ -268,13 +268,26 @@ pub unsafe fn load_trusted_component(
     assembly: &Path,
     config: &Path,
 ) -> Result<AssemblyDelegateLoader, String> {
-    managed_loader(nethost, assembly, config)
+    if !nethost.is_absolute() {
+        return Err("trusted nethost must be an explicit absolute path".into());
+    }
+    let identity = nethost.canonicalize().map_err(|error| error.to_string())?;
+    bind_component(&identity, assembly, config, Some(&identity))
 }
 
 fn managed_loader(
     nethost: &Path,
     assembly: &Path,
     config: &Path,
+) -> Result<AssemblyDelegateLoader, String> {
+    bind_component(nethost, assembly, config, None)
+}
+
+fn bind_component(
+    nethost: &Path,
+    assembly: &Path,
+    config: &Path,
+    expected_nethost: Option<&Path>,
 ) -> Result<AssemblyDelegateLoader, String> {
     let config = PdCString::from_os_str(config).map_err(|e| e.to_string())?;
     let assembly = PdCString::from_os_str(assembly).map_err(|e| e.to_string())?;
@@ -289,11 +302,18 @@ fn managed_loader(
                 unsafe { libloading::Library::new(nethost) }.map_err(|e| e.to_string())?;
             let host =
                 Hostfxr::load_from_path(hostfxr_path(&library)?).map_err(|e| e.to_string())?;
-            HOST.set((host, library))
+            // Bare legacy search names cannot establish the identity needed by a later strict bind.
+            let origin = if nethost.is_absolute() { nethost.canonicalize().ok() } else { None };
+            HOST.set((host, library, origin))
                 .map_err(|_| "host initialized concurrently")?;
         }
     }
-    let (host, _) = HOST.get().ok_or("host initialization failed")?;
+    let (host, _, origin) = HOST.get().ok_or("host initialization failed")?;
+    if let Some(requested) = expected_nethost
+        && origin.as_deref() != Some(requested)
+    {
+        return Err("the process already selected a different or unidentified nethost".into());
+    }
     let context = host
         .initialize_for_runtime_config(&config)
         .map_err(|e| e.to_string())?;

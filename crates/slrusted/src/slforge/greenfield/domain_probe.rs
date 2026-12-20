@@ -5,7 +5,7 @@ use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
 
-use sl_plugin_api::{EventBus, FirearmAdsChanged, SubscriptionId};
+use sl_plugin_api::{EventBus, SubscriptionId};
 use slforge_inprocess::production::Host;
 
 type Attach = unsafe extern "system" fn(isize, isize, *const c_void, usize) -> i32;
@@ -15,11 +15,13 @@ type End = unsafe extern "system" fn(isize) -> i32;
 
 pub(in crate::slforge) struct Pair {
     owner: isize,
+    _interest: super::interest::EventInterestOwner,
     get: GetEvents,
     read: Read,
     retire: End,
     finish: End,
     events: Option<Arc<wire::Events>>,
+    lifetime: Option<Arc<()>>,
     active: bool,
 }
 
@@ -30,7 +32,8 @@ impl Pair {
         config: &Path,
         game: *mut (),
     ) -> Self {
-        let owner = super::super::fresh_context_token().unwrap().addr() as isize;
+        let interest = super::interest::EventInterestOwner::new().unwrap();
+        let owner = interest.token().addr() as isize;
         assert_ne!(owner, game.addr() as isize);
         // SAFETY: the outer profile pins this test component and its trusted providers.
         let loader =
@@ -67,11 +70,13 @@ impl Pair {
         );
         let mut pair = Self {
             owner,
+            _interest: interest,
             get,
             read,
             retire,
             finish,
             events: None,
+            lifetime: Some(Arc::new(())),
             active: true,
         };
         let mut output = wire::Events::default();
@@ -94,25 +99,14 @@ impl Pair {
         bus: &mut EventBus,
         host: &Arc<Host>,
     ) -> SubscriptionId {
-        let events = Arc::downgrade(self.events.as_ref().expect("admitted event owner"));
-        let host = Arc::downgrade(host);
-        let token = self.owner as usize;
-        bus.subscribe(move |event: &mut FirearmAdsChanged| {
-            let (Some(events), Some(host)) = (events.upgrade(), host.upgrade()) else {
-                return;
-            };
-            // SAFETY: this synchronous game-thread dispatch borrows the admitted provider until return.
-            unsafe {
-                super::events::publish_firearm_ads(
-                    &host,
-                    &events,
-                    std::ptr::without_provenance_mut(token),
-                    event,
-                )
-            }
-            .expect("committed ADS delivery failed");
-        })
-        .expect("native ADS registration")
+        // SAFETY: this test owns the managed instance and expires the route before retiring it.
+        unsafe {
+            super::startup::subscribe_ads(
+                bus, &host.owner_callbacks(), self.events.as_ref().expect("admitted event owner"),
+                std::ptr::without_provenance_mut(self.owner as usize),
+                Arc::downgrade(self.lifetime.as_ref().expect("live event owner")),
+            )
+        }.expect("native ADS registration")
     }
 
     pub(in crate::slforge) fn read_position(
@@ -134,6 +128,7 @@ impl Pair {
             3,
             "finish before retire must not detach the live owner"
         );
+        self.lifetime = None;
         drop(self.events.take());
         assert_eq!(unsafe { (self.retire)(self.owner) }, 0);
         let mut table = wire::Events::default();
@@ -159,7 +154,8 @@ impl Pair {
 impl Drop for Pair {
     fn drop(&mut self) {
         if self.active {
-            drop(self.events.take());
+            self.lifetime = None;
+        drop(self.events.take());
             // The test already failed; permit best-effort cleanup without suppressing its original panic.
             unsafe {
                 (self.retire)(self.owner);

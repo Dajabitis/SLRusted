@@ -260,9 +260,64 @@ fn greenfield_committed_ads_reaches_collectible_subscriber() {
     owner.finish();
     gun.commit(&mut f, true);
     assert_eq!(captured.lock().unwrap()[2..], [expected], "native state must still advance after retire");
-    assert!(f.server.plugin_events().unsubscribe(route));
+    assert!(!f.server.plugin_events().unsubscribe(route), "the first post-retirement dispatch must prune the scoped route");
     assert!(f.server.plugin_events().unsubscribe(observer));
     f.runtime.shutdown_with_bus(f.server.plugin_events());
     assert!(f.runtime.shutdown);
     println!("GREENFIELD_ADS_RETIRED expected_managed=2 native=3");
+}
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+#[test]
+#[ignore = "requires pinned production GameHost, AdsOwnerWitness and private plugin scope"]
+fn greenfield_runtime_starts_and_stops_a_single_committed_ads_owner() {
+    use sl_config::slforge::ManagedBackend;
+
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let (mut game, _) = Harness::with_managed_backend(false, ManagedBackend::Greenfield);
+    assert!(game.runtime.greenfield.is_some() && game.runtime.host.is_none());
+    assert!(game.runtime.take_cost_snapshot().is_empty(), "startup is not the price of an ADS event");
+
+    let joined = game.connect();
+    assign(&mut game, role::SCIENTIST);
+    let gun = Com18::equip(&mut game, pb1_com18_ads_module());
+    let committed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observations = Arc::clone(&committed);
+    let observer = game.server.plugin_events().subscribe(move |value: &mut sl_plugin_api::FirearmAdsChanged| {
+        observations.lock().unwrap().push(*value);
+        println!("GREENFIELD_BOOT_NATIVE conn={} net={} player={} inc={} item_type={} serial={} aimed={}",
+            value.connection_id, value.net_id, value.player_id, value.player_incarnation,
+            value.item_type, value.serial, u8::from(value.aimed));
+    }).unwrap();
+
+    gun.request(&mut game, true);
+    assert!(committed.lock().unwrap().is_empty());
+    game.tick(0.1);
+    assert!(gun.aimed(&game));
+    gun.commit(&mut game, true);
+    gun.commit(&mut game, false);
+    let expected = sl_plugin_api::FirearmAdsChanged {
+        connection_id: PLAYER, net_id: joined.net_id, player_id: joined.player_id,
+        player_incarnation: game.session.plugin_player_incarnation(PLAYER),
+        serial: gun.serial, item_type: item::GUN_COM18, aimed: true,
+    };
+    assert_eq!(&*committed.lock().unwrap(), &[expected, sl_plugin_api::FirearmAdsChanged { aimed: false, ..expected }]);
+
+    let costs = game.runtime.take_cost_snapshot();
+    let [cost] = costs.as_slice() else { panic!("expected exactly one plugin/operation accounting entry") };
+    assert_eq!((cost.plugin_id.as_str(), cost.operation.as_str(), cost.calls),
+        ("witness.ads", "firearm_ads_changed", 2));
+    assert!(cost.total_ns >= cost.max_ns && cost.max_ns > 0);
+    assert_eq!((cost.rejections, cost.dropped_records), (0, 0));
+    println!("GREENFIELD_BOOT_COST plugin={} operation={} calls={} total_ns={} max_ns={}",
+        cost.plugin_id, cost.operation, cost.calls, cost.total_ns, cost.max_ns);
+
+    game.runtime.shutdown_with_bus(game.server.plugin_events());
+    assert!(game.runtime.shutdown && game.runtime.greenfield.is_none());
+    assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
+    TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
+    gun.commit(&mut game, true);
+    assert_eq!(&committed.lock().unwrap()[2..], &[expected]);
+    assert!(game.server.plugin_events().unsubscribe(observer));
+    println!("GREENFIELD_BOOT_STOP owner_released=1 native_edges=3 charged_before_stop=2");
 }

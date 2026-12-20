@@ -27,7 +27,7 @@ pub(super) fn attach(host: &Arc<Host>, bus: &mut EventBus) -> Result<(), &'stati
         return Ok(()); // Legacy host. Patch registration is not advertised.
     };
     let token = host.cost_sink_token;
-    if host.check().is_err() || host.depth.load(Ordering::Acquire) != 0 {
+    if host.check().is_err() || host.callbacks.depth.load(Ordering::Acquire) != 0 {
         return Err("wrong owner or phase");
     }
     {
@@ -87,11 +87,11 @@ fn invoke(
         .invoke_damage_patch
         .as_ref()
         .ok_or(DamagePatchError::Invalid)?;
-    if host.depth.load(Ordering::Acquire) != 0 || host.in_damage_patch.swap(true, Ordering::AcqRel)
+    if host.callbacks.depth.load(Ordering::Acquire) != 0 || host.callbacks.in_damage_patch.swap(true, Ordering::AcqRel)
     {
         return Err(DamagePatchError::Busy);
     }
-    let _phase = InPatch(&host.in_damage_patch);
+    let _phase = InPatch(&host.callbacks.in_damage_patch);
     let _guard = host.enter_callback().map_err(|_| DamagePatchError::Stale)?;
     let mut value = f32::NAN;
     // SAFETY: only copied scalars and a stack output borrowed for this call.
@@ -134,7 +134,7 @@ unsafe extern "C" fn register(
         let Some(host) = binding.host.upgrade() else {
             return 3;
         };
-        if host.check().is_err() || host.in_damage_patch.load(Ordering::Acquire) {
+        if host.check().is_err() || host.callbacks.in_damage_patch.load(Ordering::Acquire) {
             return 3;
         }
         let Some(registry) = binding.registry.upgrade() else {
@@ -150,7 +150,7 @@ unsafe extern "C" fn register(
                 3
             };
         }
-        if host.depth.load(Ordering::Acquire) != 1
+        if host.callbacks.depth.load(Ordering::Acquire) != 1
             || binding.leases.contains_key(&token)
             || ptr.is_null()
             || !(1..=128).contains(&len)

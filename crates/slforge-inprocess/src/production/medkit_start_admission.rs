@@ -33,7 +33,7 @@ pub(super) fn attach(host: &Arc<Host>, bus: &mut EventBus) -> Result<(), &'stati
     let Some(exports) = &host.medkit_start_bridge else {
         return Ok(()); // Incomplete or absent pair: no native binding is installed.
     };
-    if host.check().is_err() || host.depth.load(Ordering::Acquire) != 0 {
+    if host.check().is_err() || host.callbacks.depth.load(Ordering::Acquire) != 0 {
         return Err("wrong owner or phase");
     }
     let ctx = host.cost_sink_token;
@@ -120,10 +120,10 @@ fn invoke(
         .ok_or(MedkitStartPolicyError::Stale)?;
     // Keep the existing live-game denial and also gate service dispatch for
     // this decision alone. Never nest another managed callback in this phase.
-    if host.depth.load(Ordering::Acquire) != 0 {
+    if host.callbacks.depth.load(Ordering::Acquire) != 0 {
         return Err(MedkitStartPolicyError::Busy);
     }
-    let _phase = AdmissionPhase::enter(&host.in_damage_patch, &host.in_medkit_start)
+    let _phase = AdmissionPhase::enter(&host.callbacks.in_damage_patch, &host.in_medkit_start)
         .ok_or(MedkitStartPolicyError::Busy)?;
     let _guard = host
         .enter_callback()
@@ -207,8 +207,8 @@ fn extract_retirement(
                     keep_host = binding.host.upgrade();
                     let host = keep_host.as_ref().ok_or(3)?;
                     if host.check().is_err()
-                        || host.in_damage_patch.load(Ordering::Acquire)
-                        || host.depth.load(Ordering::Acquire) > 1
+                        || host.callbacks.in_damage_patch.load(Ordering::Acquire)
+                        || host.callbacks.depth.load(Ordering::Acquire) > 1
                     {
                         return Err(3);
                     }
@@ -262,10 +262,10 @@ fn reserve(ctx: usize, token: u64) -> Result<Reserved, i32> {
         bridges.get_mut(&ctx).ok_or(3).and_then(|binding| {
             keep_host = binding.host.upgrade();
             let host = keep_host.as_ref().ok_or(3)?;
-            if host.check().is_err() || host.in_damage_patch.load(Ordering::Acquire) {
+            if host.check().is_err() || host.callbacks.in_damage_patch.load(Ordering::Acquire) {
                 return Err(3);
             }
-            if host.depth.load(Ordering::Acquire) != 1 || token <= binding.last_token {
+            if host.callbacks.depth.load(Ordering::Acquire) != 1 || token <= binding.last_token {
                 return Err(1);
             }
             binding.last_token = token;

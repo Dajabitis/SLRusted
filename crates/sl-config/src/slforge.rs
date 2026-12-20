@@ -29,11 +29,20 @@ pub enum Mode {
     Hybrid,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedBackend {
+    #[default]
+    Named,
+    Greenfield,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct AppSettings {
     enabled: Option<bool>,
     mode: Option<Mode>,
+    managed_backend: Option<ManagedBackend>,
     host: Option<PathBuf>,
     nethost: Option<PathBuf>,
     plugins: Option<PathBuf>,
@@ -172,6 +181,11 @@ impl Installation {
         {
             settings.mode = mode;
         }
+        if !legacy_keys.contains("slforge.managed_backend")
+            && let Some(backend) = app.managed_backend
+        {
+            settings.managed_backend = backend;
+        }
         if !legacy_keys.contains("slforge.host")
             && let Some(host) = app.host
         {
@@ -296,6 +310,16 @@ mod tests {
             assert!(rejected.scopes.iter().all(|scope| scope.embedded_root.is_none()));
         }
         fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn greenfield_is_an_explicit_backend_not_a_fallback_or_enable_switch() {
+        let config = |s: &str| crate::Config::parse(s, "managed-backend");
+        assert_eq!(config("[slforge]\nenabled=true").unwrap().slforge.managed_backend, ManagedBackend::Named);
+        let explicit = config("[slforge]\nmanaged_backend='greenfield'").unwrap().slforge;
+        assert_eq!(explicit.managed_backend, ManagedBackend::Greenfield);
+        assert!(!explicit.enabled);
+        assert!(config("[slforge]\nmanaged_backend='unknown'").is_err());
     }
 
     #[test]

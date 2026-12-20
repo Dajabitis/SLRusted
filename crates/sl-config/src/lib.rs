@@ -587,6 +587,7 @@ pub enum RuntimeMode {
 pub struct SlForgeSettings {
     pub enabled: bool,
     pub mode: slforge::Mode,
+    pub managed_backend: slforge::ManagedBackend,
     pub host: PathBuf,
     pub nethost: PathBuf,
     pub plugins: PathBuf,
@@ -597,6 +598,7 @@ impl Default for SlForgeSettings {
         Self {
             enabled: false,
             mode: slforge::Mode::default(),
+            managed_backend: slforge::ManagedBackend::default(),
             host: "slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll".into(),
             nethost: if cfg!(windows) {
                 "nethost.dll"

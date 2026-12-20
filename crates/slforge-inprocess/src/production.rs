@@ -796,14 +796,129 @@ impl Drop for CallbackGuard<'_> {
     }
 }
 
+/// Owner-thread admission is independent of the managed entry points a runtime selects.
+pub struct OwnerCallbacks {
+    owner: ThreadId,
+    active: AtomicBool,
+    depth: std::sync::atomic::AtomicU8,
+    // Damage and Medkit policy callbacks may not access live game state.
+    in_damage_patch: AtomicBool,
+}
+
+impl OwnerCallbacks {
+    fn on_current_thread() -> Self {
+        Self {
+            owner: std::thread::current().id(),
+            active: AtomicBool::new(true),
+            depth: std::sync::atomic::AtomicU8::new(0),
+            in_damage_patch: AtomicBool::new(false),
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if !self.active.load(Ordering::Acquire) {
+            return Err("managed host stopped".into());
+        }
+        if self.owner != std::thread::current().id() {
+            return Err("managed host called from the wrong thread".into());
+        }
+        Ok(())
+    }
+
+    fn ensure_idle(&self) -> Result<(), String> {
+        if self.owner != std::thread::current().id() {
+            return Err("managed host called from the wrong thread".into());
+        }
+        if self.depth.load(Ordering::Acquire) != 0 {
+            return Err("managed shutdown called during a callback".into());
+        }
+        Ok(())
+    }
+
+    fn enter(&self) -> Result<CallbackGuard<'_>, String> {
+        self.check()?;
+        self.depth
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |depth| {
+                (depth < MAX_CALL_DEPTH).then_some(depth + 1)
+            })
+            .map_err(|_| "SLForge nested callback limit exceeded".to_string())?;
+        Ok(CallbackGuard(&self.depth))
+    }
+
+    pub fn game_state_allowed(&self) -> bool {
+        self.owner == std::thread::current().id()
+            && self.active.load(Ordering::Acquire)
+            && !self.in_damage_patch.load(Ordering::Acquire)
+            && self.depth.load(Ordering::Acquire) == 1
+    }
+
+    #[cfg(feature = "greenfield-game-interop")]
+    pub fn with_call<T>(&self, call: impl FnOnce() -> T) -> Result<T, String> {
+        let _guard = self.enter()?;
+        Ok(call())
+    }
+
+}
+
+/// Only the creator may retire this admission. A borrowed view from a named Host cannot
+/// deactivate it and skip its real managed Stop. The owner itself never leaves its thread.
+#[cfg(feature = "greenfield-game-interop")]
+pub struct OwnedCallbacks {
+    callbacks: Arc<OwnerCallbacks>,
+    thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(feature = "greenfield-game-interop")]
+impl OwnedCallbacks {
+    pub fn on_current_thread() -> Self {
+        Self {
+            callbacks: Arc::new(OwnerCallbacks::on_current_thread()),
+            thread: std::marker::PhantomData,
+        }
+    }
+
+    pub fn view(&self) -> &Arc<OwnerCallbacks> {
+        &self.callbacks
+    }
+
+    pub fn retire_if_idle(&self) -> Result<(), String> {
+        self.callbacks.ensure_idle()?;
+        self.callbacks.active.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "greenfield-game-interop"))]
+#[test]
+fn callbacks_require_the_owner_and_retire_only_outside_a_call() {
+    let owner = OwnedCallbacks::on_current_thread();
+    let callbacks = owner.view();
+    assert!(callbacks.check().is_ok());
+    assert!(!callbacks.game_state_allowed());
+
+    callbacks.with_call(|| {
+        assert!(callbacks.game_state_allowed());
+        let other = Arc::clone(callbacks);
+        assert!(std::thread::spawn(move || {
+            other.with_call(|| ()).is_err() && !other.game_state_allowed()
+        }).join().unwrap());
+        assert!(owner.retire_if_idle().is_err());
+        callbacks.with_call(|| assert!(!callbacks.game_state_allowed())).unwrap();
+        assert!(callbacks.game_state_allowed());
+    }).unwrap();
+    let rejected = std::panic::catch_unwind(|| callbacks.with_call(|| panic!("fixture")));
+    assert!(rejected.is_err());
+    assert!(!callbacks.game_state_allowed());
+    owner.retire_if_idle().unwrap();
+    assert!(callbacks.with_call(|| ()).is_err());
+}
+
 /// Direct managed callbacks. Calls from any thread other than the owner are rejected.
 pub struct Host {
     firearm_ads_v1: Option<ManagedFunction<firearm_ads_event::Callback>>,
     scp914_outcome_v1: Option<ManagedFunction<scp914_event::Callback>>,
     scp049_resurrection_v1: Option<ManagedFunction<scp049_event::Callback>>,
-    owner: ThreadId,
-    active: AtomicBool,
-    depth: std::sync::atomic::AtomicU8,
+    callbacks: Arc<OwnerCallbacks>,
     subscription_lifetime: Mutex<Option<Arc<()>>>,
     command: ManagedFunction<ManagedCommand>,
     command_text: ManagedFunction<ManagedCommandText>,
@@ -889,8 +1004,6 @@ pub struct Host {
     set_medkit_activation: Option<ManagedFunction<medkit_activation::Setter>>,
     invoke_medkit_activation: Option<ManagedFunction<medkit_activation::Invoke>>,
     medkit_start_bridge: Option<medkit_start_admission::Exports>,
-    // All scalar gameplay policy callbacks use the protected live-game phase.
-    in_damage_patch: AtomicBool,
     in_medkit_start: AtomicBool,
     set_game_api: ManagedFunction<ManagedSetGameApi>,
     set_player_api: Option<ManagedFunction<ManagedSetPlayerApi>>,
@@ -1658,9 +1771,7 @@ impl Host {
             }
         }
         Ok(Arc::new(Self {
-            owner: std::thread::current().id(),
-            active: AtomicBool::new(true),
-            depth: std::sync::atomic::AtomicU8::new(0),
+            callbacks: Arc::new(OwnerCallbacks::on_current_thread()),
             subscription_lifetime: Mutex::new(Some(Arc::new(()))),
             command,
             command_text,
@@ -1749,7 +1860,6 @@ impl Host {
             set_medkit_activation,
             invoke_medkit_activation,
             medkit_start_bridge,
-            in_damage_patch: AtomicBool::new(false),
             in_medkit_start: AtomicBool::new(false),
             set_game_api,
             set_player_api,
@@ -1771,7 +1881,7 @@ impl Host {
     /// Whether the managed host is still accepting callbacks. Event subscriptions consult this
     /// so a stopped `Host` held by another `Arc` is skipped without entering the CLR.
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire)
+        self.callbacks.active.load(Ordering::Acquire)
     }
 
     /// Lifetime token for event subscriptions. Dropping the host's strong token on shutdown
@@ -1786,24 +1896,15 @@ impl Host {
     }
 
     pub fn check(&self) -> Result<(), String> {
-        if !self.is_active() {
-            return Err("managed host stopped".into());
-        }
-        if self.owner != std::thread::current().id() {
-            return Err("managed host called from the wrong thread".into());
-        }
-        Ok(())
+        self.callbacks.check()
     }
 
-    /// Enter a managed callback. Reentrancy is bounded and never leaves game-state FFI enabled.
+    pub fn owner_callbacks(&self) -> Arc<OwnerCallbacks> {
+        Arc::clone(&self.callbacks)
+    }
+
     fn enter_callback(&self) -> Result<CallbackGuard<'_>, String> {
-        self.check()?;
-        self.depth
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |depth| {
-                (depth < MAX_CALL_DEPTH).then_some(depth + 1)
-            })
-            .map_err(|_| "SLForge nested callback limit exceeded".to_string())?;
-        Ok(CallbackGuard(&self.depth))
+        self.callbacks.enter()
     }
 
     /// Invoke a typed, synchronous event adapter under the existing owner and depth guard.
@@ -3947,9 +4048,7 @@ impl Host {
 
     /// Game-state FFI is only available while a managed callback is on this thread's stack.
     pub fn game_state_allowed(&self) -> bool {
-        self.active.load(Ordering::Acquire)
-            && !self.in_damage_patch.load(Ordering::Acquire)
-            && self.depth.load(Ordering::Acquire) == 1
+        self.callbacks.game_state_allowed()
     }
 
     /// Service dispatch uses the existing owner/active check. A managed stock
@@ -4132,13 +4231,8 @@ impl Host {
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
-        if self.owner != std::thread::current().id() {
-            return Err("managed host called from the wrong thread".into());
-        }
-        if self.depth.load(Ordering::Acquire) != 0 {
-            return Err("managed shutdown called during a callback".into());
-        }
-        if !self.active.load(Ordering::Acquire) {
+        self.callbacks.ensure_idle()?;
+        if !self.callbacks.active.load(Ordering::Acquire) {
             return Ok(());
         }
         // SAFETY: the managed host checks thread affinity and catches exceptions. Stopping first
@@ -4160,7 +4254,7 @@ impl Host {
         medkit_activation::detach(self);
         medkit_start_admission::detach(self);
         cost::release_sink(self.cost_sink_token);
-        self.active.store(false, Ordering::Release);
+        self.callbacks.active.store(false, Ordering::Release);
         *self
             .subscription_lifetime
             .lock()
@@ -4174,7 +4268,7 @@ impl Host {
     /// via `active=false` before tokens are dropped.
     pub fn force_detach(&self) {
         clear_interest512();
-        self.active.store(false, Ordering::Release);
+        self.callbacks.active.store(false, Ordering::Release);
         if let Some(setter) = &self.set_cost_sink {
             // SAFETY: zero context forgets the sink; the managed side may already be gone.
             let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };

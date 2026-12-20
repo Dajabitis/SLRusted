@@ -1,7 +1,9 @@
-use super::wire;
+use super::{interest, wire};
 use core::ffi::c_void;
-use sl_plugin_api::FirearmAdsChanged;
-use slforge_inprocess::production::Host;
+use sl_plugin_api::{EventBus, FirearmAdsChanged, PlayerHealed, SubscriptionId};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use slforge_inprocess::production::OwnerCallbacks;
 
 fn payload(event: &FirearmAdsChanged) -> Option<wire::FirearmAdsChanged> {
     if event.connection_id < 0 || event.net_id == 0 || event.player_incarnation == 0 {
@@ -23,7 +25,7 @@ fn payload(event: &FirearmAdsChanged) -> Option<wire::FirearmAdsChanged> {
 /// The caller must borrow the bound table and context of this exact Host generation
 /// until the call returns. Neither the context nor the payload is a game object.
 pub(super) unsafe fn publish_firearm_ads(
-    host: &Host,
+    callbacks: &OwnerCallbacks,
     events: &wire::Events,
     context: *mut c_void,
     event: &FirearmAdsChanged,
@@ -31,7 +33,7 @@ pub(super) unsafe fn publish_firearm_ads(
     let Some(notify) = events.firearm_ads_changed else { return Ok(()) };
     let Some(payload) = payload(event) else { return Ok(()) };
     // SAFETY: the owner guard stays live across the call; the receiver borrows the stack payload.
-    let status = unsafe { host.with_event_callback(|| notify(context, &payload)) }?;
+    let status = callbacks.with_call(|| unsafe { notify(context, &payload) })?;
     if status == wire::NotificationStatus::Ok as i32 {
         Ok(())
     } else {
@@ -39,9 +41,79 @@ pub(super) unsafe fn publish_firearm_ads(
     }
 }
 
+fn validate_healed_interest(has_slot: bool, published: Option<u64>) -> Result<(), &'static str> {
+    match (has_slot, published) {
+        (true, None) => Err("managed PlayerHealed provider has not published its interest"),
+        (false, Some(mask)) if mask & interest::HEALED != 0 => Err("PlayerHealed interest without a callback"),
+        _ => Ok(()),
+    }
+}
+
+/// Register against this instance only; callers retain the table and owner until teardown.
+/// The word is published on subscription changes, not queried across the ABI on each event.
+///
+/// # Safety
+/// The callbacks in the table must belong to this exact managed instance and remain callable
+/// until this registration is removed. The managed owner is never a Rust allocation.
+pub(super) unsafe fn subscribe_healed(
+    bus: &mut EventBus,
+    callbacks: &Arc<OwnerCallbacks>,
+    table: &Arc<wire::Events>,
+    owner: &interest::EventInterestOwner,
+) -> Result<Option<SubscriptionId>, String> {
+    validate_healed_interest(table.player_healed.is_some(), owner.snapshot())?;
+    let Some(notify) = table.player_healed else { return Ok(None) };
+    let table = Arc::downgrade(table);
+    let callbacks = Arc::downgrade(callbacks);
+    let word = owner.reader();
+    let token = owner.token().addr();
+    let subscription = bus.subscribe(move |event: &mut PlayerHealed| {
+        let Some(word) = word.upgrade() else { return };
+        if word.load(Ordering::Acquire) & interest::HEALED == 0 {
+            return;
+        }
+        let (Some(_provider), Some(callbacks)) = (table.upgrade(), callbacks.upgrade()) else { return };
+        let value = wire::PlayerHealed {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            amount: event.amount,
+            health_after: event.health_after,
+        };
+        // SAFETY: the two strong borrows outlive the synchronous call and its owner guard.
+        let result = callbacks.with_call(|| {
+            let status = unsafe { notify(std::ptr::without_provenance_mut(token), &value) };
+            #[cfg(test)]
+            super::healed_probe::observe_crossing(&callbacks, &value, status);
+            status
+        });
+        match result {
+            Ok(0) => {}
+            Ok(status) => crate::log(format!("SLForge PlayerHealed callback failed: {status}")),
+            Err(error) => crate::log(format!("SLForge PlayerHealed admission failed: {error}")),
+        }
+    }).map_err(|error| error.to_string())?;
+    Ok(Some(subscription))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_events_prefix_does_not_require_a_new_interest_publisher() {
+        for (has_slot, published, valid) in [
+            (false, None, true),
+            (false, Some(0), true),
+            (false, Some(interest::HEALED), false),
+            (true, None, false),
+            (true, Some(0), true),
+            (true, Some(interest::HEALED), true),
+        ] {
+            assert_eq!(validate_healed_interest(has_slot, published).is_ok(), valid);
+        }
+    }
 
     #[test]
     fn ads_wire_owns_only_scalars_and_preserves_a_signed_player_id() {
