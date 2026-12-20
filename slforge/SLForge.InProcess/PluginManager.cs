@@ -1226,10 +1226,7 @@ sealed unsafe partial class PluginManager : IDisposable
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                    {
-                        item.Instance.DispatchItemPickedUpTyped(args);
-                        if (item.ItemPickedUpOverride) item.Instance.OnItemPickedUp(args);
-                    }
+                        item.Instance.DispatchItemPickedUpCompat(args, item.ItemPickedUpOverride);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item picked up: {error}"); }
                 finally { Measure(id, "item_picked_up", started); }

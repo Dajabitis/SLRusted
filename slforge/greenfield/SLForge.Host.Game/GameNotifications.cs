@@ -53,11 +53,7 @@ public sealed class GameNotifications
             static s => new ItemPickedUpEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation,
                 s.serial, s.itemType, s.pickupNetId, s.fromLocker, s.source),
             static plugin => plugin.LegacyItemPickedUp is not null || plugin.HasItemPickedUpSubscribers,
-            static (plugin, value) =>
-            {
-                plugin.DispatchItemPickedUpTyped(value);
-                plugin.LegacyItemPickedUp?.Invoke(value);
-            },
+            static (plugin, value) => plugin.DispatchItemPickedUpCompat(value, plugin.LegacyItemPickedUp is not null),
             "item_picked_up", eager: true);
     }
 

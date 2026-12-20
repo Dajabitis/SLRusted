@@ -175,6 +175,13 @@ public abstract partial class Plugin
     internal void DispatchConnectionClosedTyped(ConnectionEvent value) =>
         DispatchSubscribers(subscriptions.ConnectionClosedChannel, value, "ConnectionClosed");
 
+    // Keep host-specific override admission at the call site; only dispatch order is shared.
+    internal void DispatchItemPickedUpCompat(ItemPickedUpEvent value, bool includeLegacy)
+    {
+        DispatchItemPickedUpTyped(value);
+        if (includeLegacy) OnItemPickedUp(value);
+    }
+
     internal void DispatchItemPickedUpTyped(ItemPickedUpEvent value) =>
         DispatchSubscribers(subscriptions.ItemPickedUpChannel, value, "ItemPickedUp");
 
