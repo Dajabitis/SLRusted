@@ -47,10 +47,26 @@ public sealed class AdsOwnerWitness : Plugin
             throw new InvalidOperationException("The witness lost its original generation or owner thread.");
     }
 
-    private void Write(string stage, FirearmAdsChangedEvent? value = null) =>
-        Console.WriteLine("SLFORGE_ADS_OWNER:" + JsonSerializer.Serialize(new
+    private void Write(string stage, FirearmAdsChangedEvent? value = null)
+    {
+        // Do not register a collectible plugin type in the shared serializer's metadata cache.
+        using var buffer = new System.IO.MemoryStream();
+        using (var json = new Utf8JsonWriter(buffer))
         {
-            witness, stage, id = Id, count, aimed = value?.Aimed, serial = value?.Serial,
-            connection = value?.Player.ConnectionId, incarnation = value?.Player.Incarnation
-        }));
+            json.WriteStartObject();
+            json.WriteString("witness", witness);
+            json.WriteString("stage", stage);
+            json.WriteString("id", Id);
+            json.WriteNumber("count", count);
+            if (value is not null)
+            {
+                json.WriteBoolean("aimed", value.Aimed);
+                json.WriteNumber("serial", value.Serial);
+                json.WriteNumber("connection", value.Player.ConnectionId);
+                json.WriteNumber("incarnation", value.Player.Incarnation);
+            }
+            json.WriteEndObject();
+        }
+        Console.WriteLine("SLFORGE_ADS_OWNER:" + System.Text.Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length));
+    }
 }
