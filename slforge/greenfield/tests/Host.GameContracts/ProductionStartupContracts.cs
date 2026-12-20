@@ -1,0 +1,154 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using SLForge.Greenfield.Game;
+using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
+using SLForge.SDK.Plugin;
+using Ads = SLForge.Greenfield.Wire.FirearmAdsChanged;
+
+namespace SLForge.Greenfield.GameContracts;
+
+internal static unsafe class ProductionStartupContracts
+{
+    private const nint Token = 8121;
+    private const string Id = "witness.ads";
+    private const string Aim = "example.aim-counter";
+
+    internal static void Run(string[] args)
+    {
+        if (args is not [_, var root, var witnessPath, var witnessHash, var aimPath, var aimHash] ||
+            new[] { root, witnessPath, aimPath }.Any(path => !Path.IsPathFullyQualified(path)) ||
+            Directory.Exists(root) || File.Exists(root))
+            throw new ArgumentException("Expected a fresh absolute root and two pinned fixture DLL paths plus hashes.");
+        byte[] witness = MixedPackageContracts.ReadPinned(witnessPath, witnessHash);
+        byte[] aim = MixedPackageContracts.ReadPinned(aimPath, aimHash);
+        var global = Scope("global");
+        var port = Scope("27913");
+        string flat = Path.Combine(root, "flat");
+        Directory.CreateDirectory(Path.Combine(flat, "Dependencies"));
+        Directory.CreateDirectory(Path.Combine(flat, "Plugins"));
+        MixedPackageContracts.WriteNew(Path.Combine(flat, "Plugins", "AimCounterPlugin.dll"), aim);
+        Sidecar(global.Plugins, "witness-folder", Id, [Aim]);
+        Sidecar(global.Plugins, "dup-a", "witness.duplicate", []);
+        Sidecar(port.Plugins, "dup-b", "witness.duplicate", []);
+        byte[] configured = JsonSerializer.SerializeToUtf8Bytes(new object[]
+        {
+            new { plugins=global.Plugins, dependencies=new[] {global.Dependencies}, configs=global.Configs, data=global.Data },
+            new { plugins=port.Plugins, dependencies=new[] {port.Dependencies, global.Dependencies}, configs=port.Configs, data=port.Data, embeddedRoot=flat }
+        });
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+        TextWriter oldOut = Console.Out, oldError = Console.Error;
+        WeakReference[] contexts;
+        try
+        {
+            Console.SetOut(output); Console.SetError(errors);
+            Need(Start(configured) == 0, "A fresh installed host did not start.");
+            try
+            {
+                Need(Start(configured) == (int)GameOwnerStatus.AlreadyBound, "Replay acquired the existing host.");
+                Need(Start([]) == (int)GameOwnerStatus.InvalidOutput, "Invalid start claimed an existing host.");
+                contexts = Inspect(global.Configs, global.Data, port.Configs, port.Data);
+                delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+                SLForge.Greenfield.Wire.Events table = default;
+                Need(get(Token, &table, (nuint)sizeof(SLForge.Greenfield.Wire.Events)) == 0 && table.FirearmAdsChanged != null,
+                    "The production start did not expose its own event table.");
+                var row = new Ads { Connection=17, Net=22, Player=-3, Incarnation=4, Serial=3501, ItemType=25, Aimed=1 };
+                Need(table.FirearmAdsChanged(Token, &row) == 0, "Aim-on failed.");
+                row.Aimed=0; Need(table.FirearmAdsChanged(Token, &row) == 0, "Aim-off failed.");
+                Need(ManagedEventOwner.TryEnter(Token, out var owner), "Original owner no longer active.");
+                try { Need(Stop() == (int)GameOwnerStatus.BusyRetiring, "Stopped with a live callback lease."); }
+                finally { owner!.Exit(); }
+                Need(Stop() == 0, "The drained host did not stop.");
+                Need(table.FirearmAdsChanged(Token, &row) == (int)NotificationStatus.HostError &&
+                    get(Token, &table, (nuint)sizeof(SLForge.Greenfield.Wire.Events)) == (int)GameOwnerStatus.UnknownOwner &&
+                    Stop() == (int)GameOwnerStatus.UnknownOwner, "Retired owner still admitted a callback or remained registered.");
+            }
+            finally
+            {
+                int cleanup = Stop();
+                Need(cleanup is (int)GameOwnerStatus.Ok or (int)GameOwnerStatus.UnknownOwner, "Startup cleanup remained pending.");
+            }
+        }
+        finally { Console.SetOut(oldOut); Console.SetError(oldError); }
+
+        var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        const string prefix = "SLFORGE_ADS_OWNER:";
+        var records = lines.Where(line => line.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line[prefix.Length..])).ToArray();
+        Need(records.Select(row => row.GetProperty("stage").GetString()).SequenceEqual(new[] {"ctor", "enable", "event", "event", "disable"}) &&
+            records.Select(row => row.GetProperty("witness").GetString()).Distinct(StringComparer.Ordinal).Count() == 1 &&
+            records.Skip(1).All(row => row.GetProperty("id").GetString() == Id) &&
+            records.Select(row => row.GetProperty("count").GetInt32()).SequenceEqual(new[] {0,0,1,2,2}),
+            "Unexpected constructors, enables, owners, callbacks, or disables.");
+        var edges = records.Where(row => row.GetProperty("stage").GetString() == "event").ToArray();
+        Need(edges[0].GetProperty("aimed").GetBoolean() && !edges[1].GetProperty("aimed").GetBoolean() &&
+            edges.All(row => row.GetProperty("serial").GetInt32()==3501 && row.GetProperty("connection").GetInt32()==17 &&
+                row.GetProperty("incarnation").GetUInt64()==4), "Wrong real ADS payload.");
+        var refused = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Need(refused.Length == 2 && refused.All(line => line.Contains("refused 'witness.duplicate'", StringComparison.Ordinal)) &&
+            refused.Any(line => line.Contains("dup-a", StringComparison.Ordinal)) && refused.Any(line => line.Contains("dup-b", StringComparison.Ordinal)),
+            "Incorrect cross-scope duplicate inventory.");
+        for (int i=0; i<12 && contexts.Any(reference => reference.IsAlive); i++)
+        { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
+        Need(contexts.All(reference => !reference.IsAlive), "The configuration still roots a stopped plugin context.");
+        Console.WriteLine($"PASS: production component, {Id}; 1 ctor, 1 enable, 2 ordered ADS, 1 disable; one generation, 2 duplicate origins, 2 collectible contexts, no post-stop delivery");
+
+        (string Plugins,string Dependencies,string Configs,string Data) Scope(string name) =>
+            (Make("plugins",name),Make("dependencies",name),Make("configs",name),Make("data",name));
+        string Make(string kind,string name) => Directory.CreateDirectory(Path.Combine(root,"SLForge",kind,name)).FullName;
+        void Sidecar(string plugins,string folder,string id,string[] dependencies)
+        {
+            string target=Directory.CreateDirectory(Path.Combine(plugins,folder)).FullName;
+            MixedPackageContracts.WriteNew(Path.Combine(target,"FixturePlugin.dll"),witness);
+            MixedPackageContracts.WriteNew(Path.Combine(target,"plugin.json"),JsonSerializer.SerializeToUtf8Bytes(
+                new {id,apiVersion=1,entryAssembly="FixturePlugin.dll",entryType="AdsOwnerWitness",dependencies}));
+        }
+    }
+
+    private static int Start(byte[] scopes)
+    {
+        Services services = new() {Bytes=(uint)sizeof(Services), Major=Services.ContractMajor};
+        delegate* unmanaged[Cdecl]<nint,nint,void*,nuint,byte*,nuint,int> start=&GameIngress.StartGameHost;
+        fixed (byte* bytes=scopes) return start(Token, 8122, &services, services.Bytes, bytes, (nuint)scopes.Length);
+    }
+
+    private static int Stop()
+    {
+        delegate* unmanaged[Cdecl]<nint,int> stop=&GameIngress.StopGameHost;
+        return stop(Token);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference[] Inspect(string globalConfigs,string globalData,string portConfigs,string portData)
+    {
+        Need(ManagedEventOwner.Lookup(Token,out var owner)==GameOwnerStatus.Ok,"Host owner lookup failed.");
+        var host=(GameHost?)typeof(ManagedEventOwner).GetField("installedHost",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(owner);
+        if (host is null) throw new InvalidDataException("This is not a production host.");
+        using var active=host.Plugins.EnterCallbacks();
+        Need(active.Count==2,"A duplicate loaded, or an external/embedded dependency failed.");
+        string hashed=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Aim)));
+        string[] ids=[Aim,Id];
+        string[] configs=[Path.Combine(portConfigs,"embedded",hashed),Path.Combine(globalConfigs,"witness-folder")];
+        string[] data=[Path.Combine(portData,"embedded",hashed),Path.Combine(globalData,"witness-folder")];
+        var weak=new WeakReference[2];
+        for (int i=0;i<2;i++)
+        {
+            var row=active[i];
+            var context=AssemblyLoadContext.GetLoadContext(row.Instance.GetType().Assembly);
+            Need(row.Owner.Id==ids[i] && row.Instance.Id==ids[i] && row.Instance.ConfigurationDirectory==configs[i] &&
+                row.Instance.DataDirectory==data[i] && context is {IsCollectible:true}, "Scope, generation or storage mismatch.");
+            weak[i]=new WeakReference(context);
+        }
+        return weak;
+    }
+
+    private static void Need(bool condition,string message)
+    {
+        if (!condition) throw new InvalidDataException(message);
+    }
+}

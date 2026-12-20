@@ -15,6 +15,11 @@ internal static unsafe partial class Program
 {
     private static void Main(string[] args)
     {
+        if (args is ["--production-startup", ..])
+        {
+            ProductionStartupContracts.Run(args);
+            return;
+        }
         if (args is ["--partial-enable-rollback", ..])
         {
             CheckPartialEnableRollback(args);

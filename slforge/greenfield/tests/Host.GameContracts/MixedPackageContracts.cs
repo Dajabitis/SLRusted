@@ -121,13 +121,13 @@ internal static class MixedPackageContracts
     }
 
     private static void Flat(string scope, string leaf, byte[] image) => WriteNew(Path.Combine(scope, "Plugins", leaf), image);
-    private static void WriteNew(string path, byte[] bytes)
+    internal static void WriteNew(string path, byte[] bytes)
     {
         using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
         file.Write(bytes);
     }
 
-    private static byte[] ReadPinned(string path, string digest)
+    internal static byte[] ReadPinned(string path, string digest)
     {
         using var file = File.OpenRead(path);
         Require(file.Length is > 0 and < 2 * 1024 * 1024, "Fixture size outside the expected range.");
