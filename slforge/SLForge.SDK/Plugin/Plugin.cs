@@ -587,8 +587,14 @@ public abstract partial class Plugin
         return new OwnerSchedule(OwnerWork, LifetimeToken, Log, delay, action, repeat: false);
     }
 
+    /// <summary>Registers this generation's handlers and starts the plugin's work.</summary>
     public abstract void OnEnabled();
-    public abstract void OnDisabled();
+
+    /// <summary>Releases resources owned by the plugin. The host cancels the lifetime before this hook
+    /// and clears SDK subscriptions during retirement even when this hook is not overridden.</summary>
+    public virtual void OnDisabled()
+    {
+    }
 
     /// <summary>A Mirror connection is about to be registered. Cancelling rejects it.</summary>
     public virtual void OnConnectionOpening(ConnectionOpeningEvent connection) { }
