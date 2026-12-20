@@ -57,18 +57,59 @@ Keep the returned `IDisposable` only if you need to unsubscribe earlier.
 | Need | Use | Contract |
 |---|---|---|
 | A live player or map | `Events.Player.Joined`, `OnServerReady`, `RunOnce` or `RunEvery` | Runs in scheduled owner work. `OnServerReady` queues initialization once; it is not a recurring round event. |
+| Observe a completed pickup or actual health gain | `Events.Subscribe` with `PluginNotifications.ItemPickedUp` or `PluginNotifications.PlayerHealed` | Read-only observation after the change. |
 | Change or cancel pending damage | `Events.Player.Hurting` | Synchronous. Read the captured player view, modify `ev.Damage` or set `ev.IsAllowed = false`. No nested gameplay calls. |
 | A reply to an admin | `Commands.RegisterAdmin` with an `AdminPermission` | Check arguments before queueing work. `TryPostToOwner` reports admission, **not** completion; do not claim delivery in the immediate reply. |
-| Legacy low-level notifications | `Events.PlayerJoined`, `Events.BeforeDamage` and other raw notifications | Keep old integrations when needed. Do not subscribe to both forms for the same action. |
+| Keep an existing named integration | `Events.PlayerJoined`, `Events.BeforeDamage` or other named subscriptions | No migration is required. Do not subscribe to both forms for the same action. |
+
+Use `SLForge.SDK.Events` for the event keys. In `OnEnabled` (or
+`OnPluginEnabled` for a configured plugin), register one handler for each
+action:
+
+```csharp
+Events.Subscribe(PluginNotifications.ItemPickedUp,
+    item => Log.Debug($"Picked up item {item.Serial}."));
+Events.Subscribe(PluginNotifications.PlayerHealed,
+    heal => Log.Debug($"Gained {heal.Amount} health."));
+```
+
+A pickup is a completed transfer, not every inventory insertion. Admin grants
+and role loadouts are not pickups, and `PickupNetId` can be zero when the source
+pickup is unknown. A heal's `Amount` is the actual gain after clamping. The SDK
+key lets you subscribe; the selected server backend still has to emit the event.
+
+`Events.ItemPickedUp` and `Events.PlayerHealed` are equivalent named
+registrations on those same channels. Use them if your SDK lacks the key
+or the event provider supports only named registrations. A legacy
+`OnItemPickedUp`, `OnPlayerHealed` or
+`OnBeforeDamage` override runs after its plugin's typed handlers. Don't put
+the same behavior in both a subscription and an override, or register it
+under both names.
+
+Higher priorities run first within one plugin; equal priorities keep
+registration order. Keep the returned `IDisposable` to remove that one
+registration early from ordinary owner work, outside the event callback.
+Don't put a lifetime subscription in a local `using` inside `OnEnabled`:
+that disposes it when the method returns. The host clears subscriptions
+when it retires the plugin generation.
+
+Damage is a staged decision, not a notification. `Events.Player.Hurting`
+and `Events.BeforeDamage` both accept `Action<BeforeDamageEvent>` and the
+optional `priority`; they register on the same staged channel. There is no
+`PluginNotifications.BeforeDamage` key. Read the captured state and decide
+synchronously; don't keep the event args or call live gameplay APIs from
+this handler. `Cancel()` and `IsAllowed = false` veto the attempt. A throwing
+handler loses its own changes, not earlier accepted decisions. Once accepted,
+cancellation is sticky; setting `IsAllowed = true` can't undo it.
 
 The example halves ordinary damage while preserving zero and the host's
-instant-kill sentinel. Earlier cancellations stay cancelled. If a handler throws,
-its staged changes are discarded. God mode returns before the damage hook: a protected hit never reaches `Hurting`.
+instant-kill sentinel. God mode returns before the damage hook: a protected
+hit never reaches `Hurting`.
 
 ```csharp
 Events.Player.Hurting(ev =>
 {
-    if (ev.Damage > 0) ev.Damage *= 0.5;
+    if (ev.IsAllowed && ev.Damage > 0) ev.Damage *= 0.5;
 }, priority: 10);
 ```
 
