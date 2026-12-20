@@ -3,7 +3,7 @@ use super::{events, prefix, provider, wire};
 use core::ffi::c_void;
 use netcorehost::pdcstr;
 use sl_plugin_api::{EventBus, PlayerHealed};
-use slforge_inprocess::production::Host;
+use slforge_inprocess::production::{Host, OwnerCallbacks};
 use std::cell::RefCell;
 use std::fmt::Write;
 use std::mem::size_of;
@@ -18,7 +18,7 @@ thread_local! {
     static CROSSINGS: RefCell<Vec<(bool, i32, String)>> = const { RefCell::new(Vec::new()) };
 }
 
-pub(super) fn observe_crossing(host: &Host, event: &wire::PlayerHealed, status: i32) {
+pub(super) fn observe_crossing(host: &OwnerCallbacks, event: &wire::PlayerHealed, status: i32) {
     // The logical record does not contain repr(C) padding.
     let mut payload = String::new();
     for field in [
@@ -120,7 +120,7 @@ pub(in crate::slforge) fn run(host: &Arc<Host>, game: *mut ()) {
     let interested = subscriptions != 0;
     assert_eq!(published, if interested { HEALED } else { 0 });
     let mut bus = EventBus::default();
-    let registration = unsafe { events::subscribe_healed(&mut bus, host, &bound, &owner) }.unwrap().unwrap();
+    let registration = unsafe { events::subscribe_healed(&mut bus, &host.owner_callbacks(), &bound, &owner) }.unwrap().unwrap();
     assert!(!host.game_state_allowed());
     assert!(CROSSINGS.with_borrow(Vec::is_empty));
     assert_eq!(bus.dispatch(&mut event), 1);

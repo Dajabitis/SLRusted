@@ -98,7 +98,7 @@ impl Pair {
         host: &Arc<Host>,
     ) -> SubscriptionId {
         let events = Arc::downgrade(self.events.as_ref().expect("admitted event owner"));
-        let host = Arc::downgrade(host);
+        let host = Arc::downgrade(&host.owner_callbacks());
         let token = self.owner as usize;
         bus.subscribe(move |event: &mut FirearmAdsChanged| {
             let (Some(events), Some(host)) = (events.upgrade(), host.upgrade()) else {

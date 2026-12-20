@@ -318,7 +318,7 @@ impl HandleTable {
 }
 
 pub struct GameApiContext {
-    host: Arc<Host>,
+    callbacks: Arc<slforge_inprocess::production::OwnerCallbacks>,
     state: AtomicU8,
     session: *mut Session,
     world: *mut World,
@@ -331,9 +331,9 @@ pub struct GameApiContext {
 }
 
 impl GameApiContext {
-    fn new(host: Arc<Host>) -> Self {
+    fn new(callbacks: Arc<slforge_inprocess::production::OwnerCallbacks>) -> Self {
         Self {
-            host,
+            callbacks,
             state: AtomicU8::new(ApiState::Unavailable as u8),
             session: std::ptr::null_mut(),
             world: std::ptr::null_mut(),
@@ -440,7 +440,7 @@ fn game_ctx(ctx: *mut ()) -> Option<Rc<RefCell<GameApiContext>>> {
 }
 
 fn check_ready(api: &GameApiContext) -> i32 {
-    if api.host.check().is_err() || !api.host.game_state_allowed() {
+    if api.callbacks.check().is_err() || !api.callbacks.game_state_allowed() {
         return 1;
     }
     if api.state.load(Ordering::Acquire) != ApiState::Ready as u8 {
@@ -1527,7 +1527,7 @@ impl Runtime {
             Ok(false) => crate::log("SLForge: managed host has no NegotiatedServiceV1 extension"),
             Err(error) => crate::log(format!("SLForge: NegotiatedServiceV1 unavailable: {error}")),
         }
-        let game_api = Rc::new(RefCell::new(GameApiContext::new(Arc::clone(&host))));
+        let game_api = Rc::new(RefCell::new(GameApiContext::new(host.owner_callbacks())));
         let game_token = issue_token(TokenContext::Game(Rc::clone(&game_api)))?;
         self.game_api = Some(game_api);
         let api = GameApi {

@@ -3,7 +3,7 @@ use core::ffi::c_void;
 use sl_plugin_api::{EventBus, FirearmAdsChanged, PlayerHealed, SubscriptionId};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use slforge_inprocess::production::Host;
+use slforge_inprocess::production::OwnerCallbacks;
 
 fn payload(event: &FirearmAdsChanged) -> Option<wire::FirearmAdsChanged> {
     if event.connection_id < 0 || event.net_id == 0 || event.player_incarnation == 0 {
@@ -25,7 +25,7 @@ fn payload(event: &FirearmAdsChanged) -> Option<wire::FirearmAdsChanged> {
 /// The caller must borrow the bound table and context of this exact Host generation
 /// until the call returns. Neither the context nor the payload is a game object.
 pub(super) unsafe fn publish_firearm_ads(
-    host: &Host,
+    callbacks: &OwnerCallbacks,
     events: &wire::Events,
     context: *mut c_void,
     event: &FirearmAdsChanged,
@@ -33,7 +33,7 @@ pub(super) unsafe fn publish_firearm_ads(
     let Some(notify) = events.firearm_ads_changed else { return Ok(()) };
     let Some(payload) = payload(event) else { return Ok(()) };
     // SAFETY: the owner guard stays live across the call; the receiver borrows the stack payload.
-    let status = unsafe { host.with_event_callback(|| notify(context, &payload)) }?;
+    let status = callbacks.with_call(|| unsafe { notify(context, &payload) })?;
     if status == wire::NotificationStatus::Ok as i32 {
         Ok(())
     } else {
@@ -57,14 +57,14 @@ fn validate_healed_interest(has_slot: bool, published: Option<u64>) -> Result<()
 /// until this registration is removed. The managed owner is never a Rust allocation.
 pub(super) unsafe fn subscribe_healed(
     bus: &mut EventBus,
-    host: &Arc<Host>,
+    callbacks: &Arc<OwnerCallbacks>,
     table: &Arc<wire::Events>,
     owner: &interest::EventInterestOwner,
 ) -> Result<Option<SubscriptionId>, String> {
     validate_healed_interest(table.player_healed.is_some(), owner.snapshot())?;
     let Some(notify) = table.player_healed else { return Ok(None) };
     let table = Arc::downgrade(table);
-    let host = Arc::downgrade(host);
+    let callbacks = Arc::downgrade(callbacks);
     let word = owner.reader();
     let token = owner.token().addr();
     let subscription = bus.subscribe(move |event: &mut PlayerHealed| {
@@ -72,7 +72,7 @@ pub(super) unsafe fn subscribe_healed(
         if word.load(Ordering::Acquire) & interest::HEALED == 0 {
             return;
         }
-        let (Some(_provider), Some(host)) = (table.upgrade(), host.upgrade()) else { return };
+        let (Some(_provider), Some(callbacks)) = (table.upgrade(), callbacks.upgrade()) else { return };
         let value = wire::PlayerHealed {
             connection_id: event.connection_id,
             net_id: event.net_id,
@@ -82,14 +82,12 @@ pub(super) unsafe fn subscribe_healed(
             health_after: event.health_after,
         };
         // SAFETY: the two strong borrows outlive the synchronous call and its owner guard.
-        let result = unsafe {
-            host.with_event_callback(|| {
-                let status = notify(std::ptr::without_provenance_mut(token), &value);
-                #[cfg(test)]
-                super::healed_probe::observe_crossing(&host, &value, status);
-                status
-            })
-        };
+        let result = callbacks.with_call(|| {
+            let status = unsafe { notify(std::ptr::without_provenance_mut(token), &value) };
+            #[cfg(test)]
+            super::healed_probe::observe_crossing(&callbacks, &value, status);
+            status
+        });
         match result {
             Ok(0) => {}
             Ok(status) => crate::log(format!("SLForge PlayerHealed callback failed: {status}")),
