@@ -61,6 +61,21 @@ public sealed class GameNotifications
             "item_picked_up", eager: true);
     }
 
+    internal void ItemDropped(PlayerIncarnationIdentity player, uint serial, ItemTypeId itemType,
+        uint pickupNetId, ItemDropReason reason)
+    {
+        Deliver((player, serial, itemType, pickupNetId, reason),
+            static s => new ItemDroppedEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation,
+                s.serial, s.itemType, s.pickupNetId, s.reason),
+            static plugin => plugin.LegacyItemDropped is not null || plugin.HasItemDroppedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchItemDroppedTyped(value);
+                plugin.LegacyItemDropped?.Invoke(value);
+            },
+            "item_dropped", eager: false);
+    }
+
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,
         Predicate<Plugin> interested, Action<Plugin, TEvent> publish, string operation, bool eager)
     {

@@ -12,6 +12,7 @@ internal static unsafe partial class Program
         GameProducerAndNamedSubscriptionsShareAds();
         PlayerHealedSharesOneChannel();
         ItemPickedUpSharesOneChannel();
+        ItemDroppedSharesOneChannel();
         ExamplePluginReleasesOnlyItsGeneration();
     }
 
@@ -123,6 +124,32 @@ internal static unsafe partial class Program
         Check(!plugin.HasItemPickedUpSubscribers && !plugin.HasSubscribers(key) &&
             interest.SequenceEqual(new[] { true, true, true, false }),
             "the last pickup subscription clears existing interest");
+        plugin.ClearEventSubscriptions();
+    }
+
+    private static void ItemDroppedSharesOneChannel()
+    {
+        var plugin = new CountingPlugin();
+        var key = PluginNotifications.ItemDropped;
+        var payload = new ItemDroppedEvent(0, 0, -3, 0, 65535, default, 0, ItemDropReason.Scp914);
+        var seen = new List<(string Registration, ItemDroppedEvent Payload)>();
+        var interest = new List<bool>();
+        plugin.DamageInterestChanged += () => interest.Add(plugin.HasItemDroppedSubscribers);
+
+        using var named = plugin.Events.ItemDropped(value => seen.Add(("named", value)));
+        using var keyed = plugin.Events.Subscribe(key, value => seen.Add(("key", value)), priority: 5);
+        plugin.DispatchItemDroppedTyped(payload);
+        Check(seen.SequenceEqual(new[] { ("key", payload), ("named", payload) }) &&
+            interest.SequenceEqual(new[] { true, true }),
+            "drop aliases share priority, the same payload and Named interest");
+        named.Dispose();
+        plugin.DispatchItemDroppedTyped(payload);
+        Check(seen.Count == 3 && seen[^1] == ("key", payload) && plugin.HasItemDroppedSubscribers,
+            "disposing the drop method alias does not remove a keyed subscriber");
+        keyed.Dispose();
+        Check(!plugin.HasItemDroppedSubscribers && !plugin.HasSubscribers(key) &&
+            interest.SequenceEqual(new[] { true, true, true, false }),
+            "disposing the last drop alias clears Named interest");
         plugin.ClearEventSubscriptions();
     }
 

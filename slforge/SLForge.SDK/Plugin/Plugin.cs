@@ -44,6 +44,8 @@ public abstract partial class Plugin
         // Bind the virtual slot once without matching hidden methods or reflecting during delivery.
         Action<ItemPickedUpEvent> pickup = OnItemPickedUp;
         if (pickup.Method.DeclaringType != typeof(Plugin)) LegacyItemPickedUp = pickup;
+        Action<ItemDroppedEvent> drop = OnItemDropped;
+        if (drop.Method.DeclaringType != typeof(Plugin)) LegacyItemDropped = drop;
         Action<PlayerHealedEvent> healed = OnPlayerHealed;
         if (healed.Method.DeclaringType != typeof(Plugin)) LegacyPlayerHealed = healed;
         subscriptions = new(Defer);
@@ -72,6 +74,7 @@ public abstract partial class Plugin
     internal bool HasConnectionOpenedSubscribers => subscriptions.ConnectionOpenedChannel.HasSubscribers;
     internal bool HasConnectionClosedSubscribers => subscriptions.ConnectionClosedChannel.HasSubscribers;
     internal Action<ItemPickedUpEvent>? LegacyItemPickedUp { get; }
+    internal Action<ItemDroppedEvent>? LegacyItemDropped { get; }
     internal Action<PlayerHealedEvent>? LegacyPlayerHealed { get; }
 
     internal bool HasItemPickedUpSubscribers => subscriptions.ItemPickedUpChannel.HasSubscribers;

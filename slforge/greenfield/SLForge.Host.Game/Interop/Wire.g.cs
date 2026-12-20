@@ -51,6 +51,19 @@ internal struct FirearmAdsChanged
     [FieldOffset(27)] internal byte Reserved;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct ItemDropped
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal uint PickupNetId;
+    [FieldOffset(36)] internal int Reason;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 64)]
 internal struct ItemPickedUp
 {
@@ -93,6 +106,7 @@ internal enum EventSlot : uint
     ItemPickedUp = 0,
     FirearmAdsChanged = 1,
     PlayerHealed = 2,
+    ItemDropped = 4,
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -104,6 +118,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> FirearmAdsChanged;
     internal delegate* unmanaged[Cdecl]<nint, PlayerHealed*, int> PlayerHealed;
     internal delegate* unmanaged[Cdecl]<nint, int> TrySealEmptyRoster;
+    internal delegate* unmanaged[Cdecl]<nint, ItemDropped*, int> ItemDropped;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

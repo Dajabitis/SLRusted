@@ -15,8 +15,16 @@ internal static unsafe class GameEventOfferChecks
             notify(0, &badRow) != (int)NotificationStatus.HostError ||
             notify(liveToken, &badRow) != (int)NotificationStatus.InvalidInput)
             throw new InvalidOperationException("Null, unknown owner and malformed typed row must stay distinct.");
-        byte* buffer = stackalloc byte[40];
-        var bytes = new Span<byte>(buffer, 40);
+        delegate* unmanaged[Cdecl]<nint, ItemDropped*, int> drop = &GameIngress.ItemDropped;
+        ItemDropped dropped = default;
+        if (drop(0, null) != (int)NotificationStatus.InvalidInput ||
+            drop(0, &dropped) != (int)NotificationStatus.HostError)
+            throw new InvalidOperationException("Bad drop row or unknown owner accepted.");
+        dropped.Reason = 10;
+        if (drop(liveToken, &dropped) != (int)NotificationStatus.InvalidInput)
+            throw new InvalidOperationException("Bad drop reason accepted.");
+        byte* buffer = stackalloc byte[56];
+        var bytes = new Span<byte>(buffer, 56);
         bytes.Fill(0x5c);
         if (get(liveToken, null, 24) != (int)GameOwnerStatus.InvalidOutput ||
             get(0, buffer, 24) != (int)GameOwnerStatus.UnknownOwner)
@@ -25,7 +33,7 @@ internal static unsafe class GameEventOfferChecks
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.InvalidOutput)
                 throw new InvalidOperationException("Offered prefix without the required slot.");
         CheckCanary(bytes, 0);
-        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40 })
+        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 56 })
         {
             bytes.Fill(0x5c);
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.Ok)
@@ -33,7 +41,8 @@ internal static unsafe class GameEventOfferChecks
             int written = Math.Min((int)size & ~7, sizeof(Events));
             if (*(uint*)buffer != (uint)written || *(uint*)(buffer + 4) != Events.ContractMajor ||
                 *(nint*)(buffer + 8) == 0 || written >= 24 && *(nint*)(buffer + 16) == 0 ||
-                written >= 32 && (*(nint*)(buffer + 24) != 0) != hasInterestPublisher)
+                written >= 32 && (*(nint*)(buffer + 24) != 0) != hasInterestPublisher ||
+                written >= 48 && *(nint*)(buffer + 40) == 0)
                 throw new InvalidOperationException("Incorrect event slots in produced prefix.");
             CheckCanary(bytes, written);
         }

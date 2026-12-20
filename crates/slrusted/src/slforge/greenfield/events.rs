@@ -1,6 +1,6 @@
 use super::{interest, wire};
 use core::ffi::c_void;
-use sl_plugin_api::{EventBus, FirearmAdsChanged, ItemPickedUp, PlayerHealed, SubscriptionId};
+use sl_plugin_api::{EventBus, FirearmAdsChanged, ItemDropped, ItemPickedUp, PlayerHealed, SubscriptionId};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use slforge_inprocess::production::OwnerCallbacks;
@@ -120,6 +120,34 @@ pub(super) unsafe fn publish_item_pickup(
         Ok(())
     } else {
         Err(format!("managed item pickup failed: {status}"))
+    }
+}
+
+/// # Safety
+/// Table, callback guard and context must belong to this exact live managed owner.
+pub(super) unsafe fn publish_item_drop(
+    callbacks: &OwnerCallbacks,
+    events: &wire::Events,
+    context: *mut c_void,
+    event: &ItemDropped,
+) -> Result<(), String> {
+    let Some(notify) = events.item_dropped else { return Ok(()) };
+    let value = wire::ItemDropped {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        pickup_net_id: event.pickup_net_id,
+        reason: event.reason,
+    };
+    // SAFETY: managed code synchronously borrows the stack value under the callback guard.
+    let status = callbacks.with_call(|| unsafe { notify(context, &value) })?;
+    if status == wire::NotificationStatus::Ok as i32 {
+        Ok(())
+    } else {
+        Err(format!("managed item drop failed: {status}"))
     }
 }
 

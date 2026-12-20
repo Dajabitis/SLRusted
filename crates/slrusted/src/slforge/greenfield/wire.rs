@@ -68,6 +68,31 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct ItemDropped {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) pickup_net_id: u32,
+    pub(crate) reason: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ItemDropped>() == 40);
+    assert!(core::mem::align_of::<ItemDropped>() == 8);
+    assert!(core::mem::offset_of!(ItemDropped, connection_id) == 0);
+    assert!(core::mem::offset_of!(ItemDropped, net_id) == 4);
+    assert!(core::mem::offset_of!(ItemDropped, player_id) == 8);
+    assert!(core::mem::offset_of!(ItemDropped, incarnation) == 16);
+    assert!(core::mem::offset_of!(ItemDropped, serial) == 24);
+    assert!(core::mem::offset_of!(ItemDropped, item_type) == 28);
+    assert!(core::mem::offset_of!(ItemDropped, pickup_net_id) == 32);
+    assert!(core::mem::offset_of!(ItemDropped, reason) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct ItemPickedUp {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -142,6 +167,7 @@ pub(crate) enum EventSlot {
     ItemPickedUp = 0,
     FirearmAdsChanged = 1,
     PlayerHealed = 2,
+    ItemDropped = 4,
 }
 
 #[repr(C)]
@@ -153,13 +179,15 @@ pub(crate) struct Events {
     pub(crate) firearm_ads_changed: Option<unsafe extern "C" fn(*mut c_void, *const FirearmAdsChanged) -> i32>,
     pub(crate) player_healed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerHealed) -> i32>,
     pub(crate) try_seal_empty_roster: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub(crate) item_dropped: Option<unsafe extern "C" fn(*mut c_void, *const ItemDropped) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 40);
+    assert!(core::mem::size_of::<Events>() == 48);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
     assert!(core::mem::offset_of!(Events, try_seal_empty_roster) == 32);
+    assert!(core::mem::offset_of!(Events, item_dropped) == 40);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

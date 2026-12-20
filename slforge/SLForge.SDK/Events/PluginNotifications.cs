@@ -43,6 +43,10 @@ public static class PluginNotifications
     /// <summary>Observes a completed pickup transfer. Informational only.</summary>
     public static PluginNotification<ItemPickedUpEvent> ItemPickedUp { get; } = new(nameof(ItemPickedUp));
 
+    /// <summary>Observes a committed inventory drop. Informational only.</summary>
+    public static PluginNotification<ItemDroppedEvent> ItemDropped { get; } =
+        new(nameof(ItemDropped));
+
     static PluginNotifications()
     {
         // Require CLR type initialization, including every SDK key above, before the first seal.

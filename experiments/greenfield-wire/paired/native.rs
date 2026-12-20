@@ -35,8 +35,18 @@ unsafe extern "C" fn inspect_events(address: *const c_void, extent: usize, token
         // SAFETY: this is the same strictly synchronous owner and borrowed row as the ADS case.
         if unsafe { notify(token, &row) } != 0 { return -10; }
     }
+    if deliver == 3 {
+        let Some(notify) = events.item_dropped else { return 0 };
+        let row = wire::ItemDropped {
+            connection_id: 17, net_id: 22, player_id: -3, incarnation: 4, serial: 65535,
+            item_type: 25, pickup_net_id: 0, reason: 8,
+        };
+        // SAFETY: the managed recipient owns its callback/context and borrows the stack row.
+        if unsafe { notify(token, &row) } != 0 { return -11; }
+    }
     i32::from(events.item_picked_up.is_some()) | (i32::from(events.firearm_ads_changed.is_some()) << 1)
         | (i32::from(events.player_healed.is_some()) << 2)
+        | (i32::from(events.item_dropped.is_some()) << 3)
 }
 
 mod reads {

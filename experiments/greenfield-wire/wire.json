@@ -39,6 +39,16 @@
       ["f32", "amount"],
       ["f32", "health_after"]
     ],
+    "ItemDropped": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "serial"],
+      ["i32", "item_type"],
+      ["u32", "pickup_net_id"],
+      ["i32", "reason"]
+    ],
     "EntityHandle": [
       ["u32", "id"],
       ["u32", "generation"]
@@ -53,7 +63,8 @@
     {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true},
     {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false},
     {"name": "PlayerHealed", "payload": "PlayerHealed", "required": false},
-    {"name": "TrySealEmptyRoster", "shape": "owner_proof", "proof": "SealedEmptyRoster", "marker": "0x53454D50", "required": false}
+    {"name": "TrySealEmptyRoster", "shape": "owner_proof", "proof": "SealedEmptyRoster", "marker": "0x53454D50", "required": false},
+    {"name": "ItemDropped", "payload": "ItemDropped", "required": false}
   ],
   "services": [
     {"name": "TryGetEffectiveViewPosition", "shape": "read", "handle": "EntityHandle", "result": "Vec3f", "required": false},

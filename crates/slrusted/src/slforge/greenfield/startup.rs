@@ -166,6 +166,12 @@ impl ManagedRuntime {
                 events::subscribe_notification(bus, self.callbacks.view(), &events,
                     self.events.token(), scope.clone(), "item pickup", events::publish_item_pickup)
             }?);
+            if events.item_dropped.is_some() {
+                self.routes.push(unsafe {
+                    events::subscribe_notification(bus, self.callbacks.view(), &events,
+                        self.events.token(), scope.clone(), "item drop", events::publish_item_drop)
+                }?);
+            }
         }
         if let Some(id) = unsafe {
             events::subscribe_healed(bus, self.callbacks.view(), &events, &self.events, scope)
@@ -177,11 +183,16 @@ impl ManagedRuntime {
     }
 
     pub(in crate::slforge) fn routes_label(&self) -> &'static str {
-        match (self.sealed_empty_roster, self.flush_interest.is_some()) {
-            (false, true) => "ADS, ItemPickedUp and PlayerHealed",
-            (false, false) => "ADS and ItemPickedUp",
-            (true, true) => "PlayerHealed (ADS native-only: sealed empty roster; ItemPickedUp native-only)",
-            (true, false) => "none (ADS native-only: sealed empty roster; ItemPickedUp native-only)",
+        let drop_advertised = self.bound.as_ref().is_some_and(|table| table.item_dropped.is_some());
+        match (self.sealed_empty_roster, self.flush_interest.is_some(), drop_advertised) {
+            (false, true, true) => "ADS, ItemPickedUp, ItemDropped and PlayerHealed",
+            (false, false, true) => "ADS, ItemPickedUp and ItemDropped",
+            (false, true, false) => "ADS, ItemPickedUp and PlayerHealed",
+            (false, false, false) => "ADS and ItemPickedUp",
+            (true, true, true) => "PlayerHealed (ADS native-only: sealed empty roster; ItemPickedUp native-only; ItemDropped native-only)",
+            (true, false, true) => "none (ADS native-only: sealed empty roster; ItemPickedUp native-only; ItemDropped native-only)",
+            (true, true, false) => "PlayerHealed (ADS native-only: sealed empty roster; ItemPickedUp native-only)",
+            (true, false, false) => "none (ADS native-only: sealed empty roster; ItemPickedUp native-only)",
         }
     }
 
