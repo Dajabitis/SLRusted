@@ -33,7 +33,7 @@ public static unsafe class NativePairProbe
         bool loaded = false;
         try
         {
-            host = GameHost.WithNativeReads(gameToken, (nint)services, bytes,
+            host = GameHost.WithNativeReads(gameToken, services, bytes,
                 static (_, _, _) => { }, static (id, operation, error) => Console.Error.WriteLine($"{id}: {operation}: {error}"));
             host.Plugins.Load(PluginId, Program.CreateProbeSource(typeof(ReadyViewProbe)));
             loaded = true;
@@ -62,6 +62,8 @@ public static unsafe class NativePairProbe
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int GetEvents(nint eventToken, void* destination, nuint capacity)
     {
+        if (current is not { } fixture || fixture.Token != eventToken)
+            return (int)GameOwnerStatus.UnknownOwner;
         delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
         return get(eventToken, destination, capacity);
     }

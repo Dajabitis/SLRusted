@@ -17,13 +17,13 @@ internal sealed unsafe class NativeGameServices
     private nint gameToken;
     private bool inRead;
 
-    internal NativeGameServices(nint gameToken, nint table, nuint availableBytes)
+    internal NativeGameServices(nint gameToken, void* table, nuint availableBytes)
     {
         if (gameToken == 0)
         {
             throw new ArgumentOutOfRangeException(nameof(gameToken));
         }
-        var result = NativeServicesBinding.Bind((void*)table, availableBytes, out services);
+        var result = NativeServicesBinding.Bind(table, availableBytes, out services);
         if (result != BindResult.Ok)
         {
             throw new InvalidDataException($"Native game services table rejected: {result}.");

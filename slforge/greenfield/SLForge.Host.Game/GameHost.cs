@@ -18,7 +18,7 @@ public sealed class GameHost
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>The provider keeps the callbacks alive until RevokeNativeReads returns. The table bytes need only live through this call.</remarks>
-    public static GameHost WithNativeReads(nint gameToken, nint table, nuint availableBytes,
+    public static unsafe GameHost WithNativeReads(nint gameToken, void* table, nuint availableBytes,
         Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure)
     {
         var native = new NativeGameServices(gameToken, table, availableBytes);

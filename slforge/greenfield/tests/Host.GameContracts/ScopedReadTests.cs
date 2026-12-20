@@ -32,9 +32,9 @@ internal static unsafe partial class Program
         var complete = new Services { Bytes = (uint)sizeof(Services), Major = Services.ContractMajor,
             TryGetEffectiveViewPosition = &ReadFixturePosition };
         uint* shortTable = stackalloc uint[2] { 8, Services.ContractMajor };
-        var first = GameHost.WithNativeReads(101, (nint)(&complete), (nuint)sizeof(Services), IgnoreCost, FailCallback);
-        var second = GameHost.WithNativeReads(202, (nint)(&complete), (nuint)sizeof(Services), IgnoreCost, FailCallback);
-        var absent = GameHost.WithNativeReads(303, (nint)shortTable, 8, IgnoreCost, FailCallback);
+        var first = GameHost.WithNativeReads(101, &complete, (nuint)sizeof(Services), IgnoreCost, FailCallback);
+        var second = GameHost.WithNativeReads(202, &complete, (nuint)sizeof(Services), IgnoreCost, FailCallback);
+        var absent = GameHost.WithNativeReads(303, shortTable, 8, IgnoreCost, FailCallback);
         var withoutNative = new GameHost(ManagedNotificationSession.Bind, IgnoreCost, FailCallback);
         try
         {
