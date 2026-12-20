@@ -780,6 +780,36 @@ unsafe fn copy_player_buffer<T: Copy>(
     0
 }
 
+/// Shared native projection of the live owner roster. The caller must observe
+/// the current world and obtain read access before providing these views.
+/// Projection does not negotiate or publish any extra host capability.
+fn collect_player_roster<T>(
+    handles: &mut HandleTable,
+    players: &Players,
+    world: &World,
+    mut project: impl FnMut(Handle, sl_game::players::PlayerHandle) -> T,
+) -> Result<Vec<T>, i32> {
+    let mut rows = Vec::new();
+    // Existing ABI excludes negative dummy connections, but includes the host (0).
+    for conn in players.connections().into_iter().filter(|&conn| conn >= 0) {
+        let Some(player) = players.get(conn) else {
+            continue;
+        };
+        if world.player(conn) != Some(player.net_id) {
+            continue;
+        }
+        if rows.len() >= PLAYER_API_MAX_ENTRIES as usize {
+            return Err(3);
+        }
+        let id = conn as u32;
+        let Some(generation) = handles.player(id, player.net_id) else {
+            return Err(2);
+        };
+        rows.push(project(Handle { id, generation }, player));
+    }
+    Ok(rows)
+}
+
 unsafe extern "C" fn player_list_v1(
     ctx: *mut (),
     out: *mut Handle,
@@ -788,26 +818,15 @@ unsafe extern "C" fn player_list_v1(
 ) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
         api.observe_world();
-        let players = &*api.players;
-        let world = &*api.world;
-        let mut handles = Vec::new();
-        // Existing ABI excludes negative dummy connections, but includes the host (0).
-        for conn in players.connections().into_iter().filter(|&conn| conn >= 0) {
-            let Some(ph) = players.get(conn) else {
-                continue;
-            };
-            if world.player(conn) != Some(ph.net_id) {
-                continue;
-            }
-            if handles.len() >= PLAYER_API_MAX_ENTRIES as usize {
-                return 3;
-            }
-            let id = conn as u32;
-            let Some(generation) = api.handles.player(id, ph.net_id) else {
-                return 2;
-            };
-            handles.push(Handle { id, generation });
-        }
+        let handles = match collect_player_roster(
+            &mut api.handles,
+            &*api.players,
+            &*api.world,
+            |handle, _| handle,
+        ) {
+            Ok(handles) => handles,
+            Err(status) => return status,
+        };
         copy_player_buffer(&handles, out, capacity, count, PLAYER_API_MAX_ENTRIES)
     })
 }
