@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using SLForge.Greenfield.Game;
 using SLForge.Greenfield.Wire;
@@ -23,7 +22,8 @@ internal static unsafe partial class Program
         var failures = new List<Exception>();
         var host = new GameHost(ManagedNotificationSession.Bind,
             (id, _, _) => attempts.Add(id), (_, _, error) => failures.Add(error));
-        var owner = GCHandle.Alloc(host.Notifications);
+        const nint owner = 19;
+        ManagedEventOwner.Attach(owner, host.Notifications);
         try
         {
             var package = EmbeddedPackages.CaptureStandalone(scope, SampleId, sha256, typeof(Plugin));
@@ -67,7 +67,7 @@ internal static unsafe partial class Program
             finally
             {
                 try { UnloadIfActive(host, NeighborId); }
-                finally { owner.Free(); }
+                finally { Require(ManagedEventOwner.Retire(owner) == GameOwnerStatus.Ok, "package event owner not retired"); }
             }
         }
 
@@ -77,7 +77,7 @@ internal static unsafe partial class Program
             var value = new FirearmAdsChanged { Incarnation = 0x0102030405060708, Connection = 17, Net = 22,
                 Player = -3, ItemType = 25, Serial = serial, Aimed = aimed ? (byte)1 : (byte)0, Reserved = 0 };
             delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> publish = &GameIngress.FirearmAdsChanged;
-            Require(publish(GCHandle.ToIntPtr(owner), &value) == (int)NotificationStatus.Ok &&
+            Require(publish(owner, &value) == (int)NotificationStatus.Ok &&
                 attempts.SequenceEqual(recipients), "wrong ADS delivery order or recipients");
         }
     }
