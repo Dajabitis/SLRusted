@@ -926,9 +926,11 @@ pub(crate) struct Events {
     pub(crate) warhead_cancelled: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) warhead_lever_toggled: Option<unsafe extern "C" fn(*mut c_void, *const WarheadLeverPostV1) -> i32>,
     pub(crate) warhead_panel_unlocked: Option<unsafe extern "C" fn(*mut c_void, *const WarheadUnlockPostV1) -> i32>,
+    pub(crate) intercom_usage_started: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) intercom_usage_ended: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 344);
+    assert!(core::mem::size_of::<Events>() == 360);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -971,6 +973,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, warhead_cancelled) == 320);
     assert!(core::mem::offset_of!(Events, warhead_lever_toggled) == 328);
     assert!(core::mem::offset_of!(Events, warhead_panel_unlocked) == 336);
+    assert!(core::mem::offset_of!(Events, intercom_usage_started) == 344);
+    assert!(core::mem::offset_of!(Events, intercom_usage_ended) == 352);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1032,6 +1036,11 @@ impl Events {
         self.bytes >= 160
             && self.player_added.is_some()
             && self.player_joined.is_some()
+    }
+    pub(crate) fn has_intercom_post_offer(&self) -> bool {
+        self.bytes >= 360
+            && self.intercom_usage_started.is_some()
+            && self.intercom_usage_ended.is_some()
     }
     pub(crate) fn has_warhead_post_offer(&self) -> bool {
         self.bytes >= 344

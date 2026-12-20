@@ -269,6 +269,10 @@ fn project_pocket_dimension_failed(event: &sl_plugin_api::PocketDimensionFailed)
     post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
 }
 
+fn project_intercom_usage_started(event: &sl_plugin_api::IntercomUsageStarted) -> wire::PlayerIdentityV1 {
+    post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
+}
+
 fn project_warhead_started(event: &sl_plugin_api::WarheadStarted) -> wire::WarheadStartedPostV1 {
     wire::WarheadStartedPostV1 { automatic: i32::from(event.automatic) }
 }

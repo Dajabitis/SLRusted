@@ -532,6 +532,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> WarheadCancelled;
     internal delegate* unmanaged[Cdecl]<nint, WarheadLeverPostV1*, int> WarheadLeverToggled;
     internal delegate* unmanaged[Cdecl]<nint, WarheadUnlockPostV1*, int> WarheadPanelUnlocked;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> IntercomUsageStarted;
+    internal delegate* unmanaged[Cdecl]<nint, int> IntercomUsageEnded;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

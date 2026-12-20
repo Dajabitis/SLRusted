@@ -753,9 +753,12 @@
     {"name":"WarheadDetonated","shape":"owner_notification","required":false},
     {"name":"WarheadCancelled","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
     {"name":"WarheadLeverToggled","payload":"WarheadLeverPostV1","required":false,"publishes_interest":false},
-    {"name":"WarheadPanelUnlocked","payload":"WarheadUnlockPostV1","required":false,"publishes_interest":false}
+    {"name":"WarheadPanelUnlocked","payload":"WarheadUnlockPostV1","required":false,"publishes_interest":false},
+    {"name":"IntercomUsageStarted","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"IntercomUsageEnded","shape":"owner_notification","required":false}
   ],
   "owner_notification_groups": {
+    "intercom_post": ["IntercomUsageStarted","IntercomUsageEnded"],
     "warhead_post": ["WarheadStarted","WarheadDetonated","WarheadCancelled","WarheadLeverToggled","WarheadPanelUnlocked"],
     "item_use_completed": ["ItemUseCompleted"],
     "inventory_state_post": ["ItemSelected","ItemRemoved","AttachmentChanged"],
@@ -799,6 +802,7 @@
       "PlayerAdded",
       "PlayerJoined"
     ],
+    "IntercomPost": ["IntercomUsageStarted","IntercomUsageEnded"],
     "WarheadPost": ["WarheadStarted","WarheadDetonated","WarheadCancelled","WarheadLeverToggled","WarheadPanelUnlocked"],
     "ItemUseCompleted": ["ItemUseCompleted"],
     "InventoryStatePost": ["ItemSelected","ItemRemoved","AttachmentChanged"],

@@ -51,6 +51,8 @@ internal static unsafe class EventProvider
         WarheadCancelled = &GameIngress.WarheadCancelled,
         WarheadLeverToggled = &GameIngress.WarheadLeverToggled,
         WarheadPanelUnlocked = &GameIngress.WarheadPanelUnlocked,
+        IntercomUsageStarted = &GameIngress.IntercomUsageStarted,
+        IntercomUsageEnded = &GameIngress.IntercomUsageEnded,
     };
 
     internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)
@@ -87,6 +89,14 @@ internal static unsafe class EventProvider
         if (enabled && capacity >= 160) return 160;
         events.PlayerAdded = null;
         events.PlayerJoined = null;
+        return 0;
+    }
+
+    internal static nuint OfferIntercomPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 360) return 360;
+        events.IntercomUsageStarted = null;
+        events.IntercomUsageEnded = null;
         return 0;
     }
 

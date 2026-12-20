@@ -265,6 +265,24 @@ public sealed class GameNotifications
                 plugin.LegacyItemUseCompleted?.Invoke(payload);
             }, "item_use_completed", eager: false);
 
+    internal void IntercomUsageStarted(PlayerIdentityV1 value) =>
+        Deliver(value, static v => new IntercomUsageStartedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),
+            static plugin => plugin.LegacyIntercomUsageStarted is not null || plugin.HasIntercomUsageStartedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchIntercomUsageStartedTyped(payload);
+                plugin.LegacyIntercomUsageStarted?.Invoke(payload);
+            }, "intercom_usage_started", eager: false);
+
+    internal void IntercomUsageEnded() =>
+        Deliver(0, static _ => new IntercomUsageEndedEvent(),
+            static plugin => plugin.LegacyIntercomUsageEnded is not null || plugin.HasIntercomUsageEndedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchIntercomUsageEndedTyped(payload);
+                plugin.LegacyIntercomUsageEnded?.Invoke(payload);
+            }, "intercom_usage_ended", eager: false);
+
     internal void WarheadStarted(bool automatic) =>
         Deliver(automatic, static v => new WarheadStartedEvent(v),
             static plugin => plugin.LegacyWarheadStarted is not null || plugin.HasWarheadStartedSubscribers,

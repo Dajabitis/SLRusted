@@ -18,6 +18,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyPocketRetiredOffer();
         VerifyInventoryStateOffer();
         VerifyWarheadOffer();
+        VerifyIntercomOffer();
         VerifyItemCompletedOffer();
         VerifyBeforeCustomEffectOffer();
         VerifyRefusedPackages(scope);
@@ -260,6 +261,54 @@ internal static unsafe class EmptyRosterContracts
                 offer.PocketDimensionFailed(token, &subject) == (int)NotificationStatus.HostError,
                 "A copied Pocket pointer accepted a valid row after owner retirement");
             Console.WriteLine("PASS: retired Pocket post offer rejects all three copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyIntercomOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_INTERCOM_POST";
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        const nint token = 8655;
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8656, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 359) == 0 && offer.Bytes == 56 &&
+                offer.IntercomUsageStarted == null && offer.IntercomUsageEnded == null,
+                "Partial Intercom offer became visible");
+            Check(get(token, &offer, 360) == 0 && offer.Bytes == 360 && offer.WarheadStarted == null &&
+                offer.IntercomUsageStarted != null && offer.IntercomUsageEnded != null,
+                "Full Intercom offer missing or implicitly enabled an earlier route");
+            var invalid = new PlayerIdentityV1 { ConnectionId = -1 };
+            Check(offer.IntercomUsageStarted(token, &invalid) == (int)NotificationStatus.InvalidInput,
+                "Intercom start accepted an absent actor");
+            invalid.ConnectionId = 1;
+            invalid.Reserved = 1;
+            Check(offer.IntercomUsageStarted(token, &invalid) == (int)NotificationStatus.InvalidInput,
+                "Intercom start accepted an unsupported layout");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Intercom owner did not retire");
+            attached = false;
+            invalid.Reserved = 0;
+            Check(offer.IntercomUsageStarted(token, &invalid) == (int)NotificationStatus.HostError &&
+                offer.IntercomUsageEnded(token) == (int)NotificationStatus.HostError,
+                "Retired owner accepted one of its copied callbacks");
+            Console.WriteLine("PASS: Intercom short/full offers, malformed payload and two retired callbacks");
         }
         finally
         {

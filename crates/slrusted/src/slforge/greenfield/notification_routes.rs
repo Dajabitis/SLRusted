@@ -13,6 +13,11 @@ owner_notification_group! { subscribe_generator_cohort;
     GeneratorActivationStopped, generator_activation_stopped, publish_generator_activation_stopped, project_generator_activation_stopped;
 }
 
+owner_notification_group! { subscribe_intercom_post;
+    IntercomUsageStarted, intercom_usage_started, publish_intercom_usage_started, project_intercom_usage_started;
+    IntercomUsageEnded, intercom_usage_ended, publish_intercom_usage_ended;
+}
+
 owner_notification_group! { subscribe_inventory_state_post;
     ItemSelected, item_selected, publish_item_selected, project_item_selected;
     ItemRemoved, item_removed, publish_item_removed, project_item_removed;

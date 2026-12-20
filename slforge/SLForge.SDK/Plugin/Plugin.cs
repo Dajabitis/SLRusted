@@ -180,6 +180,17 @@ public abstract partial class Plugin
     internal Action<WarheadLeverToggledEvent>? LegacyWarheadLeverToggled { get; private set; }
     internal Action<WarheadPanelUnlockedEvent>? LegacyWarheadPanelUnlocked { get; private set; }
 
+    internal Action<IntercomUsageStartedEvent>? LegacyIntercomUsageStarted { get; private set; }
+    internal Action<IntercomUsageEndedEvent>? LegacyIntercomUsageEnded { get; private set; }
+
+    internal void BindIntercomPostLegacy()
+    {
+        Action<IntercomUsageStartedEvent> handler0 = OnIntercomUsageStarted;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyIntercomUsageStarted = handler0;
+        Action<IntercomUsageEndedEvent> handler1 = OnIntercomUsageEnded;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyIntercomUsageEnded = handler1;
+    }
+
     internal void BindWarheadPostLegacy()
     {
         Action<WarheadStartedEvent> handler0 = OnWarheadStarted;
