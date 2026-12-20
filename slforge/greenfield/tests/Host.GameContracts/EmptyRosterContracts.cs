@@ -13,6 +13,7 @@ internal static unsafe class EmptyRosterContracts
     {
         VerifyLifecycleGates();
         VerifyArrivalRetiredOffer();
+        VerifyScp914RetiredOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
     }
@@ -97,6 +98,54 @@ internal static unsafe class EmptyRosterContracts
                 offer.PlayerJoined(token, &valid) == (int)NotificationStatus.HostError,
                 "A copied arrival pointer accepted a valid row after owner retirement");
             Console.WriteLine("PASS: retired Arrival offer rejects both copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    // Actual copied managed ingress pointers, not a synthetic positive game delivery.
+    private static void VerifyScp914RetiredOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_SCP914_POST";
+        const nint token = 8616;
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8617, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            Events offer = default;
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Check(get(token, &offer, (nuint)sizeof(Events)) == 0 && offer.Bytes == 184 &&
+                offer.Scp914Activated != null && offer.Scp914KnobChanged != null &&
+                offer.Scp914CycleCompleted != null, "SCP914 offer not live");
+            Scp914Activated key = new() { ConnectionId = 3, NetId = 4, PlayerId = 5, Incarnation = 6, Setting = 1 };
+            Scp914KnobChanged knob = new() { ConnectionId = 3, NetId = 4, PlayerId = 5, Incarnation = 6, Previous = 0, Current = 1 };
+            Scp914CycleCompleted cycle = new() { ConnectionId = -1, Setting = 1, Mode = 1 };
+            key.Reserved = knob.Reserved = cycle.Reserved = 1;
+            Check(offer.Scp914Activated(token, &key) == (int)NotificationStatus.InvalidInput &&
+                offer.Scp914KnobChanged(token, &knob) == (int)NotificationStatus.InvalidInput &&
+                offer.Scp914CycleCompleted(token, &cycle) == (int)NotificationStatus.InvalidInput,
+                "Live SCP914 callback did not reach payload validation");
+            key.Reserved = knob.Reserved = cycle.Reserved = 0;
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "SCP914 owner did not retire");
+            attached = false;
+            Check(offer.Scp914Activated(token, &key) == (int)NotificationStatus.HostError &&
+                offer.Scp914KnobChanged(token, &knob) == (int)NotificationStatus.HostError &&
+                offer.Scp914CycleCompleted(token, &cycle) == (int)NotificationStatus.HostError,
+                "A copied SCP914 pointer accepted a valid row after owner retirement");
+            Console.WriteLine("PASS: retired SCP914 offer rejects all three copied callbacks");
         }
         finally
         {

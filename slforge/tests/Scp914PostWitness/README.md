@@ -26,7 +26,7 @@ and plugin.json in fresh plugins/witness.local.scp914-post/, with empty configs/
 and data/ siblings. Use exact archived bcc64 Game as the separate old provider.
 
 ```text
-cargo +1.99.1 test --locked --offline --no-run --message-format=json -p slrusted --bin slrusted --features greenfield-game-interop
+cargo +1.99.1 test --locked --offline --no-run --message-format=json -p slrusted -p sl-bot --bin slrusted --bin sl-bot --test smoke --features greenfield-game-interop
 <test EXE> slforge::tests::public_api::scp914_post_boot::installed_stock_scp914_post_cohort --ignored --exact --nocapture --test-threads=1
 python -B score_scalar_trace.py --native <stdout> --stderr <stderr> --managed <log> --costs <costs.json> --case <case>
 ```
@@ -43,6 +43,7 @@ The known stock generated room, registered doors and correct collider IDs are ma
 |named|current Named|unset|unset|5 native, 10 managed rows, 5 costs|
 |green|current Game|1|unset|same|
 |green-arrival|current Game|1|1|same, older group also admitted at startup|
+|green-idle|current Game with staged plugin-idle.json as plugin.json|1|unset|5 native, active generation, zero plugin event rows or costs|
 |green-off|current Game|unset|unset|5 native, zero managed event callbacks or costs|
 |old-off|pinned old Game|unset|unset|same|
 |old-requested|pinned old Game|1|unset|exact startup refusal; enable/disable, zero game callbacks|
@@ -54,3 +55,15 @@ redrain and genuine post-stop native-only knob movement. The refusal is
 startup-only (omit --costs); the loader enables packages before native GetGameEvents
 negotiation, so refusal does not imply OnEnabled never executed. No original
 client, authentication or variable item-outcome claim.
+
+For green-idle select only the idle manifest renamed to plugin.json in the fresh
+scope. It loads a separate active type with no SCP914 typed subscriptions or
+legacy overrides, without changing the offered cohort. Enable/disable, exact
+native rows and no callback charges do not prove zero native-to-managed ingress.
+
+Use the same Cargo graph's fresh sl-bot and ordinary slrusted executable for
+PlayerArrivalWitness/arrival-loopback.toml, and keep the smoke artifact for the
+installed lifecycle controls. Separately run Host.GameContracts --empty-roster
+with a fresh absolute scope: retired SCP914 checks three actual copied pointers
+and only their negative status, not delivery, call overhead, or a stale live
+game operation.

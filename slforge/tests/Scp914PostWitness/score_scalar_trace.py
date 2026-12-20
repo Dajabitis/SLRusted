@@ -75,7 +75,7 @@ def main():
     parser.add_argument("--costs", type=Path)
     parser.add_argument("--stderr", type=Path)
     parser.add_argument("--case", required=True,
-                        choices=("named", "green", "green-arrival", "green-off", "old-off", "old-requested"))
+                        choices=("named", "green", "green-arrival", "green-idle", "green-off", "old-off", "old-requested"))
     args = parser.parse_args()
     native = args.native.read_text(encoding="utf-8")
     managed = args.managed.read_text(encoding="utf-8")

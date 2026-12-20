@@ -127,7 +127,7 @@ fn installed_stock_scp914_post_cohort() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let case = std::env::var("SLFORGE_SCP914_POST_CASE").expect("explicit test case");
     assert_eq!(std::env::var("SLFORGE_PRIVATE_SCP914_POST").ok().as_deref(),
-        matches!(case.as_str(), "green" | "green-arrival" | "old-requested").then_some("1"));
+        matches!(case.as_str(), "green" | "green-arrival" | "green-idle" | "old-requested").then_some("1"));
     assert_eq!(std::env::var("SLFORGE_PRIVATE_PLAYER_ARRIVAL").ok().as_deref(),
         (case == "green-arrival").then_some("1"));
     let log = path("SLFORGE_SCP914_POST_LOG");
@@ -138,13 +138,21 @@ fn installed_stock_scp914_post_cohort() {
     }
     let backend = match case.as_str() {
         "named" => ManagedBackend::Named,
-        "green" | "green-arrival" | "green-off" | "old-off" => ManagedBackend::Greenfield,
+        "green" | "green-arrival" | "green-idle" | "green-off" | "old-off" => ManagedBackend::Greenfield,
         _ => panic!("unknown test mode: {case}"),
     };
     let costs_path = path("SLFORGE_SCP914_POST_COSTS");
     assert!(costs_path.is_absolute() && !costs_path.exists()
         && costs_path.parent().unwrap().is_dir());
     assert!(path("SLRUSTED_TEST_DATA").is_dir());
+    let manifest = path("SLFORGE_PUBLIC_API_FIXTURE").join("plugins")
+        .join(WITNESS).join("plugin.json");
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(manifest["entryType"].as_str(), Some(if case == "green-idle" {
+        "Scp914PostIdleWitness"
+    } else {
+        "Scp914PostWitness"
+    }));
     let (mut f, unrelated) = Harness::with_managed_backend_and_mode(false, backend,
         sl_game::session::SessionConfig { scp914_mode: mode::DROPPED, ..Default::default() });
     assert_eq!(f.runtime.host.is_some(), backend == ManagedBackend::Named);

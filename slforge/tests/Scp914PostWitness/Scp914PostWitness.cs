@@ -40,3 +40,26 @@ public sealed class Scp914PostWitness : Plugin
         File.AppendAllText(file!, record + "\n");
     }
 }
+
+// A real active generation without either a typed subscription or a legacy override.
+public sealed class Scp914PostIdleWitness : Plugin
+{
+    private string? file;
+    private int owner;
+
+    public override void OnEnabled()
+    {
+        file = Environment.GetEnvironmentVariable("SLFORGE_SCP914_POST_LOG")
+            ?? throw new InvalidOperationException("Missing witness path.");
+        owner = Environment.CurrentManagedThreadId;
+        Append("enable");
+    }
+
+    public override void OnDisabled() => Append("disable");
+
+    private void Append(string record)
+    {
+        if (Environment.CurrentManagedThreadId != owner) throw new InvalidOperationException("Wrong owner thread.");
+        File.AppendAllText(file!, record + "\n");
+    }
+}
