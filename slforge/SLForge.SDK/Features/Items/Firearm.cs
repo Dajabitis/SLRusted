@@ -10,9 +10,8 @@ public readonly record struct FirearmSnapshot(ushort Serial, ItemTypeId Type, in
 }
 
 /// <summary>
-/// Handle-backed view of one firearm instance: the owning player generation plus the
-/// inventory serial. The serial alone is not an identity; if the item leaves the
-/// inventory or is replaced, reads fail instead of describing the new item.
+/// A player-generation-scoped firearm serial, not a durable firearm instance handle.
+/// The same owner can acquire a different firearm with a reused serial; do not retain this view across callbacks.
 /// </summary>
 public readonly struct Firearm : IEquatable<Firearm>
 {
@@ -25,8 +24,15 @@ public readonly struct Firearm : IEquatable<Firearm>
         Serial = serial;
     }
 
-    /// <summary>Captures the firearm state in one host read.</summary>
-    public bool TryRead(out FirearmSnapshot snapshot) => SlForgeGame.TryFirearm(Owner.Handle, Serial, out snapshot);
+    private bool IsAssigned => Serial != 0 && Owner.Handle.IsAssigned;
+
+    /// <summary>Captures the firearm state in one host read; unassigned views return false without a host call.</summary>
+    public bool TryRead(out FirearmSnapshot snapshot)
+    {
+        if (IsAssigned) return SlForgeGame.TryFirearm(Owner.Handle, Serial, out snapshot);
+        snapshot = default;
+        return false;
+    }
 
     /// <summary>Captures the firearm state; throws when this serial is not a held firearm.</summary>
     public FirearmSnapshot Read() => TryRead(out var snapshot) ? snapshot
@@ -35,7 +41,7 @@ public readonly struct Firearm : IEquatable<Firearm>
     /// <summary>This firearm as the parent-concept <see cref="Item"/> (no host read).</summary>
     public Item Item => new(Owner, Serial);
 
-    public bool TrySelect() => Owner.Inventory.TrySelect(Serial);
+    public bool TrySelect() => Item.TrySelect();
 
     public void Select()
     {
@@ -54,8 +60,12 @@ public readonly struct Firearm : IEquatable<Firearm>
     public uint AttachmentCode => Read().AttachmentCode;
 
     /// <summary>For the currently held, non-busy weapon. Returns validated code, not necessarily the requested code.</summary>
-    public bool TrySetAttachments(uint requested, out uint actual) =>
-        SlForgeGame.SetAttachments(Owner.Handle, Serial, requested, out actual);
+    public bool TrySetAttachments(uint requested, out uint actual)
+    {
+        if (IsAssigned) return SlForgeGame.SetAttachments(Owner.Handle, Serial, requested, out actual);
+        actual = 0;
+        return false;
+    }
 
     /// <summary>Sets attachments; returns the host-validated code and throws when rejected.</summary>
     public uint SetAttachments(uint requested)

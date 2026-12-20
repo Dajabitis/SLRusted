@@ -16,6 +16,7 @@ internal static unsafe partial class Program
 {
     static int lastRole, lastFlags;
     static int medkitsGiven;
+    static int inventorySelectCalls;
     static string? lastBroadcastText;
     static int lastBroadcastDuration;
     static uint lastBroadcastFlags;
@@ -27,6 +28,9 @@ internal static unsafe partial class Program
 
     static void GameplayTests()
     {
+        Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
+        Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
+            && absentCode == 0, "unassigned firearm needs no capability");
         Check(sizeof(GameplayApiNative) == 75 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
@@ -35,6 +39,9 @@ internal static unsafe partial class Program
               sizeof(CombatStatsNative) == 16, "gameplay data layouts");
         Check(!SlForgeGame.HasGameplayApiV1, "legacy host capability");
         Expect<NotSupportedException>(() => _ = Round.State);
+        int beforeCaptureWithoutCapability = nativeCalls;
+        Expect<NotSupportedException>(() => _ = Map.Capture());
+        Check(nativeCalls == beforeCaptureWithoutCapability, "map capture fails closed before any host call without GameplayApiV1");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         SetGameplayTable();
         CheckGameplayApi();
@@ -81,6 +88,7 @@ internal static unsafe partial class Program
     {
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         PublicWorldTests();
+        MapSnapshotTests();
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         var p = Player.GetByConnectionId(ConnectionId);
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
@@ -102,6 +110,15 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => p.Inventory.TryGiveAmmo(ItemTypeId.Ammo9, 0));
         Check(!p.Inventory.TryGive(ItemTypeId.Ammo9, out _), "ammo cannot masquerade as item");
         Check(p.Inventory.TrySelect(99) && !p.Inventory.TrySelect(100), "selection outcome");
+        var selectCalls = inventorySelectCalls;
+        var emptyItem = new Item(p, 0);
+        Check(!emptyItem.TrySelect() && !emptyItem.AsFirearm().TrySelect() && inventorySelectCalls == selectCalls,
+            "zero-serial views cannot accidentally holster");
+        Check(p.Inventory.TrySelect(0) && inventorySelectCalls == selectCalls + 1, "explicit inventory holster still delegates");
+        Check(!p.Inventory.TryGetItem(0, out var missingItem) && missingItem == default,
+            "zero-serial lookup does not need Player API");
+        Check(!emptyItem.TryAsFirearm(out var missingGun) && missingGun == default &&
+            !p.Inventory.TryGetFirearm(0, out missingGun) && missingGun == default, "zero-serial firearm lookup fails cleanly");
         Check(p.Inventory.TryRemoveFirst(ItemTypeId.Medkit) && p.Inventory.TryClear(), "remove/strip delegate");
         Check(p.Effects.TrySet("MovementBoost", 10, 5) && p.Effects.GetIntensity("MovementBoost") == 10, "effect mutation and read");
         Check(!p.Effects.TryGetIntensity("NotAnEffect", out _), "unknown effect not fabricated zero");
@@ -110,7 +127,8 @@ internal static unsafe partial class Program
         Expect<ArgumentOutOfRangeException>(() => p.Effects.TrySet("MovementBoost", 1, float.PositiveInfinity));
         Check(p.Inventory.TryGetFirearm(17, out var gun) && gun.MagazineAmmo == 14 && gun.ChamberedAmmo == 1 && gun.IsBusy && gun.Serial == 17 && gun.Owner == p, "firearm facade");
         Check(gun.Exists && gun.Read().AttachmentCode == 0, "firearm read");
-        Check(!p.Inventory.TryGetFirearm(18, out _), "no fabricated firearm");
+        Check(!p.Inventory.TryGetFirearm(18, out var wrongGun) && wrongGun == default &&
+            !new Item(p, 18).TryAsFirearm(out wrongGun) && wrongGun == default, "no fabricated firearm");
         Check(Pickups.List.Single().SavedAmmo == null, "nullable pickup ammo");
         var room = Facility.Rooms.Single();
         Check(p.TryGetRoom(out var current) && current == room && room.Position.X == 7, "room snapshot");
@@ -238,6 +256,9 @@ internal static unsafe partial class Program
         SlForgeGame.SetApi(CreateTable());
         Check(!SlForgeGame.HasGameplayApiV1, "base reconfiguration clears gameplay extension");
         Expect<NotSupportedException>(() => _ = Round.State);
+        int beforeCaptureWithoutCapability = nativeCalls;
+        Expect<NotSupportedException>(() => _ = Map.Capture());
+        Check(nativeCalls == beforeCaptureWithoutCapability, "map capture fails closed before any host call without GameplayApiV1");
         health = 55; maxHealth = 100;
     }
 
@@ -251,7 +272,12 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GGive(IntPtr c, EntityHandle h, int item, uint amount, uint* serial) { int s = GPlayer(h); if (s != 0) return s; if (item == 29 && amount > 0) { *serial = 0; return 0; } if (item == 14 && amount == 0) { medkitsGiven++; *serial = 99; return 0; } return 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GSelect(IntPtr c, EntityHandle h, uint serial) { int s = GPlayer(h); return s != 0 ? s : serial == 99 ? 0 : 2; }
+    static int GSelect(IntPtr c, EntityHandle h, uint serial)
+    {
+        inventorySelectCalls++;
+        int status = GPlayer(h);
+        return status != 0 ? status : serial is 0 or 99 ? 0 : 2;
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GRemove(IntPtr c, EntityHandle h, int item) { int s = GPlayer(h); return s != 0 ? s : item == 14 ? 0 : 2; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -272,13 +298,30 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GPickups(IntPtr c, PickupStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new PickupStateNative { Handle = new(70, 8), ItemType = 14, Serial = 1, SavedAmmo = -1 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GRooms(IntPtr c, RoomStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { RoomRow }, o, cap, n); }
+    static int GRooms(IntPtr c, RoomStateNative* o, int cap, int* n)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        var row = RoomRow;
+        if (!includeForeignMapRoom) return Copy(new[] { row }, o, cap, n);
+        var foreign = row;
+        foreign.WorldId++;
+        return Copy(new[] { row, foreign }, o, cap, n);
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCurrentRoom(IntPtr c, EntityHandle h, RoomStateNative* o) { int s = GPlayer(h); if (s == 0) *o = RoomRow; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GBlackout(IntPtr c, ulong world, uint i, float t, uint* n) { int s = Status(); if (s != 0) return s; if (world != roomWorld || i != 1) return 2; *n = 1; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GDoors(IntPtr c, DoorStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new DoorStateNative { Handle = DoorHandle, Component = 2, Room = 1, Open = doorOpen ? 1 : 0, Locks = 4 } }, o, cap, n); }
+    static int GDoors(IntPtr c, DoorStateNative* o, int cap, int* n)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        var handle = DoorHandle;
+        if (replaceCapturedDoor) handle = new EntityHandle(handle.Id, handle.Generation + 1);
+        return Copy(new[] { new DoorStateNative { Handle = handle, Component = 2, Room = 1,
+            Open = doorOpen ? 1 : 0, Locks = 4 } }, o, cap, n);
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GDoorOpen(IntPtr c, EntityHandle h, uint i, int open) { int s = Status(); if (s != 0) return s; if (h != DoorHandle || i != 2) return 2; doorOpen = open != 0; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

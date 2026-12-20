@@ -17,8 +17,8 @@ public readonly partial struct AmmoEntry
 }
 
 /// <summary>
-/// One inventory item instance: the owning player generation plus the inventory serial.
-/// Identity is that pair; a bare serial is reused by the game and proves nothing.
+/// A player-generation-scoped inventory serial, not a durable item instance handle.
+/// A serial may be reused even for the same owner generation; do not retain this view across callbacks.
 /// </summary>
 public readonly struct Item : IEquatable<Item>
 {
@@ -31,13 +31,20 @@ public readonly struct Item : IEquatable<Item>
         Serial = serial;
     }
 
+    private bool IsAssigned => Serial != 0 && Owner.Handle.IsAssigned;
+
     /// <summary>Captures the current copied entry for this serial, if the owner still holds it.
-    /// False when the owner is gone; context/thread errors still throw.</summary>
+    /// False when the owner is gone or this view is unassigned; context/thread errors still throw for assigned views.</summary>
     public bool TryReadSnapshot(out InventoryEntry entry)
     {
+        if (!IsAssigned)
+        {
+            entry = default;
+            return false;
+        }
         try
         {
-            foreach (var candidate in Owner.Inventory.Snapshots)
+            foreach (var candidate in SlForgeGame.ReadInventory(Owner.Handle))
             {
                 if (candidate.Serial == Serial)
                 {
@@ -61,6 +68,7 @@ public readonly struct Item : IEquatable<Item>
     {
         get
         {
+            if (!IsAssigned) return false;
             try { return Owner.Inventory.CurrentSerial == Serial; }
             catch (GameEntityUnavailableException) { return false; }
         }
@@ -71,12 +79,18 @@ public readonly struct Item : IEquatable<Item>
 
     public bool TryAsFirearm(out Firearm firearm)
     {
-        firearm = AsFirearm();
-        return firearm.TryRead(out _);
+        var candidate = AsFirearm();
+        if (candidate.TryRead(out _))
+        {
+            firearm = candidate;
+            return true;
+        }
+        firearm = default;
+        return false;
     }
 
     /// <summary>Selects this exact serial. Serial zero in the low-level API means holster; an Item never has serial zero.</summary>
-    public bool TrySelect() => Owner.Inventory.TrySelect(Serial);
+    public bool TrySelect() => IsAssigned && Owner.Inventory.TrySelect(Serial);
 
     public void Select()
     {
@@ -85,10 +99,14 @@ public readonly struct Item : IEquatable<Item>
     }
 
     /// <summary>Drops this serial from its current owner through normal gameplay. This is not deletion.</summary>
-    public bool TryDrop() => Owner.Inventory.TryDrop(Serial);
+    public bool TryDrop() => IsAssigned && Owner.Inventory.TryDrop(Serial);
 
     /// <summary>Drops the item, or throws if the game rejects the operation.</summary>
-    public void Drop() => Owner.Inventory.Drop(Serial);
+    public void Drop()
+    {
+        if (!TryDrop())
+            throw new GameEntityUnavailableException($"Item serial {Serial} cannot be dropped for this player");
+    }
 
     public bool Equals(Item other) => Owner.Handle.Equals(other.Owner.Handle) && Serial == other.Serial;
     public override bool Equals(object? obj) => obj is Item other && Equals(other);
@@ -168,19 +186,21 @@ public readonly partial struct Inventory : IEquatable<Inventory>
 
     public bool TryGetItem(ushort serial, out Item item)
     {
+        item = default;
+        if (serial == 0 || !Handle.IsAssigned) return false;
         try
         {
-            foreach (var candidate in Items)
+            var owner = Owner;
+            foreach (var entry in SlForgeGame.ReadInventory(Handle))
             {
-                if (candidate.Serial == serial)
+                if (entry.Serial == serial)
                 {
-                    item = candidate;
+                    item = new Item(owner, serial);
                     return true;
                 }
             }
         }
         catch (GameEntityUnavailableException) { }
-        item = default;
         return false;
     }
 
@@ -293,8 +313,19 @@ public readonly partial struct Inventory : IEquatable<Inventory>
     /// <summary>Views a held serial as a firearm.</summary>
     public bool TryGetFirearm(ushort serial, out Firearm firearm)
     {
-        firearm = new Firearm(Owner, serial);
-        return firearm.TryRead(out _);
+        firearm = default;
+        if (serial == 0 || !Handle.IsAssigned) return false;
+        try
+        {
+            var candidate = new Firearm(Owner, serial);
+            if (candidate.TryRead(out _))
+            {
+                firearm = candidate;
+                return true;
+            }
+        }
+        catch (GameEntityUnavailableException) { }
+        return false;
     }
 
     public Firearm GetFirearm(ushort serial) => TryGetFirearm(serial, out var firearm) ? firearm

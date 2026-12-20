@@ -14,6 +14,9 @@ public static class Map
     public static IReadOnlyList<Room> Rooms => Facility.Rooms;
     public static IReadOnlyList<Pickup> Pickups => PickupCatalog.List;
 
+    /// <summary>Captures the three facility lists through the optional gameplay provider.</summary>
+    public static MapSnapshot Capture() => MapSnapshot.Capture();
+
     /// <summary>Spawns a server-owned pickup. Omitted rotation means upright, not a zero quaternion.</summary>
     public static Pickup SpawnPickup(ItemTypeId type, Vector3 position, Quaternion? rotation = null) =>
         PickupCatalog.Spawn(type, position, rotation ?? Quaternion.Identity);

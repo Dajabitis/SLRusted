@@ -5,6 +5,25 @@ internal static unsafe partial class Program
     private static void EventKindSubscriptionContractTests()
     {
         var eventKindValues = Enum.GetValues<EventKind>();
+        var namesAndIds = string.Join("\n", eventKindValues.Select(static kind =>
+            ((int)kind).ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + kind));
+        var signature = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(namesAndIds)));
+        Check(signature == "D909D9E1F6BA1305581AD9FEF027A136DA9BC82C79910CC2F10F2A5CFA344221",
+            $"stable EventKind name-to-number mapping changed: {signature}");
+        foreach (var kind in eventKindValues)
+        {
+            var payload = kind switch
+            {
+                EventKind.PlayerAdded or EventKind.PlayerJoined or EventKind.PlayerLeaving => typeof(PlayerEvent),
+                EventKind.ConnectionOpened or EventKind.ConnectionClosed => typeof(ConnectionEvent),
+                _ => typeof(IPluginEvents).Assembly.GetType($"SLForge.SDK.Events.{kind}Event"),
+            };
+            var isDecision = kind is EventKind.BeforeDamage or EventKind.BeforeRoleChange
+                or EventKind.ConnectionOpening or EventKind.BeforeCustomEffectApplied;
+            Check(payload is not null && (payload.GetMethod("Cancel", Type.EmptyTypes)?.ReturnType == typeof(void)) == isDecision,
+                $"{kind} preserves its numbered decision/notification distinction");
+        }
         var missing = eventKindValues.Where(static kind => !HasTypedSubscription(kind)).ToArray();
         Check(eventKindValues.Length == 77
             && eventKindValues.Select((kind, index) => (int)kind == index + 1).All(static ok => ok)
@@ -22,6 +41,10 @@ internal static unsafe partial class Program
         var changed = optional.Where(static entry => !HasSubscriptionSignature(typeof(IPluginEvents), entry.Name, entry.Payload))
             .Select(static entry => entry.Name).ToArray();
         Check(changed.Length == 0, $"optional subscription signatures changed: {string.Join(", ", changed)}");
+
+        Check(optional.All(static item => !Enum.TryParse<EventKind>(item.Name, out _)
+            && item.Payload.GetMethod("Cancel", Type.EmptyTypes) is null),
+            "versioned notifications remain unnumbered and informational");
 
         Check(!HasSubscriptionSignature(typeof(IPluginEvents), nameof(IPluginEvents.ConnectionOpened), typeof(ConnectionOpeningEvent))
             && !HasSubscriptionSignature(typeof(ReloadSubscriptions), nameof(ReloadSubscriptions.Started), typeof(ItemUseStartedEvent)),
