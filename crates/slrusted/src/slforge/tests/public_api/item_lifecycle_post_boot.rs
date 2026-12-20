@@ -234,9 +234,17 @@ fn installed_stock_item_lifecycle_post_cohort() {
     let gun = equip(&mut f, PLAYER, item::GUN_SHOTGUN);
     println!("ITEM_POST_SERIAL reload={gun}");
     let reload = |n, unloading: u8| format!("{n};{owner};{gun};{};{unloading}", item::GUN_SHOTGUN);
+    // Normal give() is AddReason::AdminCommand; this PB1 prefab is filled by
+    // shotgun::State::new_added, not by the test. The donor's stock first draw
+    // chambers two and leaves twelve in the tube; an extra reload is not priming.
     for _ in 0..125 { f.tick(0.02); }
+    let inv = f.session.inventories().unwrap();
+    let drawn = inv.firearms.get(gun).unwrap();
+    assert_eq!((drawn.magazine_ammo(), drawn.chambered()), (12, 2),
+        "stock AdminCommand grant plus first draw differs from the pinned donor");
     let (loaded, reserve, busy) = ammo(&f, gun);
-    assert!(loaded > 0 && !busy);
+    assert_eq!((loaded, reserve, busy), (14, 0, false),
+        "stock Class-D arm must start with fourteen loaded and no reserve");
     trace.phase(&mut f, "draw-no-reload", &[]);
     reloader(&mut f, gun, module, 1);
     assert!(trace.native.lock().unwrap().is_empty(), "autosync request is not a committed phase");

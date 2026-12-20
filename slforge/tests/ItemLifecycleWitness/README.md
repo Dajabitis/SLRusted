@@ -39,3 +39,9 @@ in-game reloader/Autosync seam already exercised by inventory tests. No event
 injection. Scope is ordinary stock Medkit and the stock game's reload/unload
 state transitions, not every item variation or original client. Route 19 is not
 part of the transport, although ordinary Medkit consumption still occurs.
+
+The initial simulated unload does not seed an ammunition field or prime via an
+extra reload. The stock AdminCommand inventory grant populates the authored
+shotgun; stock first draw is pinned at 12 in the tube, 2 chambered and zero
+Class-D reserve. The first completed unload must transfer those 14 to reserve;
+subsequent load and cancel phases check conservation on the same serial.
