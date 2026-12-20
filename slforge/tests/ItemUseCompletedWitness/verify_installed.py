@@ -21,7 +21,7 @@ CASE = "slforge::tests::public_api::item_use_completed_boot::installed_item_comp
 FILES = ("schema/schema.json", "world/identities.json", "world/items.json", "world/mapgen.json", "world/roles.json")
 EXPECTED = ["stock", "unicode", "empty", "post-stop"]
 CUSTOM_ID = "fixture.item-completed.medkit".encode().hex().upper()
-UNICODE = "π\0薬".encode().hex().upper()
+UNICODE = "ПЂ\0и–¬".encode().hex().upper()
 
 
 def need(value, message):
@@ -33,6 +33,9 @@ def score(root, case):
     text = (root / "stdout.log").read_text(encoding="utf-8-sig")
     trace = (root / "witness.log").read_text(encoding="utf-8-sig").splitlines()
     need("test result: ok. 1 passed;" in text, "missing exact test result")
+    # libtest may place the first native marker on its single exact test header.
+    prefix = f"\ntest {CASE} ... ITEM_COMPLETED_NATIVE "
+    text = text.replace(prefix, "\nITEM_COMPLETED_NATIVE ", 1)
     native = re.findall(r"^ITEM_COMPLETED_NATIVE ([^;]+);([^\r\n]+)$", text, re.M)
     if case == "old-requested":
         need(text.count(DISABLED) == 1 and text.count("ITEM_COMPLETED_OLD_REFUSED_AND_RETIRED") == 1
