@@ -440,7 +440,7 @@ fn game_ctx(ctx: *mut ()) -> Option<Rc<RefCell<GameApiContext>>> {
 }
 
 fn check_ready(api: &GameApiContext) -> i32 {
-    if api.callbacks.check().is_err() || !api.callbacks.game_state_allowed() {
+    if !api.callbacks.game_state_allowed() {
         return 1;
     }
     if api.state.load(Ordering::Acquire) != ApiState::Ready as u8 {

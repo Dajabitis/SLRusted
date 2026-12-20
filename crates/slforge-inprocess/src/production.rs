@@ -806,7 +806,7 @@ pub struct OwnerCallbacks {
 }
 
 impl OwnerCallbacks {
-    pub fn on_current_thread() -> Self {
+    fn on_current_thread() -> Self {
         Self {
             owner: std::thread::current().id(),
             active: AtomicBool::new(true),
@@ -846,7 +846,8 @@ impl OwnerCallbacks {
     }
 
     pub fn game_state_allowed(&self) -> bool {
-        self.active.load(Ordering::Acquire)
+        self.owner == std::thread::current().id()
+            && self.active.load(Ordering::Acquire)
             && !self.in_damage_patch.load(Ordering::Acquire)
             && self.depth.load(Ordering::Acquire) == 1
     }
@@ -857,11 +858,32 @@ impl OwnerCallbacks {
         Ok(call())
     }
 
-    /// The caller can still issue cold cleanup calls after event admission has closed.
-    #[cfg(feature = "greenfield-game-interop")]
+}
+
+/// Only the creator may retire this admission. A borrowed view from a named Host cannot
+/// deactivate it and skip its real managed Stop. The owner itself never leaves its thread.
+#[cfg(feature = "greenfield-game-interop")]
+pub struct OwnedCallbacks {
+    callbacks: Arc<OwnerCallbacks>,
+    thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(feature = "greenfield-game-interop")]
+impl OwnedCallbacks {
+    pub fn on_current_thread() -> Self {
+        Self {
+            callbacks: Arc::new(OwnerCallbacks::on_current_thread()),
+            thread: std::marker::PhantomData,
+        }
+    }
+
+    pub fn view(&self) -> &Arc<OwnerCallbacks> {
+        &self.callbacks
+    }
+
     pub fn retire_if_idle(&self) -> Result<(), String> {
-        self.ensure_idle()?;
-        self.active.store(false, Ordering::Release);
+        self.callbacks.ensure_idle()?;
+        self.callbacks.active.store(false, Ordering::Release);
         Ok(())
     }
 }
@@ -869,26 +891,27 @@ impl OwnerCallbacks {
 #[cfg(all(test, feature = "greenfield-game-interop"))]
 #[test]
 fn callbacks_require_the_owner_and_retire_only_outside_a_call() {
-    let owner = Arc::new(OwnerCallbacks::on_current_thread());
-    assert!(owner.check().is_ok());
-    assert!(!owner.game_state_allowed());
+    let owner = OwnedCallbacks::on_current_thread();
+    let callbacks = owner.view();
+    assert!(callbacks.check().is_ok());
+    assert!(!callbacks.game_state_allowed());
 
-    let other = Arc::clone(&owner);
+    let other = Arc::clone(callbacks);
     assert!(std::thread::spawn(move || {
-        other.with_call(|| ()).is_err() && other.retire_if_idle().is_err()
+        other.with_call(|| ()).is_err() && !other.game_state_allowed()
     }).join().unwrap());
 
-    owner.with_call(|| {
-        assert!(owner.game_state_allowed());
+    callbacks.with_call(|| {
+        assert!(callbacks.game_state_allowed());
         assert!(owner.retire_if_idle().is_err());
-        owner.with_call(|| assert!(!owner.game_state_allowed())).unwrap();
-        assert!(owner.game_state_allowed());
+        callbacks.with_call(|| assert!(!callbacks.game_state_allowed())).unwrap();
+        assert!(callbacks.game_state_allowed());
     }).unwrap();
-    let rejected = std::panic::catch_unwind(|| owner.with_call(|| panic!("fixture")));
+    let rejected = std::panic::catch_unwind(|| callbacks.with_call(|| panic!("fixture")));
     assert!(rejected.is_err());
-    assert!(!owner.game_state_allowed());
+    assert!(!callbacks.game_state_allowed());
     owner.retire_if_idle().unwrap();
-    assert!(owner.with_call(|| ()).is_err());
+    assert!(callbacks.with_call(|| ()).is_err());
 }
 
 /// Direct managed callbacks. Calls from any thread other than the owner are rejected.
