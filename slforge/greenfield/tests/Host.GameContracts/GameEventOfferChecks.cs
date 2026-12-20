@@ -23,8 +23,8 @@ internal static unsafe class GameEventOfferChecks
         dropped.Reason = 10;
         if (drop(liveToken, &dropped) != (int)NotificationStatus.InvalidInput)
             throw new InvalidOperationException("Bad drop reason accepted.");
-        byte* buffer = stackalloc byte[64];
-        var bytes = new Span<byte>(buffer, 64);
+        byte* buffer = stackalloc byte[112];
+        var bytes = new Span<byte>(buffer, 112);
         bytes.Fill(0x5c);
         if (get(liveToken, null, 24) != (int)GameOwnerStatus.InvalidOutput ||
             get(0, buffer, 24) != (int)GameOwnerStatus.UnknownOwner)
@@ -33,12 +33,13 @@ internal static unsafe class GameEventOfferChecks
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.InvalidOutput)
                 throw new InvalidOperationException("Offered prefix without the required slot.");
         CheckCanary(bytes, 0);
-        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 55, 56, 64 })
+        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 55, 56, 64, 88, 95, 96, 112 })
         {
             bytes.Fill(0x5c);
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.Ok)
                 throw new InvalidOperationException("Compatible consumer rejected.");
-            int written = Math.Min((int)size & ~7, sizeof(Events));
+            // This owner did not opt into the generator cohort: the original prefix is its limit.
+            int written = Math.Min((int)size & ~7, 56);
             if (*(uint*)buffer != (uint)written || *(uint*)(buffer + 4) != Events.ContractMajor ||
                 *(nint*)(buffer + 8) == 0 || written >= 24 && *(nint*)(buffer + 16) == 0 ||
                 written >= 32 && (*(nint*)(buffer + 24) != 0) != hasInterestPublisher ||
