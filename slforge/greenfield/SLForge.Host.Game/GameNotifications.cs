@@ -224,6 +224,24 @@ public sealed class GameNotifications
         return (damage, cancelled);
     }
 
+    internal void PlayerAdded(PlayerEvent value) =>
+        Deliver(value, static v => v,
+            static plugin => plugin.LegacyPlayerAdded is not null || plugin.HasPlayerSubscribers(1),
+            static (plugin, player) =>
+            {
+                plugin.DispatchPlayerTyped(1, player);
+                plugin.LegacyPlayerAdded?.Invoke(player);
+            }, "player_added", eager: false);
+
+    internal void PlayerJoined(PlayerEvent value) =>
+        Deliver(value, static v => v,
+            static plugin => plugin.LegacyPlayerJoined is not null || plugin.HasPlayerSubscribers(2),
+            static (plugin, player) =>
+            {
+                plugin.DispatchPlayerTyped(2, player);
+                plugin.LegacyPlayerJoined?.Invoke(player);
+            }, "player_joined", eager: false);
+
     internal void RoundStarted(int playersSpawned) =>
         Deliver(playersSpawned, static s => new RoundStartedEvent(s),
             static plugin => plugin.LegacyRoundStarted is not null || plugin.HasRoundStartedSubscribers,

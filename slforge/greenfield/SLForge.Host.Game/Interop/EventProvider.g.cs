@@ -26,5 +26,7 @@ internal static unsafe class EventProvider
         RoundStarted = &GameIngress.RoundStarted,
         RoundEnded = &GameIngress.RoundEnded,
         RoundRestarted = &GameIngress.RoundRestarted,
+        PlayerAdded = &GameIngress.PlayerAdded,
+        PlayerJoined = &GameIngress.PlayerJoined,
     };
 }

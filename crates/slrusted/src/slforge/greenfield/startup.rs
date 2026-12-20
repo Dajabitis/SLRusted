@@ -138,6 +138,8 @@ impl ManagedRuntime {
         let damage_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_DAMAGE").is_some_and(|value| value == "1");
         let round_requested = std::env::var_os("SLFORGE_PRIVATE_ROUND_COHORT")
             .is_some_and(|value| value == "1");
+        let arrival_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_ARRIVAL")
+            .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -182,6 +184,9 @@ impl ManagedRuntime {
         }
         if damage_requested && (events.bytes < 56 || events.before_damage.is_none()) {
             return Err("explicit Greenfield BeforeDamage unsupported: expected negotiated >=56 and non-null +40".into());
+        }
+        if arrival_requested && (events.bytes < 160 || events.player_added.is_none() || events.player_joined.is_none()) {
+            return Err("private Greenfield player arrival requested but its full event prefix is unsupported".into());
         }
         if round_requested && !complete_round_cohort(&events) {
             return Err("private Greenfield round cohort requested but its full event prefix is unsupported".into());
@@ -269,6 +274,11 @@ impl ManagedRuntime {
         if round_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_round_cohort(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if arrival_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_player_arrival(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         self.bound = Some(events);

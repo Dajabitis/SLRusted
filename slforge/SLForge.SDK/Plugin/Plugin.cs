@@ -100,6 +100,17 @@ public abstract partial class Plugin
     internal Action<RoundEndedEvent>? LegacyRoundEnded { get; private set; }
     internal Action<RoundRestartedEvent>? LegacyRoundRestarted { get; private set; }
 
+    internal Action<PlayerEvent>? LegacyPlayerAdded { get; private set; }
+    internal Action<PlayerEvent>? LegacyPlayerJoined { get; private set; }
+
+    internal void BindArrivalLegacy()
+    {
+        Action<PlayerEvent> added = OnPlayerAdded;
+        if (added.Method.DeclaringType != typeof(Plugin)) LegacyPlayerAdded = added;
+        Action<PlayerEvent> joined = OnPlayerJoined;
+        if (joined.Method.DeclaringType != typeof(Plugin)) LegacyPlayerJoined = joined;
+    }
+
     internal void BindRoundLegacy()
     {
         Action<RoundStartedEvent> handler0 = OnRoundStarted;

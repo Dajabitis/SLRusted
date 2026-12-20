@@ -156,7 +156,7 @@ def owner_groups(spec):
                     "unknown or duplicate owner notification")
             index, row = slots[slot]
             require(not row["required"] and (row.get("shape") == "owner_notification"
-                    or (row.get("publishes_interest") is False and row.get("payload") == slot)),
+                    or (row.get("publishes_interest") is False and row.get("payload") in spec["records"])),
                     "owner glue needs optional non-interest typed notification")
             positions.append(index)
             seen.add(slot)
