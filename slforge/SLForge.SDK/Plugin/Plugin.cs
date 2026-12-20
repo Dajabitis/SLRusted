@@ -560,7 +560,7 @@ public abstract partial class Plugin
 
     /// <summary>
     /// Starts asynchronous work whose first segment runs on the owner thread.
-    /// Continuations after incomplete awaits run on the thread pool вЂ” post back
+    /// Continuations after incomplete awaits run on the thread pool — post back
     /// through this method (or <see cref="TryPostToOwner"/>) before touching live
     /// game state again. Prefer <c>ConfigureAwait(false)</c> inside such work.
     /// Never block on the returned task from the owner thread: it needs a later drain.
