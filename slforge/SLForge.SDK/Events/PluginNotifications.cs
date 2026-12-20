@@ -37,6 +37,9 @@ public static class PluginNotifications
     public static PluginNotification<FirearmAdsChangedEvent> FirearmAdsChanged { get; } =
         new(nameof(FirearmAdsChanged), publishesInterest: false);
 
+    /// <summary>Observes a committed increase through the central health setter.</summary>
+    public static PluginNotification<PlayerHealedEvent> PlayerHealed { get; } = new(nameof(PlayerHealed));
+
     static PluginNotifications()
     {
         // Require CLR type initialization, including every SDK key above, before the first seal.

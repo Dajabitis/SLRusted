@@ -559,7 +559,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         damageHandlers = CreateChannel<BeforeDamageEvent>(publishInterest);
         roleChangeHandlers = CreateChannel<BeforeRoleChangeEvent>(publishInterest);
         PlayerDiedChannel = CreateChannel<PlayerDiedEvent>(publishInterest);
-        PlayerHealedChannel = CreateChannel<PlayerHealedEvent>(publishInterest);
+        PlayerHealedChannel = CreateNotificationChannel(PluginNotifications.PlayerHealed);
         EffectStateChangedChannel = CreateChannel<EffectStateChangedEvent>(publishInterest);
         connectionOpeningHandlers = CreateChannel<ConnectionOpeningEvent>();
         ConnectionOpenedChannel = CreateNotificationChannel(PluginNotifications.ConnectionOpened);

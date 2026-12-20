@@ -10,6 +10,7 @@ internal static unsafe partial class Program
         NewNotificationsBelongToTheirGeneration();
         NamedNotificationsShareChannels();
         GameProducerAndNamedSubscriptionsShareAds();
+        PlayerHealedSharesOneChannel();
         ExamplePluginReleasesOnlyItsGeneration();
     }
 
@@ -43,6 +44,56 @@ internal static unsafe partial class Program
             plugin.HasConnectionOpenedSubscribers && !plugin.HasShotFiredSubscribers,
             "keyed disposal changes only its own registration and preserves named subscribers");
         plugin.ClearEventSubscriptions();
+    }
+
+    private static void PlayerHealedSharesOneChannel()
+    {
+        var current = new CountingPlugin();
+        var neighbor = new CountingPlugin();
+        var key = PluginNotifications.PlayerHealed;
+        var seen = new List<(string Registration, PlayerHealedEvent Event)>();
+        var interest = new List<bool>();
+        var healed = new PlayerHealedEvent(17, 24, 42, 3, 10, 70);
+        current.DamageInterestChanged += () => interest.Add(current.HasHealedSubscribers);
+
+        Check(!current.HasHealedSubscribers && !current.HasSubscribers(key),
+            "Healed has no native interest before an SDK subscription");
+
+        // Start with a keyed subscription alone so a named registration cannot mask missing native interest.
+        using var high = current.Events.Subscribe(key, value => seen.Add(("key-first", value)), priority: 5);
+        Check(current.HasHealedSubscribers && current.HasSubscribers(key) && interest.SequenceEqual(new[] { true }),
+            "a keyed-only Healed subscription publishes the same interest as a named subscription");
+
+        using var named = current.Events.PlayerHealed(value => seen.Add(("named", value)));
+        using var tied = current.Events.Subscribe(key, value => seen.Add(("key-tied", value)));
+        using var otherGeneration = neighbor.Events.Subscribe(key, value => seen.Add(("neighbor", value)));
+        current.DispatchHealedTyped(healed);
+        Check(seen.SequenceEqual(new[] { ("key-first", healed), ("named", healed), ("key-tied", healed) }),
+            "existing Healed ingress shares priority and registration order for named and keyed handlers");
+
+        high.Dispose();
+        named.Dispose();
+        current.DispatchHealedTyped(healed);
+        Check(seen.Count == 4 && seen[^1] == ("key-tied", healed) &&
+            current.HasHealedSubscribers && interest.SequenceEqual(new[] { true, true, true, true, true }),
+            "disposing one alias removes only its registration and the remaining keyed handler keeps interest");
+
+        tied.Dispose();
+        current.DispatchHealedTyped(healed);
+        Check(seen.Count == 4 && !current.HasHealedSubscribers && !current.HasSubscribers(key) &&
+            interest.SequenceEqual(new[] { true, true, true, true, true, false }),
+            "disposing the last keyed Healed handler clears existing native interest");
+
+        using var retired = current.Events.Subscribe(key, value => seen.Add(("unexpected-retired", value)));
+        current.ClearEventSubscriptions();
+        current.DispatchHealedTyped(healed);
+        neighbor.DispatchHealedTyped(healed);
+        Check(!current.HasSubscribers(key) && !interest[^1] && neighbor.HasHealedSubscribers &&
+            seen.Count == 5 && seen[^1] == ("neighbor", healed),
+            "Healed retirement clears only the retiring generation");
+        Expect<ObjectDisposedException>(() => current.Events.Subscribe(key, static _ => { }));
+        Expect<ObjectDisposedException>(() => current.Events.PlayerHealed(static _ => { }));
+        neighbor.ClearEventSubscriptions();
     }
 
     private static void ExamplePluginReleasesOnlyItsGeneration()
