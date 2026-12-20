@@ -45,6 +45,7 @@ internal static unsafe partial class Program
             GameEventOfferChecks.Verify(token);
             VerifyAds(host, token, attempts, failures);
             VerifyOwnerLifecycle(host, token);
+            Console.WriteLine("PASS: game event offers, owner retirement and typed ADS delivery");
         }
         finally
         {
