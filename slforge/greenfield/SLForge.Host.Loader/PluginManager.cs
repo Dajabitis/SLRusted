@@ -1,0 +1,211 @@
+using System.Runtime.ExceptionServices;
+using System.Runtime.Loader;
+
+namespace SLForge.Host.Loader;
+
+public sealed class PluginGeneration
+{
+    internal PluginGeneration(string id, long number)
+    {
+        Id = id;
+        Number = number;
+    }
+
+    public string Id { get; }
+    public long Number { get; }
+}
+
+/// <summary>Bind without running user code. Enable may then create the plugin and fail partway through activation.</summary>
+public interface IPluginSession<out T> where T : class
+{
+    T Enable();
+
+    /// <summary>Revoke ingress, drain callbacks, and release owned resources, including after a partial Enable.</summary>
+    void Retire();
+
+    /// <summary>True only after retention and unregister obligations have been satisfied, even if shutdown code threw.</summary>
+    bool IsRetired { get; }
+}
+
+public readonly record struct ActivePlugin<T>(PluginGeneration Owner, T Instance) where T : class;
+
+public sealed class PluginManager<T> where T : class
+{
+    private readonly int ownerThread = Environment.CurrentManagedThreadId;
+    private readonly SortedList<string, ActiveEntry> active = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, Prepared> pending = new();
+    private readonly Func<PluginGeneration, Type, IPluginSession<T>> bind;
+    private long nextGeneration;
+    private long nextScope;
+    private long currentScope;
+
+    public PluginManager(Func<PluginGeneration, Type, IPluginSession<T>> bind)
+    {
+        this.bind = bind ?? throw new ArgumentNullException(nameof(bind));
+    }
+
+    /// <summary>Open must return an entry type in a fresh collectible context from the same immutable, verified package on each call.</summary>
+    public void Load(string id, Func<Type> open)
+    {
+        using var transition = EnterLifecycle();
+        if (string.IsNullOrWhiteSpace(id) || active.ContainsKey(id) || HasPending(id))
+            throw new InvalidOperationException("Missing, active, or retiring plugin ID.");
+        Activate(Prepare(id, open));
+    }
+
+    public void Unload(string id)
+    {
+        using var transition = EnterLifecycle();
+        ActiveEntry previous = active[id];
+        active.Remove(id);
+        Retire(previous.Prepared);
+    }
+
+    public void Reload(string id, Func<Type> openReplacement)
+    {
+        using var transition = EnterLifecycle();
+        ActiveEntry previous = active[id];
+        Prepared replacement = Prepare(id, openReplacement);
+        active.Remove(id);
+        try { Retire(previous.Prepared); }
+        catch (Exception failure)
+        {
+            Exception retired = RetireAfterFailure(replacement, failure);
+            Restore(id, previous.Prepared.Open, retired);
+            return;
+        }
+
+        try { Activate(replacement); }
+        catch (Exception failure) { Restore(id, previous.Prepared.Open, failure); }
+    }
+
+    /// <summary>Release an acknowledged generation retained after an incomplete stop. Never forces an unregister.</summary>
+    public void CompleteRetirement(PluginGeneration generation)
+    {
+        using var transition = EnterLifecycle();
+        if (!pending.TryGetValue(generation.Number, out Prepared? prepared) ||
+            !ReferenceEquals(generation, prepared.Owner) || !prepared.Session.IsRetired)
+            throw new InvalidOperationException("Generation is not ready to release.");
+        ReleaseContext(prepared);
+    }
+
+    /// <summary>Owner-thread iteration in ordinal ID order. Do not retain a generation or its instance after the scope.</summary>
+    public ActiveView EnterCallbacks()
+    {
+        if (Environment.CurrentManagedThreadId != ownerThread)
+            throw new InvalidOperationException("Plugin callbacks require the owner thread.");
+        long previous = currentScope;
+        currentScope = checked(++nextScope);
+        return new ActiveView(this, previous, currentScope);
+    }
+
+    private ActiveView EnterLifecycle()
+    {
+        if (Environment.CurrentManagedThreadId != ownerThread || currentScope != 0)
+            throw new InvalidOperationException("Lifecycle changes require the idle owner thread.");
+        return EnterCallbacks();
+    }
+
+    private Prepared Prepare(string id, Func<Type> open)
+    {
+        Type entryType = open();
+        AssemblyLoadContext? context = AssemblyLoadContext.GetLoadContext(entryType.Assembly);
+        if (context is not { IsCollectible: true } ||
+            active.Values.Any(item => ReferenceEquals(item.Prepared.Context, context)) ||
+            pending.Values.Any(item => ReferenceEquals(item.Context, context)))
+            throw new InvalidOperationException("Package must return a fresh collectible load context.");
+        try
+        {
+            var owner = new PluginGeneration(id, checked(++nextGeneration));
+            IPluginSession<T> session = bind(owner, entryType) ?? throw new InvalidOperationException("Binding returned no session.");
+            return new Prepared(owner, context, open, session);
+        }
+        catch { context.Unload(); throw; }
+    }
+
+    private void Activate(Prepared prepared)
+    {
+        try
+        {
+            T instance = prepared.Session.Enable() ?? throw new InvalidOperationException("Activation returned no plugin.");
+            active.Add(prepared.Owner.Id, new ActiveEntry(prepared, new ActivePlugin<T>(prepared.Owner, instance)));
+        }
+        catch (Exception failure)
+        {
+            ExceptionDispatchInfo.Capture(RetireAfterFailure(prepared, failure)).Throw();
+        }
+    }
+
+    private void Retire(Prepared prepared)
+    {
+        pending.Add(prepared.Owner.Number, prepared);
+        Exception? shutdownFailure = null;
+        try { prepared.Session.Retire(); }
+        catch (Exception failure) { shutdownFailure = failure; }
+
+        if (!prepared.Session.IsRetired)
+            throw new InvalidOperationException($"Generation {prepared.Owner.Number} was not released.", shutdownFailure);
+        try { ReleaseContext(prepared); }
+        catch (Exception unload) when (shutdownFailure is not null) { throw new AggregateException(shutdownFailure, unload); }
+        if (shutdownFailure is not null) ExceptionDispatchInfo.Capture(shutdownFailure).Throw();
+    }
+
+    private void ReleaseContext(Prepared prepared)
+    {
+        prepared.Context.Unload();
+        pending.Remove(prepared.Owner.Number);
+    }
+
+    private Exception RetireAfterFailure(Prepared prepared, Exception failure)
+    {
+        try { Retire(prepared); return failure; }
+        catch (Exception cleanup) { return new AggregateException(failure, cleanup); }
+    }
+
+    private void Restore(string id, Func<Type> reopen, Exception failure)
+    {
+        if (HasPending(id))
+            throw new InvalidOperationException($"Cannot restore {id}: an earlier generation may still own callbacks.", failure);
+        try { Activate(Prepare(id, reopen)); }
+        catch (Exception rollback) { throw new AggregateException("Replacement and rollback both failed.", failure, rollback); }
+        throw new InvalidOperationException("Previous code reactivated as a fresh generation; internal state is not restored.", failure);
+    }
+
+    private bool HasPending(string id) => pending.Values.Any(item => StringComparer.Ordinal.Equals(item.Owner.Id, id));
+
+    private sealed record Prepared(PluginGeneration Owner, AssemblyLoadContext Context, Func<Type> Open, IPluginSession<T> Session);
+    private sealed record ActiveEntry(Prepared Prepared, ActivePlugin<T> Plugin);
+
+    public readonly ref struct ActiveView
+    {
+        private readonly PluginManager<T> manager;
+        private readonly long previous;
+        private readonly long scope;
+
+        internal ActiveView(PluginManager<T> manager, long previous, long scope)
+        {
+            this.manager = manager;
+            this.previous = previous;
+            this.scope = scope;
+        }
+
+        public int Count { get { RequireCurrent(); return manager.active.Count; } }
+
+        public ActivePlugin<T> this[int index]
+        {
+            get { RequireCurrent(); return manager.active.Values[index].Plugin; }
+        }
+
+        public void Dispose()
+        {
+            RequireCurrent();
+            manager.currentScope = previous;
+        }
+
+        private void RequireCurrent()
+        {
+            if (manager is null || manager.currentScope != scope)
+                throw new InvalidOperationException("Plugin callback scope has expired or is not current.");
+        }
+    }
+}
