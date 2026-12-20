@@ -12,6 +12,7 @@ internal static class Program
         if (args is ["--stop-acknowledgement-failure"]) { FailedAcknowledgementDoesNotBlockIndependentStops(); return; }
         if (args is ["--retirement-faults"]) { RetirementAndProbeErrorsAreBothRetained(); return; }
         if (args is ["--qualification-boundary"]) { ReloadSeparatesQualificationFromRetirement(); return; }
+        if (args is ["--context-custody"]) { AContextCannotBeClaimedTwice(); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DeclaredIdentityIsCheckedBeforeOpening();
         ResolutionFailureReleasesTheOpenedContext();
@@ -19,6 +20,7 @@ internal static class Program
         FailedAcknowledgementDoesNotBlockIndependentStops();
         RetirementAndProbeErrorsAreBothRetained();
         ReloadSeparatesQualificationFromRetirement();
+        AContextCannotBeClaimedTwice();
         CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
     }
 
@@ -360,6 +362,58 @@ internal static class Program
         loader.Unload("probe");
         held = kept;
         return observed ?? throw new InvalidOperationException("No context was created.");
+    }
+
+    private static void AContextCannotBeClaimedTwice()
+    {
+        int resolves = 0, binds = 0, unloads = 0;
+        var session = new ProbeSession();
+        var loader = new PluginManager<object>((owner, _) =>
+        {
+            binds++;
+            return owner.Id == "first" ? session : new ProbeSession { IsRetired = true };
+        });
+        var context = NewContext("reused", () => unloads++);
+        Type? cachedEntry = null;
+        var image = new PluginImageSource(() => context, candidate =>
+        {
+            resolves++;
+            return cachedEntry ??= ResolveProbe(candidate);
+        });
+
+        loader.Load("first", image);
+        PluginGeneration owner;
+        using (var active = loader.EnterCallbacks()) owner = active[0].Owner;
+        RejectReuse();
+        try { loader.Unload("first"); throw new InvalidDataException("Expected unacknowledged retirement."); }
+        catch (InvalidOperationException failure) when (failure.Message.Contains("was not released", StringComparison.Ordinal)) { }
+        RejectReuse();
+        session.IsRetired = true;
+        loader.CompleteRetirement(owner);
+        RejectReuse();
+        Require(resolves == 1 && binds == 1 && unloads == 1 && !loader.HasPendingRetirements,
+            "A repeated context reached resolution, binding, or another unload.");
+
+        WeakReference released = OpenAndRetireFreshContext(loader);
+        Require(CollectUntilReleased(released), "The live loader's context claims retained an unloaded context.");
+        GC.KeepAlive(loader);
+        Console.WriteLine("PASS: active, pending and released contexts cannot be reused; a live loader does not retain weak claims");
+
+        void RejectReuse()
+        {
+            try { loader.Load("second", image); throw new InvalidDataException("A repeated context was accepted."); }
+            catch (InvalidOperationException failure) when (failure.Message == "Package must return a fresh collectible load context.") { }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference OpenAndRetireFreshContext(PluginManager<object> loader)
+    {
+        var context = NewContext("fresh", static () => { });
+        var source = new PluginImageSource(() => context, ResolveProbe);
+        loader.Load("fresh", source);
+        loader.Unload("fresh");
+        return new WeakReference(context);
     }
 
     private static bool CollectUntilReleased(WeakReference context)

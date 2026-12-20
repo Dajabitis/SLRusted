@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.Loader;
 
@@ -46,6 +47,8 @@ public readonly record struct ActivePlugin<T>(PluginGeneration Owner, T Instance
 public sealed class PluginManager<T> where T : class
 {
     private const string IdleOwnerRequired = "Lifecycle changes require the idle owner thread.";
+    private static readonly object ContextClaim = new();
+    private readonly ConditionalWeakTable<AssemblyLoadContext, object> claimedContexts = new();
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
     private readonly SortedList<string, Generation> active = new(StringComparer.Ordinal);
     private readonly Dictionary<long, Generation> pending = new();
@@ -217,10 +220,10 @@ public sealed class PluginManager<T> where T : class
     private QualifiedPackage PrepareValidated(string id, PluginImageSource source)
     {
         AssemblyLoadContext context = source.CreateContext();
-        if (context is not { IsCollectible: true } ||
-            active.Values.Any(item => ReferenceEquals(item.Context, context)) ||
-            pending.Values.Any(item => ReferenceEquals(item.Context, context)))
+        if (context is not { IsCollectible: true } || claimedContexts.TryGetValue(context, out _))
             throw new InvalidOperationException("Package must return a fresh collectible load context.");
+        // The owner thread alone claims contexts. Weak keys keep released contexts collectible.
+        claimedContexts.Add(context, ContextClaim);
         try
         {
             Type entryType = source.ResolveEntry(context);
