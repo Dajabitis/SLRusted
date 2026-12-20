@@ -27,12 +27,15 @@ public interface IPluginSession<out T> where T : class
     bool IsRetired { get; }
 }
 
+/// <summary>Both operations use the same verified immutable package. CreateContext only constructs a fresh collectible context.</summary>
+public sealed record PluginImageSource(Func<AssemblyLoadContext> CreateContext, Func<AssemblyLoadContext, Type> ResolveEntry);
+
 public readonly record struct ActivePlugin<T>(PluginGeneration Owner, T Instance) where T : class;
 
 public sealed class PluginManager<T> where T : class
 {
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
-    private readonly SortedList<string, ActiveEntry> active = new(StringComparer.Ordinal);
+    private readonly SortedList<string, Prepared> active = new(StringComparer.Ordinal);
     private readonly Dictionary<long, Prepared> pending = new();
     private readonly Func<PluginGeneration, Type, IPluginSession<T>> bind;
     private long nextGeneration;
@@ -44,39 +47,38 @@ public sealed class PluginManager<T> where T : class
         this.bind = bind ?? throw new ArgumentNullException(nameof(bind));
     }
 
-    /// <summary>Open must return an entry type in a fresh collectible context from the same immutable, verified package on each call.</summary>
-    public void Load(string id, Func<Type> open)
+    public void Load(string id, PluginImageSource source)
     {
         using var transition = EnterLifecycle();
         if (string.IsNullOrWhiteSpace(id) || active.ContainsKey(id) || HasPending(id))
             throw new InvalidOperationException("Missing, active, or retiring plugin ID.");
-        Activate(Prepare(id, open));
+        Activate(Prepare(id, source));
     }
 
     public void Unload(string id)
     {
         using var transition = EnterLifecycle();
-        ActiveEntry previous = active[id];
+        Prepared previous = active[id];
         active.Remove(id);
-        Retire(previous.Prepared);
+        Retire(previous);
     }
 
-    public void Reload(string id, Func<Type> openReplacement)
+    public void Reload(string id, PluginImageSource replacementSource)
     {
         using var transition = EnterLifecycle();
-        ActiveEntry previous = active[id];
-        Prepared replacement = Prepare(id, openReplacement);
+        Prepared previous = active[id];
+        Prepared replacement = Prepare(id, replacementSource);
         active.Remove(id);
-        try { Retire(previous.Prepared); }
+        try { Retire(previous); }
         catch (Exception failure)
         {
             Exception retired = RetireAfterFailure(replacement, failure);
-            Restore(id, previous.Prepared.Open, retired);
+            RestorePreviousAndThrow(id, previous.Source, retired);
             return;
         }
 
         try { Activate(replacement); }
-        catch (Exception failure) { Restore(id, previous.Prepared.Open, failure); }
+        catch (Exception failure) { RestorePreviousAndThrow(id, previous.Source, failure); }
     }
 
     /// <summary>Release an acknowledged generation retained after an incomplete stop. Never forces an unregister.</summary>
@@ -84,7 +86,7 @@ public sealed class PluginManager<T> where T : class
     {
         using var transition = EnterLifecycle();
         if (!pending.TryGetValue(generation.Number, out Prepared? prepared) ||
-            !ReferenceEquals(generation, prepared.Owner) || !prepared.Session.IsRetired)
+            !ReferenceEquals(generation, prepared.Owner) || prepared.Session?.IsRetired != true)
             throw new InvalidOperationException("Generation is not ready to release.");
         ReleaseContext(prepared);
     }
@@ -106,29 +108,35 @@ public sealed class PluginManager<T> where T : class
         return EnterCallbacks();
     }
 
-    private Prepared Prepare(string id, Func<Type> open)
+    private Prepared Prepare(string id, PluginImageSource source)
     {
-        Type entryType = open();
-        AssemblyLoadContext? context = AssemblyLoadContext.GetLoadContext(entryType.Assembly);
+        AssemblyLoadContext context = source.CreateContext();
         if (context is not { IsCollectible: true } ||
-            active.Values.Any(item => ReferenceEquals(item.Prepared.Context, context)) ||
+            active.Values.Any(item => ReferenceEquals(item.Context, context)) ||
             pending.Values.Any(item => ReferenceEquals(item.Context, context)))
             throw new InvalidOperationException("Package must return a fresh collectible load context.");
         try
         {
-            var owner = new PluginGeneration(id, checked(++nextGeneration));
-            IPluginSession<T> session = bind(owner, entryType) ?? throw new InvalidOperationException("Binding returned no session.");
-            return new Prepared(owner, context, open, session);
+            Type entryType = source.ResolveEntry(context);
+            if (!ReferenceEquals(AssemblyLoadContext.GetLoadContext(entryType.Assembly), context))
+                throw new InvalidOperationException("Entry type does not belong to the supplied load context.");
+            return new Prepared(new PluginGeneration(id, checked(++nextGeneration)), context, source, entryType);
         }
-        catch { context.Unload(); throw; }
+        catch (Exception failure)
+        {
+            try { context.Unload(); }
+            catch (Exception cleanup) { throw new AggregateException(failure, cleanup); }
+            throw;
+        }
     }
 
     private void Activate(Prepared prepared)
     {
         try
         {
-            T instance = prepared.Session.Enable() ?? throw new InvalidOperationException("Activation returned no plugin.");
-            active.Add(prepared.Owner.Id, new ActiveEntry(prepared, new ActivePlugin<T>(prepared.Owner, instance)));
+            prepared.Session = bind(prepared.Owner, prepared.EntryType) ?? throw new InvalidOperationException("Binding returned no session.");
+            prepared.Instance = prepared.Session.Enable() ?? throw new InvalidOperationException("Activation returned no plugin.");
+            active.Add(prepared.Owner.Id, prepared);
         }
         catch (Exception failure)
         {
@@ -138,6 +146,13 @@ public sealed class PluginManager<T> where T : class
 
     private void Retire(Prepared prepared)
     {
+        if (prepared.Session is null)
+        {
+            // Qualification acquired the context, but no plugin lifecycle or native ownership began.
+            prepared.Context.Unload();
+            return;
+        }
+
         pending.Add(prepared.Owner.Number, prepared);
         Exception? shutdownFailure = null;
         try { prepared.Session.Retire(); }
@@ -162,19 +177,26 @@ public sealed class PluginManager<T> where T : class
         catch (Exception cleanup) { return new AggregateException(failure, cleanup); }
     }
 
-    private void Restore(string id, Func<Type> reopen, Exception failure)
+    private void RestorePreviousAndThrow(string id, PluginImageSource previousSource, Exception failure)
     {
         if (HasPending(id))
             throw new InvalidOperationException($"Cannot restore {id}: an earlier generation may still own callbacks.", failure);
-        try { Activate(Prepare(id, reopen)); }
+        try { Activate(Prepare(id, previousSource)); }
         catch (Exception rollback) { throw new AggregateException("Replacement and rollback both failed.", failure, rollback); }
         throw new InvalidOperationException("Previous code reactivated as a fresh generation; internal state is not restored.", failure);
     }
 
     private bool HasPending(string id) => pending.Values.Any(item => StringComparer.Ordinal.Equals(item.Owner.Id, id));
 
-    private sealed record Prepared(PluginGeneration Owner, AssemblyLoadContext Context, Func<Type> Open, IPluginSession<T> Session);
-    private sealed record ActiveEntry(Prepared Prepared, ActivePlugin<T> Plugin);
+    private sealed class Prepared(PluginGeneration owner, AssemblyLoadContext context, PluginImageSource source, Type entryType)
+    {
+        internal PluginGeneration Owner { get; } = owner;
+        internal AssemblyLoadContext Context { get; } = context;
+        internal PluginImageSource Source { get; } = source;
+        internal Type EntryType { get; } = entryType;
+        internal IPluginSession<T>? Session { get; set; }
+        internal T? Instance { get; set; }
+    }
 
     public readonly ref struct ActiveView
     {
@@ -189,11 +211,23 @@ public sealed class PluginManager<T> where T : class
             this.scope = scope;
         }
 
-        public int Count { get { RequireCurrent(); return manager.active.Count; } }
+        public int Count
+        {
+            get
+            {
+                RequireCurrent();
+                return manager.active.Count;
+            }
+        }
 
         public ActivePlugin<T> this[int index]
         {
-            get { RequireCurrent(); return manager.active.Values[index].Plugin; }
+            get
+            {
+                RequireCurrent();
+                Prepared entry = manager.active.Values[index];
+                return new ActivePlugin<T>(entry.Owner, entry.Instance!);
+            }
         }
 
         public void Dispose()
