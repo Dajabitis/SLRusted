@@ -1,0 +1,58 @@
+# SLForge: rollout and comparison gates
+
+This plan describes work before the Greenfield backend can replace the default
+Named backend. It does not record a new functional run or timing result.
+The last verified experimental startup baseline is `f93adcc4`; the pinned
+Embedded candidate `17fb1ea4` and previous releases are not changed.
+
+## One owner, then removal
+
+1. Migrate one route at a time. An installed backend takes exclusive ownership
+   of its managed event admission; a native subscriber is not a second managed
+   owner. Do not retry a rejected Greenfield dispatch on Named.
+2. Keep the existing SDK subscription channel and legacy virtual dispatch order
+   where those are public contracts. An alias only selects that same channel.
+   Registration, including a failed start, and teardown must be checked before
+   any route is marked verified.
+3. For a read-only event compare committed source phase, payload, ordered
+   handler invocations, per-plugin counts, failures/retirement and diagnostic
+   attribution. For ref/veto/state events also check invalid output, exceptions,
+   native veto stickiness, mutation order and exact gameplay application.
+4. After the new path passes runtime coverage and performance for the route,
+   move its default owner in a releasable composition. Delete the old
+   implementation only after no supported configuration, plugin compatibility
+   requirement, export binding or release test depends on it. If an ABI name
+   remains supported, use a thin compatibility entry rather than a second
+   implementation. This is a gate, not permission to change frozen builds.
+5. The migration is complete when normal startup uses one Host for package
+   ownership, dispatch and teardown, and the old Host is no longer an alternate
+   full implementation. Do not call parallel experimental and default support
+   a finished replacement.
+
+## Comparative benchmark plan (not authorized to execute in this round)
+
+- First prove the same real native stimulus on each arm. Match ordered plugin
+  observations and committed state across the Named reference and exact
+  Greenfield revision, then measure. Use fresh private processes, identical
+  optimized flags/toolchain, data, plugin binaries, manifests and actions.
+  Keep the exact old and new binary hashes and disclose any diagnostic-only
+  source overlay. Do not use prior managed boundary timings as native timings.
+- Complete the ADS pilot before expanding: empty roster, one loaded but idle
+  plugin, and one subscribed plugin. Compare Named, verified unoptimized
+  Greenfield and the sealed-empty change as separable arms. Expected semantics:
+  skipping a managed crossing is permitted only with the explicit proof; native
+  gameplay and its observers still run. Do not extrapolate gains to live idle
+  subscribers or other routes.
+- Expand to 0, 1, 5, 10, 50 and 100 loaded plugins, including zero and all
+  subscribers where distinct. Use matched/interleaved repeated runs with the
+  same warmup, sample duration and workload. Measure throughput, p50, p95, p99,
+  allocation bytes by measured domain, and event-level Rust/C# crossings.
+  Count maintenance calls separately: PlayerHealed can avoid an event crossing
+  while it still polls on a gameplay tick.
+- Keep setup, logging and the semantic microscope outside the timed interval;
+  measure both an idle owner tick and the actual request/tick with known event
+  rate. Record timer floor, memory pressure, processes and raw samples. Use an
+  exclusive quiet slot and preserve excluded trials with the exclusion reason.
+- Treat old managed-only ADS regressions and allocation savings as historical
+  observations, not speed or release claims about this candidate. No whole
+  server, original-client or Linux inference from a no-socket game fixture.
