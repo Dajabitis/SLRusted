@@ -1,0 +1,82 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using SLForge.Host.Loader;
+using SLForge.InProcess;
+
+namespace SLForge.Host.Packages;
+
+internal sealed record InstallationScope(string Plugins, string Configs, string Data, string? EmbeddedRoot)
+{
+    internal const int MaxBytes = 64 * 1024;
+
+    internal static IReadOnlyList<InstallationScope> Read(ReadOnlyMemory<byte> json)
+    {
+        if (json.Length is 0 or > MaxBytes) throw new InvalidDataException("Missing or oversized scope inventory.");
+        using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 8 });
+        var array = document.RootElement;
+        if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() is < 1 or > 16)
+            throw new InvalidDataException("Expected 1 to 16 explicitly configured scopes.");
+        var scopes = new List<InstallationScope>();
+        var paths = new List<(string Path, bool IsDependency)>();
+        foreach (JsonElement row in array.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid scope.");
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var field in row.EnumerateObject())
+                if (field.Name is not ("plugins" or "configs" or "data" or "dependencies" or "embeddedRoot") || !keys.Add(field.Name))
+                    throw new InvalidDataException($"Unknown or repeated scope field: {field.Name}.");
+            string plugins = ReadPath(row.GetProperty("plugins"), paths, false);
+            string configs = ReadPath(row.GetProperty("configs"), paths, false);
+            string data = ReadPath(row.GetProperty("data"), paths, false);
+            JsonElement deps = row.GetProperty("dependencies");
+            if (deps.ValueKind != JsonValueKind.Array || deps.GetArrayLength() > 16)
+                throw new InvalidDataException("Expected an explicit bounded array of dependency paths.");
+            foreach (JsonElement dependency in deps.EnumerateArray()) ReadPath(dependency, paths, true);
+            string? embedded = row.TryGetProperty("embeddedRoot", out var optIn) ? ReadPath(optIn, paths, false) : null;
+            scopes.Add(new(plugins, configs, data, embedded));
+        }
+        return scopes;
+    }
+
+    private static string ReadPath(JsonElement value, List<(string Path, bool IsDependency)> others, bool isDependency)
+    {
+        string? text = value.GetString();
+        if (string.IsNullOrWhiteSpace(text) || !Path.IsPathFullyQualified(text) ||
+            text.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part is "." or "..") ||
+            OperatingSystem.IsWindows() && (text.Length < 3 || !char.IsAsciiLetter(text[0]) || text[1] != ':'))
+            throw new InvalidDataException("Scope paths must be local and absolute, without traversal.");
+        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(text));
+        if (Path.GetDirectoryName(path) is null) throw new InvalidDataException("A filesystem root is not a plugin scope.");
+        EmbeddedScopeSnapshot.CheckDirectory(path);
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        foreach (var previous in others)
+        {
+            if (path.Equals(previous.Path, comparison) && isDependency && previous.IsDependency) return path;
+            if (path.Equals(previous.Path, comparison) || path.StartsWith(previous.Path + Path.DirectorySeparatorChar, comparison) ||
+                previous.Path.StartsWith(path + Path.DirectorySeparatorChar, comparison))
+                throw new InvalidDataException($"Overlapping plugin scope directories: {previous.Path} and {path}.");
+        }
+        others.Add((path, isDependency));
+        return path;
+    }
+
+    internal PluginStorage LegacyStorage(string name) =>
+        new(Child(Configs, name), Child(Data, name));
+
+    internal PluginStorage EmbeddedStorage(string id)
+    {
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
+        return new(Child(Child(Configs, "embedded"), hash), Child(Child(Data, "embedded"), hash));
+    }
+
+    private static string Child(string root, string name)
+    {
+        string path = Path.Combine(root, name);
+        var directory = new DirectoryInfo(path);
+        if (directory.LinkTarget is not null || File.Exists(path))
+            throw new InvalidDataException($"Indirect or non-directory plugin storage: {path}.");
+        if (directory.Exists) EmbeddedScopeSnapshot.CheckDirectory(path);
+        return path;
+    }
+}

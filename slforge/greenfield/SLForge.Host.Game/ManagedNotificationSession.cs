@@ -46,6 +46,11 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             SlForgeNative.SubscriptionTag = owner;
             plugin = (Plugin)(Activator.CreateInstance(entryType) ?? throw new InvalidOperationException("No plugin instance."));
             plugin.Id = owner.Id;
+            if (owner.Storage is { } storage)
+            {
+                plugin.ConfigurationDirectory = storage.Configuration;
+                plugin.DataDirectory = storage.Data;
+            }
             plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default));
             enteredEnable = true;
             plugin.OnEnabled();

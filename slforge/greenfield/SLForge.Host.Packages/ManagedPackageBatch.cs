@@ -23,20 +23,50 @@ public sealed class ManagedPackageBatch
         EmbeddedScopeSnapshot.CheckDirectory(root);
         var batch = new ManagedPackageBatch();
         var contracts = EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly);
-        if (embeddedEnabled)
-        {
-            var snapshot = EmbeddedScopeSnapshot.Capture(root);
-            foreach (var refusal in snapshot.Rejected) batch.scanIssues.Add(new(null, refusal.Path, refusal.Reason));
-            foreach (var entry in snapshot.Plugins)
-                batch.sources.Add(new(new(entry.Origin, entry.Manifest, PluginDiscoveryPlan.Layout.EmbeddedFlatDll),
-                    () => EmbeddedPackages.Bind(root, entry, snapshot.Dependencies, contracts, pluginContract)));
-        }
+        if (embeddedEnabled) batch.CaptureEmbedded(root, contracts, pluginContract, null);
+        batch.CaptureLegacy(Path.Combine(root, "Plugins"), contracts, pluginContract, embeddedEnabled, null);
+        return batch;
+    }
 
-        string packages = Path.Combine(root, "Plugins");
+    /// <summary>Inventory all explicit global/port plugin directories together before resolving IDs or enabling plugins.</summary>
+    public static ManagedPackageBatch CaptureConfigured(ReadOnlyMemory<byte> utf8Scopes, Type pluginContract)
+    {
+        ArgumentNullException.ThrowIfNull(pluginContract);
+        IReadOnlyList<InstallationScope> scopes = InstallationScope.Read(utf8Scopes);
+        var batch = new ManagedPackageBatch();
+        var contracts = EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly);
+        bool mixed = scopes.Any(scope => scope.EmbeddedRoot is not null);
+        foreach (InstallationScope scope in scopes)
+        {
+            batch.CaptureLegacy(scope.Plugins, contracts, pluginContract, mixed, scope);
+            if (scope.EmbeddedRoot is { } root) batch.CaptureEmbedded(root, contracts, pluginContract, scope);
+        }
+        return batch;
+    }
+
+    private void CaptureEmbedded(string root, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
+        Type pluginContract, InstallationScope? storage)
+    {
+        var snapshot = EmbeddedScopeSnapshot.Capture(root);
+        foreach (var refusal in snapshot.Rejected) scanIssues.Add(new(null, refusal.Path, refusal.Reason));
+        foreach (var entry in snapshot.Plugins)
+        {
+            if (sources.Count >= PluginDiscoveryPlan.MaxCandidates) throw new InvalidDataException("Too many plugin claims.");
+            sources.Add(new(new(entry.Origin, entry.Manifest, PluginDiscoveryPlan.Layout.EmbeddedFlatDll),
+                () => EmbeddedPackages.Bind(root, entry, snapshot.Dependencies, contracts, pluginContract) with
+                {
+                    Storage = storage?.EmbeddedStorage(entry.Manifest.Id)
+                }));
+        }
+    }
+
+    private void CaptureLegacy(string packages, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
+        Type pluginContract, bool embeddedEnabled, InstallationScope? storage)
+    {
         if (!Directory.Exists(packages))
         {
             if (File.Exists(packages)) throw new InvalidDataException("The plugin root is not a directory.");
-            return batch;
+            return;
         }
         EmbeddedScopeSnapshot.CheckDirectory(packages);
         var names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -60,11 +90,11 @@ public sealed class ManagedPackageBatch
             }
             catch (Exception e) when (IsInputError(e))
             {
-                batch.scanIssues.Add(new(null, directory, e.Message));
+                scanIssues.Add(new(null, directory, e.Message));
                 continue;
             }
 
-            if (batch.sources.Count == PluginDiscoveryPlan.MaxCandidates)
+            if (sources.Count == PluginDiscoveryPlan.MaxCandidates)
                 throw new InvalidDataException("Too many packages to establish a complete scope inventory.");
             // Preserve a readable manifest's ID claim even when its DLL or closure is invalid.
             var claim = new PluginDiscoveryPlan.Candidate(directory, manifest, PluginDiscoveryPlan.Layout.LegacySidecarDirectory);
@@ -78,21 +108,23 @@ public sealed class ManagedPackageBatch
                 string manifestHash = Convert.ToHexString(SHA256.HashData(manifestBytes));
                 string imageHash = Convert.ToHexString(SHA256.HashData(EmbeddedScopeSnapshot.ReadStableLeaf(
                     Path.Combine(directory, manifest.EntryAssembly), directory, EmbeddedManifestReader.MaxImageBytes)));
-                batch.sources.Add(new(claim, () =>
+                sources.Add(new(claim, () =>
                 {
                     LegacyPackages.ReadPinnedLeaf(directory, "plugin.json", 64 * 1024, manifestHash);
                     byte[] image = LegacyPackages.ReadPinnedLeaf(directory, manifest.EntryAssembly, EmbeddedManifestReader.MaxImageBytes, imageHash);
                     var policy = embeddedEnabled ? LegacyPackages.EmbeddedManifestPolicy.RequireAgreement : LegacyPackages.EmbeddedManifestPolicy.Ignore;
-                    return LegacyPackages.Bind(manifest, image, contracts, pluginContract, policy);
+                    return LegacyPackages.Bind(manifest, image, contracts, pluginContract, policy) with
+                    {
+                        Storage = storage?.LegacyStorage(Path.GetFileName(directory))
+                    };
                 }));
             }
             catch (Exception e) when (IsInputError(e))
             {
                 string reason = e.Message;
-                batch.sources.Add(new(claim, () => throw new InvalidDataException(reason)));
+                sources.Add(new(claim, () => throw new InvalidDataException(reason)));
             }
         }
-        return batch;
     }
 
     /// <summary>Admit unique dependency-ordered packages to the existing loader. A failed provider never makes its dependents eligible.</summary>

@@ -4,13 +4,18 @@ using System.Runtime.Loader;
 
 namespace SLForge.Host.Loader;
 
+public sealed record PluginStorage(string Configuration, string Data);
+
 public sealed class PluginGeneration
 {
-    internal PluginGeneration(string id, long number)
+    internal PluginGeneration(string id, long number, PluginStorage? storage)
     {
         Id = id;
         Number = number;
+        Storage = storage;
     }
+
+    public PluginStorage? Storage { get; }
 
     public string Id { get; }
     public long Number { get; }
@@ -33,6 +38,7 @@ public sealed record PluginImageSource(Func<AssemblyLoadContext> CreateContext, 
 {
     public string? DeclaredId { get; init; }
     public ImmutableArray<string> RequiredIds { get; init; } = [];
+    public PluginStorage? Storage { get; init; }
 }
 
 public readonly record struct ActivePlugin<T>(PluginGeneration Owner, T Instance) where T : class;
@@ -91,6 +97,41 @@ public sealed class PluginManager<T> where T : class
         catch (Exception failure) { RestorePreviousAndThrow(id, previous.Source, failure); }
     }
 
+    /// <summary>Stop this roster in reverse activation order; retain every unacknowledged session for a later retry.</summary>
+    public void StopAll()
+    {
+        using var transition = EnterLifecycle();
+        var errors = new List<Exception>();
+        foreach (Prepared item in pending.Values.OrderByDescending(item => item.Owner.Number).ToArray())
+        {
+            if (item.Session?.IsRetired != true) continue;
+            try { ReleaseContext(item); }
+            catch (Exception error) { errors.Add(error); }
+        }
+        foreach (Prepared item in active.Values.OrderByDescending(item => item.Owner.Number).ToArray())
+        {
+            try
+            {
+                RequireNoDependents(item.Owner.Id);
+                active.Remove(item.Owner.Id);
+                Retire(item);
+            }
+            catch (Exception error) { errors.Add(error); }
+        }
+        if (errors.Count != 0) throw new AggregateException("One or more plugin generations failed to stop.", errors);
+        if (pending.Count != 0) throw new InvalidOperationException("Plugin retirement is still unacknowledged.");
+    }
+
+    public bool HasPendingRetirements
+    {
+        get
+        {
+            if (Environment.CurrentManagedThreadId != ownerThread)
+                throw new InvalidOperationException("Retirement state belongs to the owner thread.");
+            return pending.Count != 0;
+        }
+    }
+
     /// <summary>Release an acknowledged generation retained after an incomplete stop. Never forces an unregister.</summary>
     public void CompleteRetirement(PluginGeneration generation)
     {
@@ -137,7 +178,7 @@ public sealed class PluginManager<T> where T : class
             Type entryType = source.ResolveEntry(context);
             if (!ReferenceEquals(AssemblyLoadContext.GetLoadContext(entryType.Assembly), context))
                 throw new InvalidOperationException("Entry type does not belong to the supplied load context.");
-            return new Prepared(new PluginGeneration(id, checked(++nextGeneration)), context, source, entryType);
+            return new Prepared(new PluginGeneration(id, checked(++nextGeneration), source.Storage), context, source, entryType);
         }
         catch (Exception failure)
         {
