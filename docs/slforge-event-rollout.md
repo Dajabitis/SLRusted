@@ -17,6 +17,23 @@ commit. Keep the last actually executed result distinct from inspected source,
 future test recipes and a fixture-only ABI slot. Audit command, service, policy
 and native-only hooks separately; they are not extra public event IDs.
 
+### Related routes that still block retiring the complete legacy Host
+
+- PluginCommandAttempt and PluginCommandListRequest share Named's optional
+  HostPluginCommand. A Greenfield SDK registration alone does not install
+  production command delivery, permission/response handling or owner-thread
+  queue drain.
+- HostDamagePatchV1, HostMedkitActivationV1 and HostMedkitStartV1 are
+  separately negotiated gameplay policies. Neither BeforeDamage nor the
+  ItemUse notifications replaces those policies.
+- Lifecycle exports, the negotiated service and read/write tables, diagnostics,
+  cost and interest sinks are not SDK game notifications. Keep their separately
+  required coverage visible; do not treat snapshot callbacks as proof that live
+  world APIs or deferred commands work.
+- Native Rust listeners are independent observers or participants in decisions;
+  they are not duplicate managed registrations and must survive managed
+  retirement.
+
 ## One owner, then removal
 
 1. Migrate one route at a time. An installed backend takes exclusive ownership
