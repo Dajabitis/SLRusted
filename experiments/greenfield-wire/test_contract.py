@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -119,10 +119,23 @@ class ContractTest(unittest.TestCase):
         for product in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(dict(self.spec, managed_prefix=cut))[product], prior[product])
 
+    def test_connection_state_post_is_a_complete_additive_offer_after_416(self):
+        old = self.notification_prefix(51)
+        check_extension(old, self.spec)
+        generated = outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 416", outputs(old)["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 432", generated["wire.rs"])
+        self.assertIn(b"offset_of!(Events, connection_opened) == 416", generated["wire.rs"])
+        self.assertIn(b"offset_of!(Events, connection_closed) == 424", generated["wire.rs"])
+        self.assertEqual(layout(self.spec["records"]["ConnectionStateV1"]), ([0, 4], 8, 4))
+        self.assertIn(b"self.connection_opened.is_some()", generated["wire.rs"])
+        self.assertIn(b"&& self.connection_closed.is_some()", generated["wire.rs"])
+
     def test_stock_effect_state_preserves_408_and_has_a_signed_length(self):
         old = self.notification_prefix(50)
-        check_extension(old, self.spec)
-        new = outputs(self.spec)
+        current = self.notification_prefix(51)
+        check_extension(old, current)
+        new = outputs(current)
         self.assertIn(b"size_of::<Events>() == 408", outputs(old)["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 416", new["wire.rs"])
         self.assertIn(b"offset_of!(Events, effect_state_changed) == 408", new["wire.rs"])

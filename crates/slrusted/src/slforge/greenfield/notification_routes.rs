@@ -1,4 +1,9 @@
 // Derived from wire.json; projection and admission remain hand-written.
+owner_notification_group! { subscribe_connection_state_post;
+    ConnectionOpened, connection_opened, publish_connection_opened, project_connection_opened;
+    ConnectionClosed, connection_closed, publish_connection_closed, project_connection_closed;
+}
+
 owner_notification_group! { subscribe_custom_effect_post;
     CustomEffectApplied, custom_effect_applied, publish_custom_effect_applied, project_custom_effect_applied, borrowed_utf8;
     CustomEffectRemoved, custom_effect_removed, publish_custom_effect_removed, project_custom_effect_removed, borrowed_utf8;

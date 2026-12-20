@@ -30,6 +30,7 @@ public sealed class GameHost
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_ROUND_COHORT") == "1";
         ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";
         Scp914PostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_SCP914_POST") == "1";
+        ConnectionStatePostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_CONNECTION_STATE_POST") == "1";
         StockEffectStateEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_STOCK_EFFECT_STATE") == "1";
         HandcuffPostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_HANDCUFF_POST") == "1";
         IntercomPostEnabled = native is not null && Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_INTERCOM_POST") == "1";
@@ -54,7 +55,7 @@ public sealed class GameHost
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled, ItemLifecyclePostEnabled, PocketPostEnabled, ConnectionOpeningEnabled, InventoryStatePostEnabled, ItemUseCompletedEnabled, BeforeCustomEffectEnabled, WarheadPostEnabled, IntercomPostEnabled, CustomEffectPostEnabled, PlayerOutcomePostEnabled, HandcuffPostEnabled, StockEffectStateEnabled);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled, ItemLifecyclePostEnabled, PocketPostEnabled, ConnectionOpeningEnabled, InventoryStatePostEnabled, ItemUseCompletedEnabled, BeforeCustomEffectEnabled, WarheadPostEnabled, IntercomPostEnabled, CustomEffectPostEnabled, PlayerOutcomePostEnabled, HandcuffPostEnabled, StockEffectStateEnabled, ConnectionStatePostEnabled);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
@@ -79,6 +80,7 @@ public sealed class GameHost
     internal bool RoundCohortEnabled { get; }
     internal bool ArrivalEnabled { get; }
     internal bool Scp914PostEnabled { get; }
+    internal bool ConnectionStatePostEnabled { get; }
     internal bool StockEffectStateEnabled { get; }
     internal bool HandcuffPostEnabled { get; }
     internal bool IntercomPostEnabled { get; }

@@ -253,6 +253,24 @@ public sealed class GameNotifications
                 plugin.LegacyPocketDimensionFailed?.Invoke(payload);
             }, "pocket_dimension_failed", eager: false);
 
+    internal void ConnectionOpened(ConnectionStateV1 value) =>
+        Deliver(value, static row => new ConnectionEvent(row.ConnectionId),
+            static plugin => plugin.LegacyConnectionOpened is not null || plugin.HasConnectionOpenedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchConnectionOpenedTyped(payload);
+                plugin.LegacyConnectionOpened?.Invoke(payload);
+            }, "connection_opened", eager: false);
+
+    internal void ConnectionClosed(ConnectionStateV1 value) =>
+        Deliver(value, static row => new ConnectionEvent(row.ConnectionId),
+            static plugin => plugin.LegacyConnectionClosed is not null || plugin.HasConnectionClosedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchConnectionClosedTyped(payload);
+                plugin.LegacyConnectionClosed?.Invoke(payload);
+            }, "connection_closed", eager: false);
+
     internal void EffectStateChanged(StockEffectStateV1 value, string name) =>
         Deliver((value, name), static row =>
         {

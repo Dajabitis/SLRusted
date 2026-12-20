@@ -46,6 +46,7 @@ public static unsafe partial class GameIngress
             bound = Max(bound, EventProvider.OfferIntercomPost(ref advertised, owner.IntercomPostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferCustomEffectPost(ref advertised, owner.CustomEffectPostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferPlayerOutcomePost(ref advertised, owner.PlayerOutcomePostEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferConnectionStatePost(ref advertised, owner.ConnectionStatePostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferStockEffectState(ref advertised, owner.StockEffectStateEnabled, capacity));
             bound = Max(bound, EventProvider.OfferHandcuffPost(ref advertised, owner.HandcuffPostEnabled, capacity));
             int used = (int)(capacity < bound ? capacity : bound);

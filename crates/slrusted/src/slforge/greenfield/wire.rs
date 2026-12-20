@@ -154,6 +154,19 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct ConnectionStateV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) reserved: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ConnectionStateV1>() == 8);
+    assert!(core::mem::align_of::<ConnectionStateV1>() == 4);
+    assert!(core::mem::offset_of!(ConnectionStateV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(ConnectionStateV1, reserved) == 4);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct CustomEffectPostV1 {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -1053,9 +1066,11 @@ pub(crate) struct Events {
     pub(crate) player_handcuffed: Option<unsafe extern "C" fn(*mut c_void, *const HandcuffedPostV1) -> i32>,
     pub(crate) player_handcuffs_removed: Option<unsafe extern "C" fn(*mut c_void, *const HandcuffsRemovedPostV1) -> i32>,
     pub(crate) effect_state_changed: Option<unsafe extern "C" fn(*mut c_void, *const StockEffectStateV1, *const u8) -> i32>,
+    pub(crate) connection_opened: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
+    pub(crate) connection_closed: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 416);
+    assert!(core::mem::size_of::<Events>() == 432);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1107,6 +1122,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, player_handcuffed) == 392);
     assert!(core::mem::offset_of!(Events, player_handcuffs_removed) == 400);
     assert!(core::mem::offset_of!(Events, effect_state_changed) == 408);
+    assert!(core::mem::offset_of!(Events, connection_opened) == 416);
+    assert!(core::mem::offset_of!(Events, connection_closed) == 424);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1144,6 +1161,11 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_connection_state_post_offer(&self) -> bool {
+        self.bytes >= 432
+            && self.connection_opened.is_some()
+            && self.connection_closed.is_some()
+    }
     pub(crate) fn has_stock_effect_state_offer(&self) -> bool {
         self.bytes >= 416
             && self.effect_state_changed.is_some()

@@ -20,6 +20,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyWarheadOffer();
         VerifyIntercomOffer();
         VerifyHandcuffOffer();
+        VerifyConnectionStatePostOffer();
         VerifyStockEffectStateOffer();
         VerifyItemCompletedOffer();
         VerifyCustomEffectPostOffer();
@@ -264,6 +265,63 @@ internal static unsafe class EmptyRosterContracts
                 offer.PocketDimensionFailed(token, &subject) == (int)NotificationStatus.HostError,
                 "A copied Pocket pointer accepted a valid row after owner retirement");
             Console.WriteLine("PASS: retired Pocket post offer rejects all three copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyConnectionStatePostOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_CONNECTION_STATE_POST";
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        const nint token = 8919;
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8920, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 431) == 0 && offer.Bytes == 56 &&
+                offer.ConnectionOpened == null && offer.ConnectionClosed == null,
+                "Half-present connection post offer became visible");
+            Check(get(token, &offer, 432) == 0 && offer.Bytes == 432 &&
+                offer.ConnectionOpened != null && offer.ConnectionClosed != null &&
+                offer.ConnectionOpening == null && offer.EffectStateChanged == null,
+                "Full connection post offer missing or implicitly enabled an independent route");
+            var row = new ConnectionStateV1 { ConnectionId = -1 };
+            Check(offer.ConnectionOpened(token, &row) == (int)NotificationStatus.InvalidInput &&
+                offer.ConnectionClosed(token, &row) == (int)NotificationStatus.InvalidInput,
+                "Invalid connection ID was accepted");
+            row.ConnectionId = 41;
+            row.Reserved = 1;
+            Check(offer.ConnectionOpened(token, &row) == (int)NotificationStatus.InvalidInput &&
+                offer.ConnectionClosed(token, &row) == (int)NotificationStatus.InvalidInput,
+                "Dirty padding was accepted");
+            Check(offer.ConnectionOpened(token, null) == (int)NotificationStatus.InvalidInput &&
+                offer.ConnectionClosed(token, null) == (int)NotificationStatus.InvalidInput,
+                "Missing row was accepted");
+            row.Reserved = 0;
+            Check(offer.ConnectionOpened(token, &row) == (int)NotificationStatus.Ok &&
+                offer.ConnectionClosed(token, &row) == (int)NotificationStatus.Ok,
+                "Valid copied row was refused");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Connection post owner did not retire");
+            attached = false;
+            Check(offer.ConnectionOpened(token, &row) == (int)NotificationStatus.HostError &&
+                offer.ConnectionClosed(token, &row) == (int)NotificationStatus.HostError,
+                "Retired owner accepted one of its copied callbacks");
+            Console.WriteLine("PASS: connection post offer short/full, malformed payload and two retired callbacks");
         }
         finally
         {

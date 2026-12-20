@@ -60,7 +60,17 @@ internal static unsafe class EventProvider
         PlayerHandcuffed = &GameIngress.PlayerHandcuffed,
         PlayerHandcuffsRemoved = &GameIngress.PlayerHandcuffsRemoved,
         EffectStateChanged = &GameIngress.EffectStateChanged,
+        ConnectionOpened = &GameIngress.ConnectionOpened,
+        ConnectionClosed = &GameIngress.ConnectionClosed,
     };
+
+    internal static nuint OfferConnectionStatePost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 432) return 432;
+        events.ConnectionOpened = null;
+        events.ConnectionClosed = null;
+        return 0;
+    }
 
     internal static nuint OfferStockEffectState(ref Events events, bool enabled, nuint capacity)
     {

@@ -100,6 +100,13 @@ internal struct ConnectionOpeningProposal
     [FieldOffset(0)] internal int Cancelled;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 8)]
+internal struct ConnectionStateV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint Reserved;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 48)]
 internal struct CustomEffectPostV1
 {
@@ -603,6 +610,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, HandcuffedPostV1*, int> PlayerHandcuffed;
     internal delegate* unmanaged[Cdecl]<nint, HandcuffsRemovedPostV1*, int> PlayerHandcuffsRemoved;
     internal delegate* unmanaged[Cdecl]<nint, StockEffectStateV1*, byte*, int> EffectStateChanged;
+    internal delegate* unmanaged[Cdecl]<nint, ConnectionStateV1*, int> ConnectionOpened;
+    internal delegate* unmanaged[Cdecl]<nint, ConnectionStateV1*, int> ConnectionClosed;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

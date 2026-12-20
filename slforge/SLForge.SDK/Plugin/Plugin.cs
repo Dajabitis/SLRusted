@@ -208,6 +208,17 @@ public abstract partial class Plugin
     internal Action<PlayerHandcuffedEvent>? LegacyPlayerHandcuffed { get; private set; }
     internal Action<PlayerHandcuffsRemovedEvent>? LegacyPlayerHandcuffsRemoved { get; private set; }
 
+    internal Action<ConnectionEvent>? LegacyConnectionOpened { get; private set; }
+    internal Action<ConnectionEvent>? LegacyConnectionClosed { get; private set; }
+
+    internal void BindConnectionStatePostLegacy()
+    {
+        Action<ConnectionEvent> opened = OnConnectionOpened;
+        if (opened.Method.DeclaringType != typeof(Plugin)) LegacyConnectionOpened = opened;
+        Action<ConnectionEvent> closed = OnConnectionClosed;
+        if (closed.Method.DeclaringType != typeof(Plugin)) LegacyConnectionClosed = closed;
+    }
+
     internal Action<EffectStateChangedEvent>? LegacyEffectStateChanged { get; private set; }
 
     internal void BindStockEffectStateLegacy()

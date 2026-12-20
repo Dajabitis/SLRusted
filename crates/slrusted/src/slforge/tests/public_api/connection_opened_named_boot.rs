@@ -1,35 +1,30 @@
 //! Installed Named baseline for the stock Mirror open producer; no sockets.
 use super::*;
+use super::connection_closed_named_boot::start_connection_state_control;
 use sl_net::ServerEvent;
 use sl_plugin_api::{Cancellable, ConnectionOpened, ConnectionOpening};
 use std::io::Write;
 
 #[test]
-#[ignore = "isolated, pinned Named host and compiled connection-open witness"]
+#[ignore = "isolated, pinned managed host and compiled connection-open witness"]
 fn installed_connection_opened_named_control() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let root = PathBuf::from(std::env::var_os("SLFORGE_PUBLIC_API_FIXTURE").unwrap()).canonicalize().unwrap();
     let log = PathBuf::from(std::env::var_os("SLFORGE_CONNECTION_OPENED_LOG").unwrap());
     assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
     let read = || std::fs::read_to_string(&log).unwrap();
-    let scope = ManagedScope {
-        plugins: root.join("plugins"), dependencies: vec![], configs: root.join("configs"),
-        data: root.join("data"), embedded_root: None,
-    };
-    let settings = SlForgeSettings {
-        enabled: true, mode: Default::default(), plugins: scope.plugins.clone(),
-        managed_backend: sl_config::slforge::ManagedBackend::Named,
-        host: PathBuf::from(std::env::var_os("SLFORGE_GAMEPLAY_HOST").unwrap()).canonicalize().unwrap(),
-        nethost: PathBuf::from(std::env::var_os("SLFORGE_NETHOST").unwrap()).canonicalize().unwrap(),
-    };
     let mut server = MirrorServer::new(Default::default());
-    let mut runtime = Runtime::start(&settings, vec![scope], &mut server).expect("Named");
-    assert!(runtime.host.is_some());
-    let idle = match std::env::var("SLFORGE_CONNECTION_OPENED_CASE").as_deref() {
+    let (backend, runtime) = start_connection_state_control(&mut server, &log);
+    let Some(mut runtime) = runtime else {
+        println!("CONNECTION_OPENED_OLD_REFUSED_AND_RETIRED");
+        return;
+    };
+    let witness_idle = match std::env::var("SLFORGE_CONNECTION_OPENED_CASE").as_deref() {
         Ok("active") => false,
         Ok("idle") => true,
         _ => panic!("expected active or idle witness"),
     };
+
+    let idle = witness_idle || matches!(backend.as_str(), "off" | "old-off");
 
     let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = rows.clone();
@@ -114,5 +109,10 @@ fn installed_connection_opened_named_control() {
     poll_connected(&mut server, 46);
     for id in [veto, opened] { assert!(server.plugin_events().unsubscribe(id)); }
     std::io::stdout().flush().unwrap();
-    println!("CONNECTION_OPENED_NAMED_PASS case={}", if idle { "idle" } else { "active" });
+    let case = if witness_idle { "idle" } else { "active" };
+    if backend == "named" {
+        println!("CONNECTION_OPENED_NAMED_PASS case={case}");
+    } else {
+        println!("CONNECTION_OPENED_PASS backend={backend} case={case}");
+    }
 }

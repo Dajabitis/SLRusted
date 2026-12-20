@@ -407,6 +407,14 @@ fn project_player_died(event: &sl_plugin_api::PlayerDied) -> wire::PlayerDiedV1 
     }
 }
 
+fn project_connection_opened(event: &sl_plugin_api::ConnectionOpened) -> wire::ConnectionStateV1 {
+    wire::ConnectionStateV1 { connection_id: event.connection_id, reserved: 0 }
+}
+
+fn project_connection_closed(event: &sl_plugin_api::ConnectionClosed) -> wire::ConnectionStateV1 {
+    wire::ConnectionStateV1 { connection_id: event.connection_id, reserved: 0 }
+}
+
 fn project_effect_state_changed(event: &sl_plugin_api::EffectStateChanged) -> (wire::StockEffectStateV1, *const u8) {
     let name = event.effect_name.as_bytes();
     (wire::StockEffectStateV1 {
