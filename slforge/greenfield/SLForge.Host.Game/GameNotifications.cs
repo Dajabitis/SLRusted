@@ -291,6 +291,26 @@ public sealed class GameNotifications
                 plugin.LegacyItemUseCompleted?.Invoke(payload);
             }, "item_use_completed", eager: false);
 
+    internal void PlayerHandcuffed(HandcuffedPostV1 value) =>
+        Deliver(value, static v => new PlayerHandcuffedEvent(v.Victim.ConnectionId, v.Victim.NetId,
+                v.Victim.PlayerId, v.Victim.Incarnation, v.Attacker.ConnectionId >= 0 ? v.Attacker.ConnectionId : null, v.Attacker.NetId, v.Attacker.PlayerId, v.Attacker.Incarnation),
+            static plugin => plugin.LegacyPlayerHandcuffed is not null || plugin.HasPlayerHandcuffedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchPlayerHandcuffedTyped(payload);
+                plugin.LegacyPlayerHandcuffed?.Invoke(payload);
+            }, "player_handcuffed", eager: false);
+
+    internal void PlayerHandcuffsRemoved(HandcuffsRemovedPostV1 value) =>
+        Deliver(value, static v => new PlayerHandcuffsRemovedEvent(v.Victim.ConnectionId, v.Victim.NetId,
+                v.Victim.PlayerId, v.Victim.Incarnation, (HandcuffsRemovedCause)v.Cause),
+            static plugin => plugin.LegacyPlayerHandcuffsRemoved is not null || plugin.HasPlayerHandcuffsRemovedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchPlayerHandcuffsRemovedTyped(payload);
+                plugin.LegacyPlayerHandcuffsRemoved?.Invoke(payload);
+            }, "player_handcuffs_removed", eager: false);
+
     internal void IntercomUsageStarted(PlayerIdentityV1 value) =>
         Deliver(value, static v => new IntercomUsageStartedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),
             static plugin => plugin.LegacyIntercomUsageStarted is not null || plugin.HasIntercomUsageStartedSubscribers,

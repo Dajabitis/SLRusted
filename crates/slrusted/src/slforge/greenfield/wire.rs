@@ -406,6 +406,34 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct HandcuffedPostV1 {
+    pub(crate) victim: PlayerIdentityV1,
+    pub(crate) attacker: PlayerIdentityV1,
+}
+const _: () = {
+    assert!(core::mem::size_of::<HandcuffedPostV1>() == 48);
+    assert!(core::mem::align_of::<HandcuffedPostV1>() == 8);
+    assert!(core::mem::offset_of!(HandcuffedPostV1, victim) == 0);
+    assert!(core::mem::offset_of!(HandcuffedPostV1, attacker) == 24);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct HandcuffsRemovedPostV1 {
+    pub(crate) victim: PlayerIdentityV1,
+    pub(crate) cause: i32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<HandcuffsRemovedPostV1>() == 32);
+    assert!(core::mem::align_of::<HandcuffsRemovedPostV1>() == 8);
+    assert!(core::mem::offset_of!(HandcuffsRemovedPostV1, victim) == 0);
+    assert!(core::mem::offset_of!(HandcuffsRemovedPostV1, cause) == 24);
+    assert!(core::mem::offset_of!(HandcuffsRemovedPostV1, reserved_tail) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct ItemDropped {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -1003,9 +1031,11 @@ pub(crate) struct Events {
     pub(crate) custom_effect_removed: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
     pub(crate) role_change_completed: Option<unsafe extern "C" fn(*mut c_void, *const RoleChangedV1, *const u8) -> i32>,
     pub(crate) player_died: Option<unsafe extern "C" fn(*mut c_void, *const PlayerDiedV1) -> i32>,
+    pub(crate) player_handcuffed: Option<unsafe extern "C" fn(*mut c_void, *const HandcuffedPostV1) -> i32>,
+    pub(crate) player_handcuffs_removed: Option<unsafe extern "C" fn(*mut c_void, *const HandcuffsRemovedPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 392);
+    assert!(core::mem::size_of::<Events>() == 408);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1054,6 +1084,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, custom_effect_removed) == 368);
     assert!(core::mem::offset_of!(Events, role_change_completed) == 376);
     assert!(core::mem::offset_of!(Events, player_died) == 384);
+    assert!(core::mem::offset_of!(Events, player_handcuffed) == 392);
+    assert!(core::mem::offset_of!(Events, player_handcuffs_removed) == 400);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1091,6 +1123,11 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_handcuff_post_offer(&self) -> bool {
+        self.bytes >= 408
+            && self.player_handcuffed.is_some()
+            && self.player_handcuffs_removed.is_some()
+    }
     pub(crate) fn has_player_outcome_post_offer(&self) -> bool {
         self.bytes >= 392
             && self.role_change_completed.is_some()

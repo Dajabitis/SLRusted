@@ -18,6 +18,11 @@ owner_notification_group! { subscribe_generator_cohort;
     GeneratorActivationStopped, generator_activation_stopped, publish_generator_activation_stopped, project_generator_activation_stopped;
 }
 
+owner_notification_group! { subscribe_handcuff_post;
+    PlayerHandcuffed, player_handcuffed, publish_player_handcuffed, project_player_handcuffed;
+    PlayerHandcuffsRemoved, player_handcuffs_removed, publish_player_handcuffs_removed, project_player_handcuffs_removed;
+}
+
 owner_notification_group! { subscribe_intercom_post;
     IntercomUsageStarted, intercom_usage_started, publish_intercom_usage_started, project_intercom_usage_started;
     IntercomUsageEnded, intercom_usage_ended, publish_intercom_usage_ended;

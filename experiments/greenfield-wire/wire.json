@@ -464,6 +464,8 @@
     "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
     "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
+    "HandcuffedPostV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"]],
+    "HandcuffsRemovedPostV1": [["PlayerIdentityV1","victim"],["i32","cause"],["u32","reserved_tail"]],
     "WarheadStartedPostV1": [["i32","automatic"]],
     "WarheadLeverPostV1": [["PlayerIdentityV1","actor"],["u32","panel"],["i32","enabled"]],
     "WarheadUnlockPostV1": [["PlayerIdentityV1","actor"],["u32","panel"],["u32","reserved_tail"]],
@@ -762,9 +764,12 @@
     {"name":"CustomEffectApplied","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false},
     {"name":"CustomEffectRemoved","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false},
     {"name":"RoleChangeCompleted","shape":"borrowed_utf8","payload":"RoleChangedV1","required":false,"publishes_interest":false},
-    {"name":"PlayerDied","payload":"PlayerDiedV1","required":false,"publishes_interest":false}
+    {"name":"PlayerDied","payload":"PlayerDiedV1","required":false,"publishes_interest":false},
+    {"name":"PlayerHandcuffed","payload":"HandcuffedPostV1","required":false,"publishes_interest":false},
+    {"name":"PlayerHandcuffsRemoved","payload":"HandcuffsRemovedPostV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "handcuff_post": ["PlayerHandcuffed","PlayerHandcuffsRemoved"],
     "player_outcome_post": ["RoleChangeCompleted", "PlayerDied"],
     "custom_effect_post": ["CustomEffectApplied","CustomEffectRemoved"],
     "intercom_post": ["IntercomUsageStarted","IntercomUsageEnded"],
@@ -790,6 +795,7 @@
     ]
   },
   "event_offers": {
+    "HandcuffPost": ["PlayerHandcuffed","PlayerHandcuffsRemoved"],
     "PlayerOutcomePost": ["RoleChangeCompleted", "PlayerDied"],
     "CustomEffectPost": ["CustomEffectApplied","CustomEffectRemoved"],
     "Generator": [

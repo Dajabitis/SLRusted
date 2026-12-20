@@ -1,0 +1,1 @@
+{"id": "witness.local.handcuff-post", "apiVersion": 1, "dependencies": [], "entryAssembly": "HandcuffPostWitness.dll", "entryType": "HandcuffPostIdleWitness"}

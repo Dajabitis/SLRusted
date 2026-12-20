@@ -232,6 +232,21 @@ internal struct GeneratorUnlocked
     [FieldOffset(24)] internal uint GeneratorNetId;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 48)]
+internal struct HandcuffedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Victim;
+    [FieldOffset(24)] internal PlayerIdentityV1 Attacker;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct HandcuffsRemovedPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Victim;
+    [FieldOffset(24)] internal int Cause;
+    [FieldOffset(28)] internal uint ReservedTail;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct ItemDropped
 {
@@ -575,6 +590,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, CustomEffectPostV1*, byte*, int> CustomEffectRemoved;
     internal delegate* unmanaged[Cdecl]<nint, RoleChangedV1*, byte*, int> RoleChangeCompleted;
     internal delegate* unmanaged[Cdecl]<nint, PlayerDiedV1*, int> PlayerDied;
+    internal delegate* unmanaged[Cdecl]<nint, HandcuffedPostV1*, int> PlayerHandcuffed;
+    internal delegate* unmanaged[Cdecl]<nint, HandcuffsRemovedPostV1*, int> PlayerHandcuffsRemoved;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

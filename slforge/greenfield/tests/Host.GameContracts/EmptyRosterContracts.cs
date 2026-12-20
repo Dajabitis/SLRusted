@@ -19,6 +19,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyInventoryStateOffer();
         VerifyWarheadOffer();
         VerifyIntercomOffer();
+        VerifyHandcuffOffer();
         VerifyItemCompletedOffer();
         VerifyCustomEffectPostOffer();
         VerifyBeforeCustomEffectOffer();
@@ -262,6 +263,58 @@ internal static unsafe class EmptyRosterContracts
                 offer.PocketDimensionFailed(token, &subject) == (int)NotificationStatus.HostError,
                 "A copied Pocket pointer accepted a valid row after owner retirement");
             Console.WriteLine("PASS: retired Pocket post offer rejects all three copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyHandcuffOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_HANDCUFF_POST";
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        const nint token = 8657;
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8658, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 407) == 0 && offer.Bytes == 56 &&
+                offer.PlayerHandcuffed == null && offer.PlayerHandcuffsRemoved == null,
+                "Partial Handcuff offer became visible");
+            Check(get(token, &offer, 408) == 0 && offer.Bytes == 408 && offer.PlayerDied == null &&
+                offer.PlayerHandcuffed != null && offer.PlayerHandcuffsRemoved != null,
+                "Full Handcuff offer missing or implicitly enabled an earlier route");
+            var victim = new PlayerIdentityV1 { ConnectionId = 1 };
+            var cuff = new HandcuffedPostV1 { Victim = victim,
+                Attacker = new PlayerIdentityV1 { ConnectionId = -1, Incarnation = 1 } };
+            var release = new HandcuffsRemovedPostV1 { Victim = victim, Cause = -17, ReservedTail = 1 };
+            Check(offer.PlayerHandcuffed(token, &cuff) == (int)NotificationStatus.InvalidInput &&
+                offer.PlayerHandcuffsRemoved(token, &release) == (int)NotificationStatus.InvalidInput,
+                "Handcuff offer accepted malformed actor/padding");
+            cuff.Attacker.Incarnation = 0;
+            release.ReservedTail = 0;
+            Check(offer.PlayerHandcuffed(token, &cuff) == (int)NotificationStatus.Ok &&
+                offer.PlayerHandcuffsRemoved(token, &release) == (int)NotificationStatus.Ok,
+                "Optional actor sentinel or raw Named cause was rejected");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Handcuff owner did not retire");
+            attached = false;
+            Check(offer.PlayerHandcuffed(token, &cuff) == (int)NotificationStatus.HostError &&
+                offer.PlayerHandcuffsRemoved(token, &release) == (int)NotificationStatus.HostError,
+                "Retired owner accepted one of its copied callbacks");
+            Console.WriteLine("PASS: Handcuff short/full offers, malformed payload and two retired callbacks");
         }
         finally
         {

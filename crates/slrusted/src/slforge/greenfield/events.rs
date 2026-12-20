@@ -269,6 +269,22 @@ fn project_pocket_dimension_failed(event: &sl_plugin_api::PocketDimensionFailed)
     post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
 }
 
+fn project_player_handcuffed(event: &sl_plugin_api::PlayerHandcuffed) -> wire::HandcuffedPostV1 {
+    wire::HandcuffedPostV1 {
+        victim: post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        attacker: post_player_identity(event.attacker_connection_id, event.attacker_net_id,
+            event.attacker_player_id, event.attacker_incarnation),
+    }
+}
+
+fn project_player_handcuffs_removed(event: &sl_plugin_api::PlayerHandcuffsRemoved) -> wire::HandcuffsRemovedPostV1 {
+    wire::HandcuffsRemovedPostV1 {
+        victim: post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        cause: event.cause,
+        reserved_tail: 0,
+    }
+}
+
 fn project_intercom_usage_started(event: &sl_plugin_api::IntercomUsageStarted) -> wire::PlayerIdentityV1 {
     post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
 }
