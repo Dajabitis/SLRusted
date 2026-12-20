@@ -2,7 +2,7 @@
 import copy
 import unittest
 from pathlib import Path
-from emit import check_extension, outputs, read, validate
+from emit import check_extension, layout, outputs, read, validate
 
 
 class ContractTest(unittest.TestCase):
@@ -41,7 +41,7 @@ class ContractTest(unittest.TestCase):
             validate(edit)
 
     def test_derived_identifier_collisions_are_rejected(self):
-        for name in ("Events", "Services", "ReadStatus", "Self"):
+        for name in ("Events", "Services", "ReadStatus", "Self", "Option", "LayoutKind"):
             edit = copy.deepcopy(self.spec)
             edit["records"][name] = [["u32", "value"]]
             with self.assertRaisesRegex(ValueError, "record"):
@@ -65,6 +65,21 @@ class ContractTest(unittest.TestCase):
         edit["statuses"]["ReadStatus"]["Unavailable"] = 1
         with self.assertRaisesRegex(ValueError, "duplicate status"):
             validate(edit)
+
+    def test_ads_sequence_cannot_supply_a_new_value_from_old_tail_padding(self):
+        changed = copy.deepcopy(self.spec)
+        name = "FirearmAdsChanged"
+        changed["records"][name].append(["u32", "transition_sequence"])
+        before = layout(self.spec["records"][name])
+        after = layout(changed["records"][name])
+        self.assertEqual(before[1:], (32, 8))
+        self.assertEqual(after[1:], before[1:])
+        self.assertEqual(after[0][-1], 28)
+        with self.assertRaisesRegex(ValueError, "changed published record"):
+            check_extension(self.spec, changed)
+        changed["major"] = 2
+        with self.assertRaisesRegex(ValueError, "different major needs distinct negotiation"):
+            check_extension(self.spec, changed)
 
     def test_pinned_outputs_match_the_contract(self):
         root = Path(__file__).with_name("expected")
