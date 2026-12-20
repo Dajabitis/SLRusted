@@ -15,10 +15,21 @@
       ["i32", "from_locker"],
       ["i32", "reason"],
       ["i32", "cause"]
+    ],
+    "FirearmAdsChanged": [
+      ["u64", "incarnation"],
+      ["i32", "connection"],
+      ["u32", "net"],
+      ["i32", "player"],
+      ["i32", "item_type"],
+      ["u16", "serial"],
+      ["u8", "aimed"],
+      ["u8", "reserved"]
     ]
   },
   "notifications": [
-    {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true}
+    {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true},
+    {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false}
   ],
   "reads": []
 }
