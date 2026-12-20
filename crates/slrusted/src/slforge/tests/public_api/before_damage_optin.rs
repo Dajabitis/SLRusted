@@ -36,6 +36,7 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
         "current56-active" => (ManagedBackend::Greenfield, true, false, Some((56, true, true))),
         "current96-active" => (ManagedBackend::Greenfield, true, false, Some((96, true, true))),
         "current120-active" => (ManagedBackend::Greenfield, true, false, Some((120, true, true))),
+        "current144-active" => (ManagedBackend::Greenfield, true, false, Some((144, true, true))),
         "current56-fault" => (ManagedBackend::Greenfield, true, true, Some((56, true, true))),
         "current56-idle" => (ManagedBackend::Greenfield, true, false, Some((56, true, true))),
         _ => panic!("unexpected case: {case}"),
@@ -45,6 +46,15 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
     assert_eq!(game.runtime.host.is_some(), backend == ManagedBackend::Named);
     assert_eq!(game.runtime.greenfield.as_ref().and_then(|owner| owner.before_damage_probe_offer()), offer);
     assert_eq!(game.server.plugin_events().has_handlers::<BeforeDamage>(), has_policy);
+    if case == "current144-active" {
+        assert_eq!(std::env::var("SLFORGE_PRIVATE_ROUND_COHORT").as_deref(), Ok("1"));
+        assert_eq!(std::env::var("SLFORGE_PRIVATE_BEFORE_DAMAGE").as_deref(), Ok("1"));
+        let bus = game.server.plugin_events();
+        assert!(bus.has_handlers::<sl_plugin_api::RoundStarted>());
+        assert!(bus.has_handlers::<sl_plugin_api::RoundEnded>());
+        assert!(bus.has_handlers::<sl_plugin_api::RoundRestarted>());
+    }
+
     let joined = game.connect();
     game.session.config.spawn_protect.enabled = false;
     game.session.set_role(
