@@ -424,7 +424,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
 internal sealed class PluginEventSubscriptions : IPluginEvents
 {
     private readonly List<IGenerationEventChannel> ownedChannels = [];
-    private readonly IGenerationEventChannel?[] notificationChannels = new IGenerationEventChannel?[PluginNotifications.SlotCount];
+    private readonly IGenerationEventChannel?[] notificationChannels = new IGenerationEventChannel?[PluginNotifications.SealAndGetCount()];
     private readonly object notificationGate = new();
     private readonly Action publishInterest;
     private bool notificationsRetired;

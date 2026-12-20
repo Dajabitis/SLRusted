@@ -1,3 +1,4 @@
+using Example;
 using SLForge.SDK.Events;
 
 internal static unsafe partial class Program
@@ -6,9 +7,10 @@ internal static unsafe partial class Program
 
     private static void DeclaredNotificationTests()
     {
+        NewNotificationsBelongToTheirGeneration();
         NamedNotificationsShareChannels();
         GameProducerAndNamedSubscriptionsShareAds();
-        NewNotificationsBelongToTheirGeneration();
+        ExamplePluginReleasesOnlyItsGeneration();
     }
 
     private static void NamedNotificationsShareChannels()
@@ -43,6 +45,43 @@ internal static unsafe partial class Program
         plugin.ClearEventSubscriptions();
     }
 
+    private static void ExamplePluginReleasesOnlyItsGeneration()
+    {
+        var key = PluginNotifications.FirearmAdsChanged;
+        var aimed = new FirearmAdsChangedEvent(default, 13, 40, true);
+        var lowered = new FirearmAdsChangedEvent(default, 13, 40, false);
+        var old = new AimCounterPlugin();
+        var neighbor = new AimCounterPlugin();
+        old.OnEnabled();
+        neighbor.OnEnabled();
+        old.PublishNotification(key, aimed);
+        old.PublishNotification(key, lowered);
+        neighbor.PublishNotification(key, aimed);
+        Check(old.AimStarts == 1 && neighbor.AimStarts == 1, "the example counts committed aim starts, not aim stops");
+
+        var oldLifetime = old.LifetimeToken;
+        old.CancelLifetime();
+        old.OnDisabled();
+        old.ClearEventSubscriptions();
+        Check(oldLifetime.IsCancellationRequested && !old.HasSubscribers(key) &&
+            !neighbor.LifetimeToken.IsCancellationRequested && neighbor.HasSubscribers(key),
+            "SDK retirement cancels only the old lifetime and releases its generation-owned subscription");
+
+        var next = new AimCounterPlugin();
+        next.OnEnabled();
+        old.PublishNotification(key, aimed);
+        next.PublishNotification(key, aimed);
+        neighbor.PublishNotification(key, aimed);
+        Check(old.AimStarts == 1 && next.AimStarts == 1 && neighbor.AimStarts == 2,
+            "a fresh plugin instance starts at zero while the retired instance receives nothing");
+        next.CancelLifetime();
+        next.OnDisabled();
+        next.ClearEventSubscriptions();
+        neighbor.CancelLifetime();
+        neighbor.OnDisabled();
+        neighbor.ClearEventSubscriptions();
+    }
+
     private static void GameProducerAndNamedSubscriptionsShareAds()
     {
         var current = new CountingPlugin();
@@ -70,10 +109,11 @@ internal static unsafe partial class Program
 
     private static void NewNotificationsBelongToTheirGeneration()
     {
-        var signal = PluginNotifications.Declare<NotificationProbe>("declared signal");
-        var otherSignal = PluginNotifications.Declare<NotificationProbe>("second signal", publishesInterest: false);
-        var unused = PluginNotifications.Declare<NotificationProbe>("unused signal");
+        var signal = new PluginNotification<NotificationProbe>("declared signal");
+        var otherSignal = new PluginNotification<NotificationProbe>("second signal", publishesInterest: false);
+        var unused = new PluginNotification<NotificationProbe>("unused signal");
         var plugin = new CountingPlugin();
+        Expect<InvalidOperationException>(() => new PluginNotification<NotificationProbe>("too late"));
         var neighbor = new CountingPlugin();
         var scope = (PluginEventSubscriptions)plugin.Events;
         var neighborScope = (PluginEventSubscriptions)neighbor.Events;
