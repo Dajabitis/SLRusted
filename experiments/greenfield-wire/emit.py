@@ -67,7 +67,7 @@ def service_rows(spec):
 
 def validate(spec):
     common = {"major", "records", "notifications", "statuses"}
-    require(set(spec) - {"managed_prefix", "owner_notification_groups", "commands"} in (common | {"reads"}, common | {"services"}), "contract keys")
+    require(set(spec) - {"managed_prefix", "owner_notification_groups", "event_offers", "commands"} in (common | {"reads"}, common | {"services"}), "contract keys")
     require(type(spec["major"]) is int and 0 < spec["major"] <= 0xffffffff, "major")
     statuses = spec["statuses"]
     required_families = {"NotificationStatus", "ReadStatus"}
@@ -136,6 +136,32 @@ def validate(spec):
                     f"signature of {name}")
             names.add(name)
     owner_groups(spec)
+    event_offers(spec)
+
+
+
+def event_offers(spec):
+    """Cold optional groups; derive the end of each all-or-none prefix from wire order."""
+    offers = spec.get("event_offers", {})
+    require(isinstance(offers, dict), "event offers")
+    slots = {row["name"]: (i, row) for i, row in enumerate(spec["notifications"])}
+    seen = set()
+    for name, members in offers.items():
+        require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name), "event offer name")
+        require(isinstance(members, list) and members, "event offer members")
+        positions = []
+        for slot in members:
+            require(isinstance(slot, str) and slot in slots and slot not in seen,
+                    "unknown or duplicate event offer member")
+            index, row = slots[slot]
+            require(index >= 6 and not row["required"] and (row.get("shape") == "owner_notification"
+                    or ("payload" in row and row.get("publishes_interest") is False)),
+                    "event offer must be an appended optional non-interest notification")
+            seen.add(slot)
+            positions.append(index)
+        require(positions == list(range(positions[0], positions[0] + len(positions))),
+                "event offer must keep contiguous wire order")
+    return {name: (8 + 8 * (slots[members[-1]][0] + 1), members) for name, members in offers.items()}
 
 
 def owner_groups(spec):
@@ -248,6 +274,10 @@ def managed_view(spec):
     view = {"major": spec["major"], "records": {k: v for k, v in spec["records"].items() if k in records},
             "statuses": statuses, "notifications": notifications, "services": services}
     check_extension(view, spec)
+    if "event_offers" in spec:
+        names = {row["name"] for row in notifications}
+        view["event_offers"] = {name: members for name, members in spec["event_offers"].items()
+                                if all(member in names for member in members)}
     return view
 
 
@@ -386,6 +416,15 @@ def render_tables(spec):
                  "        " + (" && ".join(required_rust) or "true"), "    }", "}", ""]
         cs += [f'    internal const uint ContractMajor = {spec["major"]};',
                "    internal readonly bool HasRequired => " + (" && ".join(required_cs) or "true") + ";", "}", ""]
+    offers = event_offers(spec)
+    if offers:
+        rust += ["impl Events {"]
+        for name, (end, members) in offers.items():
+            rust += [f"    pub(crate) fn has_{snake(name)}_offer(&self) -> bool {{",
+                     f"        self.bytes >= {end}"]
+            rust += [f"            && self.{snake(member)}.is_some()" for member in members]
+            rust += ["    }"]
+        rust += ["}", ""]
     major = spec["major"]
     rp += ["pub(crate) fn services() -> Services {", "    Services {",
            f"        bytes: core::mem::size_of::<Services>() as u32,", f"        major: {major},"]
@@ -398,7 +437,13 @@ def render_tables(spec):
     for row in spec["notifications"]:
         target = "null" if row.get("shape") == "staged_decision" else f'&GameIngress.{row["name"]}'
         cp.append(f'        {row["name"]} = {target},')
-    cp += ["    };", "}", ""]
+    cp += ["    };"]
+    for name, (end, members) in offers.items():
+        cp += ["", f"    internal static nuint Offer{name}(ref Events events, bool enabled, nuint capacity)",
+               "    {", f"        if (enabled && capacity >= {end}) return {end};"]
+        cp += [f"        events.{member} = null;" for member in members]
+        cp += ["        return 0;", "    }"]
+    cp += ["}", ""]
     return {name: "\n".join(lines).encode("utf-8") for name, lines in
             (("wire.rs", rust), ("Wire.cs", cs), ("provider.rs", rp), ("EventProvider.cs", cp))}
 

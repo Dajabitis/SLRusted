@@ -739,6 +739,34 @@
       "GeneratorActivationStopped"
     ]
   },
+  "event_offers": {
+    "Generator": [
+      "GeneratorStarted",
+      "GeneratorEngaged",
+      "GeneratorUnlocked",
+      "GeneratorDoorToggled",
+      "GeneratorActivationStopped"
+    ],
+    "Facility": [
+      "DoorInteracted",
+      "ElevatorUsed",
+      "LockerToggled"
+    ],
+    "Round": [
+      "RoundStarted",
+      "RoundEnded",
+      "RoundRestarted"
+    ],
+    "Arrival": [
+      "PlayerAdded",
+      "PlayerJoined"
+    ],
+    "Scp914Post": [
+      "Scp914Activated",
+      "Scp914KnobChanged",
+      "Scp914CycleCompleted"
+    ]
+  },
   "services": [
     {
       "name": "TryGetEffectiveViewPosition",

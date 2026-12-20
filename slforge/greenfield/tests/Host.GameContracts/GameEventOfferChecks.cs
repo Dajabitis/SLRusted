@@ -8,6 +8,17 @@ internal static unsafe class GameEventOfferChecks
 {
     internal static void Verify(nint liveToken, bool hasInterestPublisher)
     {
+        Events isolated = EventProvider.Create();
+        if (EventProvider.OfferGenerator(ref isolated, false, 184) != 0 ||
+            EventProvider.OfferFacility(ref isolated, true, 119) != 0 ||
+            EventProvider.OfferRound(ref isolated, false, 184) != 0 ||
+            EventProvider.OfferArrival(ref isolated, false, 184) != 0 ||
+            EventProvider.OfferScp914Post(ref isolated, true, 184) != 184 ||
+            isolated.GeneratorStarted != null || isolated.DoorInteracted != null ||
+            isolated.RoundStarted != null || isolated.PlayerJoined != null ||
+            isolated.Scp914Activated == null || isolated.Scp914KnobChanged == null ||
+            isolated.Scp914CycleCompleted == null || isolated.BeforeDamage != null)
+            throw new InvalidOperationException("High offer enabled unrelated slots or accepted an incomplete cohort.");
         delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
         delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> notify = &GameIngress.FirearmAdsChanged;
         FirearmAdsChanged badRow = default;
@@ -23,8 +34,8 @@ internal static unsafe class GameEventOfferChecks
         dropped.Reason = 10;
         if (drop(liveToken, &dropped) != (int)NotificationStatus.InvalidInput)
             throw new InvalidOperationException("Bad drop reason accepted.");
-        byte* buffer = stackalloc byte[112];
-        var bytes = new Span<byte>(buffer, 112);
+        byte* buffer = stackalloc byte[192];
+        var bytes = new Span<byte>(buffer, 192);
         bytes.Fill(0x5c);
         if (get(liveToken, null, 24) != (int)GameOwnerStatus.InvalidOutput ||
             get(0, buffer, 24) != (int)GameOwnerStatus.UnknownOwner)
@@ -33,7 +44,7 @@ internal static unsafe class GameEventOfferChecks
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.InvalidOutput)
                 throw new InvalidOperationException("Offered prefix without the required slot.");
         CheckCanary(bytes, 0);
-        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 55, 56, 64, 88, 95, 96, 112 })
+        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40, 47, 48, 55, 56, 64, 88, 95, 96, 112, 119, 120, 143, 144, 159, 160, 183, 184, 192 })
         {
             bytes.Fill(0x5c);
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.Ok)

@@ -32,4 +32,50 @@ internal static unsafe class EventProvider
         Scp914KnobChanged = &GameIngress.Scp914KnobChanged,
         Scp914CycleCompleted = &GameIngress.Scp914CycleCompleted,
     };
+
+    internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 96) return 96;
+        events.GeneratorStarted = null;
+        events.GeneratorEngaged = null;
+        events.GeneratorUnlocked = null;
+        events.GeneratorDoorToggled = null;
+        events.GeneratorActivationStopped = null;
+        return 0;
+    }
+
+    internal static nuint OfferFacility(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 120) return 120;
+        events.DoorInteracted = null;
+        events.ElevatorUsed = null;
+        events.LockerToggled = null;
+        return 0;
+    }
+
+    internal static nuint OfferRound(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 144) return 144;
+        events.RoundStarted = null;
+        events.RoundEnded = null;
+        events.RoundRestarted = null;
+        return 0;
+    }
+
+    internal static nuint OfferArrival(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 160) return 160;
+        events.PlayerAdded = null;
+        events.PlayerJoined = null;
+        return 0;
+    }
+
+    internal static nuint OfferScp914Post(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 184) return 184;
+        events.Scp914Activated = null;
+        events.Scp914KnobChanged = null;
+        events.Scp914CycleCompleted = null;
+        return 0;
+    }
 }

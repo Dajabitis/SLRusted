@@ -20,48 +20,17 @@ public static unsafe partial class GameIngress
                 return (int)GameOwnerStatus.InternalError;
             if (output == null || capacity < 8) return (int)GameOwnerStatus.InvalidOutput;
 
-            bool cohort = owner.GeneratorCohortEnabled && capacity >= 96;
-            bool facility = owner.FacilityCohortEnabled && capacity >= 120;
-            bool round = owner.RoundCohortEnabled && capacity >= 144;
-            // Never advertise a fragment of the private cohort or change the default 56-byte table.
-            bool arrival = owner.ArrivalEnabled && capacity >= 160;
-            bool scp914 = owner.Scp914PostEnabled && capacity >= 184;
-            nuint bound = scp914 ? (nuint)184 : arrival ? (nuint)160 : round ? (nuint)144 : facility ? (nuint)120 : cohort ? (nuint)96 : (nuint)56;
+            Events advertised = EventProvider.Create();
+            nuint bound = 56;
+            static nuint Max(nuint a, nuint b) => a > b ? a : b;
+            bound = Max(bound, EventProvider.OfferGenerator(ref advertised, owner.GeneratorCohortEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferFacility(ref advertised, owner.FacilityCohortEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferRound(ref advertised, owner.RoundCohortEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferArrival(ref advertised, owner.ArrivalEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferScp914Post(ref advertised, owner.Scp914PostEnabled, capacity));
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
-            Events advertised = EventProvider.Create();
             if (owner.BeforeDamageEnabled && used >= 56) advertised.BeforeDamage = &BeforeDamage;
-            if (!cohort)
-            {
-                advertised.GeneratorStarted = null;
-                advertised.GeneratorEngaged = null;
-                advertised.GeneratorUnlocked = null;
-                advertised.GeneratorDoorToggled = null;
-                advertised.GeneratorActivationStopped = null;
-            }
-            if (!facility)
-            {
-                advertised.DoorInteracted = null;
-                advertised.ElevatorUsed = null;
-                advertised.LockerToggled = null;
-            }
-            if (!round)
-            {
-                advertised.RoundStarted = null;
-                advertised.RoundEnded = null;
-                advertised.RoundRestarted = null;
-            }
-            if (!arrival)
-            {
-                advertised.PlayerAdded = null;
-                advertised.PlayerJoined = null;
-            }
-            if (!scp914)
-            {
-                advertised.Scp914Activated = null;
-                advertised.Scp914KnobChanged = null;
-                advertised.Scp914CycleCompleted = null;
-            }
             if (owner.EventInterest is null) advertised.PlayerHealed = null;
             Events prefix = default;
             Buffer.MemoryCopy(&advertised, &prefix, (long)sizeof(Events), (long)used);

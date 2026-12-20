@@ -711,3 +711,37 @@ impl Services {
         true
     }
 }
+
+impl Events {
+    pub(crate) fn has_generator_offer(&self) -> bool {
+        self.bytes >= 96
+            && self.generator_started.is_some()
+            && self.generator_engaged.is_some()
+            && self.generator_unlocked.is_some()
+            && self.generator_door_toggled.is_some()
+            && self.generator_activation_stopped.is_some()
+    }
+    pub(crate) fn has_facility_offer(&self) -> bool {
+        self.bytes >= 120
+            && self.door_interacted.is_some()
+            && self.elevator_used.is_some()
+            && self.locker_toggled.is_some()
+    }
+    pub(crate) fn has_round_offer(&self) -> bool {
+        self.bytes >= 144
+            && self.round_started.is_some()
+            && self.round_ended.is_some()
+            && self.round_restarted.is_some()
+    }
+    pub(crate) fn has_arrival_offer(&self) -> bool {
+        self.bytes >= 160
+            && self.player_added.is_some()
+            && self.player_joined.is_some()
+    }
+    pub(crate) fn has_scp914_post_offer(&self) -> bool {
+        self.bytes >= 184
+            && self.scp914_activated.is_some()
+            && self.scp914_knob_changed.is_some()
+            && self.scp914_cycle_completed.is_some()
+    }
+}

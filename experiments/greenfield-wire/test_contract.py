@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from emit import CONSUMERS, check_extension, layout, main, managed_view, outputs, read, validate
+from emit import CONSUMERS, event_offers, check_extension, layout, main, managed_view, outputs, read, validate
 
 
 class ContractTest(unittest.TestCase):
@@ -24,6 +24,8 @@ class ContractTest(unittest.TestCase):
                 self.assertTrue(retained_names.issuperset(members), group)
         if not old["owner_notification_groups"]:
             del old["owner_notification_groups"]
+        old["event_offers"] = {name: members for name, members in old.get("event_offers", {}).items()
+                               if retained_names.issuperset(members)}
         retained_records = managed_view(dict(old, managed_prefix={
             "notifications": old["notifications"][-1]["name"],
             "services": old["services"][-1]["name"],
@@ -31,6 +33,29 @@ class ContractTest(unittest.TestCase):
         for name in {row["payload"] for row in removed if "payload" in row} - retained_records.keys():
             del old["records"][name]
         return old
+
+    def test_existing_offers_preserve_wire_and_exact_cold_pointer_checks(self):
+        old = copy.deepcopy(self.spec)
+        del old["event_offers"]
+        check_extension(old, self.spec)
+        plain, generated = outputs(old), outputs(self.spec)
+        for file in ("Wire.cs", "provider.rs", "notification_routes.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(plain[file], generated[file], file)
+        offers = event_offers(self.spec)
+        self.assertEqual({name: end for name, (end, _) in offers.items()},
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184})
+        for name, (end, members) in offers.items():
+            body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
+            self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
+            self.assertEqual([line.split(".")[1].split()[0] for line in body.splitlines() if " = null;" in line],
+                             members)
+        self.assertIn(b"BeforeDamage = null,", generated["EventProvider.cs"])
+        self.assertTrue(generated["wire.rs"].startswith(plain["wire.rs"]))
+        for replacement in (["BeforeDamage"], ["Scp914KnobChanged", "Scp914Activated"]):
+            malformed = copy.deepcopy(self.spec)
+            malformed["event_offers"]["Scp914Post"] = replacement
+            with self.assertRaises(ValueError):
+                outputs(malformed)
 
     def prefix_before_round(self):
         return self.notification_prefix(14)
@@ -80,25 +105,14 @@ class ContractTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         host = root / "slforge/greenfield/SLForge.Host.Game"
         advertisement = (host / "GetGameEvents.cs").read_text()
-        self.assertIn("bool arrival = owner.ArrivalEnabled && capacity >= 160;", advertisement)
-        self.assertIn("arrival ? (nuint)160 : round ? (nuint)144 : facility ? (nuint)120 : cohort ? (nuint)96 : (nuint)56",
-                      advertisement)
-        for flag, slots in (
-            ("cohort", ("GeneratorStarted", "GeneratorEngaged", "GeneratorUnlocked",
-                        "GeneratorDoorToggled", "GeneratorActivationStopped")),
-            ("facility", ("DoorInteracted", "ElevatorUsed", "LockerToggled")),
-            ("round", ("RoundStarted", "RoundEnded", "RoundRestarted")),
-            ("arrival", tuple(names)),
-        ):
-            block = advertisement.split(f"if (!{flag})", 1)[1].split("}", 1)[0]
-            for slot in slots:
-                self.assertIn(f"advertised.{slot} = null;", block)
+        self.assertIn("EventProvider.OfferArrival(ref advertised, owner.ArrivalEnabled, capacity)", advertisement)
+        self.assertIn("nuint bound = 56;", advertisement)
         self.assertIn('ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable('
                       '"SLFORGE_PRIVATE_PLAYER_ARRIVAL") == "1";', (host / "GameHost.cs").read_text())
         startup = (root / "crates/slrusted/src/slforge/greenfield/startup.rs").read_text()
         self.assertIn('let arrival_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_ARRIVAL")', startup)
-        self.assertIn("if arrival_requested && (events.bytes < 160 || events.player_added.is_none() || "
-                      "events.player_joined.is_none())", startup)
+        self.assertIn("if arrival_requested && !events.has_arrival_offer()", startup)
+
 
     def test_scp914_post_is_a_strict_independent_184_byte_tail(self):
         old = self.notification_prefix(19)
@@ -138,19 +152,20 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(rendered[filename], prior[filename])
         host = Path(__file__).resolve().parents[2] / "slforge/greenfield/SLForge.Host.Game"
         advert = (host / "GetGameEvents.cs").read_text()
-        self.assertIn("bool scp914 = owner.Scp914PostEnabled && capacity >= 184;", advert)
-        self.assertIn("nuint bound = scp914 ? (nuint)184 : arrival ? (nuint)160", advert)
+        self.assertIn("EventProvider.OfferScp914Post(ref advertised, owner.Scp914PostEnabled, capacity)", advert)
         for name in names:
-            self.assertIn(f"advertised.{name} = null;", advert.split("if (!scp914)")[1].split("}")[0])
+            self.assertIn(f"events.{name} = null;".encode(), rendered["EventProvider.cs"])
         ingress = (host / "Scp914PostIngress.cs").read_text()
         self.assertEqual(ingress.count("nullable: false"), 2)
         self.assertEqual(ingress.count("nullable: true"), 1)
         self.assertIn("connection == -1 && net == 0 && player == 0 && incarnation == 0", ingress)
         startup = (host.parents[2] / "crates/slrusted/src/slforge/greenfield/startup.rs").read_text()
         gate = startup.split("if scp914_requested &&", 1)[1].split("return Err", 1)[0]
-        self.assertIn("events.bytes < 184", gate)
+        self.assertIn("!events.has_scp914_post_offer()", gate)
+        gate = wire.decode().split("fn has_scp914_post_offer", 1)[1].split("}", 1)[0]
+        self.assertIn("self.bytes >= 184", gate)
         for name in ("scp914_activated", "scp914_knob_changed", "scp914_cycle_completed"):
-            self.assertIn(f"events.{name}.is_none()", gate)
+            self.assertIn(f"self.{name}.is_some()", gate)
         self.assertLess(startup.index("if scp914_requested &&"), startup.index("events::subscribe_scp914_post"))
 
     def test_round_tail_has_two_typed_rows_and_a_nonproof_owner_signal(self):
@@ -244,6 +259,7 @@ class ContractTest(unittest.TestCase):
         historical["owner_notification_groups"] = {
             "generator_cohort": self.spec["owner_notification_groups"]["generator_cohort"]
         }
+        historical.pop("event_offers", None)  # Original frozen generator predates cold offer glue.
         original = copy.deepcopy(historical)
         del original["owner_notification_groups"]
         check_extension(original, self.spec)

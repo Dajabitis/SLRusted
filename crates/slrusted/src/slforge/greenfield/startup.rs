@@ -178,24 +178,22 @@ impl ManagedRuntime {
         if events.firearm_ads_changed.is_none() {
             return Err("this greenfield configuration requires committed firearm ADS".into());
         }
-        if generator_requested && !complete_generator_cohort(&events) {
+        if generator_requested && !events.has_generator_offer() {
             return Err("private Greenfield generator cohort requested but its full event prefix is unsupported".into());
         }
-        if facility_requested && !complete_facility_cohort(&events) {
+        if facility_requested && !events.has_facility_offer() {
             return Err("private Greenfield facility cohort requested but its full event prefix is unsupported".into());
         }
         if damage_requested && (events.bytes < 56 || events.before_damage.is_none()) {
             return Err("explicit Greenfield BeforeDamage unsupported: expected negotiated >=56 and non-null +40".into());
         }
-        if scp914_requested && (events.bytes < 184 || events.scp914_activated.is_none()
-            || events.scp914_knob_changed.is_none() || events.scp914_cycle_completed.is_none())
-        {
+        if scp914_requested && !events.has_scp914_post_offer() {
             return Err("private Greenfield SCP-914 post cohort requested but its full event prefix is unsupported".into());
         }
-        if arrival_requested && (events.bytes < 160 || events.player_added.is_none() || events.player_joined.is_none()) {
+        if arrival_requested && !events.has_arrival_offer() {
             return Err("private Greenfield player arrival requested but its full event prefix is unsupported".into());
         }
-        if round_requested && !complete_round_cohort(&events) {
+        if round_requested && !events.has_round_offer() {
             return Err("private Greenfield round cohort requested but its full event prefix is unsupported".into());
         }
         if events.player_healed.is_some() {
@@ -486,25 +484,6 @@ mod tests {
     }
 }
 
-fn complete_round_cohort(table: &wire::Events) -> bool {
-    table.bytes >= 144 && table.round_started.is_some()
-        && table.round_ended.is_some() && table.round_restarted.is_some()
-}
-
-fn complete_facility_cohort(table: &wire::Events) -> bool {
-    table.bytes >= 120 && table.door_interacted.is_some()
-        && table.elevator_used.is_some() && table.locker_toggled.is_some()
-}
-
-fn complete_generator_cohort(table: &wire::Events) -> bool {
-    table.bytes >= 96
-        && table.generator_started.is_some()
-        && table.generator_engaged.is_some()
-        && table.generator_unlocked.is_some()
-        && table.generator_door_toggled.is_some()
-        && table.generator_activation_stopped.is_some()
-}
-
 #[cfg(test)]
 mod generator_cohort_tests {
     use super::*;
@@ -522,18 +501,18 @@ mod generator_cohort_tests {
         for bytes in [40, 48, 56, 96, 120, 128, 136, 144] {
             table.bytes = bytes;
             let bound = unsafe { prefix::bind_events((&raw const table).cast(), extent) }.unwrap();
-            assert_eq!(complete_round_cohort(&bound), bytes == 144);
-            assert!(!complete_facility_cohort(&bound));
-            assert!(!complete_generator_cohort(&bound));
+            assert_eq!(bound.has_round_offer(), bytes == 144);
+            assert!(!bound.has_facility_offer());
+            assert!(!bound.has_generator_offer());
         }
         table.round_started = None;
-        assert!(!complete_round_cohort(&table));
+        assert!(!table.has_round_offer());
         table.round_started = Some(unused);
         table.round_ended = None;
-        assert!(!complete_round_cohort(&table));
+        assert!(!table.has_round_offer());
         table.round_ended = Some(unused);
         table.round_restarted = None;
-        assert!(!complete_round_cohort(&table));
+        assert!(!table.has_round_offer());
     }
 
     #[test]
@@ -547,17 +526,17 @@ mod generator_cohort_tests {
         for bytes in [40, 48, 56, 96, 104, 112, 120] {
             table.bytes = bytes;
             let bound = unsafe { prefix::bind_events((&raw const table).cast(), extent) }.unwrap();
-            assert_eq!(complete_facility_cohort(&bound), bytes == 120);
-            assert!(!complete_generator_cohort(&bound), "independent capability");
+            assert_eq!(bound.has_facility_offer(), bytes == 120);
+            assert!(!bound.has_generator_offer(), "independent capability");
         }
         table.door_interacted = None;
-        assert!(!complete_facility_cohort(&table));
+        assert!(!table.has_facility_offer());
         table.door_interacted = Some(unused);
         table.elevator_used = None;
-        assert!(!complete_facility_cohort(&table));
+        assert!(!table.has_facility_offer());
         table.elevator_used = Some(unused);
         table.locker_toggled = None;
-        assert!(!complete_facility_cohort(&table));
+        assert!(!table.has_facility_offer());
     }
 
     #[test]
@@ -577,22 +556,22 @@ mod generator_cohort_tests {
         for bytes in [40, 48, 56, 64, 72, 80, 88, 96] {
             table.bytes = bytes;
             let bound = unsafe { prefix::bind_events((&raw const table).cast(), extent) }.unwrap();
-            assert_eq!(complete_generator_cohort(&bound), bytes == 96);
+            assert_eq!(bound.has_generator_offer(), bytes == 96);
         }
         table.generator_started = None;
-        assert!(!complete_generator_cohort(&table));
+        assert!(!table.has_generator_offer());
         table.generator_started = Some(unused);
         table.generator_engaged = None;
-        assert!(!complete_generator_cohort(&table));
+        assert!(!table.has_generator_offer());
         table.generator_engaged = Some(unused);
         table.generator_unlocked = None;
-        assert!(!complete_generator_cohort(&table));
+        assert!(!table.has_generator_offer());
         table.generator_unlocked = Some(unused);
         table.generator_door_toggled = None;
-        assert!(!complete_generator_cohort(&table));
+        assert!(!table.has_generator_offer());
         table.generator_door_toggled = Some(unused);
         table.generator_activation_stopped = None;
-        assert!(!complete_generator_cohort(&table));
+        assert!(!table.has_generator_offer());
         table.generator_activation_stopped = Some(unused);
     }
 }
