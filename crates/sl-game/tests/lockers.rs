@@ -3,6 +3,7 @@
 //! wall medkits opened by anyone, and what waits for a named door spawned when it opens. Needs
 //! the extracted data (skipped otherwise).
 
+#[path = "locker_fixtures/mod.rs"]
 mod locker_fixtures;
 
 use std::collections::HashMap;
@@ -51,6 +52,13 @@ fn select(session: &mut Session, serial: u16, players: &Players, world: &mut Wor
 
 #[test]
 fn lockers_pedestals_and_door_spawns() {
+    observe_locker_route(false, |_, _, _| {});
+}
+
+pub fn observe_locker_route(
+    paired: bool,
+    mut hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::LockerToggled>),
+) {
     let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
     let root = pinned.as_ref().map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
@@ -580,6 +588,12 @@ fn lockers_pedestals_and_door_spawns() {
     select(&mut session, 0, &players, &mut world);
     let at = session.lockers().chamber_point(medkit, chamber).unwrap();
     session.teleport(1, at, &mut server, 31.0);
+    // Previous cabinet cases are unrelated to the selected stock medkit. Drain
+    // them before installing the paired managed owner; do not score them as a toggle.
+    if paired {
+        session.update_with_simulation(&players, &mut world, &mut server, &[], 31.0, 31.0, 0.0);
+    }
+    hook(&mut server, "start", None);
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = observed.clone();
     server.plugin_events().subscribe::<sl_plugin_api::LockerToggled>(move |event| {
@@ -592,6 +606,7 @@ fn lockers_pedestals_and_door_spawns() {
     ));
     let opened = session.locker_interact(1, medkit, chamber, &mut world, &mut server, 31.0);
     assert!(observed.lock().unwrap().is_empty(), "before the first owner drain");
+    hook(&mut server, "before", None);
     assert!(
         matches!(opened, LockerInteraction::Toggled { open: true, .. }),
         "{opened:?}"
@@ -656,6 +671,9 @@ fn lockers_pedestals_and_door_spawns() {
     for now in [32.0, 32.125] {
         session.update_with_simulation(&players, &mut world, &mut server, &[], now, now, 0.125);
         assert_eq!(observed.lock().unwrap().as_slice(), &[expected]);
+        if now == 32.0 { hook(&mut server, "first", Some(expected)); }
+        else { hook(&mut server, "repeat", None); }
     }
     println!("FACILITY_NATIVE_ROUTE kind=28 first_owner_tick=32 payload={expected:?}");
+    hook(&mut server, "stop", None);
 }

@@ -34,6 +34,12 @@ const THROWER: i32 = 1;
 
 #[test]
 fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
+    observe_elevator_routes(|_, _, _| {});
+}
+
+pub fn observe_elevator_routes(
+    mut hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::ElevatorUsed>),
+) {
     let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
     let root = pinned.as_ref().map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
@@ -224,6 +230,7 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
     server.plugin_events().subscribe::<sl_plugin_api::ElevatorUsed>(move |event| {
         output.lock().unwrap().push(*event);
     }).unwrap();
+    hook(&mut server, "start", None);
     for (ride, rate) in [60.0, 24.0, 120.0].into_iter().enumerate() {
         let dt = 1.0 / rate;
         let (door, start_at) = session.elevators().chamber(0).unwrap();
@@ -251,6 +258,7 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
             elevator_net_id: door, collider_id: -1,
         };
         assert!(elevator_event.net_id != 0 && elevator_event.player_incarnation != 0);
+        hook(&mut server, "before", None);
         let mut first_tick = true;
 
         let mut primed = None;
@@ -388,8 +396,12 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
             if first_tick {
                 println!("FACILITY_NATIVE_ROUTE kind=27 ride={ride} first_owner_tick={t} payload={elevator_event:?}");
                 first_tick = false;
+                drop(routes);
+                hook(&mut server, "first", Some(elevator_event));
+            } else {
+                drop(routes);
+                hook(&mut server, "repeat", None);
             }
-            drop(routes);
             let at = session.elevators().chamber(0).unwrap().1;
             let seq = session.elevators().states()[0].1;
             departed |= seq == Sequence::MovingAway;
@@ -518,6 +530,7 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
         "decoded {wire_updates} pickup RPCs and one HE effect at {:?}",
         blasts[0]
     );
+    hook(&mut server, "stop", None);
 }
 
 /// The look angle is synced relative to the waypoint the player stands in
