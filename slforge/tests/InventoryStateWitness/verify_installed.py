@@ -39,6 +39,9 @@ def score(root, case):
     native = []
     observed_phases = []
     for line in text.splitlines():
+        prefix = f"test {CASE} ... "
+        if not observed_phases and line.startswith(prefix + "INVENTORY_STATE_PHASE "):
+            line = line.removeprefix(prefix)
         if line.startswith("INVENTORY_STATE_PHASE "):
             observed_phases.append((line.removeprefix("INVENTORY_STATE_PHASE "), []))
         elif line.startswith("INVENTORY_STATE_NATIVE "):
