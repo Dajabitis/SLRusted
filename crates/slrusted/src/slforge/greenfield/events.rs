@@ -5,6 +5,16 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use slforge_inprocess::production::OwnerCallbacks;
 
+#[cfg(test)]
+thread_local! {
+    static ADS_CROSSINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::slforge) fn take_ads_crossings() -> usize {
+    ADS_CROSSINGS.with(|count| count.replace(0))
+}
+
 fn payload(event: &FirearmAdsChanged) -> Option<wire::FirearmAdsChanged> {
     if event.connection_id < 0 || event.net_id == 0 || event.player_incarnation == 0 {
         return None;
@@ -32,8 +42,12 @@ pub(super) unsafe fn publish_firearm_ads(
 ) -> Result<(), String> {
     let Some(notify) = events.firearm_ads_changed else { return Ok(()) };
     let Some(payload) = payload(event) else { return Ok(()) };
-    // SAFETY: the owner guard stays live across the call; the receiver borrows the stack payload.
-    let status = callbacks.with_call(|| unsafe { notify(context, &payload) })?;
+    let status = callbacks.with_call(|| {
+        #[cfg(test)]
+        ADS_CROSSINGS.with(|count| count.set(count.get() + 1));
+        // SAFETY: the owner guard stays live across the call; the receiver borrows the stack payload.
+        unsafe { notify(context, &payload) }
+    })?;
     if status == wire::NotificationStatus::Ok as i32 {
         Ok(())
     } else {

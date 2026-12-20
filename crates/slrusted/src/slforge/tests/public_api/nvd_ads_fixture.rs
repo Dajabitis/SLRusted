@@ -2,6 +2,9 @@
 use super::*;
 use sl_game::firearms::{FirearmTemplates, write_autosync};
 
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod ads_empty_boot;
+
 const PILOT: &str = "example.nvd-ads-pilot";
 const WAITING: &str = "NVD ADS: waiting (0).";
 const NOT_ENROLLED: &str = "NVD ADS: not enrolled.";

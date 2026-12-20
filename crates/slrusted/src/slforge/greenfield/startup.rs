@@ -37,6 +37,7 @@ pub(in crate::slforge) struct ManagedRuntime {
     bound: Option<Arc<wire::Events>>,
     lifetime: Option<Arc<()>>,
     routes: Vec<SubscriptionId>,
+    sealed_empty_ads_roster: bool,
     loader: AssemblyDelegateLoader,
     flush_interest: Option<ManagedFunction<FlushInterest>>,
     last_flush_error: Option<i32>,
@@ -77,7 +78,7 @@ impl ManagedRuntime {
         Ok(Self {
             callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
             start, get, stop, bound: None, lifetime: None, routes: Vec::new(),
-            loader, flush_interest: None, last_flush_error: None,
+            loader, flush_interest: None, last_flush_error: None, sealed_empty_ads_roster: false,
             state: ManagedState::NotStarted,
         })
     }
@@ -153,9 +154,15 @@ impl ManagedRuntime {
         let lifetime = Arc::new(());
         let scope = Arc::downgrade(&lifetime);
         self.lifetime = Some(lifetime);
+        // The exact managed owner has started and acknowledged its cost sink. Only a
+        // positive proof that its roster is empty AND sealed can omit the managed route.
+        // SAFETY: this optional cold entry belongs to the validated producer of this table.
+        self.sealed_empty_ads_roster = unsafe { seal_empty_ads_roster(&events, self.events.token()) };
         // Keep each successful subscription immediately, including when a later registration fails.
-        self.routes.push(unsafe { subscribe_ads(bus, self.callbacks.view(), &events,
-            self.events.token(), scope.clone()) }?);
+        if !self.sealed_empty_ads_roster {
+            self.routes.push(unsafe { subscribe_ads(bus, self.callbacks.view(), &events,
+                self.events.token(), scope.clone()) }?);
+        }
         if let Some(id) = unsafe {
             events::subscribe_healed(bus, self.callbacks.view(), &events, &self.events, scope)
         }? {
@@ -166,7 +173,12 @@ impl ManagedRuntime {
     }
 
     pub(in crate::slforge) fn routes_label(&self) -> &'static str {
-        if self.flush_interest.is_some() { "ADS and PlayerHealed" } else { "ADS" }
+        match (self.sealed_empty_ads_roster, self.flush_interest.is_some()) {
+            (false, true) => "ADS and PlayerHealed",
+            (false, false) => "ADS",
+            (true, true) => "PlayerHealed (ADS native-only: sealed empty roster)",
+            (true, false) => "none (ADS native-only: sealed empty roster)",
+        }
     }
 
     /// A worker may change its subscriptions; only the owner thread can publish that new mask.
@@ -215,6 +227,14 @@ impl Drop for ManagedRuntime {
     fn drop(&mut self) {
         cost::release_sink(self.cost_token);
     }
+}
+
+/// The absence of proof, including any ordinary status value, must keep ADS enabled.
+unsafe fn seal_empty_ads_roster(table: &wire::Events, owner: *mut c_void) -> bool {
+    if owner.is_null() { return false; }
+    let Some(seal) = table.try_seal_empty_roster else { return false; };
+    // SAFETY: the caller holds this started producer's exact table and owner ID.
+    unsafe { seal(owner) == wire::SEALED_EMPTY_ROSTER_PROOF }
 }
 
 /// # Safety
@@ -266,6 +286,30 @@ fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_positive_seal_disables_the_ads_subscription() {
+        let owner = std::ptr::without_provenance_mut(101);
+        assert!(!unsafe { seal_empty_ads_roster(&wire::Events::default(), owner) });
+        unsafe extern "C" fn proof_or_status(owner: *mut c_void) -> i32 {
+            // Unit-only provider: the key selects the reply without reading an address.
+            match owner.addr() {
+                1 => 0,
+                2 => 1,
+                3 => -1,
+                4 => wire::SEALED_EMPTY_ROSTER_PROOF + 1,
+                _ => wire::SEALED_EMPTY_ROSTER_PROOF,
+            }
+        }
+        let table = wire::Events {
+            try_seal_empty_roster: Some(proof_or_status),
+            ..Default::default()
+        };
+        for (key, sealed) in [(0, false), (1, false), (2, false), (3, false), (4, false), (5, true)] {
+            let id = std::ptr::without_provenance_mut(key);
+            assert_eq!(unsafe { seal_empty_ads_roster(&table, id) }, sealed);
+        }
+    }
+
     #[test]
     fn managed_scopes_require_local_explicit_paths() {
         assert!(absolute_scope(Path::new("relative/Plugins")).is_err());

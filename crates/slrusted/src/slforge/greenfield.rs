@@ -3,6 +3,8 @@ pub(super) mod domain_probe;
 #[cfg(test)]
 pub(super) mod healed_probe;
 mod events;
+#[cfg(test)]
+pub(super) use events::take_ads_crossings;
 pub(super) mod interest;
 mod prefix;
 mod provider;
