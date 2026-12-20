@@ -19,6 +19,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyInventoryStateOffer();
         VerifyWarheadOffer();
         VerifyItemCompletedOffer();
+        VerifyBeforeCustomEffectOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
     }
@@ -370,6 +371,57 @@ internal static unsafe class EmptyRosterContracts
                 offer.AttachmentChanged(token, &attachments) == (int)NotificationStatus.HostError,
                 "Retired owner accepted one of its copied callbacks");
             Console.WriteLine("PASS: InventoryState short/full offers and three retired callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyBeforeCustomEffectOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT";
+        const nint token = 8653;
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8654, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 303) == 0 && offer.Bytes == 56 && offer.BeforeCustomEffectApplied == null,
+                "Partial BeforeCustomEffect offer became visible");
+            Check(get(token, &offer, 304) == 0 && offer.Bytes == 304 &&
+                offer.BeforeCustomEffectApplied != null && offer.ItemUseCompleted == null && offer.WarheadStarted == null,
+                "Full BeforeCustomEffect offer missing or implicitly enabled another route");
+
+            var actor = new PlayerIdentityV1 { ConnectionId = 1, NetId = 2, PlayerId = 3, Incarnation = 4 };
+            var proposal = new CustomEffectProposal { Intensity = 2, Duration = 3, HealPerSec = 1, Cancelled = 1 };
+            byte good = (byte)'x';
+            byte bad = 0xff;
+            var copied = offer.BeforeCustomEffectApplied;
+            Check(copied(token, &actor, &bad, 1, &proposal) == (int)DecisionStatus.InvalidInput &&
+                proposal.Intensity == 2 && proposal.Duration == 3 && proposal.HealPerSec == 1 && proposal.Cancelled == 1,
+                "Malformed type changed the seeded decision");
+            Check(copied(token, &actor, &good, 1, &proposal) == (int)DecisionStatus.Ok &&
+                proposal.Intensity == 2 && proposal.Duration == 3 && proposal.HealPerSec == 1 && proposal.Cancelled == 1,
+                "Live empty owner did not preserve the seeded decision");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "BeforeCustomEffect owner did not retire");
+            attached = false;
+            Check(copied(token, &actor, &good, 1, &proposal) == (int)DecisionStatus.HostError &&
+                proposal.Intensity == 2 && proposal.Duration == 3 && proposal.HealPerSec == 1 && proposal.Cancelled == 1,
+                "Retired owner accepted one of its copied callbacks or changed its seed");
+            Console.WriteLine("PASS: BeforeCustomEffect 303/304 offer, atomic malformed input, copied callback after retirement");
         }
         finally
         {
