@@ -257,6 +257,20 @@ impl Runtime {
     }
 }
 
+/// Reuses this process's initialized CLR while binding one explicitly selected game component.
+///
+/// # Safety
+/// The caller must retain the trusted sources and exact native/managed ABI. A signed DLL
+/// or a validated table layout alone does not establish a safe callback signature.
+#[cfg(feature = "greenfield-game-interop")]
+pub unsafe fn load_trusted_component(
+    nethost: &Path,
+    assembly: &Path,
+    config: &Path,
+) -> Result<AssemblyDelegateLoader, String> {
+    managed_loader(nethost, assembly, config)
+}
+
 fn managed_loader(
     nethost: &Path,
     assembly: &Path,

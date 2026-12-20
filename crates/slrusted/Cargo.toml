@@ -37,8 +37,12 @@ slforge-modules = { path = "../slforge-modules" }
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"
 
+[dev-dependencies]
+netcorehost = { version = "0.22", default-features = false, features = ["net8_0"] }
+
 [features]
 default = []
+greenfield-game-interop = ["slforge-inprocess/greenfield-game-interop"]
 # Opt-in while owner assistance and cost-based admission await isolated acceptance.
 round4-runtime-experiment = []
 round4-pool-experiment = ["sl-worker-pool/round4-runtime-experiment"]
