@@ -8,9 +8,21 @@ internal static class Program
 {
     private static void Main()
     {
+        DeclaredIdentityIsCheckedBeforeOpening();
         ResolutionFailureReleasesTheOpenedContext();
         UnconfirmedRetirementNeverEnablesTheReplacement();
         CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
+    }
+
+    private static void DeclaredIdentityIsCheckedBeforeOpening()
+    {
+        var loader = new PluginManager<object>((_, _) => throw new Exception("Unexpected bind."));
+        var source = new PluginImageSource(() => throw new Exception("Unexpected ALC creation."),
+            _ => throw new Exception("Unexpected resolution.")) { DeclaredId = "fixture.real" };
+        try { loader.Load("fixture.alias", source); throw new Exception("Aliased package was admitted."); }
+        catch (InvalidDataException failure) when (failure.Message.Contains("fixture.real", StringComparison.Ordinal)) { }
+        using var active = loader.EnterCallbacks();
+        Require(active.Count == 0, "A package cannot enroll under a caller-supplied alias.");
     }
 
     private static void ResolutionFailureReleasesTheOpenedContext()

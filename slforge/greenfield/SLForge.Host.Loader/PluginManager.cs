@@ -28,7 +28,10 @@ public interface IPluginSession<out T> where T : class
 }
 
 /// <summary>Both operations use the same verified immutable package. CreateContext only constructs a fresh collectible context.</summary>
-public sealed record PluginImageSource(Func<AssemblyLoadContext> CreateContext, Func<AssemblyLoadContext, Type> ResolveEntry);
+public sealed record PluginImageSource(Func<AssemblyLoadContext> CreateContext, Func<AssemblyLoadContext, Type> ResolveEntry)
+{
+    public string? DeclaredId { get; init; }
+}
 
 public readonly record struct ActivePlugin<T>(PluginGeneration Owner, T Instance) where T : class;
 
@@ -110,6 +113,8 @@ public sealed class PluginManager<T> where T : class
 
     private Prepared Prepare(string id, PluginImageSource source)
     {
+        if (source.DeclaredId is { } declared && !StringComparer.Ordinal.Equals(declared, id))
+            throw new InvalidDataException($"Package declares '{declared}', not '{id}'.");
         AssemblyLoadContext context = source.CreateContext();
         if (context is not { IsCollectible: true } ||
             active.Values.Any(item => ReferenceEquals(item.Context, context)) ||
