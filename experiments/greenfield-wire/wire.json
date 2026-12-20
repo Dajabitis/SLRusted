@@ -25,11 +25,22 @@
       ["u16", "serial"],
       ["u8", "aimed"],
       ["u8", "reserved"]
+    ],
+    "EntityHandle": [
+      ["u32", "id"],
+      ["u32", "generation"]
+    ],
+    "Vec3f": [
+      ["f32", "x"],
+      ["f32", "y"],
+      ["f32", "z"]
     ]
   },
   "notifications": [
     {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true},
     {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false}
   ],
-  "reads": []
+  "reads": [
+    {"name": "TryGetEffectiveViewPosition", "handle": "EntityHandle", "result": "Vec3f", "required": false}
+  ]
 }
