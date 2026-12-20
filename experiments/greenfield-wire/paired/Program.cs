@@ -21,7 +21,7 @@ internal static unsafe class Program
                 NativeLibrary.GetExport(library, "probe_healed_services");
             Events now = EventProvider.Create();
             int capacity = sizeof(Events);
-            Require(capacity == 56 && now.Bytes == 56 && now.BeforeDamage == null && sizeof(Services) == 24, "managed/physical events prefix");
+            Require(capacity == 56 && now.Bytes == 56 && now.BeforeDamage == null && sizeof(Services) == 56, "managed/physical table sizes");
             Require(inspect(&now, (nuint)capacity, Token, 1) == 15 && GameIngress.AdsCalls == 1, "events/current ADS");
 
             Require(inspect(&now, (nuint)capacity, Token, 2) == 15 && GameIngress.HealedCalls == 1, "events/current Healed");

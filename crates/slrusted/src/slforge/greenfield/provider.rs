@@ -7,5 +7,9 @@ pub(crate) fn services() -> Services {
         major: 1,
         try_get_effective_view_position: Some(super::reads::try_get_effective_view_position),
         set_event_interest_word: Some(super::interest::set_event_interest_word),
+        list_player_roster: Some(super::reads::list_player_roster),
+        list_rooms: Some(super::reads::list_rooms),
+        list_doors: Some(super::reads::list_doors),
+        list_pickups: Some(super::reads::list_pickups),
     }
 }

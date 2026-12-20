@@ -12,6 +12,17 @@ pub(in crate::slforge) unsafe extern "C" fn pickups(
     cap: i32,
     count: *mut i32,
 ) -> i32 {
+    // SAFETY: inherits the native synchronous copy contract.
+    unsafe { pickups_as(ctx, out, cap, count, |row| row) }
+}
+
+pub(in crate::slforge) unsafe fn pickups_as<T: Copy>(
+    ctx: *mut (),
+    out: *mut T,
+    cap: i32,
+    count: *mut i32,
+    project: impl Fn(PickupStateV1) -> T,
+) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
         api.observe_world();
         let mut views = (&*api.session).pickup_views(&*api.world);
@@ -24,7 +35,7 @@ pub(in crate::slforge) unsafe extern "C" fn pickups(
             let Some(handle) = object_handle(api, p.net_id) else {
                 return 2;
             };
-            result.push(PickupStateV1 {
+            result.push(project(PickupStateV1 {
                 handle,
                 item_type: p.item_type,
                 serial: u32::from(p.serial),
@@ -32,7 +43,7 @@ pub(in crate::slforge) unsafe extern "C" fn pickups(
                 rotation: p.rotation,
                 locked: i32::from(p.locked),
                 saved_ammo: p.saved_ammo.map_or(-1, i32::from),
-            });
+            }));
         }
         copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
     })
@@ -56,13 +67,24 @@ pub(in crate::slforge) unsafe extern "C" fn rooms(
     cap: i32,
     count: *mut i32,
 ) -> i32 {
+    // SAFETY: inherits the native synchronous copy contract.
+    unsafe { rooms_as(ctx, out, cap, count, |row| row) }
+}
+
+pub(in crate::slforge) unsafe fn rooms_as<T: Copy>(
+    ctx: *mut (),
+    out: *mut T,
+    cap: i32,
+    count: *mut i32,
+    project: impl Fn(RoomStateV1) -> T,
+) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
         let session = &*api.session;
         if session.room_count() > PLAYER_API_MAX_ENTRIES as usize {
             return 3;
         }
         let Some(result) = (0..session.room_count())
-            .map(|i| room_state(session, i))
+            .map(|i| room_state(session, i).map(&project))
             .collect::<Option<Vec<_>>>()
         else {
             return 2;
@@ -76,6 +98,17 @@ pub(in crate::slforge) unsafe extern "C" fn doors(
     out: *mut DoorStateV1,
     cap: i32,
     count: *mut i32,
+) -> i32 {
+    // SAFETY: inherits the native synchronous copy contract.
+    unsafe { doors_as(ctx, out, cap, count, |row| row) }
+}
+
+pub(in crate::slforge) unsafe fn doors_as<T: Copy>(
+    ctx: *mut (),
+    out: *mut T,
+    cap: i32,
+    count: *mut i32,
+    project: impl Fn(DoorStateV1) -> T,
 ) -> i32 {
     with_player_api(ctx, false, |api| unsafe {
         if api.doors.is_null() {
@@ -101,7 +134,7 @@ pub(in crate::slforge) unsafe extern "C" fn doors(
                 },
                 None => -1,
             };
-            result.push(DoorStateV1 {
+            result.push(project(DoorStateV1 {
                 handle,
                 component,
                 room,
@@ -110,7 +143,7 @@ pub(in crate::slforge) unsafe extern "C" fn doors(
                 card_required: i32::from(d.card_required),
                 damageable: i32::from(d.damageable),
                 position: d.position,
-            });
+            }));
         }
         copy_player_buffer(&result, out, cap, count, PLAYER_API_MAX_ENTRIES)
     })

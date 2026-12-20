@@ -9,7 +9,7 @@ using WireHandle = SLForge.Greenfield.Wire.EntityHandle;
 
 namespace SLForge.Host.Game;
 
-internal sealed unsafe class NativeGameServices
+internal sealed unsafe partial class NativeGameServices
 {
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
     private readonly PlayerViews.ReadEffectivePosition readPosition;

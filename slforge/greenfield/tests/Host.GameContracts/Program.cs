@@ -40,6 +40,11 @@ internal static unsafe partial class Program
             EmptyRosterContracts.Run(scope);
             return;
         }
+        if (args is ["--feature-read-prefixes"])
+        {
+            VerifyFeatureReadPrefixes();
+            return;
+        }
         if (args is ["--scoped-native-list-copy"])
         {
             VerifyScopedNativeListCopy();
