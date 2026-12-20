@@ -208,9 +208,7 @@ impl ManagedRuntime {
         if round_requested && !events.has_round_offer() {
             return Err("private Greenfield round cohort requested but its full event prefix is unsupported".into());
         }
-        if opening_requested && (events.bytes < 264 || events.connection_opening.is_none()) {
-            return Err("explicit Greenfield ConnectionOpening unsupported: expected negotiated >=264 and non-null +256".into());
-        }
+        let opening_admitted = super::connection_opening::admit(opening_requested, &events)?;
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
             self.flush_interest = Some(self.loader
@@ -316,7 +314,7 @@ impl ManagedRuntime {
             unsafe { events::subscribe_pocket_post(&mut self.routes, bus, self.callbacks.view(),
                 &events, self.events.token(), &scope) }?;
         }
-        if opening_requested && !self.sealed_empty_roster {
+        if opening_admitted && !self.sealed_empty_roster {
             let route = unsafe {
                 super::connection_opening::subscribe(
                     bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),

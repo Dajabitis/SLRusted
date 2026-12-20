@@ -13,6 +13,7 @@ with opening flag). Runtime checks native presence/queues, duplicate/capacity/0
 preconditions, on-wire refusal and allowed retry, typed/virtual ordering and
 both throw rollbacks, exact costs, teardown and actual post-stop allow.
 Check old-requested exact startup diagnostic (not just outer failure); check fault
-two invalid managed response diagnostics: malformed proposal on a would-allow
-and already-vetoed attempt. No network socket, authentication, or publication.
+two invalid managed response diagnostics: malformed proposal on a genuinely managed-vetoed attempt (43, must allow after atomic rejection)
+and an already-native-vetoed attempt (44, must refuse). No network socket, authentication, or publication.
+The synthetic unsolicited-non-null-264 test checks the actual placement gate but is not an archived product.
 Header-only/233..263 and mixed Pocket prefix checks are separate cold source tests.

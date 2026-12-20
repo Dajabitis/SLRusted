@@ -87,12 +87,14 @@ fn installed_connection_opening_decides_before_registration() {
     server.set_live_config(60, 16);
     attempt(&mut server, 42, 0.4, !managed_decides, false);
     attempt(&mut server, 42, 0.5, managed_decides, !managed_decides);
+    if case == "fault" { attempt(&mut server, 43, 0.55, true, false); }
     attempt(&mut server, 44, 0.6, false, false);
     let mut expected = vec![(41, false), (42, managed_decides)];
     if managed_decides { expected.push((42, false)); }
+    if case == "fault" { expected.push((43, false)); }
     expected.push((44, true));
     assert_eq!(&*obs.lock().unwrap(), &expected);
-    assert_eq!(&*done.lock().unwrap(), &[41, 42]);
+    assert_eq!(&*done.lock().unwrap(), if case == "fault" { &[41, 42, 43][..] } else { &[41, 42][..] });
     assert_eq!(crate::slforge::greenfield::take_connection_opening_injections(),
         if case == "fault" { 2 } else { 0 });
     let costs = runtime.take_cost_snapshot().into_iter()
@@ -106,7 +108,9 @@ fn installed_connection_opening_decides_before_registration() {
     let mut trace = vec!["enable".to_owned()];
     if managed_decides {
         trace.extend(["typed:41:false", "virtual:41:false", "typed:42:false", "virtual:42:true",
-            "typed:42:false", "virtual:42:false", "typed:44:true", "virtual:44:true"].map(str::to_owned));
+            "typed:42:false", "virtual:42:false"].map(str::to_owned));
+        if case == "fault" { trace.extend(["typed:43:false", "virtual:43:false"].map(str::to_owned)); }
+        trace.extend(["typed:44:true", "virtual:44:true"].map(str::to_owned));
     }
     assert_eq!(read().lines().collect::<Vec<_>>(), trace.iter().map(String::as_str).collect::<Vec<_>>());
     runtime.shutdown_with_bus(server.plugin_events());

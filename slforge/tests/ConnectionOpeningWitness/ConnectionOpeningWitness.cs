@@ -42,7 +42,7 @@ public sealed class ConnectionOpeningWitness : IdleConnectionOpeningWitness
     public override void OnConnectionOpening(ConnectionOpeningEvent e)
     {
         Mark(FormattableString.Invariant($"virtual:{e.ConnectionId}:{(e.IsCancelled ? "true" : "false")}"));
-        if (e.ConnectionId == 41) e.Cancel();
+        if (e.ConnectionId is 41 or 43) e.Cancel();
         if (e.ConnectionId is 41 or 42) throw new InvalidOperationException("virtual veto rollback");
     }
 }

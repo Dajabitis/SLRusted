@@ -13,6 +13,34 @@ thread_local! {
 #[cfg(test)]
 pub(in crate::slforge) fn take_injected() -> usize { INJECTED.with(|n| n.replace(0)) }
 
+/// Cold gate also rejects an unsolicited valid offer: no installed route without explicit opt-in.
+pub(super) fn admit(requested: bool, table: &Events) -> Result<bool, String> {
+    if !requested { return Ok(false); }
+    if table.bytes < 264 || table.connection_opening.is_none() {
+        return Err("explicit Greenfield ConnectionOpening unsupported: expected negotiated >=264 and non-null +256".into());
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+#[test]
+fn unsolicited_non_null_264_offer_does_not_admit() {
+    unsafe extern "C" fn never_called(
+        _: *mut c_void, _: *const ConnectionOpeningInput, _: *mut ConnectionOpeningProposal,
+    ) -> i32 {
+        unreachable!("cold admission cannot call the decision delegate")
+    }
+    // A structural model of a producer offering the tail unconditionally, not an archived product.
+    let mut offer = Events { bytes: 264, connection_opening: Some(never_called), ..Default::default() };
+    assert_eq!(admit(false, &offer), Ok(false));
+    assert_eq!(admit(true, &offer), Ok(true));
+    offer.bytes = 256;
+    assert!(admit(true, &offer).is_err());
+    offer.bytes = 264;
+    offer.connection_opening = None;
+    assert!(admit(true, &offer).is_err());
+}
+
 /// # Safety
 /// Caller has matched the negotiated delegate with its started owner and lifetime.
 pub(super) unsafe fn subscribe(
@@ -38,8 +66,11 @@ pub(super) unsafe fn subscribe(
         });
         #[cfg(test)]
         if inject && matches!(&status, Ok(code) if *code == DecisionStatus::Ok as i32)
-            && matches!(request.connection_id, 41 | 44)
+            && matches!(request.connection_id, 43 | 44)
         {
+            // The first reply had requested a real managed veto; rejection must discard it.
+            // The second already carried a native veto; rejection must not clear it.
+            assert_eq!(proposal.cancelled, 1, "fault must follow a valid vetoed proposal");
             proposal.cancelled = 2;
             INJECTED.with(|n| n.set(n.get() + 1));
         }
