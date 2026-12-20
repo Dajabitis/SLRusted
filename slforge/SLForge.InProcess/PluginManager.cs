@@ -1251,10 +1251,7 @@ sealed unsafe partial class PluginManager : IDisposable
                 try
                 {
                     using (new TagScope(item.GenerationTag))
-                    {
-                        item.Instance.DispatchItemDroppedTyped(args);
-                        if (item.ItemDroppedOverride) item.Instance.OnItemDropped(args);
-                    }
+                        item.Instance.DispatchItemDroppedCompat(args, item.ItemDroppedOverride);
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} item dropped: {error}"); }
                 finally { Measure(id, "item_dropped", started); }

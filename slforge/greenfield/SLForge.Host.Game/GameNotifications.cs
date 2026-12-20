@@ -64,11 +64,7 @@ public sealed class GameNotifications
             static s => new ItemDroppedEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation,
                 s.serial, s.itemType, s.pickupNetId, s.reason),
             static plugin => plugin.LegacyItemDropped is not null || plugin.HasItemDroppedSubscribers,
-            static (plugin, value) =>
-            {
-                plugin.DispatchItemDroppedTyped(value);
-                plugin.LegacyItemDropped?.Invoke(value);
-            },
+            static (plugin, value) => plugin.DispatchItemDroppedCompat(value, plugin.LegacyItemDropped is not null),
             "item_dropped", eager: false);
     }
 

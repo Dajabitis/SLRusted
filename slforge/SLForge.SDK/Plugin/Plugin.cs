@@ -185,6 +185,13 @@ public abstract partial class Plugin
     internal void DispatchItemPickedUpTyped(ItemPickedUpEvent value) =>
         DispatchSubscribers(subscriptions.ItemPickedUpChannel, value, "ItemPickedUp");
 
+    // Keep host-specific override admission at the call site; only dispatch order is shared.
+    internal void DispatchItemDroppedCompat(ItemDroppedEvent value, bool includeLegacy)
+    {
+        DispatchItemDroppedTyped(value);
+        if (includeLegacy) OnItemDropped(value);
+    }
+
     internal void DispatchItemDroppedTyped(ItemDroppedEvent value) =>
         DispatchSubscribers(subscriptions.ItemDroppedChannel, value, "ItemDropped");
 
