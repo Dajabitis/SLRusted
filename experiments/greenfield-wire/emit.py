@@ -23,7 +23,7 @@ RUST_RESERVED = set("""abstract as async await become box break const continue c
 extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
 return self static struct super trait true try type typeof unsafe unsized use virtual where while
 yield""".split())
-TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self", "Option", "LayoutKind"}
+TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot"}
 MEMBER_NAMES = {"Bytes", "Major", "ContractMajor", "HasRequired", "Events", "Services", "GameIngress"}
 
 
@@ -52,11 +52,23 @@ def pascal(name):
     return "".join(part.capitalize() for part in name.split("_"))
 
 
+def service_rows(spec):
+    if "services" in spec:
+        return spec["services"]
+    # Published V1 sources called this table reads, before it gained its first cold control.
+    rows = spec["reads"]
+    require(isinstance(rows, list) and all(isinstance(row, dict) and "shape" not in row for row in rows),
+            "legacy reads must not declare a shape")
+    return [dict(row, shape="read") for row in rows]
+
+
 def validate(spec):
-    require(set(spec) == {"major", "records", "notifications", "reads", "statuses"}, "contract keys")
+    common = {"major", "records", "notifications", "statuses"}
+    require(set(spec) - {"managed_prefix"} in (common | {"reads"}, common | {"services"}), "contract keys")
     require(type(spec["major"]) is int and 0 < spec["major"] <= 0xffffffff, "major")
     statuses = spec["statuses"]
-    require(set(statuses) == {"NotificationStatus", "ReadStatus"}, "status families")
+    required_families = {"NotificationStatus", "ReadStatus"}
+    require(required_families <= set(statuses) <= required_families | {"InterestStatus"}, "status families")
     for family, members in statuses.items():
         require(isinstance(members, dict) and members.get("Ok") == 0, f"{family}: missing Ok=0")
         require(all(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in {family, "Self"}
@@ -73,13 +85,20 @@ def validate(spec):
             require(field not in RUST_RESERVED and pascal(field) != record, f"reserved field {record}.{field}")
             require(pascal(field) not in used, f"repeated field {record}.{field}")
             used.add(pascal(field))
-    for group in ("notifications", "reads"):
-        slots = spec[group]
+    for group, slots in (("notifications", spec["notifications"]), ("services", service_rows(spec))):
         require(isinstance(slots, list), group)
-        parameters = ("payload",) if group == "notifications" else ("handle", "result")
         names = set(MEMBER_NAMES)
+        if group == "notifications":
+            names.add("EventSlot")
         for row in slots:
-            require(set(row) == {"name", "required", *parameters}, f"shape of {group} row")
+            if group == "notifications":
+                parameters, keys = ("payload",), {"payload"}
+            elif row.get("shape") == "read":
+                parameters, keys = ("handle", "result"), {"shape", "handle", "result"}
+            else:
+                require(row.get("shape") == "interest_word" and "InterestStatus" in statuses, "unknown service shape")
+                parameters, keys = (), {"shape"}
+            require(set(row) == {"name", "required", *keys}, f"shape of {group} row")
             name = row["name"]
             require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in names and snake(name) not in RUST_RESERVED,
                     f"slot {name}")
@@ -94,14 +113,16 @@ def check_extension(old, new):
     validate(new)
     require(old["major"] == new["major"], "different major needs distinct negotiation")
     for family, codes in old["statuses"].items():
-        require(all(new["statuses"][family].get(name) == code for name, code in codes.items()),
+        require(all(new["statuses"].get(family, {}).get(name) == code for name, code in codes.items()),
                 f"changed published {family} status")
     for name, fields in old["records"].items():
         require(new["records"].get(name) == fields, f"changed published record {name}")
-    for key in ("notifications", "reads"):
-        prefix = len(old[key])
-        require(new[key][:prefix] == old[key], f"changed published {key} prefix")
-        require(all(not slot["required"] for slot in new[key][prefix:]), f"new required {key} slot")
+    pairs = (("notifications", old["notifications"], new["notifications"]),
+             ("services", service_rows(old), service_rows(new)))
+    for key, before, after in pairs:
+        prefix = len(before)
+        require(after[:prefix] == before, f"changed published {key} prefix")
+        require(all(not slot["required"] for slot in after[prefix:]), f"new required {key} slot")
 
 
 def layout(fields):
@@ -115,8 +136,44 @@ def layout(fields):
     return offsets, (cursor + alignment - 1) // alignment * alignment, alignment
 
 
+def managed_view(spec):
+    """Select the immutable leading slots implemented by this managed host, not new routes."""
+    if "managed_prefix" not in spec:
+        return spec
+    ends = spec["managed_prefix"]
+    require(isinstance(ends, dict) and set(ends) == {"notifications", "services"}, "managed prefix keys")
+    def through(rows, last):
+        for index, row in enumerate(rows):
+            if row["name"] == last:
+                return rows[:index + 1]
+        raise ValueError(f"unknown managed prefix endpoint: {last}")
+
+    notifications = through(spec["notifications"], ends["notifications"])
+    services = through(service_rows(spec), ends["services"])
+    records = {row["payload"] for row in notifications}
+    for row in services:
+        if row["shape"] == "read":
+            records.update((row["handle"], row["result"]))
+    statuses = dict(spec["statuses"])
+    if not any(row["shape"] == "interest_word" for row in services):
+        statuses.pop("InterestStatus", None)
+    view = {"major": spec["major"], "records": {k: spec["records"][k] for k in records},
+            "statuses": statuses, "notifications": notifications, "services": services}
+    check_extension(view, spec)
+    return view
+
+
 def outputs(spec):
     validate(spec)
+    files = render_tables(spec)
+    if "managed_prefix" in spec:
+        managed = render_tables(managed_view(spec))
+        for name in ("Wire.cs", "EventProvider.cs"):
+            files[name] = managed[name]
+    return files
+
+
+def render_tables(spec):
     notice = "// Derived from wire.json; edit the contract, not this file."
     rust = [notice, "use core::ffi::c_void;", "", f'pub(crate) const MAJOR: u32 = {spec["major"]};', ""]
     cs = [notice, "using System.Runtime.InteropServices;", "", "namespace SLForge.Greenfield.Wire;", ""]
@@ -145,8 +202,15 @@ def outputs(spec):
                  for (_, field), pos in zip(fields, offsets)]
         rust += ["};", ""]
         cs += ["}", ""]
-    for key, table in (("notifications", "Events"), ("reads", "Services")):
-        rows = spec[key]
+    if any(row["shape"] == "interest_word" for row in service_rows(spec)):
+        rust += ["#[repr(u32)]", "pub(crate) enum EventSlot {"]
+        cs += ["internal enum EventSlot : uint", "{"]
+        for position, row in enumerate(spec["notifications"]):
+            rust.append(f"    {row['name']} = {position},")
+            cs.append(f"    {row['name']} = {position},")
+        rust += ["}", ""]
+        cs += ["}", ""]
+    for key, table, rows in (("notifications", "Events", spec["notifications"]), ("services", "Services", service_rows(spec))):
         rust += ["#[repr(C)]", "#[derive(Clone, Copy, Default)]", f"pub(crate) struct {table} {{",
                  "    pub(crate) bytes: u32,", "    pub(crate) major: u32,"]
         cs += ["[StructLayout(LayoutKind.Sequential)]", f"internal unsafe struct {table}", "{",
@@ -154,8 +218,10 @@ def outputs(spec):
         for row in rows:
             if key == "notifications":
                 ra, ca = f'*const {row["payload"]}', f'{row["payload"]}*'
-            else:
+            elif row["shape"] == "read":
                 ra, ca = f'{row["handle"]}, *mut {row["result"]}', f'{row["handle"]}, {row["result"]}*'
+            else:
+                ra, ca = "u32, u64", "uint, ulong"
             rust.append(f'    pub(crate) {snake(row["name"])}: Option<unsafe extern "C" fn(*mut c_void, {ra}) -> i32>,')
             cs.append(f'    internal delegate* unmanaged[Cdecl]<nint, {ca}, int> {row["name"]};')
         rust += ["}", "const _: () = {", f"    assert!(core::mem::size_of::<{table}>() == {8 + 8 * len(rows)});"]
@@ -170,8 +236,9 @@ def outputs(spec):
     major = spec["major"]
     rp += ["pub(crate) fn services() -> Services {", "    Services {",
            f"        bytes: core::mem::size_of::<Services>() as u32,", f"        major: {major},"]
-    for row in spec["reads"]:
-        rp.append(f'        {snake(row["name"])}: Some(super::reads::{snake(row["name"])}),')
+    for row in service_rows(spec):
+        module = "reads" if row["shape"] == "read" else "interest"
+        rp.append(f'        {snake(row["name"])}: Some(super::{module}::{snake(row["name"])}),')
     rp += ["    }", "}", ""]
     cp += ["    internal static Events Create() => new()", "    {", "        Bytes = (uint)sizeof(Events),",
            f"        Major = {major},"]

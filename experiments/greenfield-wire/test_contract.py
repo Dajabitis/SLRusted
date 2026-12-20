@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from emit import CONSUMERS, check_extension, layout, main, outputs, read, validate
+from emit import CONSUMERS, check_extension, layout, main, managed_view, outputs, read, validate
 
 
 class ContractTest(unittest.TestCase):
@@ -43,12 +43,12 @@ class ContractTest(unittest.TestCase):
             validate(edit)
 
     def test_derived_identifier_collisions_are_rejected(self):
-        for name in ("Events", "Services", "ReadStatus", "Self", "Option", "LayoutKind"):
+        for name in ("Events", "Services", "ReadStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot"):
             edit = copy.deepcopy(self.spec)
             edit["records"][name] = [["u32", "value"]]
             with self.assertRaisesRegex(ValueError, "record"):
                 validate(edit)
-        for name in ("HasRequired", "ContractMajor", "GameIngress", "Type"):
+        for name in ("HasRequired", "ContractMajor", "GameIngress", "Type", "EventSlot"):
             edit = copy.deepcopy(self.spec)
             edit["notifications"][0]["name"] = name
             with self.assertRaisesRegex(ValueError, "slot"):
@@ -96,13 +96,56 @@ class ContractTest(unittest.TestCase):
             flat = root / "example"
             run(flat, "--flat", "--write")
             self.assertEqual({p.name for p in flat.iterdir()}, set(CONSUMERS))
-            target = root / CONSUMERS["wire.rs"]
-            self.assertEqual(target.read_bytes(), (flat / "wire.rs").read_bytes())
-            altered = target.read_bytes() + b"// changed by a local edit\n"
-            target.write_bytes(altered)
-            with self.assertRaisesRegex(ValueError, "stale wire.rs"):
-                run(root, "--check")
-            self.assertEqual(target.read_bytes(), altered)
+            for name, consumer in CONSUMERS.items():
+                with self.subTest(name=name):
+                    target = root / consumer
+                    original = (flat / name).read_bytes()
+                    self.assertEqual(target.read_bytes(), original)
+                    altered = original + b"// changed by a local edit\n"
+                    target.write_bytes(altered)
+                    with self.assertRaisesRegex(ValueError, "stale " + name):
+                        run(root, "--check")
+                    self.assertEqual(target.read_bytes(), altered)
+                    target.write_bytes(original)
+
+    def test_published_read_prefix_survives_the_new_owner_control(self):
+        old = copy.deepcopy(self.spec)
+        read = old.pop("services")[0]
+        self.assertEqual(read.pop("shape"), "read")
+        old["reads"] = [read]
+        old["notifications"].pop()
+        del old["records"]["PlayerHealed"]
+        del old["statuses"]["InterestStatus"]
+        check_extension(old, self.spec)
+        swapped = copy.deepcopy(self.spec)
+        swapped["services"].reverse()
+        with self.assertRaisesRegex(ValueError, "changed published services prefix"):
+            check_extension(old, swapped)
+        self.assertEqual(layout(self.spec["records"]["PlayerHealed"]), ([0, 4, 8, 16, 24, 28], 32, 8))
+
+    def test_legacy_read_name_does_not_override_an_explicit_service_shape(self):
+        old = copy.deepcopy(self.spec)
+        read = old.pop("services")[0]
+        read["shape"] = "interest_word"
+        old["reads"] = [read]
+        with self.assertRaisesRegex(ValueError, "legacy reads must not declare a shape"):
+            validate(old)
+
+    def test_managed_view_is_the_same_checked_prefix_not_a_second_schema(self):
+        view = managed_view(self.spec)
+        self.assertEqual([row["name"] for row in view["notifications"]], ["ItemPickedUp", "FirearmAdsChanged"])
+        self.assertEqual([row["name"] for row in view["services"]], ["TryGetEffectiveViewPosition"])
+        self.assertNotIn("PlayerHealed", view["records"])
+        self.assertNotIn("InterestStatus", view["statuses"])
+        check_extension(view, self.spec)
+        bad = copy.deepcopy(self.spec)
+        bad["notifications"][-1]["required"] = True
+        with self.assertRaisesRegex(ValueError, "new required"):
+            outputs(bad)
+        bad = copy.deepcopy(self.spec)
+        bad["managed_prefix"]["services"] = "misspelled endpoint"
+        with self.assertRaisesRegex(ValueError, "unknown managed prefix"):
+            outputs(bad)
 
     def test_pinned_outputs_match_the_contract(self):
         root = Path(__file__).resolve().parents[2]

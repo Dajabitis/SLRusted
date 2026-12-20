@@ -23,6 +23,7 @@ fn published() -> Events {
         major: MAJOR,
         item_picked_up: Some(pickup),
         firearm_ads_changed: Some(ads),
+        player_healed: None,
     }
 }
 

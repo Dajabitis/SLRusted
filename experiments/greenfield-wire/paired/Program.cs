@@ -21,6 +21,8 @@ internal static unsafe class Program
                 NativeLibrary.GetExport(library, "probe_services");
             Events now = EventProvider.Create();
             int capacity = sizeof(Events);
+            Require(capacity == 24 && now.Bytes == 24 && sizeof(Services) == 16, "managed/physical ADS prefix");
+            Require(inspect(&now, (nuint)capacity, Token, 2) == 0, "events/old managed provider does not offer Healed");
             Require(inspect(&now, (nuint)capacity, Token, 1) == 3 && GameIngress.AdsCalls == 1, "events/current ADS");
 
             // This older allocation ends after the mandatory pickup callback.
@@ -29,11 +31,16 @@ internal static unsafe class Program
             *(uint*)old = 16;
             Require(inspect(old, 16, Token, 0) == 1, "events/old absent ADS");
 
-            byte* future = stackalloc byte[capacity + 8];
-            new Span<byte>(future, capacity + 8).Fill(0x5c);
-            Buffer.MemoryCopy(&now, future, (long)capacity + 8, (long)capacity);
-            *(uint*)future = (uint)capacity + 8;
-            Require(inspect(future, (nuint)capacity + 8, Token, 0) == 3, "events/future prefix");
+            // The newer native reader recognizes the first optional trailing slot. Keep it null;
+            // only the final eight bytes are unknown to both sides of this pair.
+            const int futureCapacity = 40;
+            byte* future = stackalloc byte[futureCapacity];
+            new Span<byte>(future, futureCapacity).Clear();
+            new Span<byte>(future + 32, 8).Fill(0x5c);
+            Buffer.MemoryCopy(&now, future, futureCapacity, capacity);
+            *(uint*)future = futureCapacity;
+            Require(inspect(future, futureCapacity, Token, 0) == 3 && inspect(future, futureCapacity, Token, 2) == 0,
+                "events/future prefix");
 
             now.Bytes += 8;
             Require(inspect(&now, (nuint)capacity, Token, 1) == -1, "events/bad extent");
@@ -62,6 +69,7 @@ internal static unsafe class Program
             if (index == 4) return bound == BindResult.UnsupportedMajor && services.TryGetEffectiveViewPosition == null ? 0 : 12;
             if (bound != BindResult.Ok) return 13;
             if (index == 1) return services.Bytes == 8 && services.TryGetEffectiveViewPosition == null ? 0 : 14;
+            if (index == 0 && extent != 24 || index == 2 && extent != 32) return 19;
             if (index != 0 && index != 2 || services.Bytes != sizeof(Services) || services.TryGetEffectiveViewPosition == null) return 15;
             EntityHandle player = new() { Id = 42, Generation = 9 };
             Vec3f value = default;

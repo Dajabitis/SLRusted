@@ -1,8 +1,10 @@
 {
   "major": 1,
+  "managed_prefix": {"notifications": "FirearmAdsChanged", "services": "TryGetEffectiveViewPosition"},
   "statuses": {
     "NotificationStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
-    "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4}
+    "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4},
+    "InterestStatus": {"Ok": 0, "UnknownOwner": 1, "InvalidArgument": 3}
   },
   "records": {
     "ItemPickedUp": [
@@ -30,6 +32,14 @@
       ["u8", "aimed"],
       ["u8", "reserved"]
     ],
+    "PlayerHealed": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["f32", "amount"],
+      ["f32", "health_after"]
+    ],
     "EntityHandle": [
       ["u32", "id"],
       ["u32", "generation"]
@@ -42,9 +52,11 @@
   },
   "notifications": [
     {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true},
-    {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false}
+    {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false},
+    {"name": "PlayerHealed", "payload": "PlayerHealed", "required": false}
   ],
-  "reads": [
-    {"name": "TryGetEffectiveViewPosition", "handle": "EntityHandle", "result": "Vec3f", "required": false}
+  "services": [
+    {"name": "TryGetEffectiveViewPosition", "shape": "read", "handle": "EntityHandle", "result": "Vec3f", "required": false},
+    {"name": "SetEventInterestWord", "shape": "interest_word", "required": false}
   ]
 }

@@ -6,6 +6,7 @@
 
 use core::{ffi::c_void, mem::{size_of, size_of_val}};
 use wire::{EntityHandle, Events, FirearmAdsChanged, Services, Vec3f, MAJOR};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// A managed test owns the immutable input allocation, the callback code and token.
 #[unsafe(no_mangle)]
@@ -18,7 +19,8 @@ unsafe extern "C" fn inspect_events(address: *const c_void, extent: usize, token
         Err(prefix::BindError::MissingRequired) => return -3,
     };
     if events.bytes as usize > size_of::<Events>() { return -4; }
-    if deliver != 0 {
+    if deliver == 2 { return i32::from(events.player_healed.is_some()); }
+    if deliver == 1 {
         let Some(notify) = events.firearm_ads_changed else { return -5 };
         let row = FirearmAdsChanged {
             incarnation: 0x0102_0304_0506_0708, connection: 17, net: 22, player: -3,
@@ -28,6 +30,15 @@ unsafe extern "C" fn inspect_events(address: *const c_void, extent: usize, token
         if unsafe { notify(token, &row) } != 0 { return -6; }
     }
     i32::from(events.item_picked_up.is_some()) | (i32::from(events.firearm_ads_changed.is_some()) << 1)
+}
+
+mod interest {
+    use super::*;
+    pub(super) static CALLS: AtomicUsize = AtomicUsize::new(0);
+    pub(super) unsafe extern "C" fn set_event_interest_word(_: *mut c_void, _: u32, _: u64) -> i32 {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        wire::InterestStatus::InvalidArgument as i32
+    }
 }
 
 mod reads {
@@ -69,6 +80,7 @@ unsafe extern "C" fn probe_services(case_id: u32, observe: Observer) -> i32 {
     // SAFETY: these are real extents of live allocations; observer does not retain any pointer.
     let status = unsafe { observe(ptr, extent, context, case_id) };
     if status != 0 { return status; }
+    if interest::CALLS.load(Ordering::Relaxed) != 0 { return -9; }
     if calls != if case_id == 0 || case_id == 2 { 2 } else { 0 } { return -8; }
     0
 }
