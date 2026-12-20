@@ -478,6 +478,28 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct RoundEnded {
+    pub(crate) winner: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<RoundEnded>() == 4);
+    assert!(core::mem::align_of::<RoundEnded>() == 4);
+    assert!(core::mem::offset_of!(RoundEnded, winner) == 0);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RoundStarted {
+    pub(crate) players_spawned: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<RoundStarted>() == 4);
+    assert!(core::mem::align_of::<RoundStarted>() == 4);
+    assert!(core::mem::offset_of!(RoundStarted, players_spawned) == 0);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Vec3f {
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -535,9 +557,12 @@ pub(crate) struct Events {
     pub(crate) door_interacted: Option<unsafe extern "C" fn(*mut c_void, *const DoorInteracted) -> i32>,
     pub(crate) elevator_used: Option<unsafe extern "C" fn(*mut c_void, *const ElevatorUsed) -> i32>,
     pub(crate) locker_toggled: Option<unsafe extern "C" fn(*mut c_void, *const LockerToggled) -> i32>,
+    pub(crate) round_started: Option<unsafe extern "C" fn(*mut c_void, *const RoundStarted) -> i32>,
+    pub(crate) round_ended: Option<unsafe extern "C" fn(*mut c_void, *const RoundEnded) -> i32>,
+    pub(crate) round_restarted: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 120);
+    assert!(core::mem::size_of::<Events>() == 144);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -552,6 +577,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, door_interacted) == 96);
     assert!(core::mem::offset_of!(Events, elevator_used) == 104);
     assert!(core::mem::offset_of!(Events, locker_toggled) == 112);
+    assert!(core::mem::offset_of!(Events, round_started) == 120);
+    assert!(core::mem::offset_of!(Events, round_ended) == 128);
+    assert!(core::mem::offset_of!(Events, round_restarted) == 136);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

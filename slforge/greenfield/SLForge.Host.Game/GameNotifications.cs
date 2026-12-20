@@ -224,6 +224,36 @@ public sealed class GameNotifications
         return (damage, cancelled);
     }
 
+    internal void RoundStarted(int playersSpawned) =>
+        Deliver(playersSpawned, static s => new RoundStartedEvent(s),
+            static plugin => plugin.LegacyRoundStarted is not null || plugin.HasRoundStartedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchRoundStartedTyped(value);
+                plugin.LegacyRoundStarted?.Invoke(value);
+            },
+            "round_started", eager: false);
+
+    internal void RoundEnded(RoundWinner winner) =>
+        Deliver(winner, static s => new RoundEndedEvent(s),
+            static plugin => plugin.LegacyRoundEnded is not null || plugin.HasRoundEndedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchRoundEndedTyped(value);
+                plugin.LegacyRoundEnded?.Invoke(value);
+            },
+            "round_ended", eager: false);
+
+    internal void RoundRestarted() =>
+        Deliver(0, static _ => new RoundRestartedEvent(),
+            static plugin => plugin.LegacyRoundRestarted is not null || plugin.HasRoundRestartedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchRoundRestartedTyped(value);
+                plugin.LegacyRoundRestarted?.Invoke(value);
+            },
+            "round_restarted", eager: false);
+
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,
         Predicate<Plugin> interested, Action<Plugin, TEvent> publish, string operation, bool eager)
     {

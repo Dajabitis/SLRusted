@@ -248,10 +248,31 @@ fn project_locker_toggled(event: &sl_plugin_api::LockerToggled) -> wire::LockerT
     }
 }
 
+fn project_round_started(event: &sl_plugin_api::RoundStarted) -> wire::RoundStarted {
+    wire::RoundStarted { players_spawned: event.players_spawned }
+}
+
+fn project_round_ended(event: &sl_plugin_api::RoundEnded) -> wire::RoundEnded {
+    wire::RoundEnded { winner: event.winner }
+}
+
+macro_rules! owner_notification_body {
+    ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident) => {{
+        let value = $project($event);
+        unsafe { forward_notification($callbacks, $notify, $context, &value, stringify!($slot)) }
+    }};
+    ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident) => {{
+        let _ = $event;
+        let status = $callbacks.with_call(|| unsafe { $notify($context) })?;
+        if status == wire::NotificationStatus::Ok as i32 { Ok(()) }
+        else { Err(format!("managed {} failed: {status}", stringify!($slot))) }
+    }};
+}
+
 // Only the typed, mechanically identical shell is generated: native projectors
 // are written above, and startup owns capability, stage and lifetime policy.
 macro_rules! owner_notification_group {
-    ($subscribe:ident; $($ty:ident, $slot:ident, $publish:ident, $project:ident;)+) => {
+    ($subscribe:ident; $($ty:ident, $slot:ident, $publish:ident $(, $project:ident)?;)+) => {
         $(
             unsafe fn $publish(
                 callbacks: &OwnerCallbacks,
@@ -260,9 +281,8 @@ macro_rules! owner_notification_group {
                 event: &sl_plugin_api::$ty,
             ) -> Result<(), String> {
                 let Some(notify) = events.$slot else { return Err(concat!("unsupported notification callback: ", stringify!($slot)).into()) };
-                let value = $project(event);
-                // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
-                unsafe { forward_notification(callbacks, notify, context, &value, stringify!($slot)) }
+                // SAFETY: the owner guard covers the synchronous call and optional snapshot.
+                owner_notification_body!(callbacks, notify, context, event, $slot $(, $project)?)
             }
         )+
 

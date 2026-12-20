@@ -450,6 +450,12 @@
         "opened"
       ]
     ],
+    "RoundStarted": [
+      ["i32", "players_spawned"]
+    ],
+    "RoundEnded": [
+      ["i32", "winner"]
+    ],
     "EntityHandle": [
       [
         "u32",
@@ -702,8 +708,13 @@
       "required": false,
       "publishes_interest": false
     }
+,
+    {"name": "RoundStarted", "payload": "RoundStarted", "required": false, "publishes_interest": false},
+    {"name": "RoundEnded", "payload": "RoundEnded", "required": false, "publishes_interest": false},
+    {"name": "RoundRestarted", "shape": "owner_notification", "required": false}
   ],
   "owner_notification_groups": {
+    "round_cohort": ["RoundStarted", "RoundEnded", "RoundRestarted"],
     "facility_cohort": [
       "DoorInteracted",
       "ElevatorUsed",

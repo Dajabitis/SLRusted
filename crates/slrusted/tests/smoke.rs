@@ -315,6 +315,45 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
 
 #[test]
 fn client_reloads_the_facility_three_times_on_the_same_connection() {
+    exercise_round_reloads(None);
+}
+
+#[test]
+#[ignore = "requires pinned local stock data, exact host and scoped real C# witness package"]
+fn installed_round_post_events_keep_successful_rebuild_order() {
+    let path = |key| std::path::PathBuf::from(std::env::var_os(key).expect(key));
+    assert!(path("SLRUSTED_TEST_DATA").is_dir());
+    let case = std::env::var("SLFORGE_ROUND_POST_CASE").expect("named, green or green-off");
+    let (backend, delivers) = match case.as_str() {
+        "named" => ("named", true),
+        "green" => ("greenfield", true),
+        "green-off" => ("greenfield", false),
+        _ => panic!("unknown round witness case"),
+    };
+    assert_eq!(
+        std::env::var("SLFORGE_PRIVATE_ROUND_COHORT").ok().as_deref(),
+        (case == "green").then_some("1"),
+    );
+    let log = path("SLFORGE_ROUND_POST_LOG");
+    let server_log = path("SLFORGE_ROUND_POST_SERVER_LOG");
+    assert!(log.is_absolute() && !log.exists() && log.parent().unwrap().is_dir());
+    assert!(server_log.is_absolute() && !server_log.exists() && server_log.parent().unwrap().is_dir());
+    // JSON quoting is valid for our absolute UTF-8 TOML basic strings.
+    let quoted = |key| serde_json::to_string(path(key).canonicalize().unwrap().to_str().unwrap()).unwrap();
+    let config = format!(
+        "enabled = true\nmode = \"managed-only\"\nmanaged_backend = \"{backend}\"\nhost = {}\nnethost = {}\nplugins = {}\n",
+        quoted("SLFORGE_ROUND_POST_HOST"), quoted("SLFORGE_NETHOST"), quoted("SLFORGE_ROUND_POST_PLUGINS"),
+    );
+    exercise_round_reloads(Some((&config, &server_log)));
+    let rows = std::fs::read_to_string(&log).unwrap();
+    let expected = if delivers {
+        "enable\ntyped;29;1\nvirtual;29;1\ntyped;30;1\nvirtual;30;1\ntyped;63;-\nvirtual;63;-\ntyped;29;1\nvirtual;29;1\ndisable\n"
+    } else { "enable\ndisable\n" };
+    assert_eq!(rows, expected, "exact managed order, payload and closed generation");
+    println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={}", if delivers {8} else {0});
+}
+
+fn exercise_round_reloads(witness: Option<(&str, &Path)>) {
     use std::io::Write;
 
     use mirror_proto::function_hash;
@@ -323,12 +362,15 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
     let _guard = server_test_guard();
     let data = smoke_data();
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
+        assert!(witness.is_none(), "pinned stock test inputs missing");
         return;
     }
-    let (mut server, mut client, peer, _) = connect(
-        &data,
-        "[gameplay]\nend_round_on_one_player = true\nauto_round_restart_time = 5\n[central_server]\nlisting = false\nrefresh_keys = false\n[metrics]\nenabled = false\n[slforge]\nenabled = false\n",
+    let slots = if witness.is_some() { 2 } else { 4 };
+    let extra = witness.map_or("enabled = false\n", |(config, _)| config);
+    let config = format!(
+        "[gameplay]\nend_round_on_one_player = true\nauto_round_restart_time = 5\n[central_server]\nlisting = false\nrefresh_keys = false\n[metrics]\nenabled = false\n[slforge]\n{extra}",
     );
+    let (mut server, mut client, peer, _) = connect_logging(&data, &config, witness.map(|(_, log)| log));
     let deadline = Instant::now() + Duration::from_secs(120);
     let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
     let role_sync = message_id("PlayerRoles.RoleSyncInfo");
@@ -350,7 +392,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
         batch.take_batch().unwrap()
     };
 
-    while Instant::now() < deadline && (class_ds < 4 || completed_scenes < 4) {
+    while Instant::now() < deadline && (class_ds < slots || completed_scenes < slots) {
         client.poll().unwrap();
         while let Some(event) = client.host.poll_event() {
             let data = match event {
@@ -465,9 +507,9 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
         client.flush().unwrap();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!((scenes, seeds, players.len(), class_ds), (4, 4, 4, 4));
-    assert_eq!(reloads, 3);
-    assert_eq!(completed_scenes, 4, "every scene needs its own completion");
+    assert_eq!((scenes, seeds, players.len(), class_ds), (slots, slots, slots, slots));
+    assert_eq!(reloads, slots - 1);
+    assert_eq!(completed_scenes, slots, "every scene needs its own completion");
     let stdin = server.0.stdin.as_mut().unwrap();
     writeln!(stdin, "quit").unwrap();
     stdin.flush().unwrap();

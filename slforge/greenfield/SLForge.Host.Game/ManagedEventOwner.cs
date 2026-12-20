@@ -38,6 +38,7 @@ internal sealed class ManagedEventOwner
     internal bool GeneratorCohortEnabled => installedHost?.GeneratorCohortEnabled == true;
     internal bool BeforeDamageEnabled => installedHost?.BeforeDamageEnabled == true;
     internal bool FacilityCohortEnabled => installedHost?.FacilityCohortEnabled == true;
+    internal bool RoundCohortEnabled => installedHost?.RoundCohortEnabled == true;
     internal bool ReadyForEvents => costs is null || costs.IsBound;
     private int depth;
     private bool closing;

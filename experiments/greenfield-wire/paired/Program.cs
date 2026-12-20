@@ -21,7 +21,7 @@ internal static unsafe class Program
                 NativeLibrary.GetExport(library, "probe_healed_services");
             Events full = EventProvider.Create();
             int capacity = sizeof(Events);
-            Require(capacity == 120 && full.Bytes == 120 && full.GeneratorActivationStopped != null && full.LockerToggled != null && sizeof(Services) == 56,
+            Require(capacity == 144 && full.Bytes == 144 && full.GeneratorActivationStopped != null && full.LockerToggled != null && sizeof(Services) == 64,
                 "physical Events and Services sizes");
             // Standalone fixture models the default offer. Real admission and canaries
             // are tested through GameIngress.GetGameEvents in Host.GameContracts.
@@ -35,7 +35,9 @@ internal static unsafe class Program
             generatorOnly.Bytes = 96;
             Require(generatorOnly.GeneratorActivationStopped != null && generatorOnly.DoorInteracted == null,
                 "events/generator-only advertised 96 with zero facility tail");
-            Events facilityOnly = full;
+            Events facilityOnly = default;
+            Buffer.MemoryCopy(&full, &facilityOnly, capacity, 120L);
+            facilityOnly.Bytes = 120;
             facilityOnly.GeneratorStarted = null;
             facilityOnly.GeneratorEngaged = null;
             facilityOnly.GeneratorUnlocked = null;
@@ -44,8 +46,8 @@ internal static unsafe class Program
             Require(facilityOnly.Bytes == 120 && facilityOnly.GeneratorActivationStopped == null &&
                 facilityOnly.DoorInteracted != null && facilityOnly.ElevatorUsed != null && facilityOnly.LockerToggled != null,
                 "events/facility-only advertised 120 with no generator callback");
-            Require(full.Bytes == 120 && full.GeneratorActivationStopped != null && full.DoorInteracted != null &&
-                full.ElevatorUsed != null && full.LockerToggled != null, "events/both cohorts at 120");
+            Require(full.Bytes == 144 && full.RoundRestarted != null && full.GeneratorActivationStopped != null && full.DoorInteracted != null &&
+                full.ElevatorUsed != null && full.LockerToggled != null, "events/full new table at 144");
             Require(inspect(&now, (nuint)capacity, Token, 1) == 15 && GameIngress.AdsCalls == 1, "events/current ADS");
 
             Require(inspect(&now, (nuint)capacity, Token, 2) == 15 && GameIngress.HealedCalls == 1, "events/current Healed");
@@ -178,6 +180,15 @@ internal static unsafe class GameIngress
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static int LockerToggled(nint token, LockerToggled* row) => (int)NotificationStatus.HostError;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int RoundStarted(nint token, RoundStarted* row) => (int)NotificationStatus.HostError;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int RoundEnded(nint token, RoundEnded* row) => (int)NotificationStatus.HostError;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int RoundRestarted(nint token) => (int)NotificationStatus.HostError;
 
     internal static int HealedCalls { get; private set; }
     internal static int DropCalls { get; private set; }

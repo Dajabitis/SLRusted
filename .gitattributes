@@ -8,3 +8,5 @@ crates/slrusted/src/slforge/greenfield/provider.rs text eol=lf
 crates/slrusted/src/slforge/greenfield/notification_routes.rs text eol=lf
 slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs text eol=lf
 slforge/greenfield/SLForge.Host.Game/Interop/EventProvider.g.cs text eol=lf
+crates/slrusted/src/slforge/greenfield/command_wire.rs text eol=lf
+slforge/greenfield/SLForge.Host.Game/Interop/Commands.g.cs text eol=lf
