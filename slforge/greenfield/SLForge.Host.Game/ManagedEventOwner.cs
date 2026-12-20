@@ -10,6 +10,7 @@ internal enum GameOwnerStatus
     InvalidOutput = 2,
     BusyRetiring = 3,
     InternalError = 4,
+    AlreadyBound = 5,
 }
 
 internal sealed class ManagedEventOwner

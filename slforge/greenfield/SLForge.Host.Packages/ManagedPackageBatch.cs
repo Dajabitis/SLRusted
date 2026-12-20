@@ -5,9 +5,11 @@ using SLForge.InProcess;
 
 namespace SLForge.Host.Packages;
 
-/// <summary>One opt-in managed scope. Legacy packages requiring private files or process-wide shared assemblies stay on the original provider.</summary>
+/// <summary>Inventories approved packages together. Unsupported legacy layouts are refused without switching providers.</summary>
 public sealed class ManagedPackageBatch
 {
+    public const int MaxScopeBytes = 64 * 1024;
+
     public sealed record Refusal(string? Id, string Origin, string Reason);
     private sealed record Source(PluginDiscoveryPlan.Candidate Claim, Func<PluginImageSource> Open);
     private readonly List<Source> sources = [];

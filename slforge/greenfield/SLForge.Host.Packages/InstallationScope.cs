@@ -8,11 +8,9 @@ namespace SLForge.Host.Packages;
 
 internal sealed record InstallationScope(string Plugins, string Configs, string Data, string? EmbeddedRoot)
 {
-    internal const int MaxBytes = 64 * 1024;
-
     internal static IReadOnlyList<InstallationScope> Read(ReadOnlyMemory<byte> json)
     {
-        if (json.Length is 0 or > MaxBytes) throw new InvalidDataException("Missing or oversized scope inventory.");
+        if (json.Length is 0 or > ManagedPackageBatch.MaxScopeBytes) throw new InvalidDataException("Missing or oversized scope inventory.");
         using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 8 });
         var array = document.RootElement;
         if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() is < 1 or > 16)
@@ -73,10 +71,15 @@ internal sealed record InstallationScope(string Plugins, string Configs, string 
     private static string Child(string root, string name)
     {
         string path = Path.Combine(root, name);
-        var directory = new DirectoryInfo(path);
-        if (directory.LinkTarget is not null || File.Exists(path))
-            throw new InvalidDataException($"Indirect or non-directory plugin storage: {path}.");
-        if (directory.Exists) EmbeddedScopeSnapshot.CheckDirectory(path);
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new InvalidDataException($"Indirect or non-directory plugin storage: {path}.");
+            EmbeddedScopeSnapshot.CheckDirectory(path);
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
         return path;
     }
 }

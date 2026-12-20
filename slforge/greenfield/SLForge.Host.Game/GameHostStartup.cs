@@ -9,18 +9,19 @@ namespace SLForge.Greenfield.Game;
 public static unsafe partial class GameIngress
 {
     /// <summary>Start a distinct managed host from the native installation's bounded UTF-8 scope inventory.</summary>
-    /// <remarks>Both tokens are non-reused identities, not addresses. On a nonzero result the caller checks StopGameHost
-    /// before releasing native resources; Busy or InternalError requires retaining the owner for a later retry.</remarks>
+    /// <remarks>Both tokens are non-reused identities, not addresses. AlreadyBound does not transfer ownership:
+    /// the rejected caller must not stop that token. After a failed fresh start check StopGameHost before releasing
+    /// native resources. Busy or InternalError requires retaining the owner for a later retry.</remarks>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int StartGameHost(nint eventToken, nint gameToken, void* services, nuint serviceBytes,
         byte* scopesUtf8, nuint scopeBytes)
     {
         if (eventToken == 0 || gameToken == 0 || eventToken == gameToken || services == null ||
-            scopesUtf8 == null || scopeBytes is 0 or > 65536)
+            scopesUtf8 == null || scopeBytes is 0 or > ManagedPackageBatch.MaxScopeBytes)
             return (int)GameOwnerStatus.InvalidOutput;
         // A replay of Start must never clean up the already-live owner with that token.
         if (ManagedEventOwner.Lookup(eventToken, out _) != GameOwnerStatus.UnknownOwner)
-            return (int)GameOwnerStatus.BusyRetiring;
+            return (int)GameOwnerStatus.AlreadyBound;
 
         GameHost? host = null;
         ManagedEventOwner? reservation = null;
@@ -39,7 +40,7 @@ public static unsafe partial class GameIngress
             int activeCount;
             using (var active = host.Plugins.EnterCallbacks()) activeCount = active.Count;
             reservation.CompleteStart();
-            Log($"started: {activeCount} active, {refused.Count} refused.");
+            Log($"started: {activeCount} active, {refused.Count} refused.", information: true);
             return (int)GameOwnerStatus.Ok;
         }
         catch (Exception failure)
@@ -72,9 +73,9 @@ public static unsafe partial class GameIngress
         }
     }
 
-    private static void Log(string message)
+    private static void Log(string message, bool information = false)
     {
-        try { Console.Error.WriteLine("SLForge: " + message); }
+        try { (information ? Console.Out : Console.Error).WriteLine("SLForge: " + message); }
         catch (Exception) { /* Diagnostic transport cannot own or extend a plugin lifetime. */ }
     }
 }
