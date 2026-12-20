@@ -756,6 +756,17 @@ impl TickRuntime {
                 .is_ok()
     }
 
+    #[cfg(all(test, feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    pub(crate) fn owner_command_fixture(missing_declaration: bool) -> Self {
+        let mut runtime = tests::fixed_runtime();
+        if missing_declaration {
+            // A real graph with no PLUGIN_COMMAND forces the actual OwnerScope
+            // constructor to reject, without creating an invalid owner token.
+            runtime.graph = DependencyGraph::build(&[], &[]).expect("empty owner-scope fixture graph");
+        }
+        runtime
+    }
+
     pub(crate) fn plugin_command_scope<'a>(
         &'a self,
         token: &'a OwnerToken,
@@ -1772,7 +1783,7 @@ mod tests {
         }
     }
 
-    fn fixed_runtime() -> TickRuntime {
+    pub(super) fn fixed_runtime() -> TickRuntime {
         TickRuntime::start(
             RuntimeSettings {
                 mode: RuntimeMode::Fixed,
