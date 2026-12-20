@@ -1,5 +1,3 @@
-using SLForge.SDK.Events;
-
 namespace SLForge.SDK.Plugin;
 
 /// <summary>Where a plugin command was invoked from.</summary>
@@ -14,7 +12,8 @@ public enum CommandSenderKind
 /// <summary>
 /// One plugin command invocation. Live Game API is unavailable while the handler runs;
 /// resolve the sender with <see cref="TryGetPlayer"/> from an owner command instead
-/// (for example queued through <c>RunOnServerAsync</c>), which re-checks the incarnation.
+/// (for example queued through <c>RunOnServerAsync</c> or a queued command registration),
+/// which re-checks the incarnation.
 /// Return a response string to print it to the sender, or null for no output.
 /// Built-in server commands always win: plugin commands only run for names the
 /// server does not already have, on every command surface (server console does not
@@ -25,8 +24,11 @@ public sealed class PluginCommandContext
     internal PluginCommandContext(string name, IReadOnlyList<string> args,
         CommandSenderKind senderKind, int? connectionId, ulong playerIncarnation, ulong permissions = 0)
     {
+        ArgumentNullException.ThrowIfNull(args);
         Name = name;
-        Args = args;
+        var copy = new string[args.Count];
+        for (int i = 0; i < copy.Length; i++) copy[i] = args[i];
+        Args = Array.AsReadOnly(copy);
         SenderKind = senderKind;
         ConnectionId = connectionId;
         PlayerIncarnation = playerIncarnation;
@@ -35,7 +37,7 @@ public sealed class PluginCommandContext
 
     /// <summary>Command name exactly as typed by the sender.</summary>
     public string Name { get; }
-    /// <summary>Arguments after the name, split by the server's query splitter.</summary>
+    /// <summary>Immutable argument copy after the name, split by the server's query splitter.</summary>
     public IReadOnlyList<string> Args { get; }
     public CommandSenderKind SenderKind { get; }
     /// <summary>Player connection for player senders; null for console/query senders.</summary>
@@ -83,26 +85,46 @@ public interface IPluginCommands
     /// plugin throws. The returned token unregisters; everything is also removed on
     /// unload/reload. Across plugins, the first loaded plugin claiming a name wins.
     /// <paramref name="permission"/> is a built-in Remote Admin permission name
-    /// (for example "KickingAndShortTermBanning" or "Broadcasting", matched
-    /// ASCII-case-insensitively); senders without that bit — including
-    /// client-console players — are denied before the handler runs.
-    /// Without a permission the command is callable by any sender on every
-    /// surface, including the client console: set one for admin commands.
-    /// Unknown permission names fail closed.
+    /// (matched ASCII-case-insensitively) or an explicit custom name evaluated by
+    /// the host. Senders without the required grant are denied before dispatch,
+    /// including client-console players. Without a permission the command is callable by any
+    /// sender on every surface, including the client console: use
+    /// <see cref="AdminCommandExtensions.RegisterAdmin"/> or
+    /// <see cref="AdminCommandExtensions.RegisterPublic"/> to make that choice explicit.
     /// </summary>
     IDisposable Register(string name, Func<PluginCommandContext, string?> handler, string? permission = null);
 
     /// <summary>Registers a command plus aliases under the same rules as <see cref="Register(string, Func{PluginCommandContext, string}, string)"/>.</summary>
     IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler, string? permission = null);
+
+    /// <summary>
+    /// Registers a command whose handler runs on the plugin's owner queue, where the
+    /// live Game API is available. Dispatch admits the work and returns "Queued."
+    /// without running the handler inline; a stopped generation or full queue returns
+    /// a failure reply and drops the invocation. The handler gets an immutable context
+    /// copy and resolves the sender through <see cref="PluginCommandContext.TryGetPlayer"/>.
+    /// Pass a built-in permission name, or explicitly pass null for public access.
+    /// Prefer <see cref="AdminCommandExtensions.RegisterQueuedAdmin"/> or
+    /// <see cref="AdminCommandExtensions.RegisterPublicQueued"/> to express this policy.
+    /// Other registration and permission rules match <see cref="Register(string, Func{PluginCommandContext, string}, string)"/>.
+    /// </summary>
+    IDisposable RegisterQueued(string name, Action<PluginCommandContext> handler, string? permission);
+
+    /// <summary>Registers a queued command plus aliases under the same rules as <see cref="RegisterQueued(string, Action{PluginCommandContext}, string)"/>.</summary>
+    IDisposable RegisterQueued(string name, IEnumerable<string> aliases, Action<PluginCommandContext> handler, string? permission);
 }
 
 internal sealed class PluginCommandRegistry : IPluginCommands
 {
     readonly object gate = new();
-    readonly List<Entry> entries = new();
+    readonly Dictionary<string, Entry> byName = new(StringComparer.Ordinal);
+    readonly List<Entry> ordered = new();
+    readonly Func<Action, bool> enqueue;
     bool stopped;
 
-    sealed record Entry(string[] Names, Func<PluginCommandContext, string?> Handler, string? Permission);
+    internal PluginCommandRegistry(Func<Action, bool> enqueue) => this.enqueue = enqueue;
+
+    sealed record Entry(string Primary, string[] Names, Func<PluginCommandContext, string?> Handler, string? Permission);
 
     static string Normalize(string name)
     {
@@ -113,29 +135,64 @@ internal sealed class PluginCommandRegistry : IPluginCommands
         return name.ToLowerInvariant();
     }
 
-    public IDisposable Register(string name, Func<PluginCommandContext, string?> handler, string? permission = null) =>
-        Register(name, [], handler, permission);
+    static string? NormalizePermission(string? permission, bool builtInOnly)
+    {
+        if (permission is null) return null;
+        if (AdminPermission.TryParse(permission, out var known)) return known.Name;
+        if (builtInOnly || permission.Length is 0 or > 64 ||
+            permission.Any(char.IsWhiteSpace) || permission.Any(char.IsControl))
+            throw new ArgumentException($"Invalid command permission '{permission}'", nameof(permission));
+        // Existing string registrations may specify custom native permission
+        // names. Preserve the explicit name; never downgrade it to public.
+        return permission;
+    }
 
-    public IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler, string? permission = null)
+    public IDisposable Register(string name, Func<PluginCommandContext, string?> handler, string? permission = null) =>
+        RegisterCore(name, [], handler, permission, builtInOnly: false);
+
+    public IDisposable Register(string name, IEnumerable<string> aliases, Func<PluginCommandContext, string?> handler, string? permission = null) =>
+        RegisterCore(name, aliases, handler, permission, builtInOnly: false);
+
+    public IDisposable RegisterQueued(string name, Action<PluginCommandContext> handler, string? permission) =>
+        RegisterCore(name, [], QueueHandler(handler), permission, builtInOnly: true);
+
+    public IDisposable RegisterQueued(string name, IEnumerable<string> aliases, Action<PluginCommandContext> handler, string? permission) =>
+        RegisterCore(name, aliases, QueueHandler(handler), permission, builtInOnly: true);
+
+    Func<PluginCommandContext, string?> QueueHandler(Action<PluginCommandContext> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        return context => enqueue(() => handler(context))
+            ? "Queued."
+            : "Command queue is unavailable; try again later.";
+    }
+
+    IDisposable RegisterCore(string name, IEnumerable<string> aliases,
+        Func<PluginCommandContext, string?> handler, string? permission, bool builtInOnly)
     {
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentNullException.ThrowIfNull(aliases);
-        if (permission is not null &&
-            (permission.Length is 0 or > 64 || permission.Any(char.IsWhiteSpace) || permission.Any(char.IsControl)))
-            throw new ArgumentException($"Invalid permission name '{permission}'", nameof(permission));
-        var names = new[] { Normalize(name) }.Concat(aliases.Select(Normalize)).Distinct().ToArray();
+        string? normalizedPermission = NormalizePermission(permission, builtInOnly);
+        var primary = Normalize(name);
+        var names = new List<string> { primary };
+        foreach (var alias in aliases)
+        {
+            var normalized = Normalize(alias);
+            if (!names.Contains(normalized, StringComparer.Ordinal)) names.Add(normalized);
+        }
+
+        var nameArray = names.ToArray();
         Entry entry;
         lock (gate)
         {
             if (stopped) throw new ObjectDisposedException(nameof(IPluginCommands), "Plugin generation has unloaded");
-            foreach (var existing in entries)
-            {
-                if (existing.Names.Intersect(names).Any())
+            foreach (var key in nameArray)
+                if (byName.ContainsKey(key))
                     throw new InvalidOperationException(
                         $"Command '{name}' or one of its aliases is already registered by this plugin");
-            }
-            entry = new Entry(names, handler, permission);
-            entries.Add(entry);
+            entry = new Entry(primary, nameArray, handler, normalizedPermission);
+            foreach (var key in nameArray) byName.Add(key, entry);
+            ordered.Add(entry);
         }
         return new Subscription(this, entry);
     }
@@ -143,11 +200,7 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     internal bool TryDispatch(PluginCommandContext context, out string? response)
     {
         Entry? entry;
-        lock (gate)
-        {
-            entry = entries.FirstOrDefault(e =>
-                e.Names.Contains(context.Name.ToLowerInvariant(), StringComparer.Ordinal));
-        }
+        lock (gate) byName.TryGetValue(context.Name.ToLowerInvariant(), out entry);
         if (entry is null)
         {
             response = null;
@@ -160,26 +213,27 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     /// <summary>Permission query without invoking the handler. True when this registry claims the name.</summary>
     internal bool TryGetPermission(string name, out string? permission)
     {
-        string lowered = name.ToLowerInvariant();
         lock (gate)
         {
-            foreach (var entry in entries)
+            if (byName.TryGetValue(name.ToLowerInvariant(), out var entry))
             {
-                if (entry.Names.Contains(lowered, StringComparer.Ordinal))
-                {
-                    permission = entry.Permission;
-                    return true;
-                }
+                permission = entry.Permission;
+                return true;
             }
         }
         permission = null;
         return false;
     }
 
-    /// <summary>Primary names (lowercased) of all live registrations.</summary>
+    /// <summary>Primary names (lowercased) of all live registrations in registration order.</summary>
     internal string[] PrimaryNames()
     {
-        lock (gate) return entries.Select(e => e.Names[0]).ToArray();
+        lock (gate)
+        {
+            var names = new string[ordered.Count];
+            for (int i = 0; i < names.Length; i++) names[i] = ordered[i].Primary;
+            return names;
+        }
     }
 
     internal void Clear()
@@ -187,15 +241,24 @@ internal sealed class PluginCommandRegistry : IPluginCommands
         lock (gate)
         {
             stopped = true;
-            entries.Clear();
+            byName.Clear();
+            ordered.Clear();
+        }
+    }
+
+    void Remove(Entry entry)
+    {
+        lock (gate)
+        {
+            if (!ordered.Remove(entry)) return;
+            foreach (var name in entry.Names)
+                if (byName.TryGetValue(name, out var current) && ReferenceEquals(current, entry))
+                    byName.Remove(name);
         }
     }
 
     sealed class Subscription(PluginCommandRegistry owner, Entry entry) : IDisposable
     {
-        public void Dispose()
-        {
-            lock (owner.gate) owner.entries.Remove(entry);
-        }
+        public void Dispose() => owner.Remove(entry);
     }
 }

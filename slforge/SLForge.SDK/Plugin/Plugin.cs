@@ -26,7 +26,7 @@ public sealed class PluginLogger
 public abstract partial class Plugin
 {
     readonly PluginEventSubscriptions subscriptions;
-    readonly PluginCommandRegistry commands = new();
+    readonly PluginCommandRegistry commands;
     readonly PluginCustomItemRegistry customItems;
     readonly PluginCustomEffectRegistry customEffects;
 
@@ -49,6 +49,7 @@ public abstract partial class Plugin
         Action<PlayerHealedEvent> healed = OnPlayerHealed;
         if (healed.Method.DeclaringType != typeof(Plugin)) LegacyPlayerHealed = healed;
         subscriptions = new(Defer);
+        commands = new(action => TryPostToOwner(action));
         customItems = new(() => Id);
         customEffects = new(() => Id);
         subscriptions.DamageInterestChanged = () => DamageInterestChanged?.Invoke();

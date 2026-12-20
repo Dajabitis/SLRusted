@@ -183,6 +183,7 @@ internal static unsafe partial class Program
             WrongThread();
             GenerationReuse();
             PluginTests();
+            CommandsV2Tests();
             AudioLogPlaybackTests();
             OwnerScheduleTests();
             PrivatePointLightCapabilityTests();
