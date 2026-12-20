@@ -39,10 +39,11 @@ public sealed class ManagedPackageBatch
             return batch;
         }
         EmbeddedScopeSnapshot.CheckDirectory(packages);
-        int limit = PluginDiscoveryPlan.MaxCandidates - batch.sources.Count;
-        var directories = Directory.EnumerateDirectories(packages)
-            .Where(d => File.Exists(Path.Combine(d, "plugin.json"))).Take(limit + 1).Order(StringComparer.Ordinal).ToArray();
-        if (directories.Length > limit) throw new InvalidDataException("Too many packages to establish a complete scope inventory.");
+        var names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var directories = Directory.EnumerateDirectories(packages).Take(PluginDiscoveryPlan.MaxCandidates + 1)
+            .Order(StringComparer.Ordinal).ToArray();
+        if (directories.Length > PluginDiscoveryPlan.MaxCandidates)
+            throw new InvalidDataException("Too many directories for a bounded package inventory.");
 
         foreach (string directory in directories)
         {
@@ -50,7 +51,11 @@ public sealed class ManagedPackageBatch
             byte[] manifestBytes;
             try
             {
-                manifestBytes = EmbeddedScopeSnapshot.ReadStableLeaf(Path.Combine(directory, "plugin.json"), directory, 64 * 1024);
+                EmbeddedScopeSnapshot.CheckDirectory(directory);
+                string manifestPath = Path.Combine(directory, "plugin.json");
+                try { _ = File.GetAttributes(manifestPath); }
+                catch (FileNotFoundException) { continue; }
+                manifestBytes = EmbeddedScopeSnapshot.ReadStableLeaf(manifestPath, directory, 64 * 1024);
                 manifest = LegacyPackages.Parse(manifestBytes);
             }
             catch (Exception e) when (IsInputError(e))
@@ -59,6 +64,8 @@ public sealed class ManagedPackageBatch
                 continue;
             }
 
+            if (batch.sources.Count == PluginDiscoveryPlan.MaxCandidates)
+                throw new InvalidDataException("Too many packages to establish a complete scope inventory.");
             // Preserve a readable manifest's ID claim even when its DLL or closure is invalid.
             var claim = new PluginDiscoveryPlan.Candidate(directory, manifest, PluginDiscoveryPlan.Layout.LegacySidecarDirectory);
             try
@@ -66,7 +73,7 @@ public sealed class ManagedPackageBatch
                 if (manifest.ApiVersion != 1 || !PackageManifest.IsDllName(manifest.EntryAssembly) || manifest.SharedAssemblies is { Length: > 0 })
                     throw new InvalidDataException("This managed package has an unsupported entry, API version or shared assembly requirement.");
                 var extra = Directory.EnumerateFileSystemEntries(directory).FirstOrDefault(path =>
-                    Path.GetFileName(path) != "plugin.json" && Path.GetFileName(path) != manifest.EntryAssembly);
+                    !names.Equals(Path.GetFileName(path), "plugin.json") && !names.Equals(Path.GetFileName(path), manifest.EntryAssembly));
                 if (extra is not null) throw new InvalidDataException("Legacy package has additional files and needs its original provider.");
                 string manifestHash = Convert.ToHexString(SHA256.HashData(manifestBytes));
                 string imageHash = Convert.ToHexString(SHA256.HashData(EmbeddedScopeSnapshot.ReadStableLeaf(
@@ -75,7 +82,8 @@ public sealed class ManagedPackageBatch
                 {
                     LegacyPackages.ReadPinnedLeaf(directory, "plugin.json", 64 * 1024, manifestHash);
                     byte[] image = LegacyPackages.ReadPinnedLeaf(directory, manifest.EntryAssembly, EmbeddedManifestReader.MaxImageBytes, imageHash);
-                    return LegacyPackages.Bind(manifest, image, contracts, pluginContract, allowDual: embeddedEnabled);
+                    var policy = embeddedEnabled ? LegacyPackages.EmbeddedManifestPolicy.RequireAgreement : LegacyPackages.EmbeddedManifestPolicy.Ignore;
+                    return LegacyPackages.Bind(manifest, image, contracts, pluginContract, policy);
                 }));
             }
             catch (Exception e) when (IsInputError(e))

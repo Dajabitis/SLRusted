@@ -7,6 +7,8 @@ namespace SLForge.Host.Packages;
 
 public static class LegacyPackages
 {
+    internal enum EmbeddedManifestPolicy { Reject, RequireAgreement, Ignore }
+
     /// <summary>Capture a pinned external-manifest package whose only assembly dependencies are the SDK and framework.</summary>
     public static PluginImageSource CaptureStandalone(string directory, string manifestSha256, string entrySha256, Type pluginContract)
     {
@@ -20,7 +22,7 @@ public static class LegacyPackages
             throw new InvalidDataException("Expected a standalone external manifest with one entry DLL.");
 
         byte[] image = ReadPinnedLeaf(root, manifest.EntryAssembly, EmbeddedManifestReader.MaxImageBytes, entrySha256);
-        return Bind(manifest, image, EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly), pluginContract, allowDual: false);
+        return Bind(manifest, image, EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly), pluginContract, EmbeddedManifestPolicy.Reject);
     }
 
     internal static Manifest Parse(byte[] bytes)
@@ -31,13 +33,16 @@ public static class LegacyPackages
     }
 
     internal static PluginImageSource Bind(Manifest manifest, byte[] image, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
-        Type pluginContract, bool allowDual)
+        Type pluginContract, EmbeddedManifestPolicy policy)
     {
         using var view = new MemoryStream(image, writable: false);
-        var embedded = EmbeddedManifestReader.Read(view, manifest.EntryAssembly);
-        if (embedded is not null && (!allowDual || !PackageManifest.Matches(manifest, embedded)))
-            throw new InvalidDataException("Unexpected or conflicting embedded manifest in a legacy package.");
-        view.Position = 0;
+        if (policy != EmbeddedManifestPolicy.Ignore)
+        {
+            var embedded = EmbeddedManifestReader.Read(view, manifest.EntryAssembly);
+            if (embedded is not null && (policy == EmbeddedManifestPolicy.Reject || !PackageManifest.Matches(manifest, embedded)))
+                throw new InvalidDataException("Unexpected or conflicting embedded manifest in a legacy package.");
+            view.Position = 0;
+        }
         var plan = EmbeddedAssemblyPlan.Create(view, new EmbeddedDependencyCatalog(), contracts);
         return PinnedPluginImage.Bind(plan, manifest, pluginContract);
     }

@@ -39,14 +39,35 @@ internal static class Program
         loader.Load("base", baseImage);
         loader.Load("child", child);
         loader.Load("neighbor", baseImage);
+        loader.Load("independent", baseImage);
         Reject(() => loader.Unload("base"), "still requires");
         Reject(() => loader.Reload("base", baseImage), "still requires");
         Reject(() => loader.Reload("child", baseImage), "Dependency changes");
-        Require(contexts == 3 && sessions["neighbor"].Retires == 0, "Rejected transitions affected a healthy plugin.");
+        Require(contexts == 4 && sessions["neighbor"].Retires == 0, "Rejected transitions affected a healthy plugin.");
         Reject(() => loader.Unload("child"), "was not released");
         Reject(() => loader.Unload("base"), "still requires");
+        loader.Unload("independent");
         sessions["child"].IsRetired = true;
-        loader.CompleteRetirement(childOwner!);
+        PluginGeneration? foreignOwner = null;
+        var other = new PluginManager<object>((owner, _) =>
+        {
+            foreignOwner = owner;
+            return new ProbeSession { IsRetired = true };
+        });
+        other.Load("base", baseImage);
+        other.Load("child", child);
+        Require(foreignOwner!.Number == childOwner!.Number, "Negative control requires the same generation number.");
+        Reject(() => loader.CompleteRetirement(foreignOwner), "not ready");
+        other.Unload("child");
+        other.Unload("base");
+        loader.CompleteRetirement(childOwner);
+        loader.Load("child", child);
+        var previousOwner = childOwner;
+        sessions["child"].IsRetired = true;
+        loader.Reload("child", child);
+        Require(!ReferenceEquals(previousOwner, childOwner), "Unchanged-edge leaf reload did not publish a fresh owner.");
+        sessions["child"].IsRetired = true;
+        loader.Unload("child");
         loader.Unload("base");
         using (var view = loader.EnterCallbacks())
             Require(view.Count == 1 && view[0].Owner.Id == "neighbor", "Old edges or unrelated generations changed.");
