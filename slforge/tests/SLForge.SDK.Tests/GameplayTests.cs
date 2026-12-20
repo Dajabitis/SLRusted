@@ -115,7 +115,7 @@ internal static unsafe partial class Program
         Check(!emptyItem.TrySelect() && !emptyItem.AsFirearm().TrySelect() && inventorySelectCalls == selectCalls,
             "zero-serial views cannot accidentally holster");
         Check(p.Inventory.TrySelect(0) && inventorySelectCalls == selectCalls + 1, "explicit inventory holster still delegates");
-        Check(!p.Inventory.TryGetItem(0, out var missingItem) && missingItem == default,
+        Check(!p.Inventory.TryGetItem((ushort)0, out var missingItem) && missingItem == default,
             "zero-serial lookup does not need Player API");
         Check(!emptyItem.TryAsFirearm(out var missingGun) && missingGun == default &&
             !p.Inventory.TryGetFirearm(0, out missingGun) && missingGun == default, "zero-serial firearm lookup fails cleanly");
