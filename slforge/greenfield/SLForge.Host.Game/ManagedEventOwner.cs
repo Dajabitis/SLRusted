@@ -16,7 +16,16 @@ internal sealed class ManagedEventOwner
 {
     [ThreadStatic] private static Dictionary<nint, ManagedEventOwner>? owners;
 
-    private ManagedEventOwner(GameNotifications notifications) => Notifications = notifications;
+    private readonly GameHost? installedHost;
+    private bool starting;
+    private bool stopping;
+
+    private ManagedEventOwner(GameNotifications notifications, GameHost? host)
+    {
+        Notifications = notifications;
+        installedHost = host;
+        starting = host is not null;
+    }
 
     internal GameNotifications Notifications { get; }
     private int depth;
@@ -24,7 +33,11 @@ internal sealed class ManagedEventOwner
 
     // Only the trusted native bootstrap issues IDs, from its never-reused process-wide issuer.
     // The integer is not a GCHandle. A managed lookup never interprets it as an address.
-    internal static void Attach(nint token, GameNotifications notifications)
+    internal static void Attach(nint token, GameNotifications notifications) => Attach(token, notifications, null);
+
+    internal static ManagedEventOwner BeginStart(nint token, GameHost host) => Attach(token, host.Notifications, host);
+
+    private static ManagedEventOwner Attach(nint token, GameNotifications notifications, GameHost? host)
     {
         if (token == 0) throw new ArgumentOutOfRangeException(nameof(token));
         ArgumentNullException.ThrowIfNull(notifications);
@@ -32,8 +45,10 @@ internal sealed class ManagedEventOwner
         foreach (ManagedEventOwner item in local.Values)
             if (ReferenceEquals(item.Notifications, notifications))
                 throw new InvalidOperationException("This event owner is already attached.");
-        if (!local.TryAdd(token, new ManagedEventOwner(notifications)))
+        var owner = new ManagedEventOwner(notifications, host);
+        if (!local.TryAdd(token, owner))
             throw new InvalidOperationException("The event token is already attached on this thread.");
+        return owner;
     }
 
     internal static GameOwnerStatus Lookup(nint token, out ManagedEventOwner? owner)
@@ -41,7 +56,7 @@ internal sealed class ManagedEventOwner
         owner = null;
         if (owners is null || !owners.TryGetValue(token, out var item))
             return GameOwnerStatus.UnknownOwner;
-        if (item.closing) return GameOwnerStatus.BusyRetiring;
+        if (item.starting || item.closing) return GameOwnerStatus.BusyRetiring;
         owner = item;
         return GameOwnerStatus.Ok;
     }
@@ -54,6 +69,18 @@ internal sealed class ManagedEventOwner
         return true;
     }
 
+    internal void CompleteStart()
+    {
+        if (!starting || closing) throw new InvalidOperationException("Host startup was interrupted.");
+        starting = false;
+    }
+
+    internal void AbortStart()
+    {
+        starting = false;
+        closing = true;
+    }
+
     internal void Exit()
     {
         if (depth == 0) throw new InvalidOperationException("Unbalanced event admission.");
@@ -64,11 +91,34 @@ internal sealed class ManagedEventOwner
     {
         if (owners is null || !owners.TryGetValue(token, out var owner))
             return GameOwnerStatus.UnknownOwner;
+        if (owner.installedHost is not null) return GameOwnerStatus.BusyRetiring;
         owner.closing = true;
         // Never block the owner thread waiting for the callback which called us.
         if (owner.depth != 0) return GameOwnerStatus.BusyRetiring;
-        owners.Remove(token);
-        if (owners.Count == 0) owners = null;
+        Remove(token);
         return GameOwnerStatus.Ok;
+    }
+
+    internal static GameOwnerStatus StopHost(nint token)
+    {
+        if (owners is null || !owners.TryGetValue(token, out var owner) || owner.installedHost is not { } host)
+            return GameOwnerStatus.UnknownOwner;
+        owner.closing = true;
+        if (owner.starting || owner.stopping || owner.depth != 0) return GameOwnerStatus.BusyRetiring;
+        owner.stopping = true;
+        try
+        {
+            host.Plugins.StopAll();
+            host.RevokeNativeReads();
+            Remove(token);
+            return GameOwnerStatus.Ok;
+        }
+        finally { owner.stopping = false; }
+    }
+
+    private static void Remove(nint token)
+    {
+        owners!.Remove(token);
+        if (owners.Count == 0) owners = null;
     }
 }

@@ -4,10 +4,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <GenerateDependencyFile>true</GenerateDependencyFile>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Host.GameContracts" />
     <ProjectReference Include="../SLForge.Host.Loader/SLForge.Host.Loader.csproj" />
+    <ProjectReference Include="../SLForge.Host.Packages/SLForge.Host.Packages.csproj" />
     <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
   </ItemGroup>
 </Project>
