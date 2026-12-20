@@ -254,7 +254,7 @@ impl ManagedRuntime {
     pub(in crate::slforge) fn drain_owner_work(&self) -> Result<(), String> {
         let Some(control) = self.active_owner_work() else { return Ok(()); };
         let token = self.events.token().addr() as isize;
-        // SAFETY: the owner holds this delegate and the command-phase scope; no game API is published.
+        // SAFETY: this delegate belongs to the started owner; the caller holds the command-phase scope with scoped game state published.
         let status = self.callbacks.view().with_call(|| unsafe { (control.drain)(token) })?;
         if status != 0 {
             return Err(format!("Greenfield owner-work drain refused: {status}"));
