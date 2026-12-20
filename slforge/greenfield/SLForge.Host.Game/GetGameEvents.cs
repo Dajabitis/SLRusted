@@ -45,6 +45,7 @@ public static unsafe partial class GameIngress
             bound = Max(bound, EventProvider.OfferWarheadPost(ref advertised, owner.WarheadPostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferIntercomPost(ref advertised, owner.IntercomPostEnabled, capacity));
             bound = Max(bound, EventProvider.OfferCustomEffectPost(ref advertised, owner.CustomEffectPostEnabled, capacity));
+            bound = Max(bound, EventProvider.OfferPlayerOutcomePost(ref advertised, owner.PlayerOutcomePostEnabled, capacity));
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
             if (owner.BeforeDamageEnabled && used >= 56) advertised.BeforeDamage = &BeforeDamage;

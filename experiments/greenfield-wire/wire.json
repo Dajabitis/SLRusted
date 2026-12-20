@@ -641,7 +641,9 @@
         "u64",
         "incarnation"
       ]
-    ]
+    ],
+    "RoleChangedV1": [["PlayerIdentityV1","actor"],["i32","previous_role"],["i32","new_role"],["u32","flags"],["i32","reason_bytes"]],
+    "PlayerDiedV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"],["i32","has_attacker"],["i32","kind"],["i32","translation"],["u32","reserved"],["f64","damage"]]
   },
   "notifications": [
     {
@@ -758,9 +760,12 @@
     {"name":"IntercomUsageStarted","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
     {"name":"IntercomUsageEnded","shape":"owner_notification","required":false},
     {"name":"CustomEffectApplied","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false},
-    {"name":"CustomEffectRemoved","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false}
+    {"name":"CustomEffectRemoved","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false},
+    {"name":"RoleChangeCompleted","shape":"borrowed_utf8","payload":"RoleChangedV1","required":false,"publishes_interest":false},
+    {"name":"PlayerDied","payload":"PlayerDiedV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "player_outcome_post": ["RoleChangeCompleted", "PlayerDied"],
     "custom_effect_post": ["CustomEffectApplied","CustomEffectRemoved"],
     "intercom_post": ["IntercomUsageStarted","IntercomUsageEnded"],
     "warhead_post": ["WarheadStarted","WarheadDetonated","WarheadCancelled","WarheadLeverToggled","WarheadPanelUnlocked"],
@@ -785,6 +790,7 @@
     ]
   },
   "event_offers": {
+    "PlayerOutcomePost": ["RoleChangeCompleted", "PlayerDied"],
     "CustomEffectPost": ["CustomEffectApplied","CustomEffectRemoved"],
     "Generator": [
       "GeneratorStarted",

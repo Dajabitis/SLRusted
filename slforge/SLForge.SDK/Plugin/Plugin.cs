@@ -106,6 +106,17 @@ public abstract partial class Plugin
         if (handler.Method.DeclaringType != typeof(Plugin)) LegacyBeforeCustomEffectApplied = handler;
     }
 
+    internal Action<RoleChangedEvent>? LegacyRoleChanged { get; private set; }
+    internal Action<PlayerDiedEvent>? LegacyPlayerDied { get; private set; }
+
+    internal void BindPlayerOutcomeLegacy()
+    {
+        Action<RoleChangedEvent> role = OnRoleChanged;
+        if (role.Method.DeclaringType != typeof(Plugin)) LegacyRoleChanged = role;
+        Action<PlayerDiedEvent> death = OnPlayerDied;
+        if (death.Method.DeclaringType != typeof(Plugin)) LegacyPlayerDied = death;
+    }
+
     internal void BindBeforeDamageLegacy()
     {
         Action<BeforeDamageEvent> handler = OnBeforeDamage;

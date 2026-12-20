@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(PlayerOutcomeSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedPlayerOutcomeSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(PlayerOutcomeSdkAssembly)' == '' or !Exists('$(PlayerOutcomeSdkAssembly)')"
+           Text="PlayerOutcomeSdkAssembly must be the exact private PlayerOutcome candidate SDK." />
+  </Target>
+</Project>

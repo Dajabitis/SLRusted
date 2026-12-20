@@ -47,6 +47,11 @@ owner_notification_group! { subscribe_player_arrival;
     PlayerJoined, player_joined, publish_player_joined, project_player_joined;
 }
 
+owner_notification_group! { subscribe_player_outcome_post;
+    RoleChangeCompleted, role_change_completed, publish_role_change_completed, project_role_change_completed, borrowed_utf8;
+    PlayerDied, player_died, publish_player_died, project_player_died;
+}
+
 owner_notification_group! { subscribe_pocket_post;
     PocketDimensionCaptured, pocket_dimension_captured, publish_pocket_dimension_captured, project_pocket_dimension_captured;
     PocketDimensionEscaped, pocket_dimension_escaped, publish_pocket_dimension_escaped, project_pocket_dimension_escaped;

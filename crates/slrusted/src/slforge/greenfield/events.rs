@@ -362,6 +362,35 @@ fn project_item_use_completed(event: &sl_plugin_api::ItemUseCompleted)
        if state.is_empty() { std::ptr::null() } else { state.as_ptr() })
 }
 
+fn project_role_change_completed(event: &sl_plugin_api::RoleChangeCompleted) -> (wire::RoleChangedV1, *const u8) {
+    let reason = event.change_reason.as_bytes();
+    (wire::RoleChangedV1 {
+        actor: wire::PlayerIdentityV1 {
+            connection_id: event.connection_id, net_id: event.net_id, player_id: event.player_id,
+            reserved: 0, incarnation: event.player_incarnation,
+        },
+        previous_role: i32::from(event.previous_role), new_role: i32::from(event.new_role),
+        flags: u32::from(event.spawn_flags), reason_bytes: i32::try_from(reason.len()).unwrap_or(i32::MAX),
+    }, if reason.is_empty() { std::ptr::null() } else { reason.as_ptr() })
+}
+
+fn project_player_died(event: &sl_plugin_api::PlayerDied) -> wire::PlayerDiedV1 {
+    let attacker = event.attacker.map(|connection_id| wire::PlayerIdentityV1 {
+        connection_id, net_id: event.attacker_net_id, player_id: event.attacker_player_id,
+        reserved: 0, incarnation: event.attacker_incarnation,
+    }).unwrap_or(wire::PlayerIdentityV1 {
+        connection_id: 0, net_id: 0, player_id: 0, reserved: 0, incarnation: 0,
+    });
+    wire::PlayerDiedV1 {
+        victim: wire::PlayerIdentityV1 {
+            connection_id: event.connection_id, net_id: event.net_id, player_id: event.player_id,
+            reserved: 0, incarnation: event.player_incarnation,
+        },
+        attacker, has_attacker: i32::from(event.attacker.is_some()), kind: i32::from(event.kind_tag),
+        translation: i32::from(event.translation), reserved: 0, damage: f64::from(event.damage),
+    }
+}
+
 fn project_custom_effect_applied(event: &sl_plugin_api::CustomEffectApplied) -> (wire::CustomEffectPostV1, *const u8) {
     let id = event.type_id.as_bytes();
     (wire::CustomEffectPostV1 {

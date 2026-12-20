@@ -160,6 +160,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let custom_effect_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT")
             .is_some_and(|value| value == "1");
+        let player_outcome_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST")
+            .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -216,6 +218,9 @@ impl ManagedRuntime {
         }
         if item_use_completed_requested && !events.has_item_use_completed_offer() {
             return Err("private Greenfield item use completed requested but its full event prefix is unsupported".into());
+        }
+        if player_outcome_requested && !events.has_player_outcome_post_offer() {
+            return Err("private Greenfield player outcome post cohort requested but its full event prefix is unsupported".into());
         }
         if custom_effect_post_requested && !events.has_custom_effect_post_offer() {
             return Err("private Greenfield custom effect post cohort requested but its full event prefix is unsupported".into());
@@ -382,6 +387,11 @@ impl ManagedRuntime {
                 )
             }?;
             self.routes.push(route);
+        }
+        if player_outcome_requested {
+            // SAFETY: complete validated offer and same live owner.
+            unsafe { events::subscribe_player_outcome_post(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         self.bound = Some(events);
         Ok(())

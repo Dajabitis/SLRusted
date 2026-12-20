@@ -41,6 +41,8 @@ public sealed class GameHost
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_CONNECTION_OPENING") == "1";
         BeforeCustomEffectEnabled = native is not null &&
             Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT") == "1";
+        PlayerOutcomePostEnabled = native is not null &&
+            Environment.GetEnvironmentVariable("SLFORGE_PRIVATE_PLAYER_OUTCOME_POST") == "1";
         Plugins = new PluginManager<Plugin>(bind ?? BindNativeSession);
         if (native?.HasEventInterestPublisher == true)
             EventInterest = new GameEventInterest(Plugins, native, recordFailure);
@@ -50,7 +52,7 @@ public sealed class GameHost
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled, ItemLifecyclePostEnabled, PocketPostEnabled, ConnectionOpeningEnabled, InventoryStatePostEnabled, ItemUseCompletedEnabled, BeforeCustomEffectEnabled, WarheadPostEnabled, IntercomPostEnabled, CustomEffectPostEnabled);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled, ItemLifecyclePostEnabled, PocketPostEnabled, ConnectionOpeningEnabled, InventoryStatePostEnabled, ItemUseCompletedEnabled, BeforeCustomEffectEnabled, WarheadPostEnabled, IntercomPostEnabled, CustomEffectPostEnabled, PlayerOutcomePostEnabled);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
@@ -77,6 +79,7 @@ public sealed class GameHost
     internal bool Scp914PostEnabled { get; }
     internal bool IntercomPostEnabled { get; }
     internal bool WarheadPostEnabled { get; }
+    internal bool PlayerOutcomePostEnabled { get; }
     internal bool CustomEffectPostEnabled { get; }
     internal bool ItemUseCompletedEnabled { get; }
     internal bool InventoryStatePostEnabled { get; }

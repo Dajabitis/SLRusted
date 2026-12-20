@@ -80,6 +80,8 @@ mod intercom_post_boot;
 mod item_use_completed_boot;
 mod waiting_for_players_fixture;
 
+mod player_outcome_post_boot;
+
 impl Harness {
     fn new() -> Self {
         let (mut f, original) = Self::with_map();

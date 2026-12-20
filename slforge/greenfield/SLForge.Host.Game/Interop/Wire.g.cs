@@ -344,6 +344,18 @@ internal struct PickupRow
     [FieldOffset(48)] internal int SavedAmmo;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 72)]
+internal struct PlayerDiedV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Victim;
+    [FieldOffset(24)] internal PlayerIdentityV1 Attacker;
+    [FieldOffset(48)] internal int HasAttacker;
+    [FieldOffset(52)] internal int Kind;
+    [FieldOffset(56)] internal int Translation;
+    [FieldOffset(60)] internal uint Reserved;
+    [FieldOffset(64)] internal double Damage;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct PlayerHealed
 {
@@ -384,6 +396,16 @@ internal struct ReloadPostV1
     [FieldOffset(28)] internal int ItemType;
     [FieldOffset(32)] internal int Unloading;
     [FieldOffset(36)] internal uint ReservedTail;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct RoleChangedV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal int PreviousRole;
+    [FieldOffset(28)] internal int NewRole;
+    [FieldOffset(32)] internal uint Flags;
+    [FieldOffset(36)] internal int ReasonBytes;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 40)]
@@ -551,6 +573,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, int> IntercomUsageEnded;
     internal delegate* unmanaged[Cdecl]<nint, CustomEffectPostV1*, byte*, int> CustomEffectApplied;
     internal delegate* unmanaged[Cdecl]<nint, CustomEffectPostV1*, byte*, int> CustomEffectRemoved;
+    internal delegate* unmanaged[Cdecl]<nint, RoleChangedV1*, byte*, int> RoleChangeCompleted;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerDiedV1*, int> PlayerDied;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

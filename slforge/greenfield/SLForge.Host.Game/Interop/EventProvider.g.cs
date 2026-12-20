@@ -55,7 +55,17 @@ internal static unsafe class EventProvider
         IntercomUsageEnded = &GameIngress.IntercomUsageEnded,
         CustomEffectApplied = &GameIngress.CustomEffectApplied,
         CustomEffectRemoved = &GameIngress.CustomEffectRemoved,
+        RoleChangeCompleted = &GameIngress.RoleChangeCompleted,
+        PlayerDied = &GameIngress.PlayerDied,
     };
+
+    internal static nuint OfferPlayerOutcomePost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 392) return 392;
+        events.RoleChangeCompleted = null;
+        events.PlayerDied = null;
+        return 0;
+    }
 
     internal static nuint OfferCustomEffectPost(ref Events events, bool enabled, nuint capacity)
     {

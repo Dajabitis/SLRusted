@@ -619,6 +619,16 @@ public sealed class GameNotifications
         return staged;
     }
 
+    internal void RoleChanged(RoleChangedEvent value) =>
+        Deliver(value, static v => v, static p => p.LegacyRoleChanged is not null || p.HasRoleChangedSubscribers,
+            static (p, v) => { p.DispatchRoleChangedTyped(v); p.LegacyRoleChanged?.Invoke(v); },
+            "role_changed", eager: false);
+
+    internal void PlayerDied(PlayerDiedEvent value) =>
+        Deliver(value, static v => v, static p => p.LegacyPlayerDied is not null || p.HasDiedSubscribers,
+            static (p, v) => { p.DispatchDiedTyped(v); p.LegacyPlayerDied?.Invoke(v); },
+            "player_died", eager: false);
+
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,
         Predicate<Plugin> interested, Action<Plugin, TEvent> publish, string operation, bool eager)
     {

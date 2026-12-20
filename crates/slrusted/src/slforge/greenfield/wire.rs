@@ -622,6 +622,29 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct PlayerDiedV1 {
+    pub(crate) victim: PlayerIdentityV1,
+    pub(crate) attacker: PlayerIdentityV1,
+    pub(crate) has_attacker: i32,
+    pub(crate) kind: i32,
+    pub(crate) translation: i32,
+    pub(crate) reserved: u32,
+    pub(crate) damage: f64,
+}
+const _: () = {
+    assert!(core::mem::size_of::<PlayerDiedV1>() == 72);
+    assert!(core::mem::align_of::<PlayerDiedV1>() == 8);
+    assert!(core::mem::offset_of!(PlayerDiedV1, victim) == 0);
+    assert!(core::mem::offset_of!(PlayerDiedV1, attacker) == 24);
+    assert!(core::mem::offset_of!(PlayerDiedV1, has_attacker) == 48);
+    assert!(core::mem::offset_of!(PlayerDiedV1, kind) == 52);
+    assert!(core::mem::offset_of!(PlayerDiedV1, translation) == 56);
+    assert!(core::mem::offset_of!(PlayerDiedV1, reserved) == 60);
+    assert!(core::mem::offset_of!(PlayerDiedV1, damage) == 64);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct PlayerHealed {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -698,6 +721,25 @@ const _: () = {
     assert!(core::mem::offset_of!(ReloadPostV1, item_type) == 28);
     assert!(core::mem::offset_of!(ReloadPostV1, unloading) == 32);
     assert!(core::mem::offset_of!(ReloadPostV1, reserved_tail) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RoleChangedV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) previous_role: i32,
+    pub(crate) new_role: i32,
+    pub(crate) flags: u32,
+    pub(crate) reason_bytes: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<RoleChangedV1>() == 40);
+    assert!(core::mem::align_of::<RoleChangedV1>() == 8);
+    assert!(core::mem::offset_of!(RoleChangedV1, actor) == 0);
+    assert!(core::mem::offset_of!(RoleChangedV1, previous_role) == 24);
+    assert!(core::mem::offset_of!(RoleChangedV1, new_role) == 28);
+    assert!(core::mem::offset_of!(RoleChangedV1, flags) == 32);
+    assert!(core::mem::offset_of!(RoleChangedV1, reason_bytes) == 36);
 };
 
 #[repr(C)]
@@ -959,9 +1001,11 @@ pub(crate) struct Events {
     pub(crate) intercom_usage_ended: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     pub(crate) custom_effect_applied: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
     pub(crate) custom_effect_removed: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
+    pub(crate) role_change_completed: Option<unsafe extern "C" fn(*mut c_void, *const RoleChangedV1, *const u8) -> i32>,
+    pub(crate) player_died: Option<unsafe extern "C" fn(*mut c_void, *const PlayerDiedV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 376);
+    assert!(core::mem::size_of::<Events>() == 392);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1008,6 +1052,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, intercom_usage_ended) == 352);
     assert!(core::mem::offset_of!(Events, custom_effect_applied) == 360);
     assert!(core::mem::offset_of!(Events, custom_effect_removed) == 368);
+    assert!(core::mem::offset_of!(Events, role_change_completed) == 376);
+    assert!(core::mem::offset_of!(Events, player_died) == 384);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1045,6 +1091,11 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_player_outcome_post_offer(&self) -> bool {
+        self.bytes >= 392
+            && self.role_change_completed.is_some()
+            && self.player_died.is_some()
+    }
     pub(crate) fn has_custom_effect_post_offer(&self) -> bool {
         self.bytes >= 376
             && self.custom_effect_applied.is_some()
