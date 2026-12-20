@@ -5,7 +5,7 @@
 #[path = "../../../crates/slrusted/src/slforge/greenfield/prefix.rs"] mod prefix;
 
 use core::{ffi::c_void, mem::{size_of, size_of_val}};
-use wire::{EntityHandle, Events, FirearmAdsChanged, Services, Vec3f, MAJOR};
+use wire::{DoorRow, EntityHandle, Events, FirearmAdsChanged, MAJOR, PickupRow, ReadStatus, RoomRow, RosterRow, Services, Vec3f};
 
 /// A managed test owns the immutable input allocation, the callback code and token.
 #[unsafe(no_mangle)]
