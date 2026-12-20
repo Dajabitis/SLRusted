@@ -35,6 +35,9 @@ internal static unsafe partial class Program
               sizeof(CombatStatsNative) == 16, "gameplay data layouts");
         Check(!SlForgeGame.HasGameplayApiV1, "legacy host capability");
         Expect<NotSupportedException>(() => _ = Round.State);
+        int beforeCaptureWithoutCapability = nativeCalls;
+        Expect<NotSupportedException>(() => _ = Map.Capture());
+        Check(nativeCalls == beforeCaptureWithoutCapability, "map capture fails closed before any host call without GameplayApiV1");
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         SetGameplayTable();
         CheckGameplayApi();
@@ -81,6 +84,7 @@ internal static unsafe partial class Program
     {
         Check(SlForgeGame.HasGameplayApiV1, "gameplay negotiated");
         PublicWorldTests();
+        MapSnapshotTests();
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         var p = Player.GetByConnectionId(ConnectionId);
         Check(p.TrySetRole(RoleTypeId.Scientist, RoleSpawnFlags.AssignInventory | RoleSpawnFlags.ShowIntroScreen)
@@ -238,6 +242,9 @@ internal static unsafe partial class Program
         SlForgeGame.SetApi(CreateTable());
         Check(!SlForgeGame.HasGameplayApiV1, "base reconfiguration clears gameplay extension");
         Expect<NotSupportedException>(() => _ = Round.State);
+        int beforeCaptureWithoutCapability = nativeCalls;
+        Expect<NotSupportedException>(() => _ = Map.Capture());
+        Check(nativeCalls == beforeCaptureWithoutCapability, "map capture fails closed before any host call without GameplayApiV1");
         health = 55; maxHealth = 100;
     }
 
@@ -272,13 +279,30 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GPickups(IntPtr c, PickupStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new PickupStateNative { Handle = new(70, 8), ItemType = 14, Serial = 1, SavedAmmo = -1 } }, o, cap, n); }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GRooms(IntPtr c, RoomStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { RoomRow }, o, cap, n); }
+    static int GRooms(IntPtr c, RoomStateNative* o, int cap, int* n)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        var row = RoomRow;
+        if (!includeForeignMapRoom) return Copy(new[] { row }, o, cap, n);
+        var foreign = row;
+        foreign.WorldId++;
+        return Copy(new[] { row, foreign }, o, cap, n);
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GCurrentRoom(IntPtr c, EntityHandle h, RoomStateNative* o) { int s = GPlayer(h); if (s == 0) *o = RoomRow; return s; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GBlackout(IntPtr c, ulong world, uint i, float t, uint* n) { int s = Status(); if (s != 0) return s; if (world != roomWorld || i != 1) return 2; *n = 1; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static int GDoors(IntPtr c, DoorStateNative* o, int cap, int* n) { int s = Status(); return s != 0 ? s : Copy(new[] { new DoorStateNative { Handle = DoorHandle, Component = 2, Room = 1, Open = doorOpen ? 1 : 0, Locks = 4 } }, o, cap, n); }
+    static int GDoors(IntPtr c, DoorStateNative* o, int cap, int* n)
+    {
+        int status = Status();
+        if (status != 0) return status;
+        var handle = DoorHandle;
+        if (replaceCapturedDoor) handle = new EntityHandle(handle.Id, handle.Generation + 1);
+        return Copy(new[] { new DoorStateNative { Handle = handle, Component = 2, Room = 1,
+            Open = doorOpen ? 1 : 0, Locks = 4 } }, o, cap, n);
+    }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GDoorOpen(IntPtr c, EntityHandle h, uint i, int open) { int s = Status(); if (s != 0) return s; if (h != DoorHandle || i != 2) return 2; doorOpen = open != 0; return 0; }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
