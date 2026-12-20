@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SLForge.Greenfield.Wire;
 using SLForge.Host.Game;
+using SLForge.SDK.Events;
 using SLForge.SDK.Exceptions;
 using SLForge.SDK.Plugin;
 using WireHandle = SLForge.Greenfield.Wire.EntityHandle;
@@ -11,7 +12,16 @@ namespace SLForge.Greenfield.GameContracts;
 
 public sealed class ReadyViewProbe : Plugin
 {
-    public override void OnEnabled() { }
+    private int adsCallbacks;
+
+    public override void OnEnabled() =>
+        Events.Subscribe(PluginNotifications.FirearmAdsChanged, RecordAds);
+
+    private void RecordAds(FirearmAdsChangedEvent edge)
+    {
+        var player = edge.Player;
+        Console.WriteLine(FormattableString.Invariant($"GREENFIELD_ADS_CALLBACK conn={player.ConnectionId} net={player.NetId} player={player.PlayerId} inc={player.Incarnation} item_type={edge.ItemType} serial={edge.Serial} aimed={(edge.Aimed ? 1 : 0)} count={++adsCallbacks}"));
+    }
 
     public bool TryRead(uint id, uint generation, out Vector3 position) =>
         Context.PlayerViews.TryGetEffectiveViewPosition(new SLForge.SDK.EntityHandle(id, generation), out position);
