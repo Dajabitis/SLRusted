@@ -22,7 +22,14 @@ fn request(game: &mut Harness, target: u32, request_id: u8) {
     ));
 }
 
-fn collect_search(game: &mut Harness, player: PlayerJoined, request_id: u8) -> (ItemPickedUp, usize) {
+fn collect_search(
+    game: &mut Harness,
+    player: PlayerJoined,
+    request_id: u8,
+    observed: &Mutex<Vec<ItemPickedUp>>,
+    earlier: &[ItemPickedUp],
+) -> (ItemPickedUp, usize) {
+    assert_eq!(observed.lock().unwrap().as_slice(), earlier);
     let position = game.session.role(PLAYER).expect("living player").position;
     let target = game
         .session
@@ -35,6 +42,7 @@ fn collect_search(game: &mut Harness, player: PlayerJoined, request_id: u8) -> (
             game.now,
         )
         .expect("tracked stock Medkit pickup");
+    assert_eq!(observed.lock().unwrap().as_slice(), earlier, "spawn notified a pickup");
     let pickup = game
         .session
         .pickup_views(&game.world)
@@ -45,23 +53,6 @@ fn collect_search(game: &mut Harness, player: PlayerJoined, request_id: u8) -> (
     assert!(!pickup.locked && target != 0 && pickup.serial != 0);
     let before = game.session.inventory_items(PLAYER);
     assert!(!before.iter().any(|&(serial, _)| serial == pickup.serial));
-
-    request(game, target, request_id);
-    assert_eq!(game.session.inventory_items(PLAYER), before, "request is not a transfer");
-    for _ in 0..60 {
-        game.tick(0.1); // The actual search completion and FIFO item drain both run here.
-        if game.session.inventory_items(PLAYER).iter().any(|&(serial, _)| serial == pickup.serial) {
-            break;
-        }
-    }
-
-    let after = game.session.inventory_items(PLAYER);
-    assert_eq!(after.iter().filter(|&&entry| entry == (pickup.serial, item::MEDKIT)).count(), 1);
-    let quantity = after.len().checked_sub(before.len()).expect("pickup cannot reduce inventory");
-    assert_eq!(quantity, 1);
-    assert!(before.iter().all(|entry| after.contains(entry)), "pickup displaced a prior item");
-    assert!(game.world.get(target).is_none(), "transferred pickup persisted in the world");
-    assert!(!game.session.pickup_views(&game.world).iter().any(|entry| entry.net_id == target));
     let event = ItemPickedUp {
         connection_id: PLAYER,
         net_id: player.net_id,
@@ -73,6 +64,40 @@ fn collect_search(game: &mut Harness, player: PlayerJoined, request_id: u8) -> (
         from_locker: false,
         source: SOURCE_SEARCH,
     };
+
+    request(game, target, request_id);
+    assert_eq!(game.session.inventory_items(PLAYER), before, "request is not a transfer");
+    assert!(game.world.get(target).is_some(), "request removed the world pickup");
+    assert_eq!(observed.lock().unwrap().as_slice(), earlier, "request notified a pickup");
+
+    // Observe the actual search completion/drain tick. A single correct row
+    // observed only after the loop would also accept a premature notification.
+    let after = (0..60)
+        .find_map(|_| {
+            game.tick(0.1);
+            let inventory = game.session.inventory_items(PLAYER);
+            let in_inventory = inventory.iter().any(|&(serial, _)| serial == pickup.serial);
+            let removed = game.world.get(target).is_none();
+            assert_eq!(in_inventory, removed, "world and inventory transfer split across ticks");
+            let rows = observed.lock().unwrap();
+            if !in_inventory {
+                assert_eq!(rows.as_slice(), earlier, "pickup notified before its transfer tick");
+                return None;
+            }
+            assert_eq!(
+                rows.split_last(),
+                Some((&event, earlier)),
+                "commit tick must append exactly one matching pickup",
+            );
+            Some(inventory)
+        })
+        .expect("search never committed the original pickup");
+
+    assert_eq!(after.iter().filter(|&&entry| entry == (pickup.serial, item::MEDKIT)).count(), 1);
+    let quantity = after.len().checked_sub(before.len()).expect("pickup cannot reduce inventory");
+    assert_eq!(quantity, 1);
+    assert!(before.iter().all(|entry| after.contains(entry)), "pickup displaced a prior item");
+    assert!(!game.session.pickup_views(&game.world).iter().any(|entry| entry.net_id == target));
     (event, quantity)
 }
 
@@ -131,12 +156,15 @@ fn committed_search_pickup_is_delivered_once_and_survives_managed_stop() {
         mirror.lock().unwrap().push(*event);
     }).unwrap();
 
-    let (first, quantity) = collect_search(&mut game, player, 7);
+    let (first, quantity) = collect_search(&mut game, player, 7, &observed, &[]);
     assert_eq!(first.player_incarnation, incarnation);
     assert_eq!(&*observed.lock().unwrap(), &[first]);
     let inventory = game.session.inventory_items(PLAYER);
     game.tick(0.125); // Past normal search cadence; a consumed target still cannot transfer twice.
+    assert_eq!(&*observed.lock().unwrap(), &[first]);
     request(&mut game, first.pickup_net_id, 8);
+    assert_eq!(game.session.inventory_items(PLAYER), inventory);
+    assert_eq!(&*observed.lock().unwrap(), &[first]);
     game.tick(0.6);
     assert_eq!(game.session.inventory_items(PLAYER), inventory);
     assert_eq!(&*observed.lock().unwrap(), &[first]);
@@ -162,7 +190,7 @@ fn committed_search_pickup_is_delivered_once_and_survives_managed_stop() {
         PLAYER, first.serial as u16, &game.players, &mut game.world, &mut game.server, game.now,
     ));
     assert_eq!(&*observed.lock().unwrap(), &[first]);
-    let (second, after_stop_quantity) = collect_search(&mut game, player, 9);
+    let (second, after_stop_quantity) = collect_search(&mut game, player, 9, &observed, &[first]);
     assert_eq!(second.player_incarnation, incarnation);
     assert_ne!(first.serial, second.serial);
     assert_ne!(first.pickup_net_id, second.pickup_net_id);
