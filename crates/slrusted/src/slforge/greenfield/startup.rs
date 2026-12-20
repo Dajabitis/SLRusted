@@ -142,6 +142,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let scp914_requested = std::env::var_os("SLFORGE_PRIVATE_SCP914_POST")
             .is_some_and(|value| value == "1");
+        let item_use_completed_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_USE_COMPLETED")
+            .is_some_and(|value| value == "1");
         let inventory_state_requested = std::env::var_os("SLFORGE_PRIVATE_INVENTORY_STATE_POST")
             .is_some_and(|value| value == "1");
         let item_lifecycle_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST")
@@ -149,6 +151,8 @@ impl ManagedRuntime {
         let pocket_requested = std::env::var_os("SLFORGE_PRIVATE_POCKET_POST")
             .is_some_and(|value| value == "1");
         let opening_requested = std::env::var_os("SLFORGE_PRIVATE_CONNECTION_OPENING")
+            .is_some_and(|value| value == "1");
+        let custom_effect_requested = std::env::var_os("SLFORGE_PRIVATE_BEFORE_CUSTOM_EFFECT")
             .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
@@ -198,6 +202,9 @@ impl ManagedRuntime {
         if pocket_requested && !events.has_pocket_post_offer() {
             return Err("private Greenfield pocket post cohort requested but its full event prefix is unsupported".into());
         }
+        if item_use_completed_requested && !events.has_item_use_completed_offer() {
+            return Err("private Greenfield item use completed requested but its full event prefix is unsupported".into());
+        }
         if inventory_state_requested && !events.has_inventory_state_post_offer() {
             return Err("private Greenfield inventory state post cohort requested but its full event prefix is unsupported".into());
         }
@@ -213,6 +220,7 @@ impl ManagedRuntime {
         if round_requested && !events.has_round_offer() {
             return Err("private Greenfield round cohort requested but its full event prefix is unsupported".into());
         }
+        let custom_effect_admitted = super::before_custom_effect::admit(custom_effect_requested, &events)?;
         let opening_admitted = super::connection_opening::admit(opening_requested, &events)?;
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
@@ -309,6 +317,11 @@ impl ManagedRuntime {
             unsafe { events::subscribe_scp914_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
+        if item_use_completed_requested {
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_item_use_completed(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
         if inventory_state_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_inventory_state_post(&mut self.routes, bus,
@@ -332,6 +345,14 @@ impl ManagedRuntime {
             }?;
             self.routes.push(route);
         }
+        if custom_effect_admitted && !self.sealed_empty_roster {
+            let route = unsafe {
+                super::before_custom_effect::subscribe(
+                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                )
+            }?;
+            self.routes.push(route);
+        }
         self.bound = Some(events);
         Ok(())
     }
@@ -347,6 +368,11 @@ impl ManagedRuntime {
             table.connection_opening.is_some(),
             table.pocket_dimension_captured.is_some() && table.pocket_dimension_escaped.is_some()
                 && table.pocket_dimension_failed.is_some()))
+    }
+
+    #[cfg(test)]
+    pub(in crate::slforge) fn before_custom_effect_test_offer(&self) -> Option<(u32, bool, bool)> {
+        self.bound.as_ref().map(|t| (t.bytes, t.before_custom_effect_applied.is_some(), t.item_use_completed.is_some()))
     }
 
     pub(in crate::slforge) fn routes_label(&self) -> &'static str {

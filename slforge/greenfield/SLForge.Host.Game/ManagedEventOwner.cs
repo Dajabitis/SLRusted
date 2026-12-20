@@ -37,11 +37,13 @@ internal sealed class ManagedEventOwner
     internal GameEventInterest? EventInterest { get; }
     internal bool GeneratorCohortEnabled => installedHost?.GeneratorCohortEnabled == true;
     internal bool ConnectionOpeningEnabled => installedHost?.ConnectionOpeningEnabled == true;
+    internal bool BeforeCustomEffectEnabled => installedHost?.BeforeCustomEffectEnabled == true;
     internal bool BeforeDamageEnabled => installedHost?.BeforeDamageEnabled == true;
     internal bool FacilityCohortEnabled => installedHost?.FacilityCohortEnabled == true;
     internal bool RoundCohortEnabled => installedHost?.RoundCohortEnabled == true;
     internal bool ArrivalEnabled => installedHost?.ArrivalEnabled == true;
     internal bool Scp914PostEnabled => installedHost?.Scp914PostEnabled == true;
+    internal bool ItemUseCompletedEnabled => installedHost?.ItemUseCompletedEnabled == true;
     internal bool InventoryStatePostEnabled => installedHost?.InventoryStatePostEnabled == true;
     internal bool ItemLifecyclePostEnabled => installedHost?.ItemLifecyclePostEnabled == true;
     internal bool PocketPostEnabled => installedHost?.PocketPostEnabled == true;

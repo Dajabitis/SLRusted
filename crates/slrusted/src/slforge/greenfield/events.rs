@@ -311,6 +311,31 @@ fn project_attachment_changed(event: &sl_plugin_api::AttachmentChanged) -> wire:
     }
 }
 
+// The input event already owns both strings. No copy is needed for transport;
+// metadata and both byte spans are used only during the guarded synchronous call.
+fn project_item_use_completed(event: &sl_plugin_api::ItemUseCompleted)
+    -> (wire::ItemUseCompletedV1, *const u8, *const u8) {
+    let (generation, type_generation, id, state) = if let Some(item) = &event.custom {
+        (item.generation, item.type_generation, item.type_id.as_bytes(), item.state.as_bytes())
+    } else {
+        (0, 0, &[][..], &[][..])
+    };
+    (wire::ItemUseCompletedV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        instance_generation: generation,
+        type_generation,
+        type_bytes: u32::try_from(id.len()).expect("owned type is bounded"),
+        state_bytes: u32::try_from(state.len()).expect("owned state is bounded"),
+    }, if id.is_empty() { std::ptr::null() } else { id.as_ptr() },
+       if state.is_empty() { std::ptr::null() } else { state.as_ptr() })
+}
+
 fn project_item_use_started(event: &sl_plugin_api::ItemUseStarted) -> wire::ItemUsePostV1 {
     wire::ItemUsePostV1 {
         connection_id: event.connection_id,
@@ -453,6 +478,16 @@ fn project_round_ended(event: &sl_plugin_api::RoundEnded) -> wire::RoundEnded {
 }
 
 macro_rules! owner_notification_body {
+    ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident, borrowed_utf8_pair) => {{
+        let (value, first, second) = $project($event);
+        // SAFETY: the live owner and the borrowed event/stack row cover this call.
+        let status = $callbacks.with_call(|| unsafe { $notify($context, &value, first, second) })?;
+        if status == wire::NotificationStatus::Ok as i32 {
+            Ok(())
+        } else {
+            Err(format!("managed {} failed: {status}", stringify!($slot)))
+        }
+    }};
     ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident) => {{
         let value = $project($event);
         unsafe { forward_notification($callbacks, $notify, $context, &value, stringify!($slot)) }
@@ -468,7 +503,7 @@ macro_rules! owner_notification_body {
 // Only the typed, mechanically identical shell is generated: native projectors
 // are written above, and startup owns capability, stage and lifetime policy.
 macro_rules! owner_notification_group {
-    ($subscribe:ident; $($ty:ident, $slot:ident, $publish:ident $(, $project:ident)?;)+) => {
+    ($subscribe:ident; $($ty:ident, $slot:ident, $publish:ident $(, $project:ident $(, $shape:ident)?)?;)+) => {
         $(
             unsafe fn $publish(
                 callbacks: &OwnerCallbacks,
@@ -478,7 +513,7 @@ macro_rules! owner_notification_group {
             ) -> Result<(), String> {
                 let Some(notify) = events.$slot else { return Err(concat!("unsupported notification callback: ", stringify!($slot)).into()) };
                 // SAFETY: the owner guard covers the synchronous call and optional snapshot.
-                owner_notification_body!(callbacks, notify, context, event, $slot $(, $project)?)
+                owner_notification_body!(callbacks, notify, context, event, $slot $(, $project $(, $shape)?)?)
             }
         )+
 

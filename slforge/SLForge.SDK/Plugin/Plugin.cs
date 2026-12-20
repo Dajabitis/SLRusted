@@ -98,6 +98,14 @@ public abstract partial class Plugin
         if (handler.Method.DeclaringType != typeof(Plugin)) LegacyConnectionOpening = handler;
     }
 
+    internal Action<BeforeCustomEffectAppliedEvent>? LegacyBeforeCustomEffectApplied { get; private set; }
+
+    internal void BindBeforeCustomEffectLegacy()
+    {
+        Action<BeforeCustomEffectAppliedEvent> handler = OnBeforeCustomEffectApplied;
+        if (handler.Method.DeclaringType != typeof(Plugin)) LegacyBeforeCustomEffectApplied = handler;
+    }
+
     internal void BindBeforeDamageLegacy()
     {
         Action<BeforeDamageEvent> handler = OnBeforeDamage;
@@ -157,6 +165,14 @@ public abstract partial class Plugin
     internal Action<ItemSelectedEvent>? LegacyItemSelected { get; private set; }
     internal Action<ItemRemovedEvent>? LegacyItemRemoved { get; private set; }
     internal Action<AttachmentChangedEvent>? LegacyAttachmentChanged { get; private set; }
+
+    internal Action<ItemUseCompletedEvent>? LegacyItemUseCompleted { get; private set; }
+
+    internal void BindItemUseCompletedLegacy()
+    {
+        Action<ItemUseCompletedEvent> handler = OnItemUseCompleted;
+        if (handler.Method.DeclaringType != typeof(Plugin)) LegacyItemUseCompleted = handler;
+    }
 
     internal void BindInventoryStatePostLegacy()
     {

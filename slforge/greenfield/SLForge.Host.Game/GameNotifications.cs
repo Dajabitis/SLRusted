@@ -253,6 +253,18 @@ public sealed class GameNotifications
                 plugin.LegacyPocketDimensionFailed?.Invoke(payload);
             }, "pocket_dimension_failed", eager: false);
 
+    internal void ItemUseCompleted(ItemUseCompletedV1 value, string? id, string? snapshot) =>
+        Deliver((value, id, snapshot), static v => new ItemUseCompletedEvent(v.value.ConnectionId,
+                v.value.NetId, v.value.PlayerId, v.value.Incarnation, v.value.Serial,
+                (SLForge.SDK.Features.Items.ItemTypeId)v.value.ItemType, v.id, v.snapshot,
+                v.value.InstanceGeneration, v.value.TypeGeneration),
+            static plugin => plugin.LegacyItemUseCompleted is not null || plugin.HasItemUseCompletedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchItemUseCompletedTyped(payload);
+                plugin.LegacyItemUseCompleted?.Invoke(payload);
+            }, "item_use_completed", eager: false);
+
     internal void ItemSelected(ItemSelectedPostV1 value) =>
         Deliver(value, static v => new ItemSelectedEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.PreviousSerial, (SLForge.SDK.Features.Items.ItemTypeId)v.PreviousType, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),
@@ -461,6 +473,61 @@ public sealed class GameNotifications
             }
         }
         return cancelled;
+    }
+
+    internal CustomEffectProposal BeforeCustomEffectApplied(PlayerIdentityV1 owner, string typeId, CustomEffectProposal staged)
+    {
+        const string operation = "before_custom_effect_applied";
+        using var active = plugins.EnterCallbacks();
+        for (int i = 0, count = active.Count; i < count; i++)
+        {
+            ActivePlugin<Plugin> item = active[i];
+            var plugin = item.Instance;
+            var legacy = plugin.LegacyBeforeCustomEffectApplied;
+            if (legacy is null && !plugin.HasBeforeCustomEffectAppliedSubscribers) continue;
+            var args = new BeforeCustomEffectAppliedEvent(owner.ConnectionId, owner.NetId, owner.PlayerId,
+                owner.Incarnation, typeId, staged.Intensity, staged.Duration, staged.HealPerSec, staged.Cancelled != 0);
+            long started = Stopwatch.GetTimestamp();
+            object? previous = SlForgeNative.SubscriptionTag;
+            try
+            {
+                SlForgeNative.SubscriptionTag = item.Owner;
+                plugin.DispatchBeforeCustomEffectAppliedTyped(args);
+                if (legacy is not null)
+                {
+                    var prior = (args.Intensity, args.DurationSeconds, args.HealPerSecond, args.IsCancelled);
+                    try { legacy(args); }
+                    catch (Exception error)
+                    {
+                        args.RestoreState(prior.Intensity, prior.DurationSeconds, prior.HealPerSecond, prior.IsCancelled);
+                        try { recordFailure(item.Owner.Id, operation, error); }
+                        catch (Exception) { }
+                    }
+                }
+                if (args.IsCancelled) staged.Cancelled = 1;
+                bool unchanged = args.Intensity.Equals(staged.Intensity)
+                    && args.DurationSeconds.Equals(staged.Duration) && args.HealPerSecond.Equals(staged.HealPerSec);
+                if (!unchanged && (!float.IsFinite(args.Intensity) || args.Intensity is < 0 or > BeforeCustomEffectAppliedEvent.MaxIntensity
+                    || !float.IsFinite(args.DurationSeconds) || args.DurationSeconds is <= 0 or > BeforeCustomEffectAppliedEvent.MaxDurationSeconds
+                    || !float.IsFinite(args.HealPerSecond) || args.HealPerSecond is < 0 or > BeforeCustomEffectAppliedEvent.MaxHealPerSecond))
+                    throw new ArgumentOutOfRangeException(nameof(args), "Invalid custom effect parameters");
+                staged.Intensity = args.Intensity;
+                staged.Duration = args.DurationSeconds;
+                staged.HealPerSec = args.HealPerSecond;
+            }
+            catch (Exception error)
+            {
+                try { recordFailure(item.Owner.Id, operation, error); }
+                catch (Exception) { }
+            }
+            finally
+            {
+                SlForgeNative.SubscriptionTag = previous;
+                try { recordCost(item.Owner.Id, operation, started); }
+                catch (Exception) { }
+            }
+        }
+        return staged;
     }
 
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,

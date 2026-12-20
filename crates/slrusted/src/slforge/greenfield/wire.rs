@@ -154,6 +154,23 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct CustomEffectProposal {
+    pub(crate) intensity: f32,
+    pub(crate) duration: f32,
+    pub(crate) heal_per_sec: f32,
+    pub(crate) cancelled: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<CustomEffectProposal>() == 16);
+    assert!(core::mem::align_of::<CustomEffectProposal>() == 4);
+    assert!(core::mem::offset_of!(CustomEffectProposal, intensity) == 0);
+    assert!(core::mem::offset_of!(CustomEffectProposal, duration) == 4);
+    assert!(core::mem::offset_of!(CustomEffectProposal, heal_per_sec) == 8);
+    assert!(core::mem::offset_of!(CustomEffectProposal, cancelled) == 12);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct DoorInteracted {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -470,6 +487,37 @@ const _: () = {
     assert!(core::mem::offset_of!(ItemSelectedPostV1, item_type) == 28);
     assert!(core::mem::offset_of!(ItemSelectedPostV1, previous_serial) == 32);
     assert!(core::mem::offset_of!(ItemSelectedPostV1, previous_type) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ItemUseCompletedV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) serial: u32,
+    pub(crate) item_type: i32,
+    pub(crate) instance_generation: u64,
+    pub(crate) type_generation: u64,
+    pub(crate) type_bytes: u32,
+    pub(crate) state_bytes: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ItemUseCompletedV1>() == 56);
+    assert!(core::mem::align_of::<ItemUseCompletedV1>() == 8);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, net_id) == 4);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, player_id) == 8);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, reserved) == 12);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, incarnation) == 16);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, serial) == 24);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, item_type) == 28);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, instance_generation) == 32);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, type_generation) == 40);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, type_bytes) == 48);
+    assert!(core::mem::offset_of!(ItemUseCompletedV1, state_bytes) == 52);
 };
 
 #[repr(C)]
@@ -830,9 +878,11 @@ pub(crate) struct Events {
     pub(crate) item_selected: Option<unsafe extern "C" fn(*mut c_void, *const ItemSelectedPostV1) -> i32>,
     pub(crate) item_removed: Option<unsafe extern "C" fn(*mut c_void, *const ItemRemovedPostV1) -> i32>,
     pub(crate) attachment_changed: Option<unsafe extern "C" fn(*mut c_void, *const AttachmentChangedPostV1) -> i32>,
+    pub(crate) item_use_completed: Option<unsafe extern "C" fn(*mut c_void, *const ItemUseCompletedV1, *const u8, *const u8) -> i32>,
+    pub(crate) before_custom_effect_applied: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1, *const u8, i32, *mut CustomEffectProposal) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 288);
+    assert!(core::mem::size_of::<Events>() == 304);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -868,6 +918,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, item_selected) == 264);
     assert!(core::mem::offset_of!(Events, item_removed) == 272);
     assert!(core::mem::offset_of!(Events, attachment_changed) == 280);
+    assert!(core::mem::offset_of!(Events, item_use_completed) == 288);
+    assert!(core::mem::offset_of!(Events, before_custom_effect_applied) == 296);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -929,6 +981,10 @@ impl Events {
         self.bytes >= 160
             && self.player_added.is_some()
             && self.player_joined.is_some()
+    }
+    pub(crate) fn has_item_use_completed_offer(&self) -> bool {
+        self.bytes >= 296
+            && self.item_use_completed.is_some()
     }
     pub(crate) fn has_inventory_state_post_offer(&self) -> bool {
         self.bytes >= 288

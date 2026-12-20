@@ -7,6 +7,9 @@ mod commands;
 mod command_wire;
 mod events;
 mod before_damage_probe;
+mod before_custom_effect;
+#[cfg(test)]
+pub(super) use before_custom_effect::take_injected as take_before_custom_effect_injections;
 mod connection_opening;
 #[cfg(test)]
 pub(super) use connection_opening::take_injected as take_connection_opening_injections;

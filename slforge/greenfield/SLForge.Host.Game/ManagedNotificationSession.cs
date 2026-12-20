@@ -23,22 +23,26 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private readonly bool scp914PostEnabled;
     private readonly bool itemLifecyclePostEnabled;
     private readonly bool pocketPostEnabled;
+    private readonly bool itemUseCompletedEnabled;
     private readonly bool inventoryStatePostEnabled;
     private readonly bool connectionOpeningEnabled;
+    private readonly bool beforeCustomEffectEnabled;
     private Plugin? plugin;
     private bool cleaned;
     private bool interestNeedsRetry;
     private bool enteredEnable;
     private bool enabled;
 
-    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices, GameEventInterest? interest, bool generatorCohortEnabled = false, bool facilityCohortEnabled = false, bool beforeDamageEnabled = false, bool roundCohortEnabled = false, bool arrivalEnabled = false, bool scp914PostEnabled = false, bool itemLifecyclePostEnabled = false, bool pocketPostEnabled = false, bool connectionOpeningEnabled = false, bool inventoryStatePostEnabled = false)
+    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices, GameEventInterest? interest, bool generatorCohortEnabled = false, bool facilityCohortEnabled = false, bool beforeDamageEnabled = false, bool roundCohortEnabled = false, bool arrivalEnabled = false, bool scp914PostEnabled = false, bool itemLifecyclePostEnabled = false, bool pocketPostEnabled = false, bool connectionOpeningEnabled = false, bool inventoryStatePostEnabled = false, bool itemUseCompletedEnabled = false, bool beforeCustomEffectEnabled = false)
     {
         this.interest = interest;
+        this.beforeCustomEffectEnabled = beforeCustomEffectEnabled;
         this.connectionOpeningEnabled = connectionOpeningEnabled;
         this.generatorCohortEnabled = generatorCohortEnabled;
         this.facilityCohortEnabled = facilityCohortEnabled;
         this.beforeDamageEnabled = beforeDamageEnabled;
         this.roundCohortEnabled = roundCohortEnabled;
+        this.itemUseCompletedEnabled = itemUseCompletedEnabled;
         this.inventoryStatePostEnabled = inventoryStatePostEnabled;
         this.arrivalEnabled = arrivalEnabled;
         this.scp914PostEnabled = scp914PostEnabled;
@@ -54,14 +58,14 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) => Bind(generation, entryType, null, null);
 
     internal static unsafe IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType,
-        NativeGameServices? nativeServices, GameEventInterest? interest, bool generatorCohortEnabled = false, bool facilityCohortEnabled = false, bool beforeDamageEnabled = false, bool roundCohortEnabled = false, bool arrivalEnabled = false, bool scp914PostEnabled = false, bool itemLifecyclePostEnabled = false, bool pocketPostEnabled = false, bool connectionOpeningEnabled = false, bool inventoryStatePostEnabled = false)
+        NativeGameServices? nativeServices, GameEventInterest? interest, bool generatorCohortEnabled = false, bool facilityCohortEnabled = false, bool beforeDamageEnabled = false, bool roundCohortEnabled = false, bool arrivalEnabled = false, bool scp914PostEnabled = false, bool itemLifecyclePostEnabled = false, bool pocketPostEnabled = false, bool connectionOpeningEnabled = false, bool inventoryStatePostEnabled = false, bool itemUseCompletedEnabled = false, bool beforeCustomEffectEnabled = false)
     {
         if (Volatile.Read(ref SlForgeGame.ApiReady) != 0 || SlForgeNative.Call != null || SlForgeNative.Drain != null)
             throw new InvalidOperationException("This session cannot own native game or service registrations.");
         if (!typeof(Plugin).IsAssignableFrom(entryType) || entryType.IsAbstract ||
             entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidDataException("A concrete SDK plugin with a public parameterless constructor is required.");
-        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, generatorCohortEnabled, facilityCohortEnabled, beforeDamageEnabled, roundCohortEnabled, arrivalEnabled, scp914PostEnabled, itemLifecyclePostEnabled, pocketPostEnabled, connectionOpeningEnabled, inventoryStatePostEnabled);
+        return new ManagedNotificationSession(generation, entryType, nativeServices, interest, generatorCohortEnabled, facilityCohortEnabled, beforeDamageEnabled, roundCohortEnabled, arrivalEnabled, scp914PostEnabled, itemLifecyclePostEnabled, pocketPostEnabled, connectionOpeningEnabled, inventoryStatePostEnabled, itemUseCompletedEnabled, beforeCustomEffectEnabled);
     }
 
     public Plugin Enable()
@@ -86,10 +90,12 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             if (roundCohortEnabled) plugin.BindRoundLegacy();
             if (arrivalEnabled) plugin.BindArrivalLegacy();
             if (scp914PostEnabled) plugin.BindScp914PostLegacy();
+            if (itemUseCompletedEnabled) plugin.BindItemUseCompletedLegacy();
             if (inventoryStatePostEnabled) plugin.BindInventoryStatePostLegacy();
             if (itemLifecyclePostEnabled) plugin.BindItemLifecyclePostLegacy();
             if (pocketPostEnabled) plugin.BindPocketPostLegacy();
             if (connectionOpeningEnabled) plugin.BindConnectionOpeningLegacy();
+            if (beforeCustomEffectEnabled) plugin.BindBeforeCustomEffectLegacy();
             interest?.BeginEnable(plugin);
             enteredEnable = true;
             plugin.OnEnabled();
