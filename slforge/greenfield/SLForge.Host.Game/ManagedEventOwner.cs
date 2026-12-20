@@ -18,27 +18,31 @@ internal sealed class ManagedEventOwner
     [ThreadStatic] private static Dictionary<nint, ManagedEventOwner>? owners;
 
     private readonly GameHost? installedHost;
+    private readonly NativePluginCost? costs;
     private bool starting;
     private bool stopping;
 
-    private ManagedEventOwner(GameNotifications notifications, GameHost? host)
+    private ManagedEventOwner(GameNotifications notifications, GameHost? host, NativePluginCost? costs)
     {
         Notifications = notifications;
         installedHost = host;
+        this.costs = costs;
         starting = host is not null;
     }
 
     internal GameNotifications Notifications { get; }
+    internal bool ReadyForEvents => costs is null || costs.IsBound;
     private int depth;
     private bool closing;
 
     // Only the trusted native bootstrap issues IDs, from its never-reused process-wide issuer.
     // The integer is not a GCHandle. A managed lookup never interprets it as an address.
-    internal static void Attach(nint token, GameNotifications notifications) => Attach(token, notifications, null);
+    internal static void Attach(nint token, GameNotifications notifications) => Attach(token, notifications, null, null);
 
-    internal static ManagedEventOwner BeginStart(nint token, GameHost host) => Attach(token, host.Notifications, host);
+    internal static ManagedEventOwner BeginStart(nint token, GameHost host, NativePluginCost costs) =>
+        Attach(token, host.Notifications, host, costs);
 
-    private static ManagedEventOwner Attach(nint token, GameNotifications notifications, GameHost? host)
+    private static ManagedEventOwner Attach(nint token, GameNotifications notifications, GameHost? host, NativePluginCost? costs)
     {
         if (token == 0) throw new ArgumentOutOfRangeException(nameof(token));
         ArgumentNullException.ThrowIfNull(notifications);
@@ -46,7 +50,7 @@ internal sealed class ManagedEventOwner
         foreach (ManagedEventOwner item in local.Values)
             if (ReferenceEquals(item.Notifications, notifications))
                 throw new InvalidOperationException("This event owner is already attached.");
-        var owner = new ManagedEventOwner(notifications, host);
+        var owner = new ManagedEventOwner(notifications, host, costs);
         if (!local.TryAdd(token, owner))
             throw new InvalidOperationException("The event token is already attached on this thread.");
         return owner;
@@ -64,10 +68,17 @@ internal sealed class ManagedEventOwner
 
     internal static bool TryEnter(nint token, [NotNullWhen(true)] out ManagedEventOwner? owner)
     {
-        if (Lookup(token, out owner) != GameOwnerStatus.Ok || owner is null || owner.depth == int.MaxValue)
+        if (Lookup(token, out owner) != GameOwnerStatus.Ok || owner is null || !owner.ReadyForEvents || owner.depth == int.MaxValue)
             return false;
         owner.depth++;
         return true;
+    }
+
+    internal unsafe GameOwnerStatus BindCosts(nuint costToken, delegate* unmanaged[Cdecl]<nuint, byte*, int, byte*, int, ulong, void> sink)
+    {
+        if (costs is null) return GameOwnerStatus.UnknownOwner;
+        if (depth != 0) return GameOwnerStatus.BusyRetiring;
+        return costs.Bind(costToken, sink);
     }
 
     internal void CompleteStart()
@@ -111,6 +122,7 @@ internal sealed class ManagedEventOwner
         {
             host.Plugins.StopAll();
             host.RevokeNativeReads();
+            owner.costs!.Revoke();
             Remove(token);
             return GameOwnerStatus.Ok;
         }

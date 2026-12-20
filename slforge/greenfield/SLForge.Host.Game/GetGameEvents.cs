@@ -13,8 +13,9 @@ public static unsafe partial class GameIngress
     {
         try
         {
-            GameOwnerStatus admission = ManagedEventOwner.Lookup(token, out _);
+            GameOwnerStatus admission = ManagedEventOwner.Lookup(token, out var owner);
             if (admission != GameOwnerStatus.Ok) return (int)admission;
+            if (!owner!.ReadyForEvents) return (int)GameOwnerStatus.BusyRetiring;
             if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !BitConverter.IsLittleEndian)
                 return (int)GameOwnerStatus.InternalError;
             if (output == null || capacity < 8) return (int)GameOwnerStatus.InvalidOutput;

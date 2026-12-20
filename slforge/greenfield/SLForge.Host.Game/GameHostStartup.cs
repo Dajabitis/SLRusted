@@ -30,9 +30,10 @@ public static unsafe partial class GameIngress
         {
             byte[] scopes = new ReadOnlySpan<byte>(scopesUtf8, (int)scopeBytes).ToArray();
             ManagedPackageBatch batch = ManagedPackageBatch.CaptureConfigured(scopes, typeof(Plugin));
-            host = GameHost.WithNativeReads(gameToken, services, serviceBytes, static (_, _, _) => { },
+            var costs = new NativePluginCost();
+            host = GameHost.WithNativeReads(gameToken, services, serviceBytes, costs.Record,
                 static (id, operation, error) => LogError($"plugin '{id}', {operation}", error));
-            reservation = ManagedEventOwner.BeginStart(eventToken, host);
+            reservation = ManagedEventOwner.BeginStart(eventToken, host, costs);
             var refused = batch.LoadAvailable(host.Plugins);
             foreach (var item in refused)
                 Log($"refused '{item.Id ?? "<unknown>"}' in '{item.Origin}': {item.Reason}");
@@ -58,6 +59,24 @@ public static unsafe partial class GameIngress
             }
             catch (Exception cleanup) { LogError("startup cleanup requires a retry", cleanup); }
             LogError("start failed", failure);
+            return (int)GameOwnerStatus.InternalError;
+        }
+    }
+
+    /// <summary>Bind the native owner's bounded cost registry before admitting the first event.</summary>
+    /// <remarks>The callback and its separate cost token must remain valid until a successful StopGameHost.</remarks>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int SetGameCostSink(nint eventToken, nuint costToken,
+        delegate* unmanaged[Cdecl]<nuint, byte*, int, byte*, int, ulong, void> sink)
+    {
+        try
+        {
+            GameOwnerStatus status = ManagedEventOwner.Lookup(eventToken, out var owner);
+            return (int)(status == GameOwnerStatus.Ok ? owner!.BindCosts(costToken, sink) : status);
+        }
+        catch (Exception failure)
+        {
+            LogError("cost binding failed", failure);
             return (int)GameOwnerStatus.InternalError;
         }
     }

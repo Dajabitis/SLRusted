@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
@@ -17,6 +18,8 @@ internal static unsafe class ProductionStartupContracts
     private const nint Token = 8121;
     private const string Id = "witness.ads";
     private const string Aim = "example.aim-counter";
+    private const nuint CostToken = 8123;
+    private static readonly List<(nuint Token, string Plugin, string Operation, ulong Nanoseconds)> Costs = new();
 
     internal static void Run(string[] args)
     {
@@ -24,6 +27,7 @@ internal static unsafe class ProductionStartupContracts
             new[] { root, witnessPath, aimPath }.Any(path => !Path.IsPathFullyQualified(path)) ||
             Directory.Exists(root) || File.Exists(root))
             throw new ArgumentException("Expected a fresh absolute root and two pinned fixture DLL paths plus hashes.");
+        Costs.Clear();
         byte[] witness = MixedPackageContracts.ReadPinned(witnessPath, witnessHash);
         byte[] aim = MixedPackageContracts.ReadPinned(aimPath, aimHash);
         var global = Scope("global");
@@ -57,18 +61,33 @@ internal static unsafe class ProductionStartupContracts
                 contexts = Inspect(global.Configs, global.Data, port.Configs, port.Data);
                 delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
                 SLForge.Greenfield.Wire.Events table = default;
-                Need(get(Token, &table, (nuint)sizeof(SLForge.Greenfield.Wire.Events)) == 0 && table.FirearmAdsChanged != null,
+                nuint tableBytes = (nuint)sizeof(SLForge.Greenfield.Wire.Events);
+                Need(get(Token, &table, tableBytes) == (int)GameOwnerStatus.BusyRetiring && table.FirearmAdsChanged == null &&
+                    !ManagedEventOwner.TryEnter(Token, out _), "The host admitted an event before cost binding.");
+                Need(SetCosts(Token + 1, CostToken, &ObserveCost) == (int)GameOwnerStatus.UnknownOwner &&
+                    SetCosts(Token, 0, &ObserveCost) == (int)GameOwnerStatus.InvalidOutput &&
+                    SetCosts(Token, CostToken, null) == (int)GameOwnerStatus.InvalidOutput &&
+                    SetCosts(Token, CostToken, &ObserveCost) == 0 &&
+                    SetCosts(Token, CostToken + 1, &ObserveCost) == (int)GameOwnerStatus.AlreadyBound,
+                    "Invalid cost binding, replacement or cross-host acceptance.");
+                Need(get(Token, &table, tableBytes) == 0 && table.FirearmAdsChanged != null,
                     "The production start did not expose its own event table.");
                 var row = new Ads { Connection=17, Net=22, Player=-3, Incarnation=4, Serial=3501, ItemType=25, Aimed=1 };
                 Need(table.FirearmAdsChanged(Token, &row) == 0, "Aim-on failed.");
                 row.Aimed=0; Need(table.FirearmAdsChanged(Token, &row) == 0, "Aim-off failed.");
+                Need(Costs.Select(row => row.Plugin).SequenceEqual(new[] { Aim, Id, Aim, Id }) &&
+                    Costs.All(row => row.Token == CostToken && row.Operation == "firearm_ads_changed") &&
+                    Costs.Any(row => row.Nanoseconds > 0),
+                    "The native sink did not observe both real subscribers for each event.");
                 Need(ManagedEventOwner.TryEnter(Token, out var owner), "Original owner no longer active.");
                 try { Need(Stop() == (int)GameOwnerStatus.BusyRetiring, "Stopped with a live callback lease."); }
                 finally { owner!.Exit(); }
                 Need(Stop() == 0, "The drained host did not stop.");
                 Need(table.FirearmAdsChanged(Token, &row) == (int)NotificationStatus.HostError &&
                     get(Token, &table, (nuint)sizeof(SLForge.Greenfield.Wire.Events)) == (int)GameOwnerStatus.UnknownOwner &&
-                    Stop() == (int)GameOwnerStatus.UnknownOwner, "Retired owner still admitted a callback or remained registered.");
+                    SetCosts(Token, CostToken, &ObserveCost) == (int)GameOwnerStatus.UnknownOwner &&
+                    Stop() == (int)GameOwnerStatus.UnknownOwner && Costs.Count == 4,
+                    "Retired owner still admitted a callback or remained registered.");
             }
             finally
             {
@@ -118,7 +137,7 @@ internal static unsafe class ProductionStartupContracts
                 "A scope with Embedded OFF incorrectly reserved the external package's normal data.");
         }
         finally { offHost.Plugins.StopAll(); }
-        Console.WriteLine($"PASS: production component, {Id}; 1 ctor, 1 enable, 2 ordered ADS, 1 disable; one generation, 2 duplicate origins, 2 collectible contexts, no post-stop delivery");
+        Console.WriteLine($"PASS: production component, {Id}; 1 ctor, 1 enable, 2 ordered ADS, 1 disable; one generation, 2 duplicate origins, 2 collectible contexts, 4 attributed plugin calls, no post-stop delivery");
 
         (string Plugins,string Dependencies,string Configs,string Data) Scope(string name) =>
             (Make("plugins",name),Make("dependencies",name),Make("configs",name),Make("data",name));
@@ -137,6 +156,25 @@ internal static unsafe class ProductionStartupContracts
         Services services = new() {Bytes=(uint)sizeof(Services), Major=Services.ContractMajor};
         delegate* unmanaged[Cdecl]<nint,nint,void*,nuint,byte*,nuint,int> start=&GameIngress.StartGameHost;
         fixed (byte* bytes=scopes) return start(Token, 8122, &services, services.Bytes, bytes, (nuint)scopes.Length);
+    }
+
+    private static int SetCosts(nint ownerToken, nuint costToken,
+        delegate* unmanaged[Cdecl]<nuint, byte*, int, byte*, int, ulong, void> sink)
+    {
+        delegate* unmanaged[Cdecl]<nint, nuint, delegate* unmanaged[Cdecl]<nuint, byte*, int, byte*, int, ulong, void>, int> bind =
+            &GameIngress.SetGameCostSink;
+        return bind(ownerToken, costToken, sink);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void ObserveCost(nuint token, byte* id, int idLength, byte* op, int opLength, ulong nanos)
+    {
+        try
+        {
+            if (id == null || op == null || idLength is < 1 or > 128 || opLength is < 1 or > 128) return;
+            Costs.Add((token, Encoding.UTF8.GetString(id, idLength), Encoding.UTF8.GetString(op, opLength), nanos));
+        }
+        catch (Exception) { /* A missing record fails the caller's exact inventory; do not throw across the ABI. */ }
     }
 
     private static int Stop()
