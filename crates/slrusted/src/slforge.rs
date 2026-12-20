@@ -2261,6 +2261,8 @@ mod tests {
         harness.host = None;
     }
 
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    mod generator_boot;
     mod glow_palette;
     mod managed_terminal_stop;
     mod native_runtime;
