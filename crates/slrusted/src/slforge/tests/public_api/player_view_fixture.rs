@@ -87,14 +87,19 @@ fn read(f: &mut Harness, phase: &str, conn: ConnectionId, expected: Option<[f32;
 fn ready_preselected_view_position_round_trip() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, non_player) = Harness::with_map_options(false);
-    exercise_preselected_view(&mut f, non_player, |f| {
-        let plugin = f.root.join("plugins/player-view-probe");
-        let active = plugin.join("plugin.json");
-        assert!(!active.exists());
-        assert!(!f.root.join("data").join(LOG).exists());
-        std::fs::copy(plugin.join("plugin.pending.json"), active).unwrap();
-        f.host("slforge load player-view-probe");
-    }, read);
+    exercise_preselected_view(
+        &mut f,
+        non_player,
+        |f| {
+            let plugin = f.root.join("plugins/player-view-probe");
+            let active = plugin.join("plugin.json");
+            assert!(!active.exists());
+            assert!(!f.root.join("data").join(LOG).exists());
+            std::fs::copy(plugin.join("plugin.pending.json"), active).unwrap();
+            f.host("slforge load player-view-probe");
+        },
+        read,
+    );
     f.runtime.shutdown();
     assert!(f.runtime.shutdown);
     println!("SLFORGE_READY_PLAYER_VIEW_VERIFIED=1");
