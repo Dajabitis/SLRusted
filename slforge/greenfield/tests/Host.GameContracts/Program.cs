@@ -15,6 +15,16 @@ internal static unsafe partial class Program
 {
     private static void Main(string[] args)
     {
+        if (args is ["--partial-enable-rollback", ..])
+        {
+            CheckPartialEnableRollback(args);
+            return;
+        }
+        if (args is ["--mixed-packages", ..])
+        {
+            MixedPackageContracts.Run(args);
+            return;
+        }
         if (args is ["--scoped-native-read-semantics"])
         {
             VerifyScopedNativeReadSemantics();
