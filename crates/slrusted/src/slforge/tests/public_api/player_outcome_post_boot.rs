@@ -39,12 +39,6 @@ fn installed_player_outcomes_keep_native_order() {
     f.connect();
     let attacker_conn = PLAYER + 1;
     let attacker_joined = f.connect_at(attacker_conn);
-    f.session.set_role(attacker_conn, role::FACILITY_GUARD, &f.players, &mut f.world, &mut f.server,
-        f.now, &mut rand::thread_rng());
-    let attacker_epoch = f.session.plugin_player_incarnation(attacker_conn);
-    assert!(attacker_epoch > 0);
-    f.session.config.spawn_protect.enabled = false;
-    assert_eq!(read().lines().collect::<Vec<_>>(), ["enable"]);
     let trace = Arc::new(Mutex::new(Vec::<String>::new()));
     let record = trace.clone();
     let role_sub = f.server.plugin_events().subscribe::<RoleChangeCompleted>(move |v| {
@@ -65,6 +59,26 @@ fn installed_player_outcomes_keep_native_order() {
         f.session.set_role(conn, requested, &f.players, &mut f.world, &mut f.server, f.now, &mut rand::thread_rng());
         assert_eq!(f.session.role(conn).unwrap().role, requested);
     }
+    f.session.set_role(attacker_conn, role::FACILITY_GUARD, &f.players, &mut f.world, &mut f.server,
+        f.now, &mut rand::thread_rng());
+    let attacker_epoch = f.session.plugin_player_incarnation(attacker_conn);
+    assert!(attacker_epoch > 0);
+    f.session.config.spawn_protect.enabled = false;
+    let active = matches!(case.as_str(), "named" | "green");
+    let setup_row = format!("role;{};{};{};{};-1;{};255;646972656374",
+        attacker_conn, attacker_joined.net_id, attacker_joined.player_id, attacker_epoch, role::FACILITY_GUARD);
+    assert_eq!(std::mem::take(&mut *trace.lock().unwrap()), [setup_row.clone()]);
+    let mut setup_witness = vec!["enable".to_owned()];
+    if active { setup_witness.extend(["typed", "virtual"].map(|stage| format!("{stage};{setup_row}"))); }
+    assert_eq!(read().lines().collect::<Vec<_>>(), setup_witness.iter().map(String::as_str).collect::<Vec<_>>());
+    let setup_costs = f.runtime.take_cost_snapshot();
+    let setup_costs = setup_costs.iter().filter(|cost| matches!(cost.operation.as_str(), "role_changed" | "player_died")).collect::<Vec<_>>();
+    if active {
+        assert_eq!(setup_costs.len(), 1);
+        let cost = setup_costs[0];
+        assert_eq!((cost.plugin_id.as_str(), cost.operation.as_str(), cost.calls, cost.rejections, cost.dropped_records),
+            ("witness.local.player-outcome", "role_changed", 1, 0, 0));
+    } else { assert!(setup_costs.is_empty()); }
     role(&mut f, PLAYER, role::CLASS_D);
     role(&mut f, PLAYER, role::CLASS_D); // original same-role completion
     let mut before_kill = Vec::new();
@@ -97,8 +111,7 @@ fn installed_player_outcomes_keep_native_order() {
         assert_eq!(parts.last(), Some(&"BFF0000000000000"));
     }
     assert!(native.last().unwrap().starts_with(&format!("role;{handleless};0;0;")));
-    let active = matches!(case.as_str(), "named" | "green");
-    let mut expected = vec!["enable".to_owned()];
+    let mut expected = setup_witness;
     if active {
         for row in &native { expected.extend(["typed", "virtual"].map(|stage| format!("{stage};{row}"))); }
     }
