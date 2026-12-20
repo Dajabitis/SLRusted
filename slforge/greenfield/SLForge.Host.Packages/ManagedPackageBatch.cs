@@ -152,7 +152,10 @@ public sealed class ManagedPackageBatch
             }
             catch (Exception e) when (e is not (OutOfMemoryException or OperationCanceledException))
             {
-                rejected.Add(new(claim.Manifest.Id, claim.Origin, e.Message));
+                string reason;
+                try { reason = e.Message; }
+                catch (Exception) { reason = "The plugin exception did not provide a readable message."; }
+                rejected.Add(new(claim.Manifest.Id, claim.Origin, reason));
             }
         }
         return rejected.AsReadOnly();

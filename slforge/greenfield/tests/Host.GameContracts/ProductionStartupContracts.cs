@@ -35,6 +35,8 @@ internal static unsafe class ProductionStartupContracts
         Sidecar(global.Plugins, "witness-folder", Id, [Aim]);
         Sidecar(global.Plugins, "dup-a", "witness.duplicate", []);
         Sidecar(port.Plugins, "dup-b", "witness.duplicate", []);
+        string reservedName = OperatingSystem.IsWindows() ? "EMBEDDED" : "embedded";
+        Sidecar(port.Plugins, reservedName, "witness.reserved", []);
         byte[] configured = JsonSerializer.SerializeToUtf8Bytes(new object[]
         {
             new { plugins=global.Plugins, dependencies=new[] {global.Dependencies}, configs=global.Configs, data=global.Data },
@@ -90,12 +92,32 @@ internal static unsafe class ProductionStartupContracts
             edges.All(row => row.GetProperty("serial").GetInt32()==3501 && row.GetProperty("connection").GetInt32()==17 &&
                 row.GetProperty("incarnation").GetUInt64()==4), "Wrong real ADS payload.");
         var refused = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-        Need(refused.Length == 2 && refused.All(line => line.Contains("refused 'witness.duplicate'", StringComparison.Ordinal)) &&
-            refused.Any(line => line.Contains("dup-a", StringComparison.Ordinal)) && refused.Any(line => line.Contains("dup-b", StringComparison.Ordinal)),
-            "Incorrect cross-scope duplicate inventory.");
+        Need(refused.Length == 3 && refused.Count(line => line.Contains("refused 'witness.duplicate'", StringComparison.Ordinal)) == 2 &&
+            refused.Any(line => line.Contains("dup-a", StringComparison.Ordinal)) && refused.Any(line => line.Contains("dup-b", StringComparison.Ordinal)) &&
+            refused.Any(line => line.Contains("refused 'witness.reserved'", StringComparison.Ordinal) &&
+                line.Contains("reserved for embedded plugin storage", StringComparison.Ordinal)), "Wrong duplicate or storage collision inventory.");
         for (int i=0; i<12 && contexts.Any(reference => reference.IsAlive); i++)
         { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
         Need(contexts.All(reference => !reference.IsAlive), "The configuration still roots a stopped plugin context.");
+        var off = Scope("off");
+        string offPackage = Directory.CreateDirectory(Path.Combine(off.Plugins, reservedName)).FullName;
+        MixedPackageContracts.WriteNew(Path.Combine(offPackage, "AimCounterPlugin.dll"), aim);
+        MixedPackageContracts.WriteNew(Path.Combine(offPackage, "plugin.json"), JsonSerializer.SerializeToUtf8Bytes(
+            new { id = "off.reserved", apiVersion = 1, entryAssembly = "AimCounterPlugin.dll", entryType = "Example.AimCounterPlugin" }));
+        byte[] offConfig = JsonSerializer.SerializeToUtf8Bytes(new object[]
+        {
+            new { plugins = off.Plugins, dependencies = new[] { off.Dependencies }, configs = off.Configs, data = off.Data }
+        });
+        var offHost = new GameHost(ManagedNotificationSession.Bind, static (_,_,_) => { }, static (_,_,_) => { });
+        try
+        {
+            var rejected = SLForge.Host.Packages.ManagedPackageBatch.CaptureConfigured(offConfig, typeof(Plugin)).LoadAvailable(offHost.Plugins);
+            using var active = offHost.Plugins.EnterCallbacks();
+            Need(rejected.Count == 0 && active.Count == 1 && active[0].Owner.Id == "off.reserved" &&
+                active[0].Instance.ConfigurationDirectory == Path.Combine(off.Configs, reservedName),
+                "A scope with Embedded OFF incorrectly reserved the external package's normal data.");
+        }
+        finally { offHost.Plugins.StopAll(); }
         Console.WriteLine($"PASS: production component, {Id}; 1 ctor, 1 enable, 2 ordered ADS, 1 disable; one generation, 2 duplicate origins, 2 collectible contexts, no post-stop delivery");
 
         (string Plugins,string Dependencies,string Configs,string Data) Scope(string name) =>

@@ -59,8 +59,13 @@ internal sealed record InstallationScope(string Plugins, string Configs, string 
         return path;
     }
 
-    internal PluginStorage LegacyStorage(string name) =>
-        new(Child(Configs, name), Child(Data, name));
+    internal PluginStorage LegacyStorage(string name)
+    {
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (EmbeddedRoot is not null && name.Equals("embedded", comparison))
+            throw new InvalidDataException("This legacy directory name is reserved for embedded plugin storage in this scope.");
+        return new PluginStorage(Child(Configs, name), Child(Data, name));
+    }
 
     internal PluginStorage EmbeddedStorage(string id)
     {

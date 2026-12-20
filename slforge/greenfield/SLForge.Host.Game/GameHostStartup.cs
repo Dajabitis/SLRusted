@@ -11,7 +11,8 @@ public static unsafe partial class GameIngress
     /// <summary>Start a distinct managed host from the native installation's bounded UTF-8 scope inventory.</summary>
     /// <remarks>Both tokens are non-reused identities, not addresses. AlreadyBound does not transfer ownership:
     /// the rejected caller must not stop that token. After a failed fresh start check StopGameHost before releasing
-    /// native resources. Busy or InternalError requires retaining the owner for a later retry.</remarks>
+    /// native resources. Invalid arguments acquire nothing. Busy or InternalError during Stop requires retaining
+    /// the owner; an unacknowledged retirement is never converted into success by simply calling Stop again.</remarks>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int StartGameHost(nint eventToken, nint gameToken, void* services, nuint serviceBytes,
         byte* scopesUtf8, nuint scopeBytes)
@@ -30,7 +31,7 @@ public static unsafe partial class GameIngress
             byte[] scopes = new ReadOnlySpan<byte>(scopesUtf8, (int)scopeBytes).ToArray();
             ManagedPackageBatch batch = ManagedPackageBatch.CaptureConfigured(scopes, typeof(Plugin));
             host = GameHost.WithNativeReads(gameToken, services, serviceBytes, static (_, _, _) => { },
-                static (id, operation, error) => Log($"plugin '{id}', {operation}: {error}"));
+                static (id, operation, error) => LogError($"plugin '{id}', {operation}", error));
             reservation = ManagedEventOwner.BeginStart(eventToken, host);
             var refused = batch.LoadAvailable(host.Plugins);
             foreach (var item in refused)
@@ -45,7 +46,6 @@ public static unsafe partial class GameIngress
         }
         catch (Exception failure)
         {
-            Log($"start failed: {failure}");
             try
             {
                 if (reservation is null) host?.RevokeNativeReads();
@@ -56,7 +56,8 @@ public static unsafe partial class GameIngress
                     if (cleanup != GameOwnerStatus.Ok) Log($"startup cleanup requires a retry: {cleanup}.");
                 }
             }
-            catch (Exception cleanup) { Log($"startup cleanup requires a retry: {cleanup}"); }
+            catch (Exception cleanup) { LogError("startup cleanup requires a retry", cleanup); }
+            LogError("start failed", failure);
             return (int)GameOwnerStatus.InternalError;
         }
     }
@@ -68,9 +69,15 @@ public static unsafe partial class GameIngress
         try { return (int)ManagedEventOwner.StopHost(eventToken); }
         catch (Exception failure)
         {
-            Log($"shutdown incomplete: {failure}");
+            LogError("shutdown incomplete", failure);
             return (int)GameOwnerStatus.InternalError;
         }
+    }
+
+    private static void LogError(string operation, Exception error)
+    {
+        try { Console.Error.WriteLine($"SLForge: {operation}: {error}"); }
+        catch (Exception) { Log(operation + ": exception details unavailable."); }
     }
 
     private static void Log(string message, bool information = false)
