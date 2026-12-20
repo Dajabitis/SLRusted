@@ -3,6 +3,8 @@ use core::ffi::c_void;
 
 pub(crate) const MAJOR: u32 = 1;
 
+pub(crate) const SEALED_EMPTY_ROSTER_PROOF: i32 = 0x53454D50;
+
 #[repr(i32)]
 pub(crate) enum InterestStatus {
     Ok = 0,
@@ -150,12 +152,14 @@ pub(crate) struct Events {
     pub(crate) item_picked_up: Option<unsafe extern "C" fn(*mut c_void, *const ItemPickedUp) -> i32>,
     pub(crate) firearm_ads_changed: Option<unsafe extern "C" fn(*mut c_void, *const FirearmAdsChanged) -> i32>,
     pub(crate) player_healed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerHealed) -> i32>,
+    pub(crate) try_seal_empty_roster: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 32);
+    assert!(core::mem::size_of::<Events>() == 40);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
+    assert!(core::mem::offset_of!(Events, try_seal_empty_roster) == 32);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

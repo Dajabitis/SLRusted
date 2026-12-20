@@ -3,6 +3,11 @@ using System.Runtime.InteropServices;
 
 namespace SLForge.Greenfield.Wire;
 
+internal static class WireProof
+{
+    internal const int SealedEmptyRoster = 0x53454D50;
+}
+
 internal enum InterestStatus : int
 {
     Ok = 0,
@@ -98,6 +103,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, ItemPickedUp*, int> ItemPickedUp;
     internal delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> FirearmAdsChanged;
     internal delegate* unmanaged[Cdecl]<nint, PlayerHealed*, int> PlayerHealed;
+    internal delegate* unmanaged[Cdecl]<nint, int> TrySealEmptyRoster;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

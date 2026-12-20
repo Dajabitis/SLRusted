@@ -52,7 +52,8 @@
   "notifications": [
     {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true},
     {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false},
-    {"name": "PlayerHealed", "payload": "PlayerHealed", "required": false}
+    {"name": "PlayerHealed", "payload": "PlayerHealed", "required": false},
+    {"name": "TrySealEmptyRoster", "shape": "owner_proof", "proof": "SealedEmptyRoster", "marker": "0x53454D50", "required": false}
   ],
   "services": [
     {"name": "TryGetEffectiveViewPosition", "shape": "read", "handle": "EntityHandle", "result": "Vec3f", "required": false},

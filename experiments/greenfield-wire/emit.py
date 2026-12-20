@@ -23,7 +23,7 @@ RUST_RESERVED = set("""abstract as async await become box break const continue c
 extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
 return self static struct super trait true try type typeof unsafe unsized use virtual where while
 yield""".split())
-TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot"}
+TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self", "Option", "LayoutKind", "InterestStatus", "EventSlot", "WireProof"}
 MEMBER_NAMES = {"Bytes", "Major", "ContractMajor", "HasRequired", "Events", "Services", "GameIngress"}
 
 
@@ -90,8 +90,18 @@ def validate(spec):
         names = set(MEMBER_NAMES)
         if group == "notifications":
             names.add("EventSlot")
+        proofs = set()
         for row in slots:
-            if group == "notifications":
+            if group == "notifications" and row.get("shape") == "owner_proof":
+                parameters, keys = (), {"shape", "proof", "marker"}
+                name, marker = row.get("proof"), row.get("marker")
+                require(isinstance(name, str) and re.fullmatch(r"[A-Z][A-Za-z0-9]*", name)
+                        and name not in proofs | {"WireProof", "Self"}, "owner proof name")
+                require(isinstance(marker, str) and re.fullmatch(r"0x[0-7][0-9A-F]{7}", marker)
+                        and int(marker, 16) > 65535, "owner proof marker must differ from ordinary statuses")
+                require(row.get("required") is False, "owner proof must be optional")
+                proofs.add(name)
+            elif group == "notifications":
                 parameters, keys = ("payload",), {"payload"}
             elif row.get("shape") == "read":
                 parameters, keys = ("handle", "result"), {"shape", "handle", "result"}
@@ -150,7 +160,7 @@ def managed_view(spec):
 
     notifications = through(spec["notifications"], ends["notifications"])
     services = through(service_rows(spec), ends["services"])
-    records = {row["payload"] for row in notifications}
+    records = {row["payload"] for row in notifications if "payload" in row}
     for row in services:
         if row["shape"] == "read":
             records.update((row["handle"], row["result"]))
@@ -180,6 +190,14 @@ def render_tables(spec):
     rp = [notice, "use super::wire::*;", ""]
     cp = [notice, "using SLForge.Greenfield.Wire;", "", "namespace SLForge.Greenfield.Game;",
           "", "internal static unsafe class EventProvider", "{"]
+    proofs = [row for row in spec["notifications"] if row.get("shape") == "owner_proof"]
+    if proofs:
+        cs += ["internal static class WireProof", "{"]
+        for row in proofs:
+            rust.append(f'pub(crate) const {snake(row["proof"]).upper()}_PROOF: i32 = {row["marker"]};')
+            cs.append(f'    internal const int {row["proof"]} = {row["marker"]};')
+        rust.append("")
+        cs += ["}", ""]
     for family, statuses in sorted(spec["statuses"].items()):
         rust += ["#[repr(i32)]", f"pub(crate) enum {family} {{"]
         cs += [f"internal enum {family} : int", "{"]
@@ -206,6 +224,8 @@ def render_tables(spec):
         rust += ["#[repr(u32)]", "pub(crate) enum EventSlot {"]
         cs += ["internal enum EventSlot : uint", "{"]
         for position, row in enumerate(spec["notifications"]):
+            if row.get("shape") == "owner_proof":  # Cold operation, never an interest bit.
+                continue
             rust.append(f"    {row['name']} = {position},")
             cs.append(f"    {row['name']} = {position},")
         rust += ["}", ""]
@@ -216,14 +236,18 @@ def render_tables(spec):
         cs += ["[StructLayout(LayoutKind.Sequential)]", f"internal unsafe struct {table}", "{",
                "    internal uint Bytes;", "    internal uint Major;"]
         for row in rows:
-            if key == "notifications":
+            if row.get("shape") == "owner_proof":
+                ra, ca = "", ""
+            elif key == "notifications":
                 ra, ca = f'*const {row["payload"]}', f'{row["payload"]}*'
             elif row["shape"] == "read":
                 ra, ca = f'{row["handle"]}, *mut {row["result"]}', f'{row["handle"]}, {row["result"]}*'
             else:
                 ra, ca = "u32, u64", "uint, ulong"
-            rust.append(f'    pub(crate) {snake(row["name"])}: Option<unsafe extern "C" fn(*mut c_void, {ra}) -> i32>,')
-            cs.append(f'    internal delegate* unmanaged[Cdecl]<nint, {ca}, int> {row["name"]};')
+            rust_args = "*mut c_void" + (", " + ra if ra else "")
+            cs_args = "nint" + (", " + ca if ca else "")
+            rust.append(f'    pub(crate) {snake(row["name"])}: Option<unsafe extern "C" fn({rust_args}) -> i32>,')
+            cs.append(f'    internal delegate* unmanaged[Cdecl]<{cs_args}, int> {row["name"]};')
         rust += ["}", "const _: () = {", f"    assert!(core::mem::size_of::<{table}>() == {8 + 8 * len(rows)});"]
         rust += [f'    assert!(core::mem::offset_of!({table}, {snake(row["name"])}) == {8 + 8 * i});'
                  for i, row in enumerate(rows)]

@@ -24,6 +24,7 @@ fn published() -> Events {
         item_picked_up: Some(pickup),
         firearm_ads_changed: Some(ads),
         player_healed: None,
+        try_seal_empty_roster: None,
     }
 }
 

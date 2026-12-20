@@ -113,7 +113,7 @@ class ContractTest(unittest.TestCase):
         read = old.pop("services")[0]
         self.assertEqual(read.pop("shape"), "read")
         old["reads"] = [read]
-        old["notifications"].pop()
+        old["notifications"] = old["notifications"][:2]
         del old["records"]["PlayerHealed"]
         del old["statuses"]["InterestStatus"]
         check_extension(old, self.spec)
@@ -140,13 +140,34 @@ class ContractTest(unittest.TestCase):
         self.assertNotIn("InterestStatus", view["statuses"])
         check_extension(view, self.spec)
         bad = copy.deepcopy(short)
-        bad["notifications"][-1]["required"] = True
+        bad["notifications"][2]["required"] = True
         with self.assertRaisesRegex(ValueError, "new required"):
             outputs(bad)
         bad = copy.deepcopy(short)
         bad["managed_prefix"]["services"] = "misspelled endpoint"
         with self.assertRaisesRegex(ValueError, "unknown managed prefix"):
             outputs(bad)
+
+    def test_cold_proof_is_optional_immutable_and_not_an_event_interest_bit(self):
+        before = copy.deepcopy(self.spec)
+        proof = before["notifications"].pop()
+        self.assertEqual((proof["name"], proof["marker"]), ("TrySealEmptyRoster", "0x53454D50"))
+        check_extension(before, self.spec)
+        self.assertEqual(outputs(before)["provider.rs"], outputs(self.spec)["provider.rs"])
+        self.assertNotIn(b"TrySealEmptyRoster = 3", outputs(self.spec)["wire.rs"])
+        self.assertNotIn(b"TrySealEmptyRoster = 3", outputs(self.spec)["Wire.cs"])
+        changed = copy.deepcopy(self.spec)
+        changed["notifications"][-1]["marker"] = "0x50455246"
+        with self.assertRaisesRegex(ValueError, "changed published notifications prefix"):
+            check_extension(self.spec, changed)
+        for marker in ("0x00000000", "0x00000001", "0xFFFFFFFF"):
+            changed["notifications"][-1]["marker"] = marker
+            with self.assertRaisesRegex(ValueError, "owner proof marker"):
+                outputs(changed)
+        required = copy.deepcopy(self.spec)
+        required["notifications"][-1]["required"] = True
+        with self.assertRaisesRegex(ValueError, "owner proof must be optional"):
+            outputs(required)
 
     def test_pinned_outputs_match_the_contract(self):
         root = Path(__file__).resolve().parents[2]
