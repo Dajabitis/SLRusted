@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 [assembly: InternalsVisibleTo("SLForge.InProcess")]
+[assembly: InternalsVisibleTo("SLForge.Host.Game")]
 
 namespace SLForge.SDK.Plugin;
 

@@ -7,6 +7,7 @@ internal static unsafe partial class Program
     private static void DeclaredNotificationTests()
     {
         NamedNotificationsShareChannels();
+        GameProducerAndNamedSubscriptionsShareAds();
         NewNotificationsBelongToTheirGeneration();
     }
 
@@ -42,13 +43,40 @@ internal static unsafe partial class Program
         plugin.ClearEventSubscriptions();
     }
 
+    private static void GameProducerAndNamedSubscriptionsShareAds()
+    {
+        var current = new CountingPlugin();
+        var neighbor = new CountingPlugin();
+        var report = new FirearmAdsChangedEvent(default, 13, 40, true);
+        var key = PluginNotifications.FirearmAdsChanged;
+        var seen = new List<string>();
+        int interestChanges = 0;
+        current.DamageInterestChanged += () => interestChanges++;
+        Check(!current.HasSubscribers(key), "game producer can avoid constructing an unused ADS payload");
+        using var named = current.Events.FirearmAdsChanged(value => seen.Add($"named:{value.Serial}"));
+        using var typed = current.Events.Subscribe(key, value => seen.Add($"key:{value.Serial}"), priority: 2);
+        using var other = neighbor.Events.Subscribe(key, value => seen.Add($"neighbor:{value.Serial}"));
+        current.PublishNotification(key, report);
+        current.DispatchFirearmAdsChangedTyped(report);
+        Check(seen.SequenceEqual(new[] { "key:13", "named:13", "key:13", "named:13" }) && interestChanges == 0,
+            "game and named ingress use one ADS channel; ADS stays silent in native mask notifications");
+        current.ClearEventSubscriptions();
+        current.PublishNotification(key, report);
+        neighbor.PublishNotification(key, report);
+        Check(!current.HasSubscribers(key) && neighbor.HasSubscribers(key) && seen.Count == 5 && seen[^1] == "neighbor:13",
+            "retiring a producer endpoint neither delivers to stale subscribers nor retires its neighbor");
+        neighbor.ClearEventSubscriptions();
+    }
+
     private static void NewNotificationsBelongToTheirGeneration()
     {
-        var signal = PluginNotifications.Declare<NotificationProbe>();
-        var otherSignal = PluginNotifications.Declare<NotificationProbe>(publishesInterest: false);
-        var unused = PluginNotifications.Declare<NotificationProbe>();
+        var signal = PluginNotifications.Declare<NotificationProbe>("declared signal");
+        var otherSignal = PluginNotifications.Declare<NotificationProbe>("second signal", publishesInterest: false);
+        var unused = PluginNotifications.Declare<NotificationProbe>("unused signal");
         var plugin = new CountingPlugin();
         var neighbor = new CountingPlugin();
+        var scope = (PluginEventSubscriptions)plugin.Events;
+        var neighborScope = (PluginEventSubscriptions)neighbor.Events;
         var seen = new List<int>();
         var errors = new List<Exception>();
         var published = new List<bool>();
@@ -57,15 +85,15 @@ internal static unsafe partial class Program
         var blockedDuringRetirement = false;
         plugin.DamageInterestChanged += () =>
         {
-            published.Add(plugin.FindNotificationChannel(signal)?.HasSubscribers == true);
+            published.Add(plugin.HasSubscribers(signal));
             if (!retiring || attemptedDuringRetirement) return;
             attemptedDuringRetirement = true;
             try { using var unexpected = plugin.Events.Subscribe(unused, static _ => { }); }
             catch (ObjectDisposedException) { blockedDuringRetirement = true; }
         };
 
-        Check(plugin.FindNotificationChannel(signal) is null && plugin.FindNotificationChannel(otherSignal) is null &&
-            neighbor.FindNotificationChannel(signal) is null, "unobserved new notifications do not allocate channels");
+        Check(scope.FindNotificationChannel(signal) is null && scope.FindNotificationChannel(otherSignal) is null &&
+            neighborScope.FindNotificationChannel(signal) is null, "unobserved new notifications do not allocate channels");
         using var throwing = plugin.Events.Subscribe(signal, value =>
         {
             seen.Add(value.Value);
@@ -75,9 +103,9 @@ internal static unsafe partial class Program
         using var separate = plugin.Events.Subscribe(otherSignal, value => seen.Add(10 * value.Value));
         using var neighborToken = neighbor.Events.Subscribe(signal, value => seen.Add(100 * value.Value));
 
-        var channel = plugin.FindNotificationChannel(signal)!;
-        var otherChannel = plugin.FindNotificationChannel(otherSignal)!;
-        var neighborChannel = neighbor.FindNotificationChannel(signal)!;
+        var channel = scope.FindNotificationChannel(signal)!;
+        var otherChannel = scope.FindNotificationChannel(otherSignal)!;
+        var neighborChannel = neighborScope.FindNotificationChannel(signal)!;
         Check(!ReferenceEquals(channel, otherChannel) && !ReferenceEquals(channel, neighborChannel) &&
             published.SequenceEqual(new[] { true, true }), "a new typed key is local to both event and generation");
 
@@ -95,7 +123,7 @@ internal static unsafe partial class Program
             "retirement drains new channels without touching the neighboring generation");
         Expect<ObjectDisposedException>(() => plugin.Events.Subscribe(signal, static _ => { }));
         Expect<ObjectDisposedException>(() => plugin.Events.Subscribe(unused, static _ => { }));
-        Check(blockedDuringRetirement && plugin.FindNotificationChannel(unused) is null && neighborChannel.HasSubscribers,
+        Check(blockedDuringRetirement && scope.FindNotificationChannel(unused) is null && neighborChannel.HasSubscribers,
             "retirement refuses unbound registration both during and after cleanup");
         neighbor.ClearEventSubscriptions();
     }

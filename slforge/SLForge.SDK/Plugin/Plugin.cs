@@ -396,8 +396,16 @@ public abstract partial class Plugin
     /// <summary>Typed subscriptions bound to this instance/generation. See <see cref="IPluginEvents"/>.</summary>
     public IPluginEvents Events => subscriptions;
 
-    internal EventChannel<T>? FindNotificationChannel<T>(PluginNotification<T> notification) =>
-        subscriptions.FindNotificationChannel(notification);
+    internal bool HasSubscribers<T>(PluginNotification<T> notification) =>
+        subscriptions.FindNotificationChannel(notification)?.HasSubscribers == true;
+
+    internal void PublishNotification<T>(PluginNotification<T> notification, T value)
+    {
+        if (subscriptions.FindNotificationChannel(notification) is { } channel)
+        {
+            DispatchSubscribers(channel, value, notification.DiagnosticName);
+        }
+    }
 
     /// <summary>Plugin commands bound to this instance/generation. See <see cref="IPluginCommands"/>.</summary>
     public IPluginCommands Commands => commands;
@@ -584,9 +592,9 @@ public abstract partial class Plugin
 
     /// <summary>A Mirror connection is about to be registered. Cancelling rejects it.</summary>
     public virtual void OnConnectionOpening(ConnectionOpeningEvent connection) { }
-    /// <summary>A Mirror connection was registered. Typed subscribers do not exist for connection events; this virtual is the only handler.</summary>
+    /// <summary>A Mirror connection was registered. Runs after this plugin's typed subscribers.</summary>
     public virtual void OnConnectionOpened(ConnectionEvent connection) { }
-    /// <summary>A previously registered Mirror connection was removed. Virtual-only, like <see cref="OnConnectionOpened"/>.</summary>
+    /// <summary>A registered Mirror connection was removed. Runs after this plugin's typed subscribers.</summary>
     public virtual void OnConnectionClosed(ConnectionEvent connection) { }
     /// <summary>A player was added, possibly before authentication. IDs are not durable handles.
     /// Runs after this plugin's typed <see cref="IPluginEvents.PlayerAdded"/> handlers.</summary>

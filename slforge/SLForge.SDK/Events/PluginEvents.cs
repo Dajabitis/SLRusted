@@ -610,7 +610,7 @@ internal sealed class PluginEventSubscriptions : IPluginEvents
         CustomEffectRemovedChannel = CreateChannel<CustomEffectRemovedEvent>(publishInterest);
         CustomEffectTickedChannel = CreateChannel<CustomEffectTickedEvent>(publishInterest);
         Scp914ItemOutcomeChannel = CreateChannel<Scp914ItemOutcomeEvent>();
-        FirearmAdsChangedChannel = CreateChannel<FirearmAdsChangedEvent>();
+        FirearmAdsChangedChannel = CreateNotificationChannel(PluginNotifications.FirearmAdsChanged);
         Scp049ResurrectionCompletedChannel = CreateChannel<Scp049ResurrectionCompletedEvent>();
     }
 
