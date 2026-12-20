@@ -10,11 +10,13 @@ internal static class Program
     {
         if (args is ["--dependency-graph"]) { DependencyEdgesProtectProviders(); return; }
         if (args is ["--stop-acknowledgement-failure"]) { FailedAcknowledgementDoesNotBlockIndependentStops(); return; }
+        if (args is ["--retirement-faults"]) { RetirementAndProbeErrorsAreBothRetained(); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DeclaredIdentityIsCheckedBeforeOpening();
         ResolutionFailureReleasesTheOpenedContext();
         UnconfirmedRetirementNeverEnablesTheReplacement();
         FailedAcknowledgementDoesNotBlockIndependentStops();
+        RetirementAndProbeErrorsAreBothRetained();
         CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
     }
 
@@ -128,6 +130,62 @@ internal static class Program
         using (var view = loader.EnterCallbacks())
             Require(view.Count == 0, "Retry did not finish shutting down the roster.");
         Console.WriteLine("PASS: failed retirement acknowledgement is isolated; retry releases dependent before provider");
+    }
+
+    private static void RetirementAndProbeErrorsAreBothRetained()
+    {
+        foreach (var (retireFails, probeFails) in new[] { (true, true), (true, false), (false, true) })
+        {
+            var retireFailure = new InvalidDataException("retirement callback failed");
+            var probeFailure = new InvalidOperationException("acknowledgement probe failed");
+            var provider = new ProbeSession { IsRetired = true };
+            var consumer = new ProbeSession
+            {
+                RetirementFailure = retireFails ? retireFailure : null,
+                RetirementProbeFailure = probeFails ? probeFailure : null,
+            };
+            var released = new List<string>();
+            var loader = new PluginManager<object>((owner, _) => owner.Id == "provider" ? provider : consumer);
+            PluginImageSource Source(string id) =>
+                new(() => NewContext(id, () => released.Add(id)), ResolveProbe);
+            loader.Load("provider", Source("provider"));
+            var child = Source("consumer") with { RequiredIds = ["provider"] };
+            loader.Load("consumer", child);
+
+            var error = Observe(() => loader.Unload("consumer"));
+            if (retireFails && probeFails)
+                Require(error is AggregateException both && both.InnerExceptions.Count == 2 &&
+                    ReferenceEquals(both.InnerExceptions[0], retireFailure) && ReferenceEquals(both.InnerExceptions[1], probeFailure),
+                    "The retirement and acknowledgement errors must both be retained in order.");
+            else if (retireFails)
+                Require(error is InvalidOperationException && error.Message.Contains("was not released", StringComparison.Ordinal) &&
+                    ReferenceEquals(error.InnerException, retireFailure), "A sole retirement error lost its previous status or cause.");
+            else
+                Require(ReferenceEquals(error, probeFailure), "A sole acknowledgement error must be preserved unchanged.");
+
+            Require(loader.HasPendingRetirements && released.Count == 0 && consumer.Retires == 1 && provider.Retires == 0,
+                "Failed retirement must retain the context and its dependency edge.");
+            Require(Observe(() => loader.Load("consumer", child)).Message.Contains("retiring plugin ID", StringComparison.Ordinal) &&
+                Observe(() => loader.Unload("provider")).Message.Contains("still requires 'provider'", StringComparison.Ordinal),
+                "A pending generation must block same-ID load and retirement of its provider.");
+            using (var view = loader.EnterCallbacks())
+                Require(view.Count == 1 && view[0].Owner.Id == "provider", "Pending consumer was admitted to callbacks.");
+
+            consumer.RetirementProbeFailure = null;
+            consumer.IsRetired = true;
+            loader.StopAll();
+            Require(released.SequenceEqual(["consumer", "provider"]) && consumer.Retires == 1 && provider.Retires == 1 &&
+                !loader.HasPendingRetirements, "Acknowledgement retry must release the consumer once before its provider.");
+        }
+
+        Console.WriteLine("PASS: combined retirement faults retained by identity; sole errors and dependency protection unchanged");
+
+        static Exception Observe(Action action)
+        {
+            try { action(); }
+            catch (Exception failure) { return failure; }
+            throw new InvalidOperationException("Missing expected retirement refusal.");
+        }
     }
 
     private static void DeclaredIdentityIsCheckedBeforeOpening()
@@ -265,12 +323,17 @@ internal static class Program
         internal int Retires { get; private set; }
         private bool retired;
         internal Exception? RetirementProbeFailure { get; set; }
+        internal Exception? RetirementFailure { get; set; }
         public bool IsRetired
         {
             get => RetirementProbeFailure is { } failure ? throw failure : retired;
             set => retired = value;
         }
         public object Enable() { Enables++; return this; }
-        public void Retire() { Retires++; }
+        public void Retire()
+        {
+            Retires++;
+            if (RetirementFailure is { } failure) throw failure;
+        }
     }
 }

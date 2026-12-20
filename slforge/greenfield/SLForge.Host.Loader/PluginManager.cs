@@ -264,7 +264,10 @@ public sealed class PluginManager<T> where T : class
         try { prepared.Session.Retire(); }
         catch (Exception failure) { shutdownFailure = failure; }
 
-        if (!prepared.Session.IsRetired)
+        bool acknowledged;
+        try { acknowledged = prepared.Session.IsRetired; }
+        catch (Exception probe) when (shutdownFailure is not null) { throw new AggregateException(shutdownFailure, probe); }
+        if (!acknowledged)
             throw new InvalidOperationException($"Generation {prepared.Owner.Number} was not released.", shutdownFailure);
         try { ReleaseContext(prepared); }
         catch (Exception unload) when (shutdownFailure is not null) { throw new AggregateException(shutdownFailure, unload); }
