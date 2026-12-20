@@ -1,0 +1,201 @@
+"""Emit x64 C ABI declarations; no game code, parser dependency or runtime registration."""
+import argparse
+import json
+import re
+from pathlib import Path
+
+
+SCALARS = {
+    "u8": ("byte", 1), "i8": ("sbyte", 1), "u16": ("ushort", 2), "i16": ("short", 2),
+    "u32": ("uint", 4), "i32": ("int", 4), "u64": ("ulong", 8), "i64": ("long", 8),
+    "f32": ("float", 4), "f64": ("double", 8),
+}
+
+RUST_RESERVED = set("""abstract as async await become box break const continue crate do dyn else enum
+extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
+return self static struct super trait true try type typeof unsafe unsized use virtual where while
+yield""".split())
+TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self"}
+MEMBER_NAMES = {"Bytes", "Major", "ContractMajor", "HasRequired", "Events", "Services", "GameIngress"}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def object_without_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate JSON key {key}")
+        result[key] = value
+    return result
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=object_without_duplicates)
+
+
+def snake(name):
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def pascal(name):
+    return "".join(part.capitalize() for part in name.split("_"))
+
+
+def validate(spec):
+    require(set(spec) == {"major", "records", "notifications", "reads", "statuses"}, "contract keys")
+    require(type(spec["major"]) is int and 0 < spec["major"] <= 0xffffffff, "major")
+    statuses = spec["statuses"]
+    require(set(statuses) == {"NotificationStatus", "ReadStatus"}, "status families")
+    for family, members in statuses.items():
+        require(isinstance(members, dict) and members.get("Ok") == 0, f"{family}: missing Ok=0")
+        require(all(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in {family, "Self"}
+                    and type(code) is int and -(2**31) <= code < 2**31 for name, code in members.items())
+                and len(set(members.values())) == len(members), f"{family}: invalid or duplicate status")
+    records = spec["records"]
+    require(isinstance(records, dict), "records")
+    for record, fields in records.items():
+        require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", record) and record not in TYPE_NAMES and fields, f"record {record}")
+        used = set()
+        for scalar, field in fields:
+            require(scalar in SCALARS and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*", field),
+                    f"field {record}.{field}")
+            require(field not in RUST_RESERVED and pascal(field) != record, f"reserved field {record}.{field}")
+            require(pascal(field) not in used, f"repeated field {record}.{field}")
+            used.add(pascal(field))
+    for group in ("notifications", "reads"):
+        slots = spec[group]
+        require(isinstance(slots, list), group)
+        parameters = ("payload",) if group == "notifications" else ("handle", "result")
+        names = set(MEMBER_NAMES)
+        for row in slots:
+            require(set(row) == {"name", "required", *parameters}, f"shape of {group} row")
+            name = row["name"]
+            require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", name) and name not in names and snake(name) not in RUST_RESERVED,
+                    f"slot {name}")
+            require(type(row["required"]) is bool and all(row[p] in records for p in parameters),
+                    f"signature of {name}")
+            names.add(name)
+
+
+def check_extension(old, new):
+    """Same-major records and existing slots are immutable; only optional tail slots may be added."""
+    validate(old)
+    validate(new)
+    require(old["major"] == new["major"], "different major needs distinct negotiation")
+    for family, codes in old["statuses"].items():
+        require(all(new["statuses"][family].get(name) == code for name, code in codes.items()),
+                f"changed published {family} status")
+    for name, fields in old["records"].items():
+        require(new["records"].get(name) == fields, f"changed published record {name}")
+    for key in ("notifications", "reads"):
+        prefix = len(old[key])
+        require(new[key][:prefix] == old[key], f"changed published {key} prefix")
+        require(all(not slot["required"] for slot in new[key][prefix:]), f"new required {key} slot")
+
+
+def layout(fields):
+    offsets, cursor, alignment = [], 0, 1
+    for scalar, _ in fields:
+        width = SCALARS[scalar][1]
+        cursor = (cursor + width - 1) // width * width
+        offsets.append(cursor)
+        cursor += width
+        alignment = max(alignment, width)
+    return offsets, (cursor + alignment - 1) // alignment * alignment, alignment
+
+
+def outputs(spec):
+    validate(spec)
+    notice = "// Derived from wire.json; edit the contract, not this file."
+    rust = [notice, "use core::ffi::c_void;", "", f'pub(crate) const MAJOR: u32 = {spec["major"]};', ""]
+    cs = [notice, "using System.Runtime.InteropServices;", "", "namespace SLForge.Greenfield.Wire;", ""]
+    rp = [notice, "use super::wire::*;", ""]
+    cp = [notice, "using SLForge.Greenfield.Wire;", "", "namespace SLForge.Greenfield.Game;",
+          "", "internal static unsafe class EventProvider", "{"]
+    for family, statuses in sorted(spec["statuses"].items()):
+        rust += ["#[repr(i32)]", f"pub(crate) enum {family} {{"]
+        cs += [f"internal enum {family} : int", "{"]
+        for name, code in sorted(statuses.items(), key=lambda pair: pair[1]):
+            rust.append(f"    {name} = {code},")
+            cs.append(f"    {name} = {code},")
+        rust += ["}", ""]
+        cs += ["}", ""]
+    for name, fields in sorted(spec["records"].items()):
+        offsets, size, alignment = layout(fields)
+        rust += ["#[repr(C)]", "#[derive(Clone, Copy)]", f"pub(crate) struct {name} {{"]
+        cs += [f"[StructLayout(LayoutKind.Explicit, Size = {size})]", f"internal struct {name}", "{"]
+        for (scalar, field), offset in zip(fields, offsets):
+            rust.append(f"    pub(crate) {field}: {scalar},")
+            cs.append(f"    [FieldOffset({offset})] internal {SCALARS[scalar][0]} {pascal(field)};")
+        rust += ["}", "const _: () = {",
+                 f"    assert!(core::mem::size_of::<{name}>() == {size});",
+                 f"    assert!(core::mem::align_of::<{name}>() == {alignment});"]
+        rust += [f"    assert!(core::mem::offset_of!({name}, {field}) == {pos});"
+                 for (_, field), pos in zip(fields, offsets)]
+        rust += ["};", ""]
+        cs += ["}", ""]
+    for key, table in (("notifications", "Events"), ("reads", "Services")):
+        rows = spec[key]
+        rust += ["#[repr(C)]", "#[derive(Clone, Copy, Default)]", f"pub(crate) struct {table} {{",
+                 "    pub(crate) bytes: u32,", "    pub(crate) major: u32,"]
+        cs += ["[StructLayout(LayoutKind.Sequential)]", f"internal unsafe struct {table}", "{",
+               "    internal uint Bytes;", "    internal uint Major;"]
+        for row in rows:
+            if key == "notifications":
+                ra, ca = f'*const {row["payload"]}', f'{row["payload"]}*'
+            else:
+                ra, ca = f'{row["handle"]}, *mut {row["result"]}', f'{row["handle"]}, {row["result"]}*'
+            rust.append(f'    pub(crate) {snake(row["name"])}: Option<unsafe extern "C" fn(*mut c_void, {ra}) -> i32>,')
+            cs.append(f'    internal delegate* unmanaged[Cdecl]<nint, {ca}, int> {row["name"]};')
+        rust += ["}", "const _: () = {", f"    assert!(core::mem::size_of::<{table}>() == {8 + 8 * len(rows)});"]
+        rust += [f'    assert!(core::mem::offset_of!({table}, {snake(row["name"])}) == {8 + 8 * i});'
+                 for i, row in enumerate(rows)]
+        required_rust = [f'self.{snake(row["name"])}.is_some()' for row in rows if row["required"]]
+        required_cs = [f'{row["name"]} != null' for row in rows if row["required"]]
+        rust += ["};", f"impl {table} {{", "    pub(crate) fn has_required(&self) -> bool {",
+                 "        " + (" && ".join(required_rust) or "true"), "    }", "}", ""]
+        cs += [f'    internal const uint ContractMajor = {spec["major"]};',
+               "    internal readonly bool HasRequired => " + (" && ".join(required_cs) or "true") + ";", "}", ""]
+    major = spec["major"]
+    rp += ["pub(crate) fn services() -> Services {", "    Services {",
+           f"        bytes: core::mem::size_of::<Services>() as u32,", f"        major: {major},"]
+    for row in spec["reads"]:
+        rp.append(f'        {snake(row["name"])}: Some(super::reads::{snake(row["name"])}),')
+    rp += ["    }", "}", ""]
+    cp += ["    internal static Events Create() => new()", "    {", "        Bytes = (uint)sizeof(Events),",
+           f"        Major = {major},"]
+    for row in spec["notifications"]:
+        cp.append(f'        {row["name"]} = &GameIngress.{row["name"]},')
+    cp += ["    };", "}", ""]
+    return {name: "\n".join(lines).encode("utf-8") for name, lines in
+            (("wire.rs", rust), ("Wire.cs", cs), ("provider.rs", rp), ("EventProvider.cs", cp))}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("contract", type=Path)
+    parser.add_argument("output_directory", type=Path)
+    parser.add_argument("--previous", type=Path, help="published same-major contract to preserve")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--check", action="store_true")
+    group.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    spec = read(args.contract)
+    if args.previous:
+        check_extension(read(args.previous), spec)
+    files = outputs(spec)
+    if args.write:
+        args.output_directory.mkdir(parents=True, exist_ok=True)
+    for name, content in files.items():
+        path = args.output_directory / name
+        if args.check:
+            require(path.read_bytes() == content, f"stale {name}")
+        else:
+            path.write_bytes(content)
+
+
+if __name__ == "__main__":
+    main()

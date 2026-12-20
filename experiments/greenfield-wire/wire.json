@@ -1,0 +1,50 @@
+{
+  "major": 1,
+  "statuses": {
+    "NotificationStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
+    "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4}
+  },
+  "records": {
+    "ItemPickedUp": [
+      ["i32", "connection_id"],
+      ["u32", "net_id"],
+      ["i32", "player_id"],
+      ["u64", "incarnation"],
+      ["u32", "serial"],
+      ["i32", "item_type"],
+      ["u32", "pickup_net_id"],
+      ["u32", "previous_serial"],
+      ["i32", "previous_type"],
+      ["i32", "source"],
+      ["i32", "from_locker"],
+      ["i32", "reason"],
+      ["i32", "cause"]
+    ],
+    "FirearmAdsChanged": [
+      ["u64", "incarnation"],
+      ["i32", "connection"],
+      ["u32", "net"],
+      ["i32", "player"],
+      ["i32", "item_type"],
+      ["u16", "serial"],
+      ["u8", "aimed"],
+      ["u8", "reserved"]
+    ],
+    "EntityHandle": [
+      ["u32", "id"],
+      ["u32", "generation"]
+    ],
+    "Vec3f": [
+      ["f32", "x"],
+      ["f32", "y"],
+      ["f32", "z"]
+    ]
+  },
+  "notifications": [
+    {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true},
+    {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false}
+  ],
+  "reads": [
+    {"name": "TryGetEffectiveViewPosition", "handle": "EntityHandle", "result": "Vec3f", "required": false}
+  ]
+}

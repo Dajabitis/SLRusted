@@ -1,0 +1,15 @@
+// Derived from wire.json; edit the contract, not this file.
+using SLForge.Greenfield.Wire;
+
+namespace SLForge.Greenfield.Game;
+
+internal static unsafe class EventProvider
+{
+    internal static Events Create() => new()
+    {
+        Bytes = (uint)sizeof(Events),
+        Major = 1,
+        ItemPickedUp = &GameIngress.ItemPickedUp,
+        FirearmAdsChanged = &GameIngress.FirearmAdsChanged,
+    };
+}

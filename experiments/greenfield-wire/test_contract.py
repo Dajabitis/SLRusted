@@ -1,0 +1,76 @@
+"""Source fixtures for the scalar-only wire casebook. No compiler or system SDK required."""
+import copy
+import unittest
+from pathlib import Path
+from emit import check_extension, outputs, read, validate
+
+
+class ContractTest(unittest.TestCase):
+    def setUp(self):
+        self.spec = read(Path(__file__).with_name("wire.json"))
+
+    def test_existing_payload_cannot_change_even_at_same_width(self):
+        edit = copy.deepcopy(self.spec)
+        edit["records"]["ItemPickedUp"][0][0] = "u32"
+        with self.assertRaisesRegex(ValueError, "changed published record"):
+            check_extension(self.spec, edit)
+
+    def test_optional_tail_vs_new_required_slot(self):
+        edit = copy.deepcopy(self.spec)
+        row = {"name": "PickupCopy", "payload": "ItemPickedUp", "required": False}
+        edit["notifications"].append(row)
+        check_extension(self.spec, edit)
+        row["required"] = True
+        with self.assertRaisesRegex(ValueError, "new required"):
+            check_extension(self.spec, edit)
+
+    def test_mutation_of_existing_slot_is_not_optional_extension(self):
+        edit = copy.deepcopy(self.spec)
+        edit["notifications"][0]["required"] = False
+        with self.assertRaisesRegex(ValueError, "changed published"):
+            check_extension(self.spec, edit)
+
+    def test_duplicate_slot_and_unbounded_fields_are_rejected(self):
+        edit = copy.deepcopy(self.spec)
+        edit["notifications"].append(edit["notifications"][0])
+        with self.assertRaisesRegex(ValueError, "slot"):
+            validate(edit)
+        edit = copy.deepcopy(self.spec)
+        edit["records"]["ItemPickedUp"][0][0] = "void*"
+        with self.assertRaisesRegex(ValueError, "field"):
+            validate(edit)
+
+    def test_derived_identifier_collisions_are_rejected(self):
+        for name in ("Events", "Services", "ReadStatus", "Self"):
+            edit = copy.deepcopy(self.spec)
+            edit["records"][name] = [["u32", "value"]]
+            with self.assertRaisesRegex(ValueError, "record"):
+                validate(edit)
+        for name in ("HasRequired", "ContractMajor", "GameIngress", "Type"):
+            edit = copy.deepcopy(self.spec)
+            edit["notifications"][0]["name"] = name
+            with self.assertRaisesRegex(ValueError, "slot"):
+                validate(edit)
+        for field in ("type", "ref", "match", "item_picked_up"):
+            edit = copy.deepcopy(self.spec)
+            edit["records"]["ItemPickedUp"][0][1] = field
+            with self.assertRaisesRegex(ValueError, "reserved field"):
+                validate(edit)
+
+    def test_published_error_status_numbers_cannot_be_reinterpreted(self):
+        edit = copy.deepcopy(self.spec)
+        edit["statuses"]["ReadStatus"]["Unavailable"] = 17
+        with self.assertRaisesRegex(ValueError, "changed published ReadStatus"):
+            check_extension(self.spec, edit)
+        edit["statuses"]["ReadStatus"]["Unavailable"] = 1
+        with self.assertRaisesRegex(ValueError, "duplicate status"):
+            validate(edit)
+
+    def test_pinned_outputs_match_the_contract(self):
+        root = Path(__file__).with_name("expected")
+        for path, data in outputs(self.spec).items():
+            self.assertEqual(root.joinpath(path).read_bytes(), data, path)
+
+
+if __name__ == "__main__":
+    unittest.main()
