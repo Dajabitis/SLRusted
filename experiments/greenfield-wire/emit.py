@@ -15,7 +15,7 @@ RUST_RESERVED = set("""abstract as async await become box break const continue c
 extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
 return self static struct super trait true try type typeof unsafe unsized use virtual where while
 yield""".split())
-TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self"}
+TYPE_NAMES = {"Events", "Services", "ReadStatus", "NotificationStatus", "Self", "Option", "LayoutKind"}
 MEMBER_NAMES = {"Bytes", "Major", "ContractMajor", "HasRequired", "Events", "Services", "GameIngress"}
 
 

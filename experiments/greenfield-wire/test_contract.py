@@ -41,7 +41,7 @@ class ContractTest(unittest.TestCase):
             validate(edit)
 
     def test_derived_identifier_collisions_are_rejected(self):
-        for name in ("Events", "Services", "ReadStatus", "Self"):
+        for name in ("Events", "Services", "ReadStatus", "Self", "Option", "LayoutKind"):
             edit = copy.deepcopy(self.spec)
             edit["records"][name] = [["u32", "value"]]
             with self.assertRaisesRegex(ValueError, "record"):
