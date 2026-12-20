@@ -137,6 +137,10 @@
       ]
     ],
     [
+      "reload-cancel-settled",
+      []
+    ],
+    [
       "reload-restart",
       [
         [
@@ -191,6 +195,10 @@
           ]
         ]
       ]
+    ],
+    [
+      "unload-cancel-settled",
+      []
     ],
     [
       "departed-before-use-drain",

@@ -132,6 +132,19 @@ fn settle(f: &mut Harness, serial: u16, step: &str) {
     panic!("{step}: stock inventory reload never settled");
 }
 
+// STOP reports cancellation immediately; the stock end animation and its
+// separate 0.7s input gate still own readiness for the next command.
+fn settle_cancelled(f: &mut Harness, serial: u16, expected: (i32, u16), step: &str) {
+    let cooldown_end = f.now + 0.75;
+    for _ in 0..1200 {
+        let (loaded, reserve, busy) = ammo(f, serial);
+        assert_eq!((loaded, reserve), expected, "{step}: transfer after STOP");
+        if !busy && f.now >= cooldown_end { return; }
+        f.tick(0.02);
+    }
+    panic!("{step}: cancelled end animation never settled");
+}
+
 fn actor(f: &Harness, conn: i32) -> String {
     let p = f.players.get(conn).expect("real Session handle");
     let incarnation = f.session.plugin_player_incarnation(conn);
@@ -241,8 +254,11 @@ fn installed_stock_item_lifecycle_post_cohort() {
     f.tick(0.08);
     reloader(&mut f, gun, module, 2);
     trace.phase(&mut f, "reload-cancel", &[reload(25, 0)]);
+    let (loaded_at_stop, reserve_at_stop, _) = ammo(&f, gun);
+    assert_eq!((loaded_at_stop, reserve_at_stop), (empty, refunded));
+    settle_cancelled(&mut f, gun, (empty, refunded), "reload");
+    trace.phase(&mut f, "reload-cancel-settled", &[]);
     assert_eq!(ammo(&f, gun), (empty, refunded, false));
-    f.tick(1.6);
     reloader(&mut f, gun, module, 0);
     trace.phase(&mut f, "reload-restart", &[reload(23, 0)]);
     settle(&mut f, gun, "reload");
@@ -255,6 +271,10 @@ fn installed_stock_item_lifecycle_post_cohort() {
     f.tick(0.08);
     reloader(&mut f, gun, module, 2);
     trace.phase(&mut f, "unload-cancel", &[reload(25, 1)]);
+    let (loaded_at_stop, reserve_at_stop, _) = ammo(&f, gun);
+    assert_eq!((loaded_at_stop, reserve_at_stop), (reloaded, after));
+    settle_cancelled(&mut f, gun, (reloaded, after), "unload");
+    trace.phase(&mut f, "unload-cancel-settled", &[]);
     assert_eq!(ammo(&f, gun), (reloaded, after, false));
 
     let stale = equip(&mut f, PLAYER, item::MEDKIT);
