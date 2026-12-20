@@ -148,7 +148,7 @@ fn installed_stock_inventory_state_post_cohort() {
     let player = f.connect();
     f.session.set_role(PLAYER, role::CLASS_D, &f.players, &mut f.world, &mut f.server, f.now, &mut rand::thread_rng());
     f.tick(0.01);
-    assert!(f.session.set_health(PLAYER, 20., &f.players, &mut f.world, &mut f.server, f.now));
+    assert!(f.session.set_health(PLAYER, 20., &f.players, &mut f.server, f.now));
     let _ = f.runtime.take_cost_snapshot();
     let incarnation = f.session.plugin_player_incarnation(PLAYER);
     assert!(player.net_id > 0 && incarnation != 0);
