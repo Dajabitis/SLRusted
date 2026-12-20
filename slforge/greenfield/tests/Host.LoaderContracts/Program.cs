@@ -13,6 +13,7 @@ internal static class Program
         if (args is ["--retirement-faults"]) { RetirementAndProbeErrorsAreBothRetained(); return; }
         if (args is ["--qualification-boundary"]) { ReloadSeparatesQualificationFromRetirement(); return; }
         if (args is ["--context-custody"]) { AContextCannotBeClaimedTwice(); return; }
+        if (args is ["--retired-instance-lease"]) { PendingRetirementDropsOnlyThePublishedInstanceLease(); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DeclaredIdentityIsCheckedBeforeOpening();
         ResolutionFailureReleasesTheOpenedContext();
@@ -22,6 +23,7 @@ internal static class Program
         ReloadSeparatesQualificationFromRetirement();
         AContextCannotBeClaimedTwice();
         CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
+        PendingRetirementDropsOnlyThePublishedInstanceLease();
     }
 
     private static void DependencyEdgesProtectProviders()
@@ -403,6 +405,114 @@ internal static class Program
         {
             try { loader.Load("second", image); throw new InvalidDataException("A repeated context was accepted."); }
             catch (InvalidOperationException failure) when (failure.Message == "Package must return a fresh collectible load context.") { }
+        }
+    }
+
+    private static void PendingRetirementDropsOnlyThePublishedInstanceLease()
+    {
+        foreach (bool throwDuringRetire in new[] { false, true })
+        {
+            PendingLease probe = CreatePendingLease(throwDuringRetire);
+            Require(probe.Session.Retires == 1 && probe.Loader.HasPendingRetirements && probe.Unloads.Value == 0,
+                "Retire must be attempted once while the unacknowledged context stays pending.");
+            Require(CollectUntilReleased(probe.Instance),
+                "An unpublished entry stayed alive after its session released its own instance reference.");
+            Require(probe.Context.IsAlive && probe.Unloads.Value == 0,
+                "Dropping the published instance must not unload or release its context before acknowledgement.");
+            using (var view = probe.Loader.EnterCallbacks())
+                Require(view.Count == 1 && view[0].Owner.Id == "provider",
+                    "Pending entry was not unpublished or removed an unrelated live provider.");
+            try { probe.Loader.Unload("provider"); throw new InvalidDataException("A still-required provider was unloaded."); }
+            catch (InvalidOperationException failure) when (failure.Message == "Plugin 'child' still requires 'provider'.") { }
+            try { probe.Loader.CompleteRetirement(probe.Owner); throw new InvalidDataException("Early retirement acknowledgement was accepted."); }
+            catch (InvalidOperationException failure) when (failure.Message == "Generation is not ready to release.") { }
+
+            probe.Session.IsRetired = true;
+            probe.Loader.CompleteRetirement(probe.Owner);
+            Require(!probe.Loader.HasPendingRetirements && probe.Unloads.Value == 1 && probe.Session.Retires == 1,
+                "Acknowledgement did not trigger exactly one unload without a second Retire.");
+            probe.Loader.StopAll();
+            Require(probe.Unloads.Value == 1, "Stopping the now-independent provider unloaded the consumer twice.");
+            Require(CollectUntilReleased(probe.Context), "The acknowledged collectible context remained rooted.");
+            GC.KeepAlive(probe.Loader);
+            GC.KeepAlive(probe.Session);
+        }
+        Console.WriteLine("PASS: pending retirement drops only the published instance lease, keeps the context/provider, unloads once after acknowledgement");
+    }
+
+    private sealed record PendingLease(PluginManager<object> Loader, PluginGeneration Owner, LeaseDroppingSession Session,
+        WeakReference Instance, WeakReference Context, UnloadCounter Unloads);
+    private sealed class UnloadCounter { internal int Value; }
+    private sealed class LeaseProbe { }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PendingLease CreatePendingLease(bool throwDuringRetire)
+    {
+        LeaseDroppingSession? session = null;
+        PluginGeneration? childOwner = null;
+        WeakReference? context = null;
+        var unloads = new UnloadCounter();
+        var loader = new PluginManager<object>((owner, entryType) =>
+        {
+            if (owner.Id != "child") return new ProbeSession { IsRetired = true };
+            childOwner = owner;
+            return session = new LeaseDroppingSession(entryType, throwDuringRetire);
+        });
+        var provider = new PluginImageSource(
+            () => NewContext("lease-provider", static () => { }), ResolveProbe);
+        var child = new PluginImageSource(
+            () =>
+            {
+                var created = NewContext("lease-consumer", () => unloads.Value++);
+                context = new WeakReference(created);
+                return created;
+            },
+            candidate => candidate.LoadFromAssemblyPath(typeof(Program).Assembly.Location)
+                .GetType(typeof(LeaseProbe).FullName!, throwOnError: true)!)
+        {
+            RequiredIds = ["provider"]
+        };
+        loader.Load("provider", provider);
+        loader.Load("child", child);
+        var bound = session ?? throw new InvalidOperationException("The child did not reach binding.");
+        var owner = childOwner ?? throw new InvalidOperationException("Missing child generation.");
+        using (var view = loader.EnterCallbacks())
+            Require(view.Count == 2 && ReferenceEquals(view[0].Owner, owner) &&
+                ReferenceEquals(view[0].Instance, bound.Weak.Target),
+                "The active view must still hold the real published instance.");
+        try { loader.Unload("child"); throw new InvalidDataException("Pending child unexpectedly acknowledged."); }
+        catch (InvalidOperationException failure) when (failure.Message.Contains("was not released", StringComparison.Ordinal))
+        {
+            Require(ReferenceEquals(failure.InnerException, bound.ShutdownFailure),
+                "Retirement exception was swallowed or invented.");
+        }
+        return new PendingLease(loader, owner, bound, bound.Weak,
+            context ?? throw new InvalidOperationException("No collectible context was opened."), unloads);
+    }
+
+    private sealed class LeaseDroppingSession : IPluginSession<object>
+    {
+        private object? owned;
+        internal Exception? ShutdownFailure { get; }
+        internal int Retires { get; private set; }
+        internal WeakReference Weak { get; }
+        public bool IsRetired { get; set; }
+
+        internal LeaseDroppingSession(Type entryType, bool throwDuringRetire)
+        {
+            owned = Activator.CreateInstance(entryType, nonPublic: true)
+                ?? throw new InvalidOperationException("Failed to instantiate collectible lease probe.");
+            Weak = new WeakReference(owned);
+            ShutdownFailure = throwDuringRetire ? new InvalidOperationException("retire threw after releasing owned instance") : null;
+        }
+
+        public object Enable() => owned ?? throw new InvalidOperationException("Probe already stopped.");
+
+        public void Retire()
+        {
+            Retires++;
+            owned = null;
+            if (ShutdownFailure is { } failure) throw failure;
         }
     }
 
