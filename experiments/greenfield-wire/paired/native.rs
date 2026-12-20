@@ -1,7 +1,7 @@
 //! Standalone two-language wire fixture; the read is synthetic, not a game session.
 #![allow(dead_code)]
-#[path = "../expected/wire.rs"] mod wire;
-#[path = "../expected/provider.rs"] mod provider;
+#[path = "../../../crates/slrusted/src/slforge/greenfield/wire.rs"] mod wire;
+#[path = "../../../crates/slrusted/src/slforge/greenfield/provider.rs"] mod provider;
 #[path = "../../../crates/slrusted/src/slforge/greenfield/prefix.rs"] mod prefix;
 
 use core::{ffi::c_void, mem::{size_of, size_of_val}};

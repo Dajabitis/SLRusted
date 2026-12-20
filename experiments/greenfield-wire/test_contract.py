@@ -2,7 +2,7 @@
 import copy
 import unittest
 from pathlib import Path
-from emit import check_extension, layout, outputs, read, validate
+from emit import CONSUMERS, check_extension, layout, outputs, read, validate
 
 
 class ContractTest(unittest.TestCase):
@@ -82,9 +82,11 @@ class ContractTest(unittest.TestCase):
             check_extension(self.spec, changed)
 
     def test_pinned_outputs_match_the_contract(self):
-        root = Path(__file__).with_name("expected")
-        for path, data in outputs(self.spec).items():
-            self.assertEqual(root.joinpath(path).read_bytes(), data, path)
+        root = Path(__file__).resolve().parents[2]
+        generated = outputs(self.spec)
+        self.assertEqual(set(generated), set(CONSUMERS))
+        for name, data in generated.items():
+            self.assertEqual((root / CONSUMERS[name]).read_bytes(), data, name)
 
 
 if __name__ == "__main__":

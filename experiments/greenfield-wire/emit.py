@@ -11,6 +11,14 @@ SCALARS = {
     "f32": ("float", 4), "f64": ("double", 8),
 }
 
+# These are the files the game code compiles. The lab has no separate maintained mirror.
+CONSUMERS = {
+    "wire.rs": Path("crates/slrusted/src/slforge/greenfield/wire.rs"),
+    "provider.rs": Path("crates/slrusted/src/slforge/greenfield/provider.rs"),
+    "Wire.cs": Path("slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs"),
+    "EventProvider.cs": Path("slforge/greenfield/SLForge.Host.Game/Interop/EventProvider.g.cs"),
+}
+
 RUST_RESERVED = set("""abstract as async await become box break const continue crate do dyn else enum
 extern false final fn for gen if impl in let loop macro match mod move mut override priv pub ref
 return self static struct super trait true try type typeof unsafe unsized use virtual where while
@@ -177,7 +185,8 @@ def outputs(spec):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("contract", type=Path)
-    parser.add_argument("output_directory", type=Path)
+    parser.add_argument("destination", type=Path, help="repository root, or staging directory with --flat")
+    parser.add_argument("--flat", action="store_true", help="emit to a separate directory for an experimental schema")
     parser.add_argument("--previous", type=Path, help="published same-major contract to preserve")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true")
@@ -187,13 +196,12 @@ def main():
     if args.previous:
         check_extension(read(args.previous), spec)
     files = outputs(spec)
-    if args.write:
-        args.output_directory.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
-        path = args.output_directory / name
+        path = args.destination / (name if args.flat else CONSUMERS[name])
         if args.check:
             require(path.read_bytes() == content, f"stale {name}")
         else:
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
 
 

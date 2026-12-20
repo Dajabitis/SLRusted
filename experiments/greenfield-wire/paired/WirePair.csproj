@@ -6,8 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../expected/Wire.cs" Link="Wire.cs" />
-    <Compile Include="../expected/EventProvider.cs" Link="EventProvider.cs" />
-    <Compile Include="../NativeServicesBinding.cs" Link="NativeServicesBinding.cs" />
+    <Compile Include="../../../slforge/greenfield/SLForge.Host.Game/Interop/Wire.g.cs" Link="Wire.cs" />
+    <Compile Include="../../../slforge/greenfield/SLForge.Host.Game/Interop/EventProvider.g.cs" Link="EventProvider.cs" />
+    <Compile Include="../../../slforge/greenfield/SLForge.Host.Game/Interop/NativeServicesBinding.cs" Link="NativeServicesBinding.cs" />
   </ItemGroup>
 </Project>

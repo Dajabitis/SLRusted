@@ -6,9 +6,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../../experiments/greenfield-wire/expected/Wire.cs" Link="Wire.cs" />
-    <Compile Include="../../../experiments/greenfield-wire/NativeServicesBinding.cs" Link="NativeServicesBinding.cs" />
-    <Compile Include="../../../experiments/greenfield-wire/expected/EventProvider.cs" Link="EventProvider.cs" />
     <InternalsVisibleTo Include="Host.GameContracts" />
     <ProjectReference Include="../SLForge.Host.Loader/SLForge.Host.Loader.csproj" />
     <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />

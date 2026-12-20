@@ -1,5 +1,5 @@
 //! Standard Rust test source. No game, managed runtime, network or external crate.
-#[path = "expected/wire.rs"]
+#[path = "../../crates/slrusted/src/slforge/greenfield/wire.rs"]
 mod wire;
 #[path = "../../crates/slrusted/src/slforge/greenfield/prefix.rs"] mod prefix;
 
