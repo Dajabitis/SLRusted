@@ -28,11 +28,16 @@ internal static unsafe class Program
             });
         host.Plugins.Load("z-probe", source);
         host.Plugins.Load("a-probe", source);
-        var handle = GCHandle.Alloc(host.Notifications);
-        try { VerifyAds(host, GCHandle.ToIntPtr(handle), attempts, failures); }
+        const nint token = 17; // Stands in for the trusted native issuer.
+        ManagedEventOwner.Attach(token, host.Notifications);
+        try
+        {
+            VerifyAds(host, token, attempts, failures);
+            VerifyOwnerLifecycle(host, token);
+        }
         finally
         {
-            handle.Free();
+            Require(ManagedEventOwner.Retire(token) == GameOwnerStatus.Ok, "Primary owner retired");
             host.Plugins.Unload("a-probe");
             host.Plugins.Unload("z-probe");
         }
@@ -76,6 +81,46 @@ internal static unsafe class Program
         {
             Require(notify(context, &value) == (int)NotificationStatus.InvalidInput, "malformed ADS wire row");
         }
+    }
+
+    private static void VerifyOwnerLifecycle(GameHost primary, nint primaryId)
+    {
+        const nint secondId = 29;
+        var secondary = new GameHost((_, _) => throw new InvalidOperationException(), (_, _, _) => { }, (_, _, _) => { });
+        ManagedEventOwner.Attach(secondId, secondary.Notifications);
+        delegate* unmanaged[Cdecl]<nint, int> retire = &GameIngress.RetireGameEvents;
+        Require(ManagedEventOwner.TryEnter(secondId, out var second) &&
+            ReferenceEquals(second!.Notifications, secondary.Notifications), "Second host selected independently");
+        try
+        {
+            Require(retire(secondId) == (int)GameOwnerStatus.BusyRetiring, "Reentrant retirement refuses to block");
+            Require(!ManagedEventOwner.TryEnter(secondId, out _), "Closing owner rejects new callbacks");
+            Require(ManagedEventOwner.TryEnter(primaryId, out var first) &&
+                ReferenceEquals(first!.Notifications, primary.Notifications), "Retiring one host does not close its neighbor");
+            first!.Exit();
+        }
+        finally { second!.Exit(); }
+        Require(retire(secondId) == (int)GameOwnerStatus.Ok, "Retirement after drain");
+        Require(retire(secondId) == (int)GameOwnerStatus.UnknownOwner, "Stale retirement");
+        Require(!ManagedEventOwner.TryEnter(secondId, out _) && !ManagedEventOwner.TryEnter(-1, out _),
+            "Stale/unknown tokens never enter");
+
+        bool wrongThreadRejected = false;
+        var wrongThread = new Thread(() =>
+        {
+            if (ManagedEventOwner.TryEnter(primaryId, out _)) return;
+            if (ManagedEventOwner.Retire(primaryId) != GameOwnerStatus.UnknownOwner) return;
+            wrongThreadRejected = true;
+        });
+        wrongThread.Start();
+        wrongThread.Join();
+        Require(wrongThreadRejected, "The same numeric token is not an owner on another thread");
+        try
+        {
+            ManagedEventOwner.Attach(primaryId, secondary.Notifications);
+            throw new Exception("Duplicate live ID was accepted.");
+        }
+        catch (InvalidOperationException) { }
     }
 
     private static void Require(bool condition, string message)
