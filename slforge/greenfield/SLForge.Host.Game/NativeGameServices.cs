@@ -62,16 +62,31 @@ internal sealed unsafe class NativeGameServices
         gameToken = 0;
     }
 
+    internal delegate int ScopedListCopy<T>(nint context, T* output, int capacity, int* count)
+        where T : unmanaged;
+
+    /// <summary>Shared bounded copy for typed optional lists once their capability has bound.</summary>
+    internal T[] ReadList<T>(CancellationToken lifetime, ScopedListCopy<T> copy) where T : unmanaged
+    {
+        ArgumentNullException.ThrowIfNull(copy);
+        if (lifetime.IsCancellationRequested)
+            throw new GameApiUnavailableException(GameApiUnavailableReason.ContextRejected);
+        EnterRead();
+        try
+        {
+            return GameInterop.ReadBuffer<T>((output, capacity, count) => copy(gameToken, output, capacity, count),
+                SlForgeGame.MaxPlayerEntries);
+        }
+        finally
+        {
+            inRead = false;
+        }
+    }
+
     private bool TryReadPosition(PlayerHandle player, out Vector3 position)
     {
         position = default;
-        RequireOwner();
-        RequireLive();
-        if (inRead)
-        {
-            throw new GameApiUnavailableException(GameApiUnavailableReason.ContextRejected);
-        }
-        inRead = true;
+        EnterRead();
         try
         {
             var handle = new WireHandle { Id = player.Id, Generation = player.Generation };
@@ -88,6 +103,15 @@ internal sealed unsafe class NativeGameServices
         {
             inRead = false;
         }
+    }
+
+    private void EnterRead()
+    {
+        RequireOwner();
+        RequireLive();
+        if (inRead)
+            throw new GameApiUnavailableException(GameApiUnavailableReason.ContextRejected);
+        inRead = true;
     }
 
     private void RequireOwner()
