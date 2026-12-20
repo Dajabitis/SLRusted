@@ -8,6 +8,19 @@ mod tests {
     use super::{provider, wire};
 
     #[test]
+    fn managed_event_owner_ids_never_resolve_as_native_game_or_service_contexts() {
+        use super::super::{fresh_context_token, resolve_token, TokenKind};
+        let first = fresh_context_token().unwrap();
+        let second = fresh_context_token().unwrap();
+        assert_ne!(first, second);
+        for id in [first, second] {
+            assert!(!id.is_null());
+            assert!(resolve_token(id, TokenKind::Game).is_none());
+            assert!(resolve_token(id, TokenKind::Service).is_none());
+        }
+    }
+
+    #[test]
     fn rejected_read_context_never_publishes_a_result() {
         let services = provider::services();
         let read = services.try_get_effective_view_position.unwrap();

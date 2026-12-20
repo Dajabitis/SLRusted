@@ -213,18 +213,23 @@ thread_local! {
 static NEXT_TOKEN_ID: AtomicUsize = AtomicUsize::new(1);
 const MAX_TOKENS: usize = 16;
 
+fn fresh_context_token() -> Result<*mut (), String> {
+    let id = NEXT_TOKEN_ID
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+        .map_err(|_| "SLForge token IDs exhausted".to_string())?;
+    // Both sides carry an owner ID in a pointer-sized ABI slot; neither dereferences it.
+    Ok(std::ptr::without_provenance_mut(id))
+}
+
 fn issue_token(context: TokenContext) -> Result<*mut (), String> {
     TOKENS.with(|tokens| {
         let mut tokens = tokens.borrow_mut();
         if tokens.len() >= MAX_TOKENS {
             return Err("SLForge token table exhausted".into());
         }
-        let id = NEXT_TOKEN_ID
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
-            .map_err(|_| "SLForge token IDs exhausted".to_string())?;
-        tokens.push(TokenRecord { id, context });
-        // A token is an opaque integer carried in the ABI pointer slot; it is never dereferenced.
-        Ok(std::ptr::without_provenance_mut(id))
+        let token = fresh_context_token()?;
+        tokens.push(TokenRecord { id: token.addr(), context });
+        Ok(token)
     })
 }
 
