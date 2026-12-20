@@ -1,4 +1,7 @@
+#[cfg(test)]
+pub(super) mod domain_probe;
 mod events;
+mod prefix;
 mod provider;
 mod reads;
 mod wire;

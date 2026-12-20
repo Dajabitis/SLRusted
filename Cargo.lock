@@ -2670,6 +2670,7 @@ dependencies = [
  "chrono",
  "litenet",
  "mirror-proto",
+ "netcorehost",
  "rand 0.8.8",
  "serde_json",
  "signal-hook",
