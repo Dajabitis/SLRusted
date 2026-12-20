@@ -56,6 +56,7 @@ mod greenfield_view_fixture;
 mod map_reads_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod scoped_game_reads_fixture;
+mod connection_closed_named_boot;
 mod scene_fixture;
 mod scp914_outcome_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
