@@ -23,7 +23,7 @@ internal static unsafe partial class Program
         var host = new GameHost(ManagedNotificationSession.Bind,
             (id, _, _) => attempts.Add(id), (_, _, error) => failures.Add(error));
         const nint owner = 19;
-        ManagedEventOwner.Attach(owner, host.Notifications);
+        ManagedEventOwner.Attach(owner, host);
         try
         {
             var package = EmbeddedPackages.CaptureStandalone(scope, SampleId, sha256, typeof(Plugin));

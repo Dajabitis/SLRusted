@@ -28,7 +28,7 @@ internal static unsafe class PickupContracts
         byte[] image = File.ReadAllBytes(typeof(PickupContracts).Assembly.Location);
         var loaded = new List<string>();
         const nint token = 611;
-        ManagedEventOwner.Attach(token, host.Notifications);
+        ManagedEventOwner.Attach(token, host);
         TextWriter previous = Console.Out;
         using var output = new StringWriter();
         try

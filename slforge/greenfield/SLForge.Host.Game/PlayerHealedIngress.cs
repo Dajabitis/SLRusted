@@ -16,7 +16,7 @@ public static unsafe partial class GameIngress
             if (!ManagedEventOwner.TryEnter(token, out var owner)) return (int)NotificationStatus.HostError;
             try
             {
-                if (owner.Notifications.Interest is null) return (int)NotificationStatus.HostError;
+                if (owner.EventInterest is null) return (int)NotificationStatus.HostError;
                 HealedInput value = *input;
                 if (value.ConnectionId < 0 || !float.IsFinite(value.Amount) || value.Amount < 0 ||
                     !float.IsFinite(value.HealthAfter) || value.HealthAfter < 0)
@@ -38,7 +38,7 @@ public static unsafe partial class GameIngress
         {
             GameOwnerStatus admission = ManagedEventOwner.Lookup(token, out var owner);
             if (admission != GameOwnerStatus.Ok) return (int)admission;
-            owner!.Notifications.Interest?.Flush();
+            owner!.EventInterest?.Flush();
             return (int)GameOwnerStatus.Ok;
         }
         catch (Exception) { return (int)GameOwnerStatus.InternalError; }

@@ -7,7 +7,6 @@ namespace SLForge.Host.Game;
 public sealed class GameHost
 {
     private readonly NativeGameServices? nativeServices;
-    private readonly GameEventInterest? eventInterest;
 
     public GameHost(Func<PluginGeneration, Type, IPluginSession<Plugin>> bind, Action<string, string, long> recordCost,
         Action<string, string, Exception> recordFailure)
@@ -22,13 +21,13 @@ public sealed class GameHost
         nativeServices = native;
         Plugins = new PluginManager<Plugin>(bind ?? BindNativeSession);
         if (native?.HasEventInterestPublisher == true)
-            eventInterest = new GameEventInterest(Plugins, native, recordFailure);
-        Notifications = new GameNotifications(Plugins, recordCost, recordFailure, eventInterest);
+            EventInterest = new GameEventInterest(Plugins, native, recordFailure);
+        Notifications = new GameNotifications(Plugins, recordCost, recordFailure);
         OwnerWork = new OwnerWorkPump(Plugins, recordCost, recordFailure);
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, eventInterest);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>
@@ -44,5 +43,6 @@ public sealed class GameHost
 
     public PluginManager<Plugin> Plugins { get; }
     public GameNotifications Notifications { get; }
+    internal GameEventInterest? EventInterest { get; }
     internal OwnerWorkPump OwnerWork { get; }
 }

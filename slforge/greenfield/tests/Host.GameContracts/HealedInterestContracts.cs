@@ -26,15 +26,18 @@ internal static unsafe class HealedInterestContracts
         GameHost one = Host(11);
         GameHost two = Host(12);
         delegate* unmanaged[Cdecl]<nint, int> flush = &GameIngress.FlushEventInterest;
-        ManagedEventOwner.Attach(First, one.Notifications);
-        ManagedEventOwner.Attach(Second, two.Notifications);
+        ManagedEventOwner.Attach(First, one);
+        ManagedEventOwner.Attach(Second, two);
         try
         {
             Expect((First, 0), (Second, 0));
             Need(Offer(First) && Offer(Second), "A live host with a publisher must offer Healed.");
+            Need(ManagedEventOwner.StopHost(First) == GameOwnerStatus.UnknownOwner &&
+                 ManagedEventOwner.EnterOwnerWork(First, out _, out _) == GameOwnerStatus.UnknownOwner,
+                "Ad hoc event attachment took installed-host lifecycle or owner-work ownership.");
             CheckWire(First);
             GameHost previous = new(ManagedNotificationSession.Bind, static (_, _, _) => { }, static (_, _, _) => { });
-            ManagedEventOwner.Attach(7303, previous.Notifications);
+            ManagedEventOwner.Attach(7303, previous);
             try { Need(!Offer(7303), "Healed was advertised without a native interest publisher."); }
             finally { Need(ManagedEventOwner.Retire(7303) == GameOwnerStatus.Ok, "old owner retirement"); }
 
@@ -121,6 +124,12 @@ internal static unsafe class HealedInterestContracts
             "Stop did not retry publication and retire the original generation.");
         Expect((First, 0));
         Need(stop(First) == (int)GameOwnerStatus.UnknownOwner, "Retired owner remained installed.");
+
+        delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+        SLForge.Greenfield.Wire.Events sentinel = new() { Bytes = 32, Major = 7 };
+        Need(get(First, &sentinel, (nuint)sizeof(SLForge.Greenfield.Wire.Events)) == (int)GameOwnerStatus.UnknownOwner &&
+             sentinel.Bytes == 32 && sentinel.Major == 7 && sentinel.PlayerHealed == null,
+            "The retired owner changed output or advertised an old Healed route.");
     }
 
     private static GameHost Host(nint readToken)

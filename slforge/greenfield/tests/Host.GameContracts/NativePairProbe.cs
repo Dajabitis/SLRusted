@@ -38,7 +38,7 @@ public static unsafe class NativePairProbe
             host.Plugins.Load(PluginId, Program.CreateProbeSource(typeof(ReadyViewProbe)));
             loaded = true;
             var fixture = new AttachedProbe(eventToken, host, Program.BindReadyRead(host, PluginId));
-            ManagedEventOwner.Attach(eventToken, host.Notifications);
+            ManagedEventOwner.Attach(eventToken, host);
             current = fixture;
             return (int)GameOwnerStatus.Ok;
         }

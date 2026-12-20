@@ -69,7 +69,7 @@ internal static unsafe partial class Program
         host.Plugins.Load("z-probe", source);
         host.Plugins.Load("a-probe", source);
         const nint token = 17; // Stands in for the trusted native issuer.
-        ManagedEventOwner.Attach(token, host.Notifications);
+        ManagedEventOwner.Attach(token, host);
         try
         {
             GameEventOfferChecks.Verify(token, hasInterestPublisher: false);
@@ -144,7 +144,7 @@ internal static unsafe partial class Program
     {
         const nint secondId = 29;
         var secondary = new GameHost((_, _) => throw new InvalidOperationException(), (_, _, _) => { }, (_, _, _) => { });
-        ManagedEventOwner.Attach(secondId, secondary.Notifications);
+        ManagedEventOwner.Attach(secondId, secondary);
         delegate* unmanaged[Cdecl]<nint, int> retire = &GameIngress.RetireGameEvents;
         Require(ManagedEventOwner.TryEnter(secondId, out var second) &&
             ReferenceEquals(second!.Notifications, secondary.Notifications), "Second host selected independently");
@@ -174,7 +174,7 @@ internal static unsafe partial class Program
         Require(wrongThreadRejected, "The same numeric token is not an owner on another thread");
         try
         {
-            ManagedEventOwner.Attach(primaryId, secondary.Notifications);
+            ManagedEventOwner.Attach(primaryId, secondary);
             throw new Exception("Duplicate live ID was accepted.");
         }
         catch (InvalidOperationException) { }

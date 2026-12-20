@@ -13,15 +13,12 @@ public sealed class GameNotifications
     private readonly Action<string, string, Exception> recordFailure;
 
     internal GameNotifications(PluginManager<Plugin> plugins, Action<string, string, long> recordCost,
-        Action<string, string, Exception> recordFailure, GameEventInterest? interest)
+        Action<string, string, Exception> recordFailure)
     {
-        Interest = interest;
         this.plugins = plugins;
         this.recordCost = recordCost;
         this.recordFailure = recordFailure;
     }
-
-    internal GameEventInterest? Interest { get; }
 
     internal void PlayerHealed(int connectionId, uint netId, int playerId, ulong incarnation, float amount, float healthAfter)
     {

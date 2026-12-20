@@ -21,7 +21,7 @@ internal static unsafe class EmptyRosterContracts
         const nint token = 8611;
         Check(Proof(token) == 0, "Unknown owner returned a proof.");
         GameHost mutable = NewHost();
-        ManagedEventOwner.Attach(token, mutable.Notifications);
+        ManagedEventOwner.Attach(token, mutable);
         Check(Proof(token) == 0, "An ad hoc owner sealed a mutable roster.");
         mutable.Plugins.Load("idle", Program.CreateProbeSource(typeof(ToggleHealedProbe)));
         mutable.Plugins.Unload("idle");

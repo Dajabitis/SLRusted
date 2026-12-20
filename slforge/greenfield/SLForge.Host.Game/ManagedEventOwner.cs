@@ -23,27 +23,36 @@ internal sealed class ManagedEventOwner
     private bool startedEmpty;
     private bool stopping;
 
-    private ManagedEventOwner(GameNotifications notifications, GameHost? host, NativePluginCost? costs)
+    private ManagedEventOwner(GameNotifications notifications, GameEventInterest? eventInterest,
+        GameHost? installed, NativePluginCost? costs)
     {
         Notifications = notifications;
-        installedHost = host;
+        EventInterest = eventInterest;
+        installedHost = installed;
         this.costs = costs;
-        starting = host is not null;
+        starting = installed is not null;
     }
 
     internal GameNotifications Notifications { get; }
+    internal GameEventInterest? EventInterest { get; }
     internal bool ReadyForEvents => costs is null || costs.IsBound;
     private int depth;
     private bool closing;
 
     // Only the trusted native bootstrap issues IDs, from its never-reused process-wide issuer.
     // The integer is not a GCHandle. A managed lookup never interprets it as an address.
-    internal static void Attach(nint token, GameNotifications notifications) => Attach(token, notifications, null, null);
+    // Borrow notification capabilities without taking over installed-host lifecycle.
+    internal static void Attach(nint token, GameHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        Attach(token, host.Notifications, host.EventInterest, installed: null, costs: null);
+    }
 
     internal static ManagedEventOwner BeginStart(nint token, GameHost host, NativePluginCost costs) =>
-        Attach(token, host.Notifications, host, costs);
+        Attach(token, host.Notifications, host.EventInterest, host, costs);
 
-    private static ManagedEventOwner Attach(nint token, GameNotifications notifications, GameHost? host, NativePluginCost? costs)
+    private static ManagedEventOwner Attach(nint token, GameNotifications notifications, GameEventInterest? eventInterest,
+        GameHost? installed, NativePluginCost? costs)
     {
         if (token == 0) throw new ArgumentOutOfRangeException(nameof(token));
         ArgumentNullException.ThrowIfNull(notifications);
@@ -51,10 +60,10 @@ internal sealed class ManagedEventOwner
         foreach (ManagedEventOwner item in local.Values)
             if (ReferenceEquals(item.Notifications, notifications))
                 throw new InvalidOperationException("This event owner is already attached.");
-        var owner = new ManagedEventOwner(notifications, host, costs);
+        var owner = new ManagedEventOwner(notifications, eventInterest, installed, costs);
         if (!local.TryAdd(token, owner))
             throw new InvalidOperationException("The event token is already attached on this thread.");
-        try { notifications.Interest?.Attach(token); }
+        try { owner.EventInterest?.Attach(token); }
         catch
         {
             Remove(token);
@@ -133,7 +142,7 @@ internal sealed class ManagedEventOwner
             return GameOwnerStatus.UnknownOwner;
         if (owner.installedHost is not null) return GameOwnerStatus.BusyRetiring;
         owner.closing = true;
-        owner.Notifications.Interest?.Detach();
+        owner.EventInterest?.Detach();
         // Never block the owner thread waiting for the callback which called us.
         if (owner.depth != 0) return GameOwnerStatus.BusyRetiring;
         Remove(token);
@@ -151,9 +160,9 @@ internal sealed class ManagedEventOwner
         {
             // Once closing, the normal poll cannot acknowledge a failed interest update.
             // Retry it here before releasing any generation still waiting for that acknowledgement.
-            owner.Notifications.Interest?.Flush();
+            owner.EventInterest?.Flush();
             host.Plugins.StopAll();
-            owner.Notifications.Interest?.Detach();
+            owner.EventInterest?.Detach();
             host.RevokeNativeReads();
             owner.costs!.Revoke();
             Remove(token);
