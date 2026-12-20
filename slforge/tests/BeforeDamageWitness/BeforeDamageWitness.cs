@@ -42,4 +42,4 @@ public sealed class BeforeDamageWitness : Plugin
     }
 }
 
-public sealed class IdleBeforeDamageWitness : Plugin { }
+public sealed class IdleBeforeDamageWitness : Plugin { public override void OnEnabled() { } }

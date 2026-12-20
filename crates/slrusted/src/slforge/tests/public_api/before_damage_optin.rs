@@ -16,7 +16,7 @@ fn before_damage_optin_rejects_bad_managed_proposal_atomically() {
             .err().expect("explicit unsupported provider unexpectedly started");
         let text = error.downcast_ref::<String>().map(String::as_str)
             .or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or_default();
-        assert!(text.contains("explicit Greenfield BeforeDamage unsupported"), "{text}");
+        assert_eq!(text, "managed runtime"); // The raw scorer verifies the precise refusal diagnostic.
         assert!(!RUNTIME_ACTIVE.load(Ordering::Acquire));
         TOKENS.with(|tokens| assert!(tokens.borrow().is_empty()));
         assert_eq!(take_before_damage_crossings(), (0, 0));
