@@ -1,0 +1,39 @@
+namespace SLForge.InProcess;
+
+internal sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion,
+    string[]? Dependencies, string[]? SharedAssemblies);
+
+internal static class PackageManifest
+{
+    internal static bool IsDllName(string file) =>
+        file.IndexOfAny(['/', '\\', ':']) < 0 && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+
+    // Mirrors slforge_inprocess::resources::is_valid_plugin_id: one short UTF-8 token.
+    private static bool IsValidId(string? id)
+    {
+        if (string.IsNullOrEmpty(id) || id is "." or "..") return false;
+        if (System.Text.Encoding.UTF8.GetByteCount(id) > 128) return false;
+        foreach (var character in id)
+        {
+            if (char.IsWhiteSpace(character) || char.IsControl(character) || character is '/' or '\\') return false;
+        }
+        return true;
+    }
+
+    // Shared field semantics; format-specific PE and JSON checks stay in the reader.
+    internal static Manifest Validate(Manifest? manifest)
+    {
+        if (manifest is null) throw new InvalidDataException("Empty manifest");
+        if (!IsValidId(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType))
+            throw new InvalidDataException("Invalid manifest");
+        var dependencies = manifest.Dependencies ?? [];
+        if (dependencies.Any(d => !IsValidId(d)) ||
+            dependencies.Distinct(StringComparer.Ordinal).Count() != dependencies.Length)
+            throw new InvalidDataException($"Invalid or duplicate dependencies in plugin {manifest.Id}");
+        var shared = manifest.SharedAssemblies ?? [];
+        if (shared.Any(f => f is null || !IsDllName(f)) ||
+            shared.Distinct(StringComparer.OrdinalIgnoreCase).Count() != shared.Length)
+            throw new InvalidDataException($"Invalid or duplicate sharedAssemblies in plugin {manifest.Id}");
+        return manifest;
+    }
+}

@@ -44,7 +44,7 @@ internal sealed class EmbeddedDependencyCatalog
     internal void AddSnapshot(string leaf, ReadOnlySpan<byte> image)
     {
         ArgumentNullException.ThrowIfNull(leaf);
-        if (!PluginManager.IsDllName(leaf) || leaf.IndexOf('\0') >= 0)
+        if (!PackageManifest.IsDllName(leaf) || leaf.IndexOf('\0') >= 0)
             throw new InvalidDataException("A dependency snapshot must have a direct DLL filename.");
         if (leaves.Count >= MaxDependencies)
             throw new InvalidDataException("Too many dependency snapshots.");
@@ -142,7 +142,7 @@ internal sealed class EmbeddedDependencyCatalog
     {
         ArgumentNullException.ThrowIfNull(assembly);
         var name = assembly.Name;
-        if (string.IsNullOrWhiteSpace(name) || !PluginManager.IsDllName(name + ".dll")
+        if (string.IsNullOrWhiteSpace(name) || !PackageManifest.IsDllName(name + ".dll")
             || name.Any(c => char.IsControl(c)) || name.Length > 256 || assembly.Version is null)
             throw new InvalidDataException("A fully specified dependency assembly identity is required.");
         var culture = assembly.CultureName;

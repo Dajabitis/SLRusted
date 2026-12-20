@@ -3,7 +3,6 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
-using SLForge.SDK.Plugin;
 
 namespace SLForge.InProcess;
 
@@ -26,11 +25,11 @@ internal sealed class EmbeddedAssemblyPlan
 
     // The scope admits only the runtime's actual platform directory, not arbitrary
     // app paths carried by the process-wide TPA list. No Assembly.Load is used here.
-    internal static IReadOnlyDictionary<string, Trusted> ReadTrustedContracts()
+    internal static IReadOnlyDictionary<string, Trusted> ReadTrustedContracts(Assembly sdk)
     {
         var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
             ?? throw new InvalidOperationException("No trusted platform assembly list.");
-        return ReadTrustedContracts(RuntimeEnvironment.GetRuntimeDirectory(), tpa, typeof(Plugin).Assembly);
+        return ReadTrustedContracts(RuntimeEnvironment.GetRuntimeDirectory(), tpa, sdk);
     }
 
     // Shared implementation used by the Host and its isolated regression fixture.
@@ -117,10 +116,19 @@ internal sealed class EmbeddedAssemblyPlan
         return new EmbeddedAssemblyPlan(entry, bindings);
     }
 
+    internal AssemblyLoadContext CreateContext() => new StrictContext(entry, bindings);
+
+    internal Assembly LoadEntry(AssemblyLoadContext context)
+    {
+        if (context is not StrictContext strict || !strict.HasImage(entry))
+            throw new InvalidOperationException("Context does not belong to this package snapshot.");
+        return strict.LoadEntry();
+    }
+
     internal (AssemblyLoadContext Context, Assembly Entry) Instantiate()
     {
-        var context = new StrictContext(entry, bindings);
-        try { return (context, context.LoadEntry()); }
+        var context = CreateContext();
+        try { return (context, LoadEntry(context)); }
         catch { context.Unload(); throw; }
     }
 
@@ -187,6 +195,8 @@ internal sealed class EmbeddedAssemblyPlan
     sealed class StrictContext(byte[] image, Dictionary<string, Binding> bindings)
         : AssemblyLoadContext(isCollectible: true)
     {
+        internal bool HasImage(byte[] expected) => ReferenceEquals(image, expected);
+
         internal Assembly LoadEntry()
         {
             using var entryImage = new MemoryStream(image, writable: false);

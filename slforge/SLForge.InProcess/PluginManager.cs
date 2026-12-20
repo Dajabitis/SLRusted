@@ -14,9 +14,6 @@ using SLForge.SDK.World;
 
 namespace SLForge.InProcess;
 
-sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion,
-    string[]? Dependencies, string[]? SharedAssemblies);
-
 sealed record Scope(string Plugins, string[] Dependencies, string Configs, string Data, string? EmbeddedRoot = null);
 
 /// Runs only on the thread that created it. Plugin methods may not reenter lifecycle operations.
@@ -423,39 +420,10 @@ sealed unsafe partial class PluginManager : IDisposable
         if (dispatchDepth != 0) throw new InvalidOperationException("Lifecycle changes during a callback are not allowed");
     }
 
-    // Mirrors slforge_inprocess::resources::is_valid_plugin_id: one short UTF-8 token.
-    static bool IsValidId(string? id)
-    {
-        if (string.IsNullOrEmpty(id) || id is "." or "..") return false;
-        if (System.Text.Encoding.UTF8.GetByteCount(id) > 128) return false;
-        foreach (var character in id)
-        {
-            if (char.IsWhiteSpace(character) || char.IsControl(character) || character is '/' or '\\') return false;
-        }
-        return true;
-    }
-
     static Manifest ReadManifest(string directory)
     {
-        return ValidateManifest(JsonSerializer.Deserialize<Manifest>(
+        return PackageManifest.Validate(JsonSerializer.Deserialize<Manifest>(
             File.ReadAllText(Path.Combine(directory, "plugin.json")), JsonOptions));
-    }
-
-    // Shared field semantics; format-specific PE and JSON checks stay in the reader.
-    internal static Manifest ValidateManifest(Manifest? manifest)
-    {
-        if (manifest is null) throw new InvalidDataException("Empty manifest");
-        if (!IsValidId(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType))
-            throw new InvalidDataException("Invalid manifest");
-        var dependencies = manifest.Dependencies ?? [];
-        if (dependencies.Any(d => !IsValidId(d)) ||
-            dependencies.Distinct(StringComparer.Ordinal).Count() != dependencies.Length)
-            throw new InvalidDataException($"Invalid or duplicate dependencies in plugin {manifest.Id}");
-        var shared = manifest.SharedAssemblies ?? [];
-        if (shared.Any(f => f is null || !IsDllName(f)) ||
-            shared.Distinct(StringComparer.OrdinalIgnoreCase).Count() != shared.Length)
-            throw new InvalidDataException($"Invalid or duplicate sharedAssemblies in plugin {manifest.Id}");
-        return manifest;
     }
 
     internal void LoadScopes(string json)
@@ -594,7 +562,7 @@ sealed unsafe partial class PluginManager : IDisposable
             throw new InvalidOperationException("Unsupported API version or plugin identity");
         foreach(var id in manifest.Dependencies??[])
             if(id==manifest.Id || !plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing or cyclic dependency: {id}");
-        if(!IsDllName(manifest.EntryAssembly)) throw new InvalidDataException("Entry assembly must be a DLL file name");
+        if(!PackageManifest.IsDllName(manifest.EntryAssembly)) throw new InvalidDataException("Entry assembly must be a DLL file name");
         scopes.TryGetValue(Path.GetDirectoryName(directory)!,out var installation);
         var dependencyDirectories=installation?.Dependencies??[];
         var path=Path.Combine(shadow,manifest.EntryAssembly);
@@ -3171,9 +3139,6 @@ sealed unsafe partial class PluginManager : IDisposable
         return result;
     }
 
-    internal static bool IsDllName(string file) =>
-        file.IndexOfAny(['/', '\\', ':']) < 0 && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
-
     Dictionary<string, Assembly> LoadShared(string dir, string[] dependencies, string[] files)
     {
         // Validate everything before registering anything: a half-registered
@@ -3184,7 +3149,7 @@ sealed unsafe partial class PluginManager : IDisposable
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
-            if (!IsDllName(file)) throw new InvalidDataException("Invalid shared assembly file");
+            if (!PackageManifest.IsDllName(file)) throw new InvalidDataException("Invalid shared assembly file");
             var path = dependencies.Concat([dir]).Select(root => Path.GetFullPath(Path.Combine(root, file)))
                 .FirstOrDefault(File.Exists) ?? throw new FileNotFoundException("Shared assembly is missing", file);
             var name = AssemblyName.GetAssemblyName(path);
@@ -3311,7 +3276,7 @@ sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> sha
             return contract;
         }
         var path = resolver.ResolveAssemblyToPath(name);
-        if (path is null && name.Name is not null && PluginManager.IsDllName(name.Name + ".dll"))
+        if (path is null && name.Name is not null && PackageManifest.IsDllName(name.Name + ".dll"))
         {
             foreach (var root in new[] { directory }.Concat(dependencies))
             {

@@ -102,7 +102,7 @@ sealed unsafe partial class PluginManager
         try
         {
             var staged = ReadManifest(shadow);
-            if (!SameManifest(discovered,staged) || !IsDllName(staged.EntryAssembly))
+            if (!SameManifest(discovered,staged) || !PackageManifest.IsDllName(staged.EntryAssembly))
                 throw new InvalidDataException("Legacy manifest changed between discovery and the staged copy.");
             Activate(Prepare(directory,shadow,null));
         }
@@ -158,7 +158,7 @@ sealed unsafe partial class PluginManager
                     throw new InvalidDataException("Embedded manifest changed between discovery and staging.");
             }
             var plan = EmbeddedAssemblyPlan.Create(new MemoryStream(stagedBytes,writable:false),
-                dependencies,EmbeddedAssemblyPlan.ReadTrustedContracts());
+                dependencies,EmbeddedAssemblyPlan.ReadTrustedContracts(typeof(Plugin).Assembly));
             EmbeddedScopeSnapshot.VerifyUnchangedEntry(scope.EmbeddedRoot!,entry);
             return InstantiateEmbedded(new EmbeddedGeneration(scope,entry,plan),shadow);
         }

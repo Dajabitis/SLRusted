@@ -17,7 +17,7 @@ internal static class EmbeddedManifestReader
     internal static Manifest? Read(Stream image, string entryDllLeaf)
     {
         ArgumentException.ThrowIfNullOrEmpty(entryDllLeaf);
-        if (!PluginManager.IsDllName(entryDllLeaf))
+        if (!PackageManifest.IsDllName(entryDllLeaf))
             throw new InvalidDataException("Embedded manifest entry must be a DLL leaf.");
         var bytes = BoundedManifestResource.Read(image);
         if (bytes is null) return null;
@@ -40,7 +40,7 @@ internal static class EmbeddedManifestReader
             if (!keys.Add(field.Name))
                 throw new InvalidDataException("Duplicate embedded manifest field.");
 
-        var manifest = PluginManager.ValidateManifest(document.RootElement.Deserialize<Manifest>(JsonOptions));
+        var manifest = PackageManifest.Validate(document.RootElement.Deserialize<Manifest>(JsonOptions));
         if (manifest.ApiVersion != 1)
             throw new InvalidDataException("Unsupported embedded manifest API version.");
         if (!StringComparer.Ordinal.Equals(manifest.EntryAssembly, entryDllLeaf))
