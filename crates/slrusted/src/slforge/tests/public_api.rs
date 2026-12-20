@@ -58,6 +58,8 @@ mod map_reads_fixture;
 mod scoped_game_reads_fixture;
 mod scene_fixture;
 mod scp914_outcome_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod scp914_post_boot;
 mod waiting_for_players_fixture;
 
 impl Harness {
@@ -81,6 +83,12 @@ impl Harness {
     }
 
     fn with_managed_backend(toys: bool, backend: sl_config::slforge::ManagedBackend) -> (Self, u32) {
+        Self::with_managed_backend_and_mode(toys, backend, Default::default())
+    }
+
+    fn with_managed_backend_and_mode(toys: bool, backend: sl_config::slforge::ManagedBackend,
+        mut session_config: sl_game::session::SessionConfig) -> (Self, u32) {
+        session_config.late_join_time = 60.0;
         let data = std::env::var_os("SLRUSTED_TEST_DATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
@@ -113,10 +121,7 @@ impl Harness {
         let mut players = Players::new(factory, "offline".into());
         players.spawn_host(&mut world, &mut server, 0.0).unwrap();
         let mut session = Session::new(
-            sl_game::session::SessionConfig {
-                late_join_time: 60.0,
-                ..Default::default()
-            },
+            session_config,
             schema.clone(),
             RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng()),
             Default::default(),

@@ -72,14 +72,30 @@ def main():
     parser.add_argument("--catalog", type=Path, default=Path(__file__).with_name("trace-catalog.json"))
     parser.add_argument("--native", type=Path, required=True)
     parser.add_argument("--managed", type=Path, required=True)
-    parser.add_argument("--costs", type=Path, required=True)
-    parser.add_argument("--delivery", choices=("on", "off"), required=True)
+    parser.add_argument("--costs", type=Path)
+    parser.add_argument("--stderr", type=Path)
+    parser.add_argument("--case", required=True,
+                        choices=("named", "green", "green-arrival", "green-off", "old-off", "old-requested"))
     args = parser.parse_args()
-    require("test result: ok. 1 passed;" in args.native.read_text(encoding="utf-8"),
-            "missing single-test success marker")
-    print(json.dumps(score(json.loads(args.catalog.read_text()), args.native.read_text(encoding="utf-8"),
-                           args.managed.read_text(encoding="utf-8"), json.loads(args.costs.read_text()),
-                           args.delivery == "on"), sort_keys=True))
+    native = args.native.read_text(encoding="utf-8")
+    managed = args.managed.read_text(encoding="utf-8")
+    require("test result: ok. 1 passed;" in native, "missing single-test success marker")
+    if args.case == "old-requested":
+        require(args.stderr is not None, "preserve raw stderr on the refusal arm")
+        diagnostic = native + "\n" + args.stderr.read_text(encoding="utf-8")
+        require("private Greenfield SCP-914 post cohort requested but its full event prefix is unsupported"
+                in diagnostic, "wrong startup refusal")
+        require("SCP914_POST_OLD_REFUSED_AND_RETIRED" in native, "missing refusal retirement")
+        require(managed.splitlines() == ["enable", "disable"], "refused owner did not retire cleanly")
+        require("SCALAR_NATIVE " not in native, "unexpected native event in startup-only refusal")
+        print(json.dumps({"case": args.case, "refused": True, "game_callbacks": 0}))
+        return
+    require(args.costs is not None, "missing exact cost report")
+    require(f"SCP914_POST_INSTALLED case={args.case} native=5" in native, "wrong installed case")
+    require("SCP914_POST_STOP_NATIVE_ONLY route=64" in native, "missing actual post-stop native event")
+    report = score(json.loads(args.catalog.read_text()), native, managed, json.loads(args.costs.read_text()),
+                   args.case in ("named", "green", "green-arrival"))
+    print(json.dumps(dict(report, case=args.case, post_stop_native_only=1), sort_keys=True))
 
 
 if __name__ == "__main__":

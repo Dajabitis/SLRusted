@@ -204,15 +204,19 @@ fn scp914_item_outcomes_match_across_coreclr_and_rust_generations() {
     println!("SLFORGE_SCP914_MIXED_OUTCOME_BRIDGE_VERIFIED=1");
 }
 
-#[test]
-#[ignore = "stage the local Scp914OutcomeProbe with the exact Host/SDK and PB1 fixtures"]
-fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
+pub(super) struct StockStation {
+    pub(super) station_id: u32,
+    pub(super) config: sl_game::scp914::Config,
+    pub(super) pose: sl_game::scp914::Instance,
+    pub(super) knob: [f32; 3],
+    pub(super) key: [f32; 3],
+    pub(super) doors: Vec<u32>,
+}
+
+// Reused by the existing Named recipe proof and the paired private post-fact driver.
+pub(super) fn install_stock_station(f: &mut Harness, original_pos: [f32; 3], kinds: &[i32]) -> StockStation {
     use sl_game::geometry::{add, rotate};
     use sl_game::scp914::{Config, Instance, Recipes, interact};
-
-    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
-    let (mut f, unrelated) = Harness::with_map();
-    let original_pos = f.world.get(unrelated).unwrap().position;
     let data = std::env::var_os("SLRUSTED_TEST_DATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
@@ -251,6 +255,7 @@ fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
         .settings["Doors"]
         .as_array()
         .unwrap();
+    let mut doors = Vec::new();
     for door in objects.iter().filter(|o| {
         o.instance == station.instance
             && door_names
@@ -263,6 +268,7 @@ fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
             None,
             0.0,
         );
+        doors.push(id);
         f.doors
             .add(id, &door.template, door.world_position, door.world_rotation);
         f.session.register_facility_object(
@@ -306,6 +312,7 @@ fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
     )
     .unwrap();
     assert!(pose.contains(pose.intake_position));
+    assert!(!doors.is_empty(), "stock SCP-914 chamber doors missing");
     assert!(
         !pose.contains(original_pos),
         "neighbor pickup must be outside the intake"
@@ -315,7 +322,7 @@ fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
         serde_json::from_slice(&std::fs::read(data.join("world/items.json")).unwrap()).unwrap();
     f.session
         .set_scp914_recipes(Recipes::from_items_value(&items).unwrap());
-    for kind in [item::SCP2176, item::COIN] {
+    for &kind in kinds {
         let asset = items["items"]
             .as_array()
             .unwrap()
@@ -327,6 +334,22 @@ fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
         f.session
             .add_pickup_template(kind, templates.prefabs[&asset].clone(), Some(1.0));
     }
+    let knob = collider(interact::CHANGE_MODE);
+    let key = collider(interact::ACTIVATE);
+    StockStation { station_id, config: cfg, pose, knob, key, doors }
+}
+
+#[test]
+#[ignore = "stage the local Scp914OutcomeProbe with the exact Host/SDK and PB1 fixtures"]
+fn stock_scp914_recipe_reaches_coreclr_and_rust_from_session() {
+    use sl_game::scp914::interact;
+
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let (mut f, unrelated) = Harness::with_map();
+    let original_pos = f.world.get(unrelated).unwrap().position;
+    let StockStation { station_id, config: cfg, pose, knob, key, .. } =
+        install_stock_station(&mut f, original_pos, &[item::SCP2176, item::COIN]);
+    let collider = |control| if control == interact::CHANGE_MODE { knob } else { key };
     let source_id = f
         .session
         .plugin_spawn_pickup(
