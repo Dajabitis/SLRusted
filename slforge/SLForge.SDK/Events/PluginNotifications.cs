@@ -37,6 +37,11 @@ public static class PluginNotifications
     public static PluginNotification<FirearmAdsChangedEvent> FirearmAdsChanged { get; } =
         new(nameof(FirearmAdsChanged), publishesInterest: false);
 
+    static PluginNotifications()
+    {
+        // Require CLR type initialization, including every SDK key above, before the first seal.
+    }
+
     // Every generation indexes the same immutable catalog. The lock is used only at startup,
     // never to publish or subscribe; slots are SDK-local and are not wire IDs.
     internal static int SealAndGetCount()
