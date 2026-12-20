@@ -450,6 +450,9 @@
         "opened"
       ]
     ],
+    "Scp914Activated": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","setting"]],
+    "Scp914KnobChanged": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","previous"],["i32","current"]],
+    "Scp914CycleCompleted": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["i32","setting"],["i32","mode"]],
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
     "RoundStarted": [
       ["i32", "players_spawned"]
@@ -714,9 +717,13 @@
     {"name": "RoundEnded", "payload": "RoundEnded", "required": false, "publishes_interest": false},
     {"name": "RoundRestarted", "shape": "owner_notification", "required": false},
     {"name":"PlayerAdded","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
-    {"name":"PlayerJoined","payload":"PlayerIdentityV1","required":false,"publishes_interest":false}
+    {"name":"PlayerJoined","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"Scp914Activated","payload":"Scp914Activated","required":false,"publishes_interest":false},
+    {"name":"Scp914KnobChanged","payload":"Scp914KnobChanged","required":false,"publishes_interest":false},
+    {"name":"Scp914CycleCompleted","payload":"Scp914CycleCompleted","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "scp914_post": ["Scp914Activated","Scp914KnobChanged","Scp914CycleCompleted"],
     "player_arrival": ["PlayerAdded","PlayerJoined"],
     "round_cohort": ["RoundStarted", "RoundEnded", "RoundRestarted"],
     "facility_cohort": [

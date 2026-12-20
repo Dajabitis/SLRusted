@@ -38,12 +38,13 @@ class ContractTest(unittest.TestCase):
     def test_player_arrival_is_an_independent_complete_optional_tail(self):
         previous = self.notification_prefix(17)
         check_extension(previous, self.spec)
-        old, generated = outputs(previous), outputs(self.spec)
+        arrival = self.notification_prefix(19)
+        old, generated = outputs(previous), outputs(arrival)
         self.assertIn(b"size_of::<Events>() == 144", old["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 160", generated["wire.rs"])
         names = ["PlayerAdded", "PlayerJoined"]
         self.assertEqual(self.spec["owner_notification_groups"]["player_arrival"], names)
-        self.assertEqual(self.spec["notifications"][17:], [
+        self.assertEqual(self.spec["notifications"][17:19], [
             {"name": name, "payload": "PlayerIdentityV1", "required": False,
              "publishes_interest": False} for name in names
         ])
@@ -98,6 +99,59 @@ class ContractTest(unittest.TestCase):
         self.assertIn('let arrival_requested = std::env::var_os("SLFORGE_PRIVATE_PLAYER_ARRIVAL")', startup)
         self.assertIn("if arrival_requested && (events.bytes < 160 || events.player_added.is_none() || "
                       "events.player_joined.is_none())", startup)
+
+    def test_scp914_post_is_a_strict_independent_184_byte_tail(self):
+        old = self.notification_prefix(19)
+        check_extension(old, self.spec)
+        rendered = outputs(self.spec)
+        prior = outputs(old)
+        wire = rendered["wire.rs"]
+        names = ["Scp914Activated", "Scp914KnobChanged", "Scp914CycleCompleted"]
+        self.assertEqual(self.spec["owner_notification_groups"]["scp914_post"], names)
+        self.assertIn(b"size_of::<Events>() == 184", wire)
+        self.assertEqual(self.spec["notifications"][19:], [
+            {"name": name, "payload": name, "required": False, "publishes_interest": False}
+            for name in names])
+        for name, field, slot, offsets in zip(names,
+                ["scp914_activated", "scp914_knob_changed", "scp914_cycle_completed"],
+                [160, 168, 176], [[0, 4, 8, 12, 16, 24], [0, 4, 8, 12, 16, 24, 28],
+                                  [0, 4, 8, 12, 16, 24, 28]]):
+            self.assertIn(f"offset_of!(Events, {field}) == {slot}".encode(), wire)
+            self.assertEqual(layout(self.spec["records"][name]), (offsets, 32, 8))
+            self.assertIn(f"{field}: Option<unsafe extern \"C\" fn(*mut c_void, *const {name})".encode(), wire)
+            self.assertNotIn(f"{name} = ".encode(), rendered["Wire.cs"])
+            for modification in ("omit", "interest"):
+                bad = copy.deepcopy(self.spec)
+                row = next(r for r in bad["notifications"] if r["name"] == name)
+                if modification == "omit":
+                    bad["notifications"].remove(row)
+                else:
+                    row["publishes_interest"] = True
+                with self.assertRaises(ValueError):
+                    validate(bad)
+        for last in ("TrySealEmptyRoster", "BeforeDamage", "ItemDropped", "GeneratorActivationStopped",
+                     "LockerToggled", "RoundRestarted", "PlayerJoined"):
+            prefix = {"notifications": last, "services": "ResolveCommandSender"}
+            self.assertEqual(outputs(managed_view(dict(old, managed_prefix=prefix))),
+                             outputs(managed_view(dict(self.spec, managed_prefix=prefix))))
+        for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(rendered[filename], prior[filename])
+        host = Path(__file__).resolve().parents[2] / "slforge/greenfield/SLForge.Host.Game"
+        advert = (host / "GetGameEvents.cs").read_text()
+        self.assertIn("bool scp914 = owner.Scp914PostEnabled && capacity >= 184;", advert)
+        self.assertIn("nuint bound = scp914 ? (nuint)184 : arrival ? (nuint)160", advert)
+        for name in names:
+            self.assertIn(f"advertised.{name} = null;", advert.split("if (!scp914)")[1].split("}")[0])
+        ingress = (host / "Scp914PostIngress.cs").read_text()
+        self.assertEqual(ingress.count("nullable: false"), 2)
+        self.assertEqual(ingress.count("nullable: true"), 1)
+        self.assertIn("connection == -1 && net == 0 && player == 0 && incarnation == 0", ingress)
+        startup = (host.parents[2] / "crates/slrusted/src/slforge/greenfield/startup.rs").read_text()
+        gate = startup.split("if scp914_requested &&", 1)[1].split("return Err", 1)[0]
+        self.assertIn("events.bytes < 184", gate)
+        for name in ("scp914_activated", "scp914_knob_changed", "scp914_cycle_completed"):
+            self.assertIn(f"events.{name}.is_none()", gate)
+        self.assertLess(startup.index("if scp914_requested &&"), startup.index("events::subscribe_scp914_post"))
 
     def test_round_tail_has_two_typed_rows_and_a_nonproof_owner_signal(self):
         old = self.prefix_before_round()

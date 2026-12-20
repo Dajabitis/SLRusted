@@ -248,6 +248,41 @@ fn project_locker_toggled(event: &sl_plugin_api::LockerToggled) -> wire::LockerT
     }
 }
 
+fn project_scp914_activated(event: &sl_plugin_api::Scp914Activated) -> wire::Scp914Activated {
+    wire::Scp914Activated {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        setting: event.setting,
+    }
+}
+
+fn project_scp914_knob_changed(event: &sl_plugin_api::Scp914KnobChanged) -> wire::Scp914KnobChanged {
+    wire::Scp914KnobChanged {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        previous: event.previous,
+        current: event.current,
+    }
+}
+
+fn project_scp914_cycle_completed(event: &sl_plugin_api::Scp914CycleCompleted) -> wire::Scp914CycleCompleted {
+    wire::Scp914CycleCompleted {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        setting: event.setting,
+        mode: event.mode,
+    }
+}
+
 fn project_player_added(event: &sl_plugin_api::PlayerAdded) -> wire::PlayerIdentityV1 {
     wire::PlayerIdentityV1 {
         connection_id: event.connection_id,

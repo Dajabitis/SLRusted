@@ -224,6 +224,33 @@ public sealed class GameNotifications
         return (damage, cancelled);
     }
 
+    internal void Scp914Activated(SLForge.Greenfield.Wire.Scp914Activated value) =>
+        Deliver(value, static v => new Scp914ActivatedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation, (Scp914Setting)v.Setting),
+            static plugin => plugin.LegacyScp914Activated is not null || plugin.HasScp914ActivatedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchScp914ActivatedTyped(payload);
+                plugin.LegacyScp914Activated?.Invoke(payload);
+            }, "scp914_activated", eager: false);
+
+    internal void Scp914KnobChanged(SLForge.Greenfield.Wire.Scp914KnobChanged value) =>
+        Deliver(value, static v => new Scp914KnobChangedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation, (Scp914Setting)v.Previous, (Scp914Setting)v.Current),
+            static plugin => plugin.LegacyScp914KnobChanged is not null || plugin.HasScp914KnobChangedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchScp914KnobChangedTyped(payload);
+                plugin.LegacyScp914KnobChanged?.Invoke(payload);
+            }, "scp914_knob_changed", eager: false);
+
+    internal void Scp914CycleCompleted(SLForge.Greenfield.Wire.Scp914CycleCompleted value) =>
+        Deliver(value, static v => new Scp914CycleCompletedEvent(v.ConnectionId == -1 ? null : new PlayerIncarnationIdentity(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation), (Scp914Setting)v.Setting, v.Mode),
+            static plugin => plugin.LegacyScp914CycleCompleted is not null || plugin.HasScp914CycleCompletedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchScp914CycleCompletedTyped(payload);
+                plugin.LegacyScp914CycleCompleted?.Invoke(payload);
+            }, "scp914_cycle_completed", eager: false);
+
     internal void PlayerAdded(PlayerEvent value) =>
         Deliver(value, static v => v,
             static plugin => plugin.LegacyPlayerAdded is not null || plugin.HasPlayerSubscribers(1),

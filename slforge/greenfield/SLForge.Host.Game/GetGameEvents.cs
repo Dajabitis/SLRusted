@@ -25,7 +25,8 @@ public static unsafe partial class GameIngress
             bool round = owner.RoundCohortEnabled && capacity >= 144;
             // Never advertise a fragment of the private cohort or change the default 56-byte table.
             bool arrival = owner.ArrivalEnabled && capacity >= 160;
-            nuint bound = arrival ? (nuint)160 : round ? (nuint)144 : facility ? (nuint)120 : cohort ? (nuint)96 : (nuint)56;
+            bool scp914 = owner.Scp914PostEnabled && capacity >= 184;
+            nuint bound = scp914 ? (nuint)184 : arrival ? (nuint)160 : round ? (nuint)144 : facility ? (nuint)120 : cohort ? (nuint)96 : (nuint)56;
             int used = (int)(capacity < bound ? capacity : bound);
             used -= used % sizeof(nint);
             Events advertised = EventProvider.Create();
@@ -54,6 +55,12 @@ public static unsafe partial class GameIngress
             {
                 advertised.PlayerAdded = null;
                 advertised.PlayerJoined = null;
+            }
+            if (!scp914)
+            {
+                advertised.Scp914Activated = null;
+                advertised.Scp914KnobChanged = null;
+                advertised.Scp914CycleCompleted = null;
             }
             if (owner.EventInterest is null) advertised.PlayerHealed = null;
             Events prefix = default;

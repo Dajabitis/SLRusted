@@ -28,5 +28,8 @@ internal static unsafe class EventProvider
         RoundRestarted = &GameIngress.RoundRestarted,
         PlayerAdded = &GameIngress.PlayerAdded,
         PlayerJoined = &GameIngress.PlayerJoined,
+        Scp914Activated = &GameIngress.Scp914Activated,
+        Scp914KnobChanged = &GameIngress.Scp914KnobChanged,
+        Scp914CycleCompleted = &GameIngress.Scp914CycleCompleted,
     };
 }

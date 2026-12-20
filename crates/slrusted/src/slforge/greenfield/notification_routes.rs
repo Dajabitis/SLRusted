@@ -23,3 +23,9 @@ owner_notification_group! { subscribe_round_cohort;
     RoundEnded, round_ended, publish_round_ended, project_round_ended;
     RoundRestarted, round_restarted, publish_round_restarted;
 }
+
+owner_notification_group! { subscribe_scp914_post;
+    Scp914Activated, scp914_activated, publish_scp914_activated, project_scp914_activated;
+    Scp914KnobChanged, scp914_knob_changed, publish_scp914_knob_changed, project_scp914_knob_changed;
+    Scp914CycleCompleted, scp914_cycle_completed, publish_scp914_cycle_completed, project_scp914_cycle_completed;
+}

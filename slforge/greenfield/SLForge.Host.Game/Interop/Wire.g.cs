@@ -291,6 +291,41 @@ internal struct RoundStarted
     [FieldOffset(0)] internal int PlayersSpawned;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct Scp914Activated
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal int Setting;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct Scp914CycleCompleted
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal int Setting;
+    [FieldOffset(28)] internal int Mode;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct Scp914KnobChanged
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal int Previous;
+    [FieldOffset(28)] internal int Current;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 12)]
 internal struct Vec3f
 {
@@ -340,6 +375,9 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, int> RoundRestarted;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PlayerAdded;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PlayerJoined;
+    internal delegate* unmanaged[Cdecl]<nint, Scp914Activated*, int> Scp914Activated;
+    internal delegate* unmanaged[Cdecl]<nint, Scp914KnobChanged*, int> Scp914KnobChanged;
+    internal delegate* unmanaged[Cdecl]<nint, Scp914CycleCompleted*, int> Scp914CycleCompleted;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

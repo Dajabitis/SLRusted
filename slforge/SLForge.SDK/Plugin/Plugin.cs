@@ -121,6 +121,20 @@ public abstract partial class Plugin
         if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyRoundRestarted = handler2;
     }
 
+    internal Action<Scp914ActivatedEvent>? LegacyScp914Activated { get; private set; }
+    internal Action<Scp914KnobChangedEvent>? LegacyScp914KnobChanged { get; private set; }
+    internal Action<Scp914CycleCompletedEvent>? LegacyScp914CycleCompleted { get; private set; }
+
+    internal void BindScp914PostLegacy()
+    {
+        Action<Scp914ActivatedEvent> handler0 = OnScp914Activated;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyScp914Activated = handler0;
+        Action<Scp914KnobChangedEvent> handler1 = OnScp914KnobChanged;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyScp914KnobChanged = handler1;
+        Action<Scp914CycleCompletedEvent> handler2 = OnScp914CycleCompleted;
+        if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyScp914CycleCompleted = handler2;
+    }
+
     internal void BindFacilityLegacy()
     {
         Action<DoorInteractedEvent> handler0 = OnDoorInteracted;

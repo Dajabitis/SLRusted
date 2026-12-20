@@ -519,6 +519,73 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct Scp914Activated {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) setting: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<Scp914Activated>() == 32);
+    assert!(core::mem::align_of::<Scp914Activated>() == 8);
+    assert!(core::mem::offset_of!(Scp914Activated, connection_id) == 0);
+    assert!(core::mem::offset_of!(Scp914Activated, net_id) == 4);
+    assert!(core::mem::offset_of!(Scp914Activated, player_id) == 8);
+    assert!(core::mem::offset_of!(Scp914Activated, reserved) == 12);
+    assert!(core::mem::offset_of!(Scp914Activated, incarnation) == 16);
+    assert!(core::mem::offset_of!(Scp914Activated, setting) == 24);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Scp914CycleCompleted {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) setting: i32,
+    pub(crate) mode: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<Scp914CycleCompleted>() == 32);
+    assert!(core::mem::align_of::<Scp914CycleCompleted>() == 8);
+    assert!(core::mem::offset_of!(Scp914CycleCompleted, connection_id) == 0);
+    assert!(core::mem::offset_of!(Scp914CycleCompleted, net_id) == 4);
+    assert!(core::mem::offset_of!(Scp914CycleCompleted, player_id) == 8);
+    assert!(core::mem::offset_of!(Scp914CycleCompleted, reserved) == 12);
+    assert!(core::mem::offset_of!(Scp914CycleCompleted, incarnation) == 16);
+    assert!(core::mem::offset_of!(Scp914CycleCompleted, setting) == 24);
+    assert!(core::mem::offset_of!(Scp914CycleCompleted, mode) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Scp914KnobChanged {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) previous: i32,
+    pub(crate) current: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<Scp914KnobChanged>() == 32);
+    assert!(core::mem::align_of::<Scp914KnobChanged>() == 8);
+    assert!(core::mem::offset_of!(Scp914KnobChanged, connection_id) == 0);
+    assert!(core::mem::offset_of!(Scp914KnobChanged, net_id) == 4);
+    assert!(core::mem::offset_of!(Scp914KnobChanged, player_id) == 8);
+    assert!(core::mem::offset_of!(Scp914KnobChanged, reserved) == 12);
+    assert!(core::mem::offset_of!(Scp914KnobChanged, incarnation) == 16);
+    assert!(core::mem::offset_of!(Scp914KnobChanged, previous) == 24);
+    assert!(core::mem::offset_of!(Scp914KnobChanged, current) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Vec3f {
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -581,9 +648,12 @@ pub(crate) struct Events {
     pub(crate) round_restarted: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     pub(crate) player_added: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) player_joined: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) scp914_activated: Option<unsafe extern "C" fn(*mut c_void, *const Scp914Activated) -> i32>,
+    pub(crate) scp914_knob_changed: Option<unsafe extern "C" fn(*mut c_void, *const Scp914KnobChanged) -> i32>,
+    pub(crate) scp914_cycle_completed: Option<unsafe extern "C" fn(*mut c_void, *const Scp914CycleCompleted) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 160);
+    assert!(core::mem::size_of::<Events>() == 184);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -603,6 +673,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, round_restarted) == 136);
     assert!(core::mem::offset_of!(Events, player_added) == 144);
     assert!(core::mem::offset_of!(Events, player_joined) == 152);
+    assert!(core::mem::offset_of!(Events, scp914_activated) == 160);
+    assert!(core::mem::offset_of!(Events, scp914_knob_changed) == 168);
+    assert!(core::mem::offset_of!(Events, scp914_cycle_completed) == 176);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
