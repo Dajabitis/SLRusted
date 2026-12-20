@@ -2,7 +2,9 @@
 import copy
 import unittest
 from pathlib import Path
-from emit import CONSUMERS, check_extension, layout, outputs, read, validate
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from emit import CONSUMERS, check_extension, layout, main, outputs, read, validate
 
 
 class ContractTest(unittest.TestCase):
@@ -80,6 +82,27 @@ class ContractTest(unittest.TestCase):
         changed["major"] = 2
         with self.assertRaisesRegex(ValueError, "different major needs distinct negotiation"):
             check_extension(self.spec, changed)
+
+    def test_cli_checks_compiled_sources_and_never_repairs_drift(self):
+        contract = Path(__file__).with_name("wire.json")
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def run(destination, *flags):
+                with patch("sys.argv", ["emit.py", str(contract), str(destination), *flags]):
+                    main()
+
+            run(root, "--write")
+            run(root, "--check")
+            flat = root / "example"
+            run(flat, "--flat", "--write")
+            self.assertEqual({p.name for p in flat.iterdir()}, set(CONSUMERS))
+            target = root / CONSUMERS["wire.rs"]
+            self.assertEqual(target.read_bytes(), (flat / "wire.rs").read_bytes())
+            altered = target.read_bytes() + b"// changed by a local edit\n"
+            target.write_bytes(altered)
+            with self.assertRaisesRegex(ValueError, "stale wire.rs"):
+                run(root, "--check")
+            self.assertEqual(target.read_bytes(), altered)
 
     def test_pinned_outputs_match_the_contract(self):
         root = Path(__file__).resolve().parents[2]
