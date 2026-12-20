@@ -33,6 +33,7 @@ pub(crate) enum ReadStatus {
     Unavailable = 2,
     InvalidArgument = 3,
     BufferTooSmall = 4,
+    HostError = 5,
 }
 
 #[repr(C)]
@@ -83,6 +84,31 @@ const _: () = {
     assert!(core::mem::align_of::<BeforeDamageProposal>() == 8);
     assert!(core::mem::offset_of!(BeforeDamageProposal, damage) == 0);
     assert!(core::mem::offset_of!(BeforeDamageProposal, cancelled) == 8);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct DoorRow {
+    pub(crate) handle: EntityHandle,
+    pub(crate) component: u32,
+    pub(crate) room: i32,
+    pub(crate) target_open: i32,
+    pub(crate) locks: u32,
+    pub(crate) card_required: i32,
+    pub(crate) damageable: i32,
+    pub(crate) position: Vec3f,
+}
+const _: () = {
+    assert!(core::mem::size_of::<DoorRow>() == 44);
+    assert!(core::mem::align_of::<DoorRow>() == 4);
+    assert!(core::mem::offset_of!(DoorRow, handle) == 0);
+    assert!(core::mem::offset_of!(DoorRow, component) == 8);
+    assert!(core::mem::offset_of!(DoorRow, room) == 12);
+    assert!(core::mem::offset_of!(DoorRow, target_open) == 16);
+    assert!(core::mem::offset_of!(DoorRow, locks) == 20);
+    assert!(core::mem::offset_of!(DoorRow, card_required) == 24);
+    assert!(core::mem::offset_of!(DoorRow, damageable) == 28);
+    assert!(core::mem::offset_of!(DoorRow, position) == 32);
 };
 
 #[repr(C)]
@@ -284,6 +310,29 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct PickupRow {
+    pub(crate) handle: EntityHandle,
+    pub(crate) item_type: i32,
+    pub(crate) serial: u32,
+    pub(crate) position: Vec3f,
+    pub(crate) rotation: Vec4f,
+    pub(crate) locked: i32,
+    pub(crate) saved_ammo: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<PickupRow>() == 52);
+    assert!(core::mem::align_of::<PickupRow>() == 4);
+    assert!(core::mem::offset_of!(PickupRow, handle) == 0);
+    assert!(core::mem::offset_of!(PickupRow, item_type) == 8);
+    assert!(core::mem::offset_of!(PickupRow, serial) == 12);
+    assert!(core::mem::offset_of!(PickupRow, position) == 16);
+    assert!(core::mem::offset_of!(PickupRow, rotation) == 28);
+    assert!(core::mem::offset_of!(PickupRow, locked) == 44);
+    assert!(core::mem::offset_of!(PickupRow, saved_ammo) == 48);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct PlayerHealed {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -305,6 +354,44 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct RoomRow {
+    pub(crate) world_id: u64,
+    pub(crate) index: u32,
+    pub(crate) name: i32,
+    pub(crate) zone: i32,
+    pub(crate) has_light: i32,
+    pub(crate) position: Vec3f,
+    pub(crate) reserved: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<RoomRow>() == 40);
+    assert!(core::mem::align_of::<RoomRow>() == 8);
+    assert!(core::mem::offset_of!(RoomRow, world_id) == 0);
+    assert!(core::mem::offset_of!(RoomRow, index) == 8);
+    assert!(core::mem::offset_of!(RoomRow, name) == 12);
+    assert!(core::mem::offset_of!(RoomRow, zone) == 16);
+    assert!(core::mem::offset_of!(RoomRow, has_light) == 20);
+    assert!(core::mem::offset_of!(RoomRow, position) == 24);
+    assert!(core::mem::offset_of!(RoomRow, reserved) == 36);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RosterRow {
+    pub(crate) handle: EntityHandle,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<RosterRow>() == 16);
+    assert!(core::mem::align_of::<RosterRow>() == 4);
+    assert!(core::mem::offset_of!(RosterRow, handle) == 0);
+    assert!(core::mem::offset_of!(RosterRow, net_id) == 8);
+    assert!(core::mem::offset_of!(RosterRow, player_id) == 12);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Vec3f {
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -316,6 +403,23 @@ const _: () = {
     assert!(core::mem::offset_of!(Vec3f, x) == 0);
     assert!(core::mem::offset_of!(Vec3f, y) == 4);
     assert!(core::mem::offset_of!(Vec3f, z) == 8);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Vec4f {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) z: f32,
+    pub(crate) w: f32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<Vec4f>() == 16);
+    assert!(core::mem::align_of::<Vec4f>() == 4);
+    assert!(core::mem::offset_of!(Vec4f, x) == 0);
+    assert!(core::mem::offset_of!(Vec4f, y) == 4);
+    assert!(core::mem::offset_of!(Vec4f, z) == 8);
+    assert!(core::mem::offset_of!(Vec4f, w) == 12);
 };
 
 #[repr(u32)]
@@ -370,11 +474,19 @@ pub(crate) struct Services {
     pub(crate) major: u32,
     pub(crate) try_get_effective_view_position: Option<unsafe extern "C" fn(*mut c_void, EntityHandle, *mut Vec3f) -> i32>,
     pub(crate) set_event_interest_word: Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> i32>,
+    pub(crate) list_player_roster: Option<unsafe extern "C" fn(*mut c_void, *mut RosterRow, i32, *mut i32) -> i32>,
+    pub(crate) list_rooms: Option<unsafe extern "C" fn(*mut c_void, *mut RoomRow, i32, *mut i32) -> i32>,
+    pub(crate) list_doors: Option<unsafe extern "C" fn(*mut c_void, *mut DoorRow, i32, *mut i32) -> i32>,
+    pub(crate) list_pickups: Option<unsafe extern "C" fn(*mut c_void, *mut PickupRow, i32, *mut i32) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Services>() == 24);
+    assert!(core::mem::size_of::<Services>() == 56);
     assert!(core::mem::offset_of!(Services, try_get_effective_view_position) == 8);
     assert!(core::mem::offset_of!(Services, set_event_interest_word) == 16);
+    assert!(core::mem::offset_of!(Services, list_player_roster) == 24);
+    assert!(core::mem::offset_of!(Services, list_rooms) == 32);
+    assert!(core::mem::offset_of!(Services, list_doors) == 40);
+    assert!(core::mem::offset_of!(Services, list_pickups) == 48);
 };
 impl Services {
     pub(crate) fn has_required(&self) -> bool {

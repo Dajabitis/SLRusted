@@ -10,7 +10,7 @@ namespace SLForge.SDK.World;
 /// </summary>
 public sealed class MapSnapshot
 {
-    private MapSnapshot(IReadOnlyList<Room> rooms, IReadOnlyList<Door> doors, IReadOnlyList<Pickup> pickups)
+    internal MapSnapshot(IReadOnlyList<Room> rooms, IReadOnlyList<Door> doors, IReadOnlyList<Pickup> pickups)
     {
         Rooms = rooms;
         Doors = doors;

@@ -36,6 +36,7 @@ internal enum ReadStatus : int
     Unavailable = 2,
     InvalidArgument = 3,
     BufferTooSmall = 4,
+    HostError = 5,
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 64)]
@@ -62,6 +63,19 @@ internal struct BeforeDamageProposal
 {
     [FieldOffset(0)] internal double Damage;
     [FieldOffset(8)] internal int Cancelled;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 44)]
+internal struct DoorRow
+{
+    [FieldOffset(0)] internal EntityHandle Handle;
+    [FieldOffset(8)] internal uint Component;
+    [FieldOffset(12)] internal int Room;
+    [FieldOffset(16)] internal int TargetOpen;
+    [FieldOffset(20)] internal uint Locks;
+    [FieldOffset(24)] internal int CardRequired;
+    [FieldOffset(28)] internal int Damageable;
+    [FieldOffset(32)] internal Vec3f Position;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 8)]
@@ -167,6 +181,18 @@ internal struct ItemPickedUp
     [FieldOffset(56)] internal int Cause;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 52)]
+internal struct PickupRow
+{
+    [FieldOffset(0)] internal EntityHandle Handle;
+    [FieldOffset(8)] internal int ItemType;
+    [FieldOffset(12)] internal uint Serial;
+    [FieldOffset(16)] internal Vec3f Position;
+    [FieldOffset(28)] internal Vec4f Rotation;
+    [FieldOffset(44)] internal int Locked;
+    [FieldOffset(48)] internal int SavedAmmo;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct PlayerHealed
 {
@@ -178,12 +204,41 @@ internal struct PlayerHealed
     [FieldOffset(28)] internal float HealthAfter;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct RoomRow
+{
+    [FieldOffset(0)] internal ulong WorldId;
+    [FieldOffset(8)] internal uint Index;
+    [FieldOffset(12)] internal int Name;
+    [FieldOffset(16)] internal int Zone;
+    [FieldOffset(20)] internal int HasLight;
+    [FieldOffset(24)] internal Vec3f Position;
+    [FieldOffset(36)] internal uint Reserved;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 16)]
+internal struct RosterRow
+{
+    [FieldOffset(0)] internal EntityHandle Handle;
+    [FieldOffset(8)] internal uint NetId;
+    [FieldOffset(12)] internal int PlayerId;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 12)]
 internal struct Vec3f
 {
     [FieldOffset(0)] internal float X;
     [FieldOffset(4)] internal float Y;
     [FieldOffset(8)] internal float Z;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 16)]
+internal struct Vec4f
+{
+    [FieldOffset(0)] internal float X;
+    [FieldOffset(4)] internal float Y;
+    [FieldOffset(8)] internal float Z;
+    [FieldOffset(12)] internal float W;
 }
 
 internal enum EventSlot : uint
@@ -221,6 +276,10 @@ internal unsafe struct Services
     internal uint Major;
     internal delegate* unmanaged[Cdecl]<nint, EntityHandle, Vec3f*, int> TryGetEffectiveViewPosition;
     internal delegate* unmanaged[Cdecl]<nint, uint, ulong, int> SetEventInterestWord;
+    internal delegate* unmanaged[Cdecl]<nint, RosterRow*, int, int*, int> ListPlayerRoster;
+    internal delegate* unmanaged[Cdecl]<nint, RoomRow*, int, int*, int> ListRooms;
+    internal delegate* unmanaged[Cdecl]<nint, DoorRow*, int, int*, int> ListDoors;
+    internal delegate* unmanaged[Cdecl]<nint, PickupRow*, int, int*, int> ListPickups;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => true;
 }

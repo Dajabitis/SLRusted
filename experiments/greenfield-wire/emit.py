@@ -76,15 +76,17 @@ def validate(spec):
                 and len(set(members.values())) == len(members), f"{family}: invalid or duplicate status")
     records = spec["records"]
     require(isinstance(records, dict), "records")
+    previous_records = set(SCALARS)
     for record, fields in records.items():
         require(re.fullmatch(r"[A-Z][A-Za-z0-9]*", record) and record not in TYPE_NAMES and fields, f"record {record}")
         used = set()
         for scalar, field in fields:
-            require(scalar in SCALARS and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*", field),
+            require(scalar in previous_records and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*", field),
                     f"field {record}.{field}")
             require(field not in RUST_RESERVED and pascal(field) != record, f"reserved field {record}.{field}")
             require(pascal(field) not in used, f"repeated field {record}.{field}")
             used.add(pascal(field))
+        previous_records.add(record)
     for group, slots in (("notifications", spec["notifications"]), ("services", service_rows(spec))):
         require(isinstance(slots, list), group)
         names = set(MEMBER_NAMES)
@@ -114,6 +116,9 @@ def validate(spec):
                     keys.add("publishes_interest")
             elif row.get("shape") == "read":
                 parameters, keys = ("handle", "result"), {"shape", "handle", "result"}
+            elif row.get("shape") == "list_read":
+                parameters, keys = ("result",), {"shape", "result"}
+                require(row.get("required") is False, "list read must be optional")
             else:
                 require(row.get("shape") == "interest_word" and "InterestStatus" in statuses, "unknown service shape")
                 parameters, keys = (), {"shape"}
@@ -144,14 +149,17 @@ def check_extension(old, new):
         require(all(not slot["required"] for slot in after[prefix:]), f"new required {key} slot")
 
 
-def layout(fields):
+def layout(fields, records=None):
     offsets, cursor, alignment = [], 0, 1
     for scalar, _ in fields:
-        width = SCALARS[scalar][1]
-        cursor = (cursor + width - 1) // width * width
+        if scalar in SCALARS:
+            width = field_align = SCALARS[scalar][1]
+        else:
+            _, width, field_align = layout(records[scalar], records)
+        cursor = (cursor + field_align - 1) // field_align * field_align
         offsets.append(cursor)
         cursor += width
-        alignment = max(alignment, width)
+        alignment = max(alignment, field_align)
     return offsets, (cursor + alignment - 1) // alignment * alignment, alignment
 
 
@@ -176,12 +184,21 @@ def managed_view(spec):
     for row in services:
         if row["shape"] == "read":
             records.update((row["handle"], row["result"]))
+        elif row["shape"] == "list_read":
+            records.add(row["result"])
+    for name in reversed(spec["records"]):
+        if name in records:
+            records.update(kind for kind, _ in spec["records"][name] if kind in spec["records"])
     statuses = dict(spec["statuses"])
     if not decisions:
         statuses.pop("DecisionStatus", None)
     if not any(row["shape"] == "interest_word" for row in services):
         statuses.pop("InterestStatus", None)
-    view = {"major": spec["major"], "records": {k: spec["records"][k] for k in records},
+    if not any(row["shape"] == "list_read" for row in services):
+        read_status = dict(statuses["ReadStatus"])
+        read_status.pop("HostError", None)  # Introduced for list_read, not the old scalar read.
+        statuses["ReadStatus"] = read_status
+    view = {"major": spec["major"], "records": {k: v for k, v in spec["records"].items() if k in records},
             "statuses": statuses, "notifications": notifications, "services": services}
     check_extension(view, spec)
     return view
@@ -221,12 +238,13 @@ def render_tables(spec):
         rust += ["}", ""]
         cs += ["}", ""]
     for name, fields in sorted(spec["records"].items()):
-        offsets, size, alignment = layout(fields)
+        offsets, size, alignment = layout(fields, spec['records'])
         rust += ["#[repr(C)]", "#[derive(Clone, Copy)]", f"pub(crate) struct {name} {{"]
         cs += [f"[StructLayout(LayoutKind.Explicit, Size = {size})]", f"internal struct {name}", "{"]
         for (scalar, field), offset in zip(fields, offsets):
             rust.append(f"    pub(crate) {field}: {scalar},")
-            cs.append(f"    [FieldOffset({offset})] internal {SCALARS[scalar][0]} {pascal(field)};")
+            managed_type = SCALARS[scalar][0] if scalar in SCALARS else scalar
+            cs.append(f"    [FieldOffset({offset})] internal {managed_type} {pascal(field)};")
         rust += ["}", "const _: () = {",
                  f"    assert!(core::mem::size_of::<{name}>() == {size});",
                  f"    assert!(core::mem::align_of::<{name}>() == {alignment});"]
@@ -259,6 +277,8 @@ def render_tables(spec):
                 ra, ca = f'*const {row["payload"]}', f'{row["payload"]}*'
             elif row["shape"] == "read":
                 ra, ca = f'{row["handle"]}, *mut {row["result"]}', f'{row["handle"]}, {row["result"]}*'
+            elif row["shape"] == "list_read":
+                ra, ca = f'*mut {row["result"]}, i32, *mut i32', f'{row["result"]}*, int, int*'
             else:
                 ra, ca = "u32, u64", "uint, ulong"
             rust_args = "*mut c_void" + (", " + ra if ra else "")
@@ -278,7 +298,7 @@ def render_tables(spec):
     rp += ["pub(crate) fn services() -> Services {", "    Services {",
            f"        bytes: core::mem::size_of::<Services>() as u32,", f"        major: {major},"]
     for row in service_rows(spec):
-        module = "reads" if row["shape"] == "read" else "interest"
+        module = "interest" if row["shape"] == "interest_word" else "reads"
         rp.append(f'        {snake(row["name"])}: Some(super::{module}::{snake(row["name"])}),')
     rp += ["    }", "}", ""]
     cp += ["    internal static Events Create() => new()", "    {", "        Bytes = (uint)sizeof(Events),",

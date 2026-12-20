@@ -1,4 +1,4 @@
-"""Source fixtures for the scalar-only wire casebook. No compiler or system SDK required."""
+"""Source fixtures for the typed wire casebook. No compiler or system SDK required."""
 import copy
 import unittest
 from pathlib import Path
@@ -22,7 +22,7 @@ class ContractTest(unittest.TestCase):
         old = self.prefix_before_generators()
         check_extension(old, self.spec)
         generated, previous = outputs(self.spec), outputs(old)
-        prefix = dict(self.spec, managed_prefix={"notifications": "ItemDropped", "services": "SetEventInterestWord"})
+        prefix = dict(self.spec, managed_prefix={"notifications": "ItemDropped", "services": "ListPickups"})
         for name in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(prefix)[name], previous[name])
         self.assertEqual(generated["provider.rs"], previous["provider.rs"])
@@ -213,8 +213,9 @@ class ContractTest(unittest.TestCase):
         del old["statuses"]["DecisionStatus"]
         check_extension(old, self.spec)
         prefix = dict(self.spec, managed_prefix={"notifications": "TrySealEmptyRoster", "services": "SetEventInterestWord"})
-        generated, previous = outputs(self.spec), outputs(old)
-        self.assertEqual(generated["provider.rs"], previous["provider.rs"])
+        old["managed_prefix"] = prefix["managed_prefix"]
+        generated, previous = outputs(self.spec), outputs(managed_view(old))
+        self.assertEqual(outputs(managed_view(prefix))["provider.rs"], previous["provider.rs"])
         for name in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(prefix)[name], previous[name])
         self.assertEqual(self.spec["statuses"]["DecisionStatus"], {"Ok": 0, "InvalidInput": 1, "HostError": 2})
@@ -260,6 +261,42 @@ class ContractTest(unittest.TestCase):
         self.assertIn(b"size_of::<Events>() == 56", output["wire.rs"])
         self.assertIn(b"BeforeDamage = null,", output["EventProvider.cs"])
         self.assertIn(b"ItemDropped = &GameIngress.ItemDropped,", output["EventProvider.cs"])
+
+    def test_scoped_read_rows_and_published_prefix(self):
+        old = copy.deepcopy(self.spec)
+        old["services"] = old["services"][:2]
+        for name in ("RosterRow", "RoomRow", "DoorRow", "PickupRow", "Vec4f"):
+            del old["records"][name]
+        del old["statuses"]["ReadStatus"]["HostError"]
+        check_extension(old, self.spec)
+        frozen = dict(self.spec, managed_prefix={"notifications": "GeneratorActivationStopped",
+                                                "services": "SetEventInterestWord"})
+        # The old table and its generated managed binder stay byte-identical.
+        frozen_outputs = outputs(frozen)
+        old_view = dict(old, managed_prefix=frozen["managed_prefix"])
+        for name in ("Wire.cs", "EventProvider.cs"):
+            self.assertEqual(frozen_outputs[name], outputs(old_view)[name])
+        self.assertIn(b"size_of::<Services>() == 24", outputs(old)["wire.rs"])
+        self.assertIn(b"size_of::<Services>() == 56", outputs(self.spec)["wire.rs"])
+        self.assertEqual([x["name"] for x in managed_view(frozen)["services"]],
+                         ["TryGetEffectiveViewPosition", "SetEventInterestWord"])
+        records = self.spec["records"]
+        for name, size, align in (("RosterRow", 16, 4), ("RoomRow", 40, 8),
+                                  ("DoorRow", 44, 4), ("PickupRow", 52, 4)):
+            self.assertEqual(layout(records[name], records)[1:], (size, align))
+        generated = outputs(self.spec)
+        for name, offset in (("list_player_roster", 24), ("list_rooms", 32),
+                             ("list_doors", 40), ("list_pickups", 48)):
+            self.assertIn(f"Services, {name}) == {offset}".encode(), generated["wire.rs"])
+        self.assertIn(b"*mut RosterRow, i32, *mut i32) -> i32", generated["wire.rs"])
+        self.assertIn(b"nint, RosterRow*, int, int*, int> ListPlayerRoster", generated["Wire.cs"])
+        view = dict(self.spec, managed_prefix={"notifications": "ItemDropped", "services": "ListPlayerRoster"})
+        self.assertIn(b"ListPlayerRoster", outputs(view)["Wire.cs"])
+        self.assertNotIn(b"ListRooms", outputs(view)["Wire.cs"])
+        bad = copy.deepcopy(self.spec)
+        bad["records"]["RosterRow"][0][0] = "RosterRow"
+        with self.assertRaisesRegex(ValueError, "field RosterRow.handle"):
+            validate(bad)
 
     def test_pinned_outputs_match_the_contract(self):
         root = Path(__file__).resolve().parents[2]

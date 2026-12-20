@@ -19,9 +19,17 @@ internal static unsafe class Program
             var inspect = (delegate* unmanaged[Cdecl]<void*, nuint, nint, uint, int>)NativeLibrary.GetExport(library, "inspect_events");
             var probe = (delegate* unmanaged[Cdecl]<uint, delegate* unmanaged[Cdecl]<void*, nuint, nint, uint, int>, int>)
                 NativeLibrary.GetExport(library, "probe_healed_services");
-            Events now = EventProvider.Create();
+            Events full = EventProvider.Create();
             int capacity = sizeof(Events);
-            Require(capacity == 56 && now.Bytes == 56 && now.BeforeDamage == null && sizeof(Services) == 24, "managed/physical events prefix");
+            Require(capacity == 96 && full.Bytes == 96 && full.GeneratorActivationStopped != null && sizeof(Services) == 56,
+                "physical Events and Services sizes");
+            // Standalone fixture models the default offer. Real admission and canaries
+            // are tested through GameIngress.GetGameEvents in Host.GameContracts.
+            const uint defaultOffer = 56;
+            Events now = default;
+            Buffer.MemoryCopy(&full, &now, capacity, (long)defaultOffer);
+            now.Bytes = defaultOffer;
+            Require(now.BeforeDamage == null && now.GeneratorStarted == null, "default advertised Events prefix");
             Require(inspect(&now, (nuint)capacity, Token, 1) == 15 && GameIngress.AdsCalls == 1, "events/current ADS");
 
             Require(inspect(&now, (nuint)capacity, Token, 2) == 15 && GameIngress.HealedCalls == 1, "events/current Healed");
@@ -67,9 +75,9 @@ internal static unsafe class Program
             *(uint*)future = (uint)capacity + 8;
             Require(inspect(future, (nuint)capacity + 8, Token, 0) == 15, "events/future prefix");
 
-            now.Bytes += 8;
+            now.Bytes = (uint)capacity + 8;
             Require(inspect(&now, (nuint)capacity, Token, 1) == -1, "events/bad extent");
-            now.Bytes -= 8;
+            now.Bytes = defaultOffer;
             now.Major++;
             Require(inspect(&now, (nuint)capacity, Token, 1) == -2, "events/incompatible major");
             now.Major--;
@@ -131,6 +139,21 @@ internal static unsafe class Program
 
 internal static unsafe class GameIngress
 {
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int GeneratorStarted(nint token, GeneratorStarted* row) => (int)NotificationStatus.HostError;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int GeneratorEngaged(nint token, GeneratorEngaged* row) => (int)NotificationStatus.HostError;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int GeneratorUnlocked(nint token, GeneratorUnlocked* row) => (int)NotificationStatus.HostError;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int GeneratorDoorToggled(nint token, GeneratorDoorToggled* row) => (int)NotificationStatus.HostError;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int GeneratorActivationStopped(nint token, GeneratorActivationStopped* row) => (int)NotificationStatus.HostError;
+
     internal static int HealedCalls { get; private set; }
     internal static int DropCalls { get; private set; }
 

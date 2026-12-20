@@ -9,6 +9,8 @@ pub(super) mod interest;
 mod prefix;
 mod provider;
 mod reads;
+#[allow(dead_code, reason = "private roster producer has no negotiated slot yet")]
+pub(super) mod roster;
 pub(super) mod startup;
 mod wire;
 

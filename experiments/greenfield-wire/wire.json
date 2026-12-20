@@ -3,7 +3,7 @@
   "statuses": {
     "NotificationStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
     "DecisionStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
-    "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4},
+    "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4, "HostError": 5},
     "InterestStatus": {"Ok": 0, "UnknownOwner": 1, "InvalidArgument": 3}
   },
   "records": {
@@ -115,6 +115,25 @@
       ["f32", "x"],
       ["f32", "y"],
       ["f32", "z"]
+    ],
+    "Vec4f": [
+      ["f32", "x"], ["f32", "y"], ["f32", "z"], ["f32", "w"]
+    ],
+    "RosterRow": [
+      ["EntityHandle", "handle"], ["u32", "net_id"], ["i32", "player_id"]
+    ],
+    "RoomRow": [
+      ["u64", "world_id"], ["u32", "index"], ["i32", "name"], ["i32", "zone"],
+      ["i32", "has_light"], ["Vec3f", "position"], ["u32", "reserved"]
+    ],
+    "DoorRow": [
+      ["EntityHandle", "handle"], ["u32", "component"], ["i32", "room"],
+      ["i32", "target_open"], ["u32", "locks"], ["i32", "card_required"],
+      ["i32", "damageable"], ["Vec3f", "position"]
+    ],
+    "PickupRow": [
+      ["EntityHandle", "handle"], ["i32", "item_type"], ["u32", "serial"],
+      ["Vec3f", "position"], ["Vec4f", "rotation"], ["i32", "locked"], ["i32", "saved_ammo"]
     ]
   },
   "notifications": [
@@ -132,6 +151,10 @@
   ],
   "services": [
     {"name": "TryGetEffectiveViewPosition", "shape": "read", "handle": "EntityHandle", "result": "Vec3f", "required": false},
-    {"name": "SetEventInterestWord", "shape": "interest_word", "required": false}
+    {"name": "SetEventInterestWord", "shape": "interest_word", "required": false},
+    {"name": "ListPlayerRoster", "shape": "list_read", "result": "RosterRow", "required": false},
+    {"name": "ListRooms", "shape": "list_read", "result": "RoomRow", "required": false},
+    {"name": "ListDoors", "shape": "list_read", "result": "DoorRow", "required": false},
+    {"name": "ListPickups", "shape": "list_read", "result": "PickupRow", "required": false}
   ]
 }

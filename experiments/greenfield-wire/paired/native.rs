@@ -52,6 +52,19 @@ unsafe extern "C" fn inspect_events(address: *const c_void, extent: usize, token
 
 mod reads {
     use super::*;
+    // The historical paired fixture tests old position/interest negotiation only.
+    // These are explicit unsupported responses, not production list providers.
+    macro_rules! unavailable_list {
+        ($name:ident, $row:ty) => {
+            pub(super) unsafe extern "C" fn $name(
+                _: *mut c_void, _: *mut $row, _: i32, _: *mut i32,
+            ) -> i32 { ReadStatus::Unavailable as i32 }
+        };
+    }
+    unavailable_list!(list_player_roster, RosterRow);
+    unavailable_list!(list_rooms, RoomRow);
+    unavailable_list!(list_doors, DoorRow);
+    unavailable_list!(list_pickups, PickupRow);
     pub(super) unsafe extern "C" fn try_get_effective_view_position(context: *mut c_void, entity: EntityHandle, out: *mut Vec3f) -> i32 {
         if context.is_null() || out.is_null() { return 3; }
         // SAFETY: context is borrowed from the probe_services stack frame, not provided by a plugin.

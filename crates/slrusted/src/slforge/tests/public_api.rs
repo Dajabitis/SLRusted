@@ -49,6 +49,10 @@ mod escape_reclaim_boot;
 mod player_view_fixture;
 #[cfg(feature = "greenfield-game-interop")]
 mod greenfield_view_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod map_reads_fixture;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod scoped_game_reads_fixture;
 mod scene_fixture;
 mod scp914_outcome_fixture;
 mod waiting_for_players_fixture;

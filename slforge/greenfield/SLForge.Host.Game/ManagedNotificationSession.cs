@@ -4,6 +4,7 @@ using SLForge.SDK.Events;
 using SLForge.SDK.Features.Players;
 using SLForge.SDK.Native;
 using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
 
 namespace SLForge.Host.Game;
 
@@ -58,7 +59,8 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
                 plugin.ConfigurationDirectory = storage.Configuration;
                 plugin.DataDirectory = storage.Data;
             }
-            plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default));
+            plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default,
+                nativeServices?.ForGenerationReads(plugin.LifetimeToken, owner) ?? default));
             if (generatorCohortEnabled)
                 plugin.BindGeneratorLegacy();
             interest?.BeginEnable(plugin);
@@ -129,9 +131,10 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         if ((interestFailure ?? shutdownFailure) is { } failureToReport) ExceptionDispatchInfo.Capture(failureToReport).Throw();
     }
 
-    private sealed class ManagedContext(Plugin plugin, PlayerViews views) : IModuleContext
+    private sealed class ManagedContext(Plugin plugin, PlayerViews views, OwnerGameReads reads) : IModuleContext
     {
         public PlayerViews PlayerViews => views;
+        public OwnerGameReads GameReads => reads;
         public IPluginEvents Events => plugin.Events;
         public IPluginCommands Commands => plugin.Commands;
         public IServiceAccess Services => throw new NotSupportedException("Service publication is not available in a notification-only host.");
