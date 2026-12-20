@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SLForge.SDK">
+      <HintPath>$(PlayerLeavingSdkAssembly)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequirePinnedPlayerLeavingSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(PlayerLeavingSdkAssembly)' == '' or !Exists('$(PlayerLeavingSdkAssembly)')"
+           Text="PlayerLeavingSdkAssembly must be the exact private PlayerLeaving candidate SDK." />
+  </Target>
+</Project>
