@@ -13,11 +13,27 @@ public sealed class GameNotifications
     private readonly Action<string, string, Exception> recordFailure;
 
     internal GameNotifications(PluginManager<Plugin> plugins, Action<string, string, long> recordCost,
-        Action<string, string, Exception> recordFailure)
+        Action<string, string, Exception> recordFailure, GameEventInterest? interest)
     {
+        Interest = interest;
         this.plugins = plugins;
         this.recordCost = recordCost;
         this.recordFailure = recordFailure;
+    }
+
+    internal GameEventInterest? Interest { get; }
+
+    internal void PlayerHealed(int connectionId, uint netId, int playerId, ulong incarnation, float amount, float healthAfter)
+    {
+        Deliver((connectionId, netId, playerId, incarnation, amount, healthAfter),
+            static s => new PlayerHealedEvent(s.connectionId, s.netId, s.playerId, s.incarnation, s.amount, s.healthAfter),
+            static plugin => plugin.LegacyPlayerHealed is not null || plugin.HasHealedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchHealedTyped(value);
+                plugin.LegacyPlayerHealed?.Invoke(value);
+            },
+            "player_healed", eager: true);
     }
 
     public void FirearmAdsChanged(PlayerIncarnationIdentity player, ushort serial, int itemType, bool aimed)

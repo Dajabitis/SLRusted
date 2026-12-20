@@ -23,6 +23,7 @@ public static unsafe partial class GameIngress
             int used = (int)(capacity < (nuint)sizeof(Events) ? capacity : (nuint)sizeof(Events));
             used -= used % sizeof(nint);
             Events advertised = EventProvider.Create();
+            if (owner.Notifications.Interest is null) advertised.PlayerHealed = null;
             Events prefix = default;
             Buffer.MemoryCopy(&advertised, &prefix, (long)sizeof(Events), (long)used);
             if (!prefix.HasRequired) return (int)GameOwnerStatus.InvalidOutput;

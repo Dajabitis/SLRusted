@@ -13,29 +13,34 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private readonly PluginGeneration owner;
     private readonly Type entryType;
     private readonly NativeGameServices? nativeServices;
+    private readonly GameEventInterest? interest;
     private Plugin? plugin;
+    private bool cleaned;
+    private bool interestNeedsRetry;
     private bool enteredEnable;
     private bool enabled;
 
-    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices)
+    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices, GameEventInterest? interest)
     {
+        this.interest = interest;
         this.owner = owner;
         this.entryType = entryType;
         this.nativeServices = nativeServices;
     }
 
-    public bool IsRetired { get; private set; }
+    public bool IsRetired => cleaned && (!interestNeedsRetry || interest!.IsSynchronized);
 
-    public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) => Bind(generation, entryType, null);
+    public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) => Bind(generation, entryType, null, null);
 
-    internal static unsafe IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType, NativeGameServices? nativeServices)
+    internal static unsafe IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType,
+        NativeGameServices? nativeServices, GameEventInterest? interest)
     {
         if (Volatile.Read(ref SlForgeGame.ApiReady) != 0 || SlForgeNative.Call != null || SlForgeNative.Drain != null)
             throw new InvalidOperationException("This session cannot own native game or service registrations.");
         if (!typeof(Plugin).IsAssignableFrom(entryType) || entryType.IsAbstract ||
             entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidDataException("A concrete SDK plugin with a public parameterless constructor is required.");
-        return new ManagedNotificationSession(generation, entryType, nativeServices);
+        return new ManagedNotificationSession(generation, entryType, nativeServices, interest);
     }
 
     public Plugin Enable()
@@ -52,8 +57,10 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
                 plugin.DataDirectory = storage.Data;
             }
             plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default));
+            interest?.BeginEnable(plugin);
             enteredEnable = true;
             plugin.OnEnabled();
+            interest?.FinishEnable(plugin);
             enabled = true;
             return plugin;
         }
@@ -62,8 +69,18 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
 
     public void Retire()
     {
-        if (IsRetired) return;
+        if (cleaned) return;
+        Exception? interestFailure = null;
         Exception? shutdownFailure = null;
+        if (plugin is not null && interest is not null)
+        {
+            try { interest.Forget(plugin); }
+            catch (Exception failure)
+            {
+                interestFailure = failure;
+                interestNeedsRetry = true;
+            }
+        }
         object? previous = SlForgeNative.SubscriptionTag;
         try
         {
@@ -98,10 +115,14 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             if (objects != 0 || items != 0 || effects != 0)
                 throw new InvalidOperationException("Native resources were found in a managed-only generation; retirement is not confirmed.");
             plugin = null;
-            IsRetired = true;
+            cleaned = true;
         }
-        catch (Exception cleanup) when (shutdownFailure is not null) { throw new AggregateException(shutdownFailure, cleanup); }
-        if (shutdownFailure is not null) ExceptionDispatchInfo.Capture(shutdownFailure).Throw();
+        catch (Exception cleanup) when (interestFailure is not null || shutdownFailure is not null)
+        {
+            throw new AggregateException(new[] { interestFailure, shutdownFailure, cleanup }.OfType<Exception>());
+        }
+        if (interestFailure is not null && shutdownFailure is not null) throw new AggregateException(interestFailure, shutdownFailure);
+        if ((interestFailure ?? shutdownFailure) is { } failureToReport) ExceptionDispatchInfo.Capture(failureToReport).Throw();
     }
 
     private sealed class ManagedContext(Plugin plugin, PlayerViews views) : IModuleContext

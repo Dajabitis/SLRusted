@@ -33,6 +33,17 @@ internal sealed unsafe class NativeGameServices
         readPosition = TryReadPosition;
     }
 
+    internal bool HasEventInterestPublisher => services.SetEventInterestWord != null;
+
+    internal delegate* unmanaged[Cdecl]<nint, uint, ulong, int> CaptureEventInterestPublisher()
+    {
+        RequireOwner();
+        RequireLive();
+        if (services.SetEventInterestWord == null)
+            throw new InvalidOperationException("The native provider does not publish event interest.");
+        return services.SetEventInterestWord;
+    }
+
     internal PlayerViews ForGeneration(CancellationToken lifetime)
     {
         RequireOwner();

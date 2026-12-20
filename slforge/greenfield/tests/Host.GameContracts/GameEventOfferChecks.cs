@@ -6,7 +6,7 @@ namespace SLForge.Greenfield.GameContracts;
 
 internal static unsafe class GameEventOfferChecks
 {
-    internal static void Verify(nint liveToken)
+    internal static void Verify(nint liveToken, bool hasInterestPublisher)
     {
         delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
         delegate* unmanaged[Cdecl]<nint, FirearmAdsChanged*, int> notify = &GameIngress.FirearmAdsChanged;
@@ -25,14 +25,15 @@ internal static unsafe class GameEventOfferChecks
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.InvalidOutput)
                 throw new InvalidOperationException("Offered prefix without the required slot.");
         CheckCanary(bytes, 0);
-        foreach (nuint size in new nuint[] { 16, 23, 24, 40 })
+        foreach (nuint size in new nuint[] { 16, 23, 24, 31, 32, 40 })
         {
             bytes.Fill(0x5c);
             if (get(liveToken, buffer, size) != (int)GameOwnerStatus.Ok)
                 throw new InvalidOperationException("Compatible consumer rejected.");
-            int written = size < 24 ? 16 : 24;
+            int written = Math.Min((int)size & ~7, sizeof(Events));
             if (*(uint*)buffer != (uint)written || *(uint*)(buffer + 4) != Events.ContractMajor ||
-                *(nint*)(buffer + 8) == 0 || written == 24 && *(nint*)(buffer + 16) == 0)
+                *(nint*)(buffer + 8) == 0 || written >= 24 && *(nint*)(buffer + 16) == 0 ||
+                written >= 32 && (*(nint*)(buffer + 24) != 0) != hasInterestPublisher)
                 throw new InvalidOperationException("Incorrect event slots in produced prefix.");
             CheckCanary(bytes, written);
         }

@@ -40,6 +40,11 @@ internal static unsafe partial class Program
             VerifyScopedNativeReadSemantics();
             return;
         }
+        if (args is ["--healed-interest"])
+        {
+            HealedInterestContracts.Run();
+            return;
+        }
         if (args is ["--pickup-wire"])
         {
             PickupContracts.Run();
@@ -62,7 +67,7 @@ internal static unsafe partial class Program
         ManagedEventOwner.Attach(token, host.Notifications);
         try
         {
-            GameEventOfferChecks.Verify(token);
+            GameEventOfferChecks.Verify(token, hasInterestPublisher: false);
             VerifyAds(host, token, attempts, failures);
             VerifyOwnerLifecycle(host, token);
             Console.WriteLine("PASS: game event offers, owner retirement and typed ADS delivery");

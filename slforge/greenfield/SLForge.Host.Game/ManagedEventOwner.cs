@@ -53,6 +53,12 @@ internal sealed class ManagedEventOwner
         var owner = new ManagedEventOwner(notifications, host, costs);
         if (!local.TryAdd(token, owner))
             throw new InvalidOperationException("The event token is already attached on this thread.");
+        try { notifications.Interest?.Attach(token); }
+        catch
+        {
+            Remove(token);
+            throw;
+        }
         return owner;
     }
 
@@ -105,6 +111,7 @@ internal sealed class ManagedEventOwner
             return GameOwnerStatus.UnknownOwner;
         if (owner.installedHost is not null) return GameOwnerStatus.BusyRetiring;
         owner.closing = true;
+        owner.Notifications.Interest?.Detach();
         // Never block the owner thread waiting for the callback which called us.
         if (owner.depth != 0) return GameOwnerStatus.BusyRetiring;
         Remove(token);
@@ -120,7 +127,11 @@ internal sealed class ManagedEventOwner
         owner.stopping = true;
         try
         {
+            // Once closing, the normal poll cannot acknowledge a failed interest update.
+            // Retry it here before releasing any generation still waiting for that acknowledgement.
+            owner.Notifications.Interest?.Flush();
             host.Plugins.StopAll();
+            owner.Notifications.Interest?.Detach();
             host.RevokeNativeReads();
             owner.costs!.Revoke();
             Remove(token);
