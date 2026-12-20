@@ -205,6 +205,17 @@ public abstract partial class Plugin
     internal Action<IntercomUsageStartedEvent>? LegacyIntercomUsageStarted { get; private set; }
     internal Action<IntercomUsageEndedEvent>? LegacyIntercomUsageEnded { get; private set; }
 
+    internal Action<PlayerHandcuffedEvent>? LegacyPlayerHandcuffed { get; private set; }
+    internal Action<PlayerHandcuffsRemovedEvent>? LegacyPlayerHandcuffsRemoved { get; private set; }
+
+    internal void BindHandcuffPostLegacy()
+    {
+        Action<PlayerHandcuffedEvent> handler0 = OnPlayerHandcuffed;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyPlayerHandcuffed = handler0;
+        Action<PlayerHandcuffsRemovedEvent> handler1 = OnPlayerHandcuffsRemoved;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyPlayerHandcuffsRemoved = handler1;
+    }
+
     internal void BindIntercomPostLegacy()
     {
         Action<IntercomUsageStartedEvent> handler0 = OnIntercomUsageStarted;

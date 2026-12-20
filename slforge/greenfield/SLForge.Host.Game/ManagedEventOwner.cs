@@ -43,6 +43,7 @@ internal sealed class ManagedEventOwner
     internal bool RoundCohortEnabled => installedHost?.RoundCohortEnabled == true;
     internal bool ArrivalEnabled => installedHost?.ArrivalEnabled == true;
     internal bool Scp914PostEnabled => installedHost?.Scp914PostEnabled == true;
+    internal bool HandcuffPostEnabled => installedHost?.HandcuffPostEnabled == true;
     internal bool IntercomPostEnabled => installedHost?.IntercomPostEnabled == true;
     internal bool WarheadPostEnabled => installedHost?.WarheadPostEnabled == true;
     internal bool PlayerOutcomePostEnabled => installedHost?.PlayerOutcomePostEnabled == true;

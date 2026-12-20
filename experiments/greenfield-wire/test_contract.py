@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -119,10 +119,25 @@ class ContractTest(unittest.TestCase):
         for product in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(dict(self.spec, managed_prefix=cut))[product], prior[product])
 
+    def test_handcuff_tail_preserves_392_and_uses_raw_cause(self):
+        old = self.notification_prefix(48)
+        check_extension(old, self.spec)
+        prior, new = outputs(old), outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 392", prior["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 408", new["wire.rs"])
+        self.assertIn(b"offset_of!(Events, player_handcuffed) == 392", new["wire.rs"])
+        self.assertIn(b"offset_of!(Events, player_handcuffs_removed) == 400", new["wire.rs"])
+        self.assertIn(b"size_of::<HandcuffedPostV1>() == 48", new["wire.rs"])
+        self.assertIn(b"size_of::<HandcuffsRemovedPostV1>() == 32", new["wire.rs"])
+        self.assertEqual(self.spec["records"]["HandcuffsRemovedPostV1"][1], ["i32", "cause"])
+        cut = {"notifications": "PlayerDied", "services": "ResolveCommandSender"}
+        for product in ("Wire.cs", "EventProvider.cs"):
+            self.assertEqual(outputs(dict(self.spec, managed_prefix=cut))[product], prior[product])
+
     def test_player_outcome_tail_preserves_376(self):
         old = self.notification_prefix(46)
         check_extension(old, self.spec)
-        prior, new = outputs(old), outputs(self.spec)
+        prior, new = outputs(old), outputs(self.notification_prefix(48))
         self.assertIn(b"size_of::<Events>() == 376", prior["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 392", new["wire.rs"])
         self.assertIn(b"offset_of!(Events, role_change_completed) == 376", new["wire.rs"])

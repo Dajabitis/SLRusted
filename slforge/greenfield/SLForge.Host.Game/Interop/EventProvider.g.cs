@@ -57,7 +57,17 @@ internal static unsafe class EventProvider
         CustomEffectRemoved = &GameIngress.CustomEffectRemoved,
         RoleChangeCompleted = &GameIngress.RoleChangeCompleted,
         PlayerDied = &GameIngress.PlayerDied,
+        PlayerHandcuffed = &GameIngress.PlayerHandcuffed,
+        PlayerHandcuffsRemoved = &GameIngress.PlayerHandcuffsRemoved,
     };
+
+    internal static nuint OfferHandcuffPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 408) return 408;
+        events.PlayerHandcuffed = null;
+        events.PlayerHandcuffsRemoved = null;
+        return 0;
+    }
 
     internal static nuint OfferPlayerOutcomePost(ref Events events, bool enabled, nuint capacity)
     {
