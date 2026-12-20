@@ -31,16 +31,21 @@ internal static class MixedPackageContracts
         Sidecar(on, "cycle", "external.cycle", AdsLeaf, "AdsIdleProbe", ads, "external.cycle");
         Sidecar(on, "absent", "external.missing-edge", AdsLeaf, "AdsIdleProbe", ads, "never.declared");
         string changing = Sidecar(on, "changed", "external.changed", AdsLeaf, "AdsIdleProbe", ads);
+        string changedManifest = Sidecar(on, "changed-manifest", "external.changed-manifest", AdsLeaf, "AdsIdleProbe", ads);
         Check(on, embedded: true, [AimId, "external.consumer", "external.neighbor"],
             new Dictionary<string, string> {
                 ["external.missing-type"] = "NoSuchEntry", ["external.needs-failed"] = "was not activated",
                 ["external.cycle"] = "Cyclic", ["external.missing-edge"] = "Missing or rejected",
-                ["external.changed"] = "Pinned bytes differ"
+                ["external.changed"] = $"Pinned bytes differ for '{AdsLeaf}'",
+                ["external.changed-manifest"] = "Pinned bytes differ for 'plugin.json'"
             }, () =>
             {
                 string staged = Path.Combine(changing, AdsLeaf);
                 Require(File.ReadAllBytes(staged).AsSpan().SequenceEqual(ads), "Only the private staged DLL may be replaced.");
                 File.WriteAllBytes(staged, aim);
+                // Keep the manifest valid and its ID unchanged; the captured bytes must still govern admission.
+                File.AppendAllText(Path.Combine(changedManifest, "plugin.json"), "\n");
+                File.WriteAllBytes(Path.Combine(changedManifest, AdsLeaf), aim);
                 // Failed provider must refuse this dependent before the pinned Open would detect changed bytes.
                 string dependent = Path.Combine(blocked, AdsLeaf);
                 Require(File.ReadAllBytes(dependent).AsSpan().SequenceEqual(ads), "Only the private staged dependent may be replaced.");

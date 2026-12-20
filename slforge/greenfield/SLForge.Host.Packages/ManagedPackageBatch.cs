@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Security.Cryptography;
 using System.Text.Json;
 using SLForge.Host.Loader;
 using SLForge.InProcess;
@@ -85,10 +84,10 @@ public sealed class ManagedPackageBatch
             try
             {
                 EmbeddedScopeSnapshot.CheckDirectory(directory);
-                string manifestPath = Path.Combine(directory, "plugin.json");
+                string manifestPath = Path.Combine(directory, LegacyPackages.ManifestLeaf);
                 try { _ = File.GetAttributes(manifestPath); }
                 catch (FileNotFoundException) { continue; }
-                manifestBytes = EmbeddedScopeSnapshot.ReadStableLeaf(manifestPath, directory, 64 * 1024);
+                manifestBytes = LegacyPackages.ReadManifest(directory);
                 manifest = LegacyPackages.Parse(manifestBytes);
             }
             catch (Exception e) when (IsInputError(e))
@@ -106,20 +105,13 @@ public sealed class ManagedPackageBatch
                 if (manifest.ApiVersion != 1 || !PackageManifest.IsDllName(manifest.EntryAssembly) || manifest.SharedAssemblies is { Length: > 0 })
                     throw new InvalidDataException("This managed package has an unsupported entry, API version or shared assembly requirement.");
                 var extra = Directory.EnumerateFileSystemEntries(directory).FirstOrDefault(path =>
-                    !names.Equals(Path.GetFileName(path), "plugin.json") && !names.Equals(Path.GetFileName(path), manifest.EntryAssembly));
+                    !names.Equals(Path.GetFileName(path), LegacyPackages.ManifestLeaf) && !names.Equals(Path.GetFileName(path), manifest.EntryAssembly));
                 if (extra is not null) throw new InvalidDataException("Legacy package has additional files and needs its original provider.");
-                string manifestHash = Convert.ToHexString(SHA256.HashData(manifestBytes));
-                string imageHash = Convert.ToHexString(SHA256.HashData(EmbeddedScopeSnapshot.ReadStableLeaf(
-                    Path.Combine(directory, manifest.EntryAssembly), directory, EmbeddedManifestReader.MaxImageBytes)));
-                sources.Add(new(claim, () =>
+                var policy = embeddedEnabled ? LegacyPackages.EmbeddedManifestPolicy.RequireAgreement : LegacyPackages.EmbeddedManifestPolicy.Ignore;
+                var openPinnedPackage = LegacyPackages.Pin(directory, manifest, manifestBytes, contracts, pluginContract, policy);
+                sources.Add(new(claim, storage is null ? openPinnedPackage : () => openPinnedPackage() with
                 {
-                    LegacyPackages.ReadPinnedLeaf(directory, "plugin.json", 64 * 1024, manifestHash);
-                    byte[] image = LegacyPackages.ReadPinnedLeaf(directory, manifest.EntryAssembly, EmbeddedManifestReader.MaxImageBytes, imageHash);
-                    var policy = embeddedEnabled ? LegacyPackages.EmbeddedManifestPolicy.RequireAgreement : LegacyPackages.EmbeddedManifestPolicy.Ignore;
-                    return LegacyPackages.Bind(manifest, image, contracts, pluginContract, policy) with
-                    {
-                        Storage = storage?.LegacyStorage(Path.GetFileName(directory))
-                    };
+                    Storage = storage.LegacyStorage(Path.GetFileName(directory))
                 }));
             }
             catch (Exception e) when (IsInputError(e))

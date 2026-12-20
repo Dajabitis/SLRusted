@@ -7,6 +7,9 @@ namespace SLForge.Host.Packages;
 
 public static class LegacyPackages
 {
+    internal const string ManifestLeaf = "plugin.json";
+    private const int MaxManifestBytes = 64 * 1024;
+
     internal enum EmbeddedManifestPolicy { Reject, RequireAgreement, Ignore }
 
     /// <summary>Capture a pinned external-manifest package whose only assembly dependencies are the SDK and framework.</summary>
@@ -15,7 +18,7 @@ public static class LegacyPackages
         ArgumentNullException.ThrowIfNull(pluginContract);
         if (!Path.IsPathFullyQualified(directory)) throw new ArgumentException("Expected an absolute package directory.", nameof(directory));
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        byte[] manifestBytes = ReadPinnedLeaf(root, "plugin.json", 64 * 1024, manifestSha256);
+        byte[] manifestBytes = ReadPinnedLeaf(root, ManifestLeaf, MaxManifestBytes, manifestSha256);
         Manifest manifest = Parse(manifestBytes);
         if (manifest.ApiVersion != 1 || !PackageManifest.IsDllName(manifest.EntryAssembly) ||
             manifest.Dependencies is { Length: > 0 } || manifest.SharedAssemblies is { Length: > 0 })
@@ -25,6 +28,25 @@ public static class LegacyPackages
         return Bind(manifest, image, EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly), pluginContract, EmbeddedManifestPolicy.Reject);
     }
 
+    internal static byte[] ReadManifest(string directory) =>
+        EmbeddedScopeSnapshot.ReadStableLeaf(Path.Combine(directory, ManifestLeaf), directory, MaxManifestBytes);
+
+    // Keep the readable ID claim with the batch, but own both sides of legacy pin verification here.
+    internal static Func<PluginImageSource> Pin(string directory, Manifest manifest, byte[] manifestBytes,
+        IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts, Type pluginContract, EmbeddedManifestPolicy policy)
+    {
+        string entryLeaf = manifest.EntryAssembly;
+        string manifestHash = Digest(manifestBytes);
+        string entryHash = Digest(EmbeddedScopeSnapshot.ReadStableLeaf(
+            Path.Combine(directory, entryLeaf), directory, EmbeddedManifestReader.MaxImageBytes));
+        return () =>
+        {
+            ReadPinnedLeaf(directory, ManifestLeaf, MaxManifestBytes, manifestHash);
+            byte[] image = ReadPinnedLeaf(directory, entryLeaf, EmbeddedManifestReader.MaxImageBytes, entryHash);
+            return Bind(manifest, image, contracts, pluginContract, policy);
+        };
+    }
+
     internal static Manifest Parse(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes, writable: false);
@@ -32,7 +54,7 @@ public static class LegacyPackages
         return PackageManifest.ParseLegacy(reader.ReadToEnd());
     }
 
-    internal static PluginImageSource Bind(Manifest manifest, byte[] image, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
+    private static PluginImageSource Bind(Manifest manifest, byte[] image, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
         Type pluginContract, EmbeddedManifestPolicy policy)
     {
         using var view = new MemoryStream(image, writable: false);
@@ -47,12 +69,14 @@ public static class LegacyPackages
         return PinnedPluginImage.Bind(plan, manifest, pluginContract);
     }
 
-    internal static byte[] ReadPinnedLeaf(string root, string leaf, int limit, string expectedSha256)
+    private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+    private static byte[] ReadPinnedLeaf(string root, string leaf, int limit, string expectedSha256)
     {
         if (expectedSha256 is not { Length: 64 } || !expectedSha256.All(Uri.IsHexDigit))
             throw new ArgumentException("Expected a complete SHA-256 digest.", nameof(expectedSha256));
         byte[] image = EmbeddedScopeSnapshot.ReadStableLeaf(Path.Combine(root, leaf), root, limit);
-        if (!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(SHA256.HashData(image)), expectedSha256))
+        if (!StringComparer.OrdinalIgnoreCase.Equals(Digest(image), expectedSha256))
             throw new InvalidDataException($"Pinned bytes differ for '{leaf}'.");
         return image;
     }
