@@ -45,4 +45,27 @@ Outside that C# table, the same commit changes Rust session logic, read admissio
 - Current host paths are `PluginManager.Activate/UnloadCore/Reload` and `PluginManager.ReloadEmbedded` (in `PluginManager.Embedded.cs`). Assembly/type preparation precedes deactivation. Failed preparation leaves the old instance active. Failed activation may create a **new** instance of old code; application state is not copied.
 - Normal unload removes the instance from the active set, stops owner work, cancels the plugin lifetime, calls `OnDisabled`, clears SDK/native resources and requests ALC unloading. The SDK cannot release an externally held token, global publisher subscription or static reference owned by plugin code.
 - `DeclaredNotificationTests` uses the real example class for old/neighbor/new SDK generations, both ADS spellings, and a late declaration that must fail before addressing any array slot. Its manual SDK lifecycle calls are **not** a manifest-loading, native-host, or ALC collection test. The separate integrated gate must load the actual plugin DLL, reload it and corroborate old-context collection.
-- Source-only: no compiler, fixture, benchmark, server, or generator has run for this casebook. The previously accepted SDK and standalone InFlight results are not acceptance of these new experiments.
+- The SDK-only fixture and the real packaged plugin are distinct scopes. Their measured results are identified below.
+
+## Read a player's position without a process-global game API
+
+A plugin uses its own context. The entity handle belongs to that game instance; a connection ID is not a substitute for its ID and generation.
+
+```csharp
+if (Context.PlayerViews.TryGetEffectiveViewPosition(playerHandle, out var position))
+{
+    // Use this copied System.Numerics.Vector3 while processing the owner's event.
+}
+```
+
+The public surface is [PlayerViews](../../SLForge.SDK/Features/Players/PlayerViews.cs) and [IModuleContext.PlayerViews](../../SLForge.SDK/Plugin/Services.cs). A host without the optional slot returns `false` and a zero vector. A missing, stale or unready **player** also returns `false`; a stale **plugin generation**, a retired host, use on the wrong thread or outside the native read permit is an error. Catching all exceptions as “no position” would erase this distinction.
+
+The trusted host constructs one [game-scoped service binding](../../greenfield/SLForge.Host.Game/NativeGameServices.cs) during startup. It copies a validated typed table, retains an opaque numeric game identity (not a pointer to a world), and supplies each plugin with its lifetime token. A supported read uses one cached managed delegate per game, one typed Cdecl call, two scalar handle fields and a temporary vector; it publishes coordinates only on status 0. No heap allocation is apparent on a successful call, which is not a benchmark claim. New calls are rejected before release via `GameHost.RevokeNativeReads()`; the native issuer must keep the callback code and token valid until that returns. A failed shutdown cannot be treated as permission to release them.
+
+This host deliberately refuses mixed legacy-global native registrations in the same SDK component context: its lifecycle does not implement legacy native unregister for those registrations. A second isolated test component and no-socket domain fixture do not establish safe coexistence with legacy globals in one instance.
+
+## Verified scopes
+
+* `da77935d` on Windows: typed notification 17/17 and diagnostics 4/4. The standalone sample built with the same SDK bytes; the output was a single 5,120-byte plugin DLL, SHA-256 `082adac53b21f2acf05472fe9a0adaa8fe3c378344773b6e9db1c34a43ca2cd5`. Generation-specific SDK cleanup was not assumed from the build.
+* `eb664677` on Windows: that exact package was admitted by embedded manifest, a mismatched alias was rejected before opening a context, and the plugin received ADS notifications. Reload changed generation 1 to 3 while neighbor 2 remained live. Both sample contexts and the neighbor's context were observed collected after their respective retirements. No game server, runtime security isolation or native unregister ACK was tested.
+* The new read path is separate from those results. `--scoped-native-read-semantics` is a controlled interface test; actual Rust gameplay needs the no-socket domain fixture, a real issued game token, live Ready registry, original role state and the public plugin call. No timing from the previous SDK or package test measures read performance.
