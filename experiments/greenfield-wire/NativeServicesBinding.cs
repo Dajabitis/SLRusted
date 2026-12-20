@@ -8,7 +8,8 @@ internal enum BindResult { Ok, BadExtent, UnsupportedMajor, WrongPlatform, Missi
 
 internal static unsafe class NativeServicesBinding
 {
-    // Trusted provider only. Its context and callbacks outlive this generation's last call.
+    // Trusted provider only. The entire advertised buffer is immutable through both header and body copies.
+    // Its context and callbacks outlive this generation's last call.
     internal static BindResult Bind(void* address, nuint extent, out Services services)
     {
         services = default;
