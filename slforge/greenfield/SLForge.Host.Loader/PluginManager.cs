@@ -45,6 +45,7 @@ public readonly record struct ActivePlugin<T>(PluginGeneration Owner, T Instance
 
 public sealed class PluginManager<T> where T : class
 {
+    private const string IdleOwnerRequired = "Lifecycle changes require the idle owner thread.";
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
     private readonly SortedList<string, Prepared> active = new(StringComparer.Ordinal);
     private readonly Dictionary<long, Prepared> pending = new();
@@ -77,10 +78,14 @@ public sealed class PluginManager<T> where T : class
 
     internal void LoadDiscovered(string id, ImmutableArray<string> dependencies, Func<PluginImageSource> open)
     {
-        using var transition = EnterLifecycle();
-        // Keep dependency refusal before pinned I/O; no other lifecycle may change the roster during Open.
+        if (Environment.CurrentManagedThreadId != ownerThread)
+            throw new InvalidOperationException(IdleOwnerRequired);
+        bool wasBusy = currentScope != 0;
+        using var transition = EnterCallbacks();
+        // Preserve qualification before idle-owner refusal, without allowing lifecycle changes during Open.
         RequireLiveDependencies(id, dependencies, discovered: true);
         PluginImageSource source = open();
+        if (wasBusy) throw new InvalidOperationException(IdleOwnerRequired);
         RequireLoadableId(id);
         if (!StringComparer.Ordinal.Equals(source.DeclaredId, id) || source.RequiredIds.IsDefault ||
             !source.RequiredIds.SequenceEqual(dependencies, StringComparer.Ordinal))
@@ -186,7 +191,7 @@ public sealed class PluginManager<T> where T : class
     private ActiveView EnterLifecycle()
     {
         if (Environment.CurrentManagedThreadId != ownerThread || currentScope != 0)
-            throw new InvalidOperationException("Lifecycle changes require the idle owner thread.");
+            throw new InvalidOperationException(IdleOwnerRequired);
         return EnterCallbacks();
     }
 

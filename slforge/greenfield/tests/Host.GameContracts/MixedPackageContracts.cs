@@ -47,6 +47,21 @@ internal static class MixedPackageContracts
                 File.WriteAllBytes(dependent, aim);
             });
 
+        string nested = Scope("reentrant");
+        string nestedChanged = Sidecar(nested, "changed", "external.busy-changed", AdsLeaf, "AdsIdleProbe", ads);
+        Sidecar(nested, "provider", "external.busy-provider", AdsLeaf, "AdsIdleProbe", ads);
+        string nestedBlocked = Sidecar(nested, "dependent", "external.busy-dependent", AdsLeaf, "AdsIdleProbe", ads,
+            "external.busy-provider");
+        CheckReentrant(nested, () =>
+        {
+            foreach (string package in new[] { nestedChanged, nestedBlocked })
+            {
+                string staged = Path.Combine(package, AdsLeaf);
+                Require(File.ReadAllBytes(staged).AsSpan().SequenceEqual(ads), "Only a private staged DLL may be replaced.");
+                File.WriteAllBytes(staged, aim);
+            }
+        });
+
         string dup = Scope("duplicate");
         Flat(dup, AimLeaf, aim);
         Sidecar(dup, "duplicate-sidecar", AimId, AdsLeaf, "AdsIdleProbe", null);
@@ -101,6 +116,34 @@ internal static class MixedPackageContracts
         }
         Require(ReadIds(host).Length == 0, "A loaded package was not retired.");
         Console.WriteLine($"PASS: {Path.GetFileName(scope)} active={ids.Length} refused={refusals.Count}");
+    }
+
+    private static void CheckReentrant(string scope, Action betweenCaptureAndLoad)
+    {
+        int bindCalls = 0;
+        var host = new GameHost((_, _) =>
+        {
+            bindCalls++;
+            throw new InvalidOperationException("Reentrant discovery must never bind a plugin.");
+        }, static (_,_,_) => { }, static (_,_,_) => { });
+        var batch = ManagedPackageBatch.Capture(scope, false, typeof(Plugin));
+        betweenCaptureAndLoad();
+
+        using (var outer = host.Plugins.EnterCallbacks())
+        {
+            var refusals = batch.LoadAvailable(host.Plugins);
+            Require(refusals.Select(refusal => refusal.Id).SequenceEqual(
+                ["external.busy-changed", "external.busy-provider", "external.busy-dependent"]),
+                "Reentrant package refusal order changed.");
+            Require(refusals[0].Reason.Contains("Pinned bytes differ", StringComparison.Ordinal) &&
+                refusals[1].Reason == "Lifecycle changes require the idle owner thread." &&
+                refusals[2].Reason == "Required plugin 'external.busy-provider' was not activated.",
+                "Package qualification must retain precedence over idle-owner refusal.");
+            Require(bindCalls == 0 && outer.Count == 0,
+                "Reentrant discovery activated a package or invalidated the outer callback scope.");
+        }
+        Require(ReadIds(host).Length == 0, "A reentrant discovery package survived refusal.");
+        Console.WriteLine("PASS: reentrant package diagnostics and no activation");
     }
 
     private static string[] ReadIds(GameHost host)
