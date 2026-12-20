@@ -1806,6 +1806,17 @@ impl Host {
         Ok(CallbackGuard(&self.depth))
     }
 
+    /// Invoke a typed, synchronous event adapter under the existing owner and depth guard.
+    ///
+    /// # Safety
+    /// Only call an admitted callback bound to this Host, with its provider retained for the
+    /// whole call. A live guard is necessary for callback-scoped native services.
+    #[cfg(feature = "greenfield-game-interop")]
+    pub unsafe fn with_event_callback<T>(&self, invoke: impl FnOnce() -> T) -> Result<T, String> {
+        let _guard = self.enter_callback()?;
+        Ok(invoke())
+    }
+
     /// Optional queue probe. No game state is published while polling.
     pub fn has_pending_work(&self) -> bool {
         let Some(probe) = &self.pending_work else {

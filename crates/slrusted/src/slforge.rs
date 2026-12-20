@@ -11,6 +11,8 @@ use sl_config::{SlForgeSettings, slforge::ManagedScope};
 use sl_game::doors::Doors;
 use sl_game::players::Players;
 
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod greenfield;
 mod gameplay;
 mod native;
 mod player_view_api;
