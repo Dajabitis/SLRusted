@@ -7,10 +7,10 @@ internal static unsafe partial class Program
 
     private static void DeclaredNotificationTests()
     {
+        NewNotificationsBelongToTheirGeneration();
         NamedNotificationsShareChannels();
         GameProducerAndNamedSubscriptionsShareAds();
         ExamplePluginReleasesOnlyItsGeneration();
-        NewNotificationsBelongToTheirGeneration();
     }
 
     private static void NamedNotificationsShareChannels()
@@ -109,10 +109,11 @@ internal static unsafe partial class Program
 
     private static void NewNotificationsBelongToTheirGeneration()
     {
-        var signal = PluginNotifications.Declare<NotificationProbe>("declared signal");
-        var otherSignal = PluginNotifications.Declare<NotificationProbe>("second signal", publishesInterest: false);
-        var unused = PluginNotifications.Declare<NotificationProbe>("unused signal");
+        var signal = new PluginNotification<NotificationProbe>("declared signal");
+        var otherSignal = new PluginNotification<NotificationProbe>("second signal", publishesInterest: false);
+        var unused = new PluginNotification<NotificationProbe>("unused signal");
         var plugin = new CountingPlugin();
+        Expect<InvalidOperationException>(() => new PluginNotification<NotificationProbe>("too late"));
         var neighbor = new CountingPlugin();
         var scope = (PluginEventSubscriptions)plugin.Events;
         var neighborScope = (PluginEventSubscriptions)neighbor.Events;
