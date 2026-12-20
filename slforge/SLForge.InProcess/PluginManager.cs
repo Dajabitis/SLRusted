@@ -422,8 +422,7 @@ sealed unsafe partial class PluginManager : IDisposable
 
     static Manifest ReadManifest(string directory)
     {
-        return PackageManifest.Validate(JsonSerializer.Deserialize<Manifest>(
-            File.ReadAllText(Path.Combine(directory, "plugin.json")), JsonOptions));
+        return PackageManifest.ParseLegacy(File.ReadAllText(Path.Combine(directory, "plugin.json")));
     }
 
     internal void LoadScopes(string json)

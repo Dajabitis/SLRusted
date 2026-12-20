@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace SLForge.InProcess;
 
 internal sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion,
@@ -5,6 +7,10 @@ internal sealed record Manifest(string Id, string EntryAssembly, string EntryTyp
 
 internal static class PackageManifest
 {
+    private static readonly JsonSerializerOptions LegacyJson = new() { PropertyNameCaseInsensitive = true };
+
+    internal static Manifest ParseLegacy(string json) => Validate(JsonSerializer.Deserialize<Manifest>(json, LegacyJson));
+
     internal static bool IsDllName(string file) =>
         file.IndexOfAny(['/', '\\', ':']) < 0 && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
 

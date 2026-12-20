@@ -122,7 +122,7 @@ internal sealed class EmbeddedScopeSnapshot
                 throw new InvalidDataException($"Embedded scope directory is missing or indirect: {path.FullName}");
     }
 
-    static byte[] ReadStableLeaf(string path, string root, int remainingBytes)
+    internal static byte[] ReadStableLeaf(string path, string root, int remainingBytes)
     {
         path = Path.GetFullPath(path);
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;

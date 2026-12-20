@@ -25,14 +25,6 @@ public static class EmbeddedPackages
         using var entryImage = selected.OpenImage();
         var plan = EmbeddedAssemblyPlan.Create(entryImage, snapshot.Dependencies, contracts);
         EmbeddedScopeSnapshot.VerifyUnchangedEntry(scope, selected);
-        string entryName = selected.Manifest.EntryType;
-        return new PluginImageSource(plan.CreateContext, context =>
-        {
-            Type entryType = plan.LoadEntry(context).GetType(entryName, throwOnError: true)!;
-            if (!pluginContract.IsAssignableFrom(entryType) || entryType.IsAbstract ||
-                entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
-                throw new InvalidDataException("Embedded entry must be a concrete plugin with a public parameterless constructor.");
-            return entryType;
-        }) { DeclaredId = selected.Manifest.Id };
+        return PinnedPluginImage.Bind(plan, selected.Manifest, pluginContract);
     }
 }
