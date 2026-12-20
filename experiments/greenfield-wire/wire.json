@@ -450,6 +450,7 @@
         "opened"
       ]
     ],
+    "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
     "RoundStarted": [
       ["i32", "players_spawned"]
     ],
@@ -711,9 +712,12 @@
 ,
     {"name": "RoundStarted", "payload": "RoundStarted", "required": false, "publishes_interest": false},
     {"name": "RoundEnded", "payload": "RoundEnded", "required": false, "publishes_interest": false},
-    {"name": "RoundRestarted", "shape": "owner_notification", "required": false}
+    {"name": "RoundRestarted", "shape": "owner_notification", "required": false},
+    {"name":"PlayerAdded","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"PlayerJoined","payload":"PlayerIdentityV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "player_arrival": ["PlayerAdded","PlayerJoined"],
     "round_cohort": ["RoundStarted", "RoundEnded", "RoundRestarted"],
     "facility_cohort": [
       "DoorInteracted",

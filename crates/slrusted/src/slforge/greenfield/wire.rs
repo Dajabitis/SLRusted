@@ -440,6 +440,25 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct PlayerIdentityV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+}
+const _: () = {
+    assert!(core::mem::size_of::<PlayerIdentityV1>() == 24);
+    assert!(core::mem::align_of::<PlayerIdentityV1>() == 8);
+    assert!(core::mem::offset_of!(PlayerIdentityV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(PlayerIdentityV1, net_id) == 4);
+    assert!(core::mem::offset_of!(PlayerIdentityV1, player_id) == 8);
+    assert!(core::mem::offset_of!(PlayerIdentityV1, reserved) == 12);
+    assert!(core::mem::offset_of!(PlayerIdentityV1, incarnation) == 16);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct RoomRow {
     pub(crate) world_id: u64,
     pub(crate) index: u32,
@@ -560,9 +579,11 @@ pub(crate) struct Events {
     pub(crate) round_started: Option<unsafe extern "C" fn(*mut c_void, *const RoundStarted) -> i32>,
     pub(crate) round_ended: Option<unsafe extern "C" fn(*mut c_void, *const RoundEnded) -> i32>,
     pub(crate) round_restarted: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub(crate) player_added: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) player_joined: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 144);
+    assert!(core::mem::size_of::<Events>() == 160);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -580,6 +601,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, round_started) == 120);
     assert!(core::mem::offset_of!(Events, round_ended) == 128);
     assert!(core::mem::offset_of!(Events, round_restarted) == 136);
+    assert!(core::mem::offset_of!(Events, player_added) == 144);
+    assert!(core::mem::offset_of!(Events, player_joined) == 152);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

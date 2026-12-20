@@ -249,6 +249,16 @@ internal struct PlayerHealed
     [FieldOffset(28)] internal float HealthAfter;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 24)]
+internal struct PlayerIdentityV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct RoomRow
 {
@@ -328,6 +338,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, RoundStarted*, int> RoundStarted;
     internal delegate* unmanaged[Cdecl]<nint, RoundEnded*, int> RoundEnded;
     internal delegate* unmanaged[Cdecl]<nint, int> RoundRestarted;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PlayerAdded;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PlayerJoined;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

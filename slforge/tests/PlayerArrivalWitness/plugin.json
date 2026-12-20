@@ -1,0 +1,7 @@
+{
+  "apiVersion": 1,
+  "dependencies": [],
+  "entryAssembly": "PlayerArrivalWitness.dll",
+  "entryType": "PlayerArrivalWitness",
+  "id": "witness.local.player-arrival"
+}

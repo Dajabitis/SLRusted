@@ -13,6 +13,11 @@ owner_notification_group! { subscribe_generator_cohort;
     GeneratorActivationStopped, generator_activation_stopped, publish_generator_activation_stopped, project_generator_activation_stopped;
 }
 
+owner_notification_group! { subscribe_player_arrival;
+    PlayerAdded, player_added, publish_player_added, project_player_added;
+    PlayerJoined, player_joined, publish_player_joined, project_player_joined;
+}
+
 owner_notification_group! { subscribe_round_cohort;
     RoundStarted, round_started, publish_round_started, project_round_started;
     RoundEnded, round_ended, publish_round_ended, project_round_ended;

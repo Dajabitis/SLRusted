@@ -1,0 +1,29 @@
+name = "player-arrival-offline"
+seed = 12345
+timeout = 90
+
+[[steps]]
+do = "join"
+bot = 0
+nick = "ArrivalFirst"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "connected"
+
+[[steps]]
+do = "reconnect"
+bot = 0
+nick = "ArrivalReconnect"
+timeout = 40
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "no_duplicate_spawns"
