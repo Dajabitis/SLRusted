@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using SLForge.Host.Loader;
 
@@ -9,6 +10,7 @@ internal static class Program
     {
         ResolutionFailureReleasesTheOpenedContext();
         UnconfirmedRetirementNeverEnablesTheReplacement();
+        CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
     }
 
     private static void ResolutionFailureReleasesTheOpenedContext()
@@ -55,6 +57,63 @@ internal static class Program
         loader.CompleteRetirement(oldOwner!);
         Require(oldUnloads == 1 && replacementUnloads == 1 && oldSession.Retires == 1,
             "Acknowledging the original owner must release that context, without repeating retirement.");
+    }
+
+    private static void CollectibleContextIsReleasedOnlyWithoutOutsideReferences()
+    {
+        WeakReference unreferenced = LoadAndUnload(holdEntry: false, out _);
+        Require(CollectUntilReleased(unreferenced), "Unloaded context remained rooted after the loading frame returned.");
+
+        WeakReference formerlyHeld = ObserveIntentionallyHeldContext();
+        Require(CollectUntilReleased(formerlyHeld), "Context survived after the deliberate external reference went away.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference ObserveIntentionallyHeldContext()
+    {
+        WeakReference context = LoadAndUnload(holdEntry: true, out Type? entry);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Require(context.IsAlive && entry is not null, "A still-held collectible type must keep its context alive.");
+        GC.KeepAlive(entry);
+        return context;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference LoadAndUnload(bool holdEntry, out Type? held)
+    {
+        WeakReference? observed = null;
+        Type? kept = null;
+        var source = new PluginImageSource(
+            () =>
+            {
+                var context = new AssemblyLoadContext("weak-control", isCollectible: true);
+                observed = new WeakReference(context);
+                return context;
+            },
+            context =>
+            {
+                Type type = ResolveProbe(context);
+                if (holdEntry) kept = type;
+                return type;
+            });
+        var loader = new PluginManager<object>((_, _) => new ProbeSession { IsRetired = true });
+        loader.Load("probe", source);
+        loader.Unload("probe");
+        held = kept;
+        return observed ?? throw new InvalidOperationException("No context was created.");
+    }
+
+    private static bool CollectUntilReleased(WeakReference context)
+    {
+        for (int attempt = 0; attempt < 12 && context.IsAlive; attempt++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        return !context.IsAlive;
     }
 
     private static AssemblyLoadContext NewContext(string name, Action unloading)
