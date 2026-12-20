@@ -36,6 +36,7 @@ internal sealed class ManagedEventOwner
     internal GameNotifications Notifications { get; }
     internal GameEventInterest? EventInterest { get; }
     internal bool GeneratorCohortEnabled => installedHost?.GeneratorCohortEnabled == true;
+    internal bool ConnectionOpeningEnabled => installedHost?.ConnectionOpeningEnabled == true;
     internal bool BeforeDamageEnabled => installedHost?.BeforeDamageEnabled == true;
     internal bool FacilityCohortEnabled => installedHost?.FacilityCohortEnabled == true;
     internal bool RoundCohortEnabled => installedHost?.RoundCohortEnabled == true;

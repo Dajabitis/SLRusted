@@ -30,7 +30,7 @@ class ContractTest(unittest.TestCase):
             "notifications": old["notifications"][-1]["name"],
             "services": old["services"][-1]["name"],
         }))["records"]
-        for name in {row["payload"] for row in removed if "payload" in row} - retained_records.keys():
+        for name in {row[key] for row in removed for key in ("payload", "input", "proposal") if key in row} - retained_records.keys():
             del old["records"][name]
         return old
 
@@ -198,10 +198,23 @@ class ContractTest(unittest.TestCase):
         for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
             self.assertEqual(rendered[filename], outputs(old)[filename])
 
+    def test_connection_opening_reserves_one_staged_tail(self):
+        old = self.notification_prefix(31)
+        check_extension(old, self.spec)
+        generated = outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 264", generated["wire.rs"])
+        self.assertIn(b"offset_of!(Events, connection_opening) == 256", generated["wire.rs"])
+        self.assertIn(b"*const ConnectionOpeningInput, *mut ConnectionOpeningProposal", generated["wire.rs"])
+        self.assertIn(b"ConnectionOpening = null,", generated["EventProvider.cs"])
+        old_wire = outputs(old)
+        prefix = {"notifications": "PocketDimensionFailed", "services": "ResolveCommandSender"}
+        for name in ("Wire.cs", "EventProvider.cs"):
+            self.assertEqual(outputs(dict(self.spec, managed_prefix=prefix))[name], old_wire[name])
+
     def test_pocket_post_offer_preserves_all_existing_views(self):
         old = self.notification_prefix(28)
         check_extension(old, self.spec)
-        rendered = outputs(self.spec)
+        rendered = outputs(self.notification_prefix(31))
         names = ["PocketDimensionCaptured", "PocketDimensionEscaped", "PocketDimensionFailed"]
         self.assertEqual(self.spec["event_offers"]["PocketPost"], names)
         self.assertEqual(self.spec["owner_notification_groups"]["pocket_post"], names)

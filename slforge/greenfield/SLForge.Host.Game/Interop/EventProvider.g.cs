@@ -40,6 +40,7 @@ internal static unsafe class EventProvider
         PocketDimensionCaptured = &GameIngress.PocketDimensionCaptured,
         PocketDimensionEscaped = &GameIngress.PocketDimensionEscaped,
         PocketDimensionFailed = &GameIngress.PocketDimensionFailed,
+        ConnectionOpening = null,
     };
 
     internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)

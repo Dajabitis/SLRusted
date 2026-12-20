@@ -26,6 +26,8 @@
     }
   },
   "records": {
+    "ConnectionOpeningInput": [["i32", "connection_id"]],
+    "ConnectionOpeningProposal": [["i32", "cancelled"]],
     "ItemPickedUp": [
       [
         "i32",
@@ -732,7 +734,8 @@
     {"name":"ReloadCancelled","payload":"ReloadPostV1","required":false,"publishes_interest":false},
     {"name":"PocketDimensionCaptured","payload":"PocketCapturePostV1","required":false,"publishes_interest":false},
     {"name":"PocketDimensionEscaped","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
-    {"name":"PocketDimensionFailed","payload":"PlayerIdentityV1","required":false,"publishes_interest":false}
+    {"name":"PocketDimensionFailed","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"ConnectionOpening","shape":"staged_decision","input":"ConnectionOpeningInput","proposal":"ConnectionOpeningProposal","required":false}
   ],
   "owner_notification_groups": {
     "pocket_post": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],

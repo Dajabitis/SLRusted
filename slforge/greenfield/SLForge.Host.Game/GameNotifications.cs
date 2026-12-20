@@ -388,6 +388,51 @@ public sealed class GameNotifications
             },
             "round_restarted", eager: false);
 
+    internal bool ConnectionOpening(int connection, bool cancelled)
+    {
+        const string operation = "connection_opening";
+        using var active = plugins.EnterCallbacks();
+        for (int i = 0, count = active.Count; i < count; i++)
+        {
+            ActivePlugin<Plugin> item = active[i];
+            var plugin = item.Instance;
+            var legacy = plugin.LegacyConnectionOpening;
+            if (legacy is null && !plugin.HasConnectionOpeningSubscribers) continue;
+            var args = new ConnectionOpeningEvent(connection, cancelled);
+            long started = Stopwatch.GetTimestamp();
+            object? previous = SlForgeNative.SubscriptionTag;
+            try
+            {
+                SlForgeNative.SubscriptionTag = item.Owner;
+                plugin.DispatchConnectionOpeningTyped(args);
+                if (legacy is not null)
+                {
+                    bool accepted = args.IsCancelled;
+                    try { legacy(args); }
+                    catch (Exception error)
+                    {
+                        args.RestoreState(accepted);
+                        try { recordFailure(item.Owner.Id, operation, error); }
+                        catch (Exception) { }
+                    }
+                }
+                cancelled |= args.IsCancelled;
+            }
+            catch (Exception error)
+            {
+                try { recordFailure(item.Owner.Id, operation, error); }
+                catch (Exception) { }
+            }
+            finally
+            {
+                SlForgeNative.SubscriptionTag = previous;
+                try { recordCost(item.Owner.Id, operation, started); }
+                catch (Exception) { }
+            }
+        }
+        return cancelled;
+    }
+
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,
         Predicate<Plugin> interested, Action<Plugin, TEvent> publish, string operation, bool eager)
     {

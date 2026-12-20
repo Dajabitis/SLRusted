@@ -90,6 +90,14 @@ public abstract partial class Plugin
 
     internal Action<BeforeDamageEvent>? LegacyBeforeDamage { get; private set; }
 
+    internal Action<ConnectionOpeningEvent>? LegacyConnectionOpening { get; private set; }
+
+    internal void BindConnectionOpeningLegacy()
+    {
+        Action<ConnectionOpeningEvent> handler = OnConnectionOpening;
+        if (handler.Method.DeclaringType != typeof(Plugin)) LegacyConnectionOpening = handler;
+    }
+
     internal void BindBeforeDamageLegacy()
     {
         Action<BeforeDamageEvent> handler = OnBeforeDamage;

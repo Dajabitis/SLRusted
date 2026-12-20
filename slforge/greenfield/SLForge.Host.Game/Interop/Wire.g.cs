@@ -74,6 +74,18 @@ internal struct CommandSenderRow
     [FieldOffset(16)] internal ulong Incarnation;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 4)]
+internal struct ConnectionOpeningInput
+{
+    [FieldOffset(0)] internal int ConnectionId;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 4)]
+internal struct ConnectionOpeningProposal
+{
+    [FieldOffset(0)] internal int Cancelled;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct DoorInteracted
 {
@@ -420,6 +432,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, PocketCapturePostV1*, int> PocketDimensionCaptured;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PocketDimensionEscaped;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> PocketDimensionFailed;
+    internal delegate* unmanaged[Cdecl]<nint, ConnectionOpeningInput*, ConnectionOpeningProposal*, int> ConnectionOpening;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

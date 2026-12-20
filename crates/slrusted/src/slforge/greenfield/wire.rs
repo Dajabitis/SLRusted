@@ -105,6 +105,28 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct ConnectionOpeningInput {
+    pub(crate) connection_id: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ConnectionOpeningInput>() == 4);
+    assert!(core::mem::align_of::<ConnectionOpeningInput>() == 4);
+    assert!(core::mem::offset_of!(ConnectionOpeningInput, connection_id) == 0);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ConnectionOpeningProposal {
+    pub(crate) cancelled: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ConnectionOpeningProposal>() == 4);
+    assert!(core::mem::align_of::<ConnectionOpeningProposal>() == 4);
+    assert!(core::mem::offset_of!(ConnectionOpeningProposal, cancelled) == 0);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct DoorInteracted {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -723,9 +745,10 @@ pub(crate) struct Events {
     pub(crate) pocket_dimension_captured: Option<unsafe extern "C" fn(*mut c_void, *const PocketCapturePostV1) -> i32>,
     pub(crate) pocket_dimension_escaped: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) pocket_dimension_failed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) connection_opening: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionOpeningInput, *mut ConnectionOpeningProposal) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 256);
+    assert!(core::mem::size_of::<Events>() == 264);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -757,6 +780,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, pocket_dimension_captured) == 232);
     assert!(core::mem::offset_of!(Events, pocket_dimension_escaped) == 240);
     assert!(core::mem::offset_of!(Events, pocket_dimension_failed) == 248);
+    assert!(core::mem::offset_of!(Events, connection_opening) == 256);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {

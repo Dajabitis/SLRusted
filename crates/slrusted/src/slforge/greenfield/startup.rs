@@ -146,6 +146,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let pocket_requested = std::env::var_os("SLFORGE_PRIVATE_POCKET_POST")
             .is_some_and(|value| value == "1");
+        let opening_requested = std::env::var_os("SLFORGE_PRIVATE_CONNECTION_OPENING")
+            .is_some_and(|value| value == "1");
         let inventory = serde_json::to_vec(&scopes).map_err(|error| error.to_string())?;
         if inventory.len() > 64 * 1024 {
             return Err("managed scope inventory exceeds 64 KiB".into());
@@ -205,6 +207,9 @@ impl ManagedRuntime {
         }
         if round_requested && !events.has_round_offer() {
             return Err("private Greenfield round cohort requested but its full event prefix is unsupported".into());
+        }
+        if opening_requested && (events.bytes < 264 || events.connection_opening.is_none()) {
+            return Err("explicit Greenfield ConnectionOpening unsupported: expected negotiated >=264 and non-null +256".into());
         }
         if events.player_healed.is_some() {
             let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
@@ -311,6 +316,14 @@ impl ManagedRuntime {
             unsafe { events::subscribe_pocket_post(&mut self.routes, bus, self.callbacks.view(),
                 &events, self.events.token(), &scope) }?;
         }
+        if opening_requested && !self.sealed_empty_roster {
+            let route = unsafe {
+                super::connection_opening::subscribe(
+                    bus, self.callbacks.view(), &events, self.events.token(), scope.clone(),
+                )
+            }?;
+            self.routes.push(route);
+        }
         self.bound = Some(events);
         Ok(())
     }
@@ -318,6 +331,14 @@ impl ManagedRuntime {
     #[cfg(test)]
     pub(in crate::slforge) fn before_damage_probe_offer(&self) -> Option<(u32, bool, bool)> {
         self.bound.as_ref().map(|table| (table.bytes, table.before_damage.is_some(), table.item_dropped.is_some()))
+    }
+
+    #[cfg(test)]
+    pub(in crate::slforge) fn connection_opening_test_offer(&self) -> Option<(u32, bool, bool)> {
+        self.bound.as_ref().map(|table| (table.bytes,
+            table.connection_opening.is_some(),
+            table.pocket_dimension_captured.is_some() && table.pocket_dimension_escaped.is_some()
+                && table.pocket_dimension_failed.is_some()))
     }
 
     pub(in crate::slforge) fn routes_label(&self) -> &'static str {

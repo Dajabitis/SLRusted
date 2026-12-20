@@ -7,6 +7,9 @@ mod commands;
 mod command_wire;
 mod events;
 mod before_damage_probe;
+mod connection_opening;
+#[cfg(test)]
+pub(super) use connection_opening::take_injected as take_connection_opening_injections;
 #[cfg(test)]
 pub(super) use before_damage_probe::take_before_damage_crossings;
 #[cfg(test)]
