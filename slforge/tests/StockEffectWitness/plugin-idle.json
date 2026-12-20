@@ -1,0 +1,1 @@
+{"id": "witness.local.stock-effect", "apiVersion": 1, "dependencies": [], "entryAssembly": "StockEffectWitness.dll", "entryType": "StockEffectIdleWitness"}
