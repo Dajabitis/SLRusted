@@ -1,0 +1,127 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using SLForge.Greenfield.Game;
+using SLForge.Greenfield.Wire;
+using SLForge.Host.Game;
+
+namespace SLForge.Greenfield.GameContracts;
+
+internal static unsafe class EmptyRosterContracts
+{
+    internal static void Run(string scope)
+    {
+        VerifyLifecycleGates();
+        VerifyRefusedPackages(scope);
+        Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
+    }
+
+    private static void VerifyLifecycleGates()
+    {
+        const nint token = 8611;
+        Check(Proof(token) == 0, "Unknown owner returned a proof.");
+        GameHost mutable = NewHost();
+        ManagedEventOwner.Attach(token, mutable.Notifications);
+        Check(Proof(token) == 0, "An ad hoc owner sealed a mutable roster.");
+        mutable.Plugins.Load("idle", Program.CreateProbeSource(typeof(ToggleHealedProbe)));
+        mutable.Plugins.Unload("idle");
+        Check(ManagedEventOwner.Retire(token) == GameOwnerStatus.Ok, "Mutable owner did not retire.");
+
+        const nint fresh = 8612;
+        GameHost host = NewHost();
+        var owner = ManagedEventOwner.BeginStart(fresh, host, new NativePluginCost());
+        Check(Proof(fresh) == 0, "Unfinished startup returned a proof.");
+        owner.CompleteStart();
+        Check(Proof(fresh) == 0, "Host without bound costs returned a proof.");
+        BindCosts(fresh);
+        Check(Task.Run(() => Proof(fresh)).GetAwaiter().GetResult() == 0, "Cross-thread proof was accepted.");
+        using (var view = host.Plugins.EnterCallbacks())
+            Check(Proof(fresh) == 0, "An active roster scope returned a proof.");
+        Check(ManagedEventOwner.TryEnter(fresh, out var entered), "Could not enter installed owner.");
+        try { Check(Proof(fresh) == 0, "A live event lease returned a proof."); }
+        finally { entered!.Exit(); }
+
+        Check(Proof(fresh) == WireProof.SealedEmptyRoster && Proof(fresh) == WireProof.SealedEmptyRoster, "Stable empty proof missing.");
+        try
+        {
+            host.Plugins.Load("late", Program.CreateProbeSource(typeof(ToggleHealedProbe)));
+            throw new InvalidDataException("A later load invalidated the proof.");
+        }
+        catch (InvalidOperationException failure) when (failure.Message.Contains("sealed", StringComparison.Ordinal)) { }
+        Check(ManagedEventOwner.StopHost(fresh) == GameOwnerStatus.Ok && Proof(fresh) == 0, "A stale proof survived stop.");
+
+        const nint next = 8613;
+        GameHost live = NewHost();
+        var active = ManagedEventOwner.BeginStart(next, live, new NativePluginCost());
+        live.Plugins.Load("idle", Program.CreateProbeSource(typeof(ToggleHealedProbe)));
+        active.CompleteStart();
+        BindCosts(next);
+        Check(Proof(next) == 0, "An idle plugin could later subscribe, but its route was lost.");
+        live.Plugins.Unload("idle");
+        Check(Proof(next) == 0, "A previously populated owner was reclassified as empty at startup.");
+        Check(ManagedEventOwner.StopHost(next) == GameOwnerStatus.Ok, "New host did not stop.");
+    }
+
+    private static void VerifyRefusedPackages(string root)
+    {
+        if (!Path.IsPathFullyQualified(root) || Path.Exists(root)) throw new ArgumentException("Expected a fresh scope.", nameof(root));
+        string plugins = Path.Combine(root, "plugins");
+        var manifest = new { id = "refused.same", apiVersion = 1, entryAssembly = "Probe.dll", entryType = typeof(ToggleHealedProbe).FullName };
+        foreach (string folder in new[] { "duplicate-a", "duplicate-b" })
+        {
+            string path = Directory.CreateDirectory(Path.Combine(plugins, folder)).FullName;
+            File.Copy(typeof(ToggleHealedProbe).Assembly.Location, Path.Combine(path, "Probe.dll"));
+            File.WriteAllBytes(Path.Combine(path, "plugin.json"), JsonSerializer.SerializeToUtf8Bytes(manifest));
+        }
+        string configs = Directory.CreateDirectory(Path.Combine(root, "configs")).FullName;
+        string data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+        byte[] inventory = JsonSerializer.SerializeToUtf8Bytes(new[] { new { plugins, dependencies = Array.Empty<string>(), configs, data } });
+        const nint token = 8614;
+        Services services = new() { Bytes = (uint)sizeof(Services), Major = Services.ContractMajor };
+        delegate* unmanaged[Cdecl]<nint, nint, void*, nuint, byte*, nuint, int> start = &GameIngress.StartGameHost;
+        using var errors = new StringWriter();
+        TextWriter previous = Console.Error;
+        try
+        {
+            Console.SetError(errors);
+            fixed (byte* bytes = inventory)
+                Check(start(token, 8615, &services, services.Bytes, bytes, (nuint)inventory.Length) == 0, "Configured startup failed.");
+        }
+        finally { Console.SetError(previous); previous.Write(errors.ToString()); }
+        string[] refusals = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Check(refusals.Length == 2 && refusals.All(line => line.Contains("refused 'refused.same'", StringComparison.Ordinal)) &&
+            refusals.Any(line => line.Contains("duplicate-a", StringComparison.Ordinal)) &&
+            refusals.Any(line => line.Contains("duplicate-b", StringComparison.Ordinal)), "Expected both duplicate refusals.");
+        BindCosts(token);
+        Events table = default;
+        delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+        Check(get(token, &table, (nuint)sizeof(Events)) == 0 && table.FirearmAdsChanged != null && table.TrySealEmptyRoster != null,
+            "The cold proof or ordinary ADS route disappeared.");
+        Check(table.TrySealEmptyRoster(token) == WireProof.SealedEmptyRoster, "Refused packages were mistaken for active generations.");
+        Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok, "Refused-only owner did not stop.");
+        Check(table.TrySealEmptyRoster(token) == 0, "A stale negotiated callback returned a proof.");
+    }
+
+    private static GameHost NewHost() => new(ManagedNotificationSession.Bind, static (_, _, _) => { }, static (_, _, _) => { });
+
+    private static int Proof(nint token)
+    {
+        delegate* unmanaged[Cdecl]<nint, int> callback = &GameIngress.TrySealEmptyRoster;
+        return callback(token);
+    }
+
+    private static void BindCosts(nint token)
+    {
+        delegate* unmanaged[Cdecl]<nint, nuint, delegate* unmanaged[Cdecl]<nuint, byte*, int, byte*, int, ulong, void>, int> bind =
+            &GameIngress.SetGameCostSink;
+        Check(bind(token, (nuint)token + 1, &IgnoreCost) == 0, "Cost binding failed.");
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void IgnoreCost(nuint token, byte* plugin, int pluginBytes, byte* operation, int operationBytes, ulong nanoseconds) { }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidDataException(message);
+    }
+}

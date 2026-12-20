@@ -78,6 +78,7 @@ internal static unsafe class HealedInterestContracts
             Need(First != rejectNext, "The injected nonzero ACK was not consumed.");
             Expect();
             Need(CountActive(one) == 0, "Retiring plugin remained callable.");
+            Need(!one.Plugins.TrySealEmptyRoster(), "An unacknowledged generation was mistaken for a permanently empty roster.");
             try { one.Plugins.CompleteRetirement(generation); throw new InvalidDataException("Released before a successful retry."); }
             catch (InvalidOperationException) { }
             Need(flush(First) == 0, "Owner poll did not retry failed interest removal.");

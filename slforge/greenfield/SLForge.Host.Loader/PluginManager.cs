@@ -49,6 +49,7 @@ public sealed class PluginManager<T> where T : class
     private readonly SortedList<string, Prepared> active = new(StringComparer.Ordinal);
     private readonly Dictionary<long, Prepared> pending = new();
     private readonly Func<PluginGeneration, Type, IPluginSession<T>> bind;
+    private bool sealedEmpty;
     private long nextGeneration;
     private long nextScope;
     private long currentScope;
@@ -58,9 +59,19 @@ public sealed class PluginManager<T> where T : class
         this.bind = bind ?? throw new ArgumentNullException(nameof(bind));
     }
 
+    /// <summary>Promise that this idle, empty roster will reject every future load. A new host gets a new roster.</summary>
+    public bool TrySealEmptyRoster()
+    {
+        if (Environment.CurrentManagedThreadId != ownerThread || currentScope != 0 || active.Count != 0 || pending.Count != 0)
+            return false;
+        sealedEmpty = true;
+        return true;
+    }
+
     public void Load(string id, PluginImageSource source)
     {
         using var transition = EnterLifecycle();
+        if (sealedEmpty) throw new InvalidOperationException("This empty plugin roster is sealed.");
         if (string.IsNullOrWhiteSpace(id) || active.ContainsKey(id) || HasPending(id))
             throw new InvalidOperationException("Missing, active, or retiring plugin ID.");
         Activate(Prepare(id, source));

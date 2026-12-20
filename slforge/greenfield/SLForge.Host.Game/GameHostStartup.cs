@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SLForge.Greenfield.Wire;
 using SLForge.Host.Game;
 using SLForge.Host.Packages;
 using SLForge.SDK.Plugin;
@@ -37,11 +38,7 @@ public static unsafe partial class GameIngress
             var refused = batch.LoadAvailable(host.Plugins);
             foreach (var item in refused)
                 Log($"refused '{item.Id ?? "<unknown>"}' in '{item.Origin}': {item.Reason}");
-            if (host.Plugins.HasPendingRetirements)
-                throw new InvalidOperationException("An unsuccessful plugin activation still owns resources.");
-            int activeCount;
-            using (var active = host.Plugins.EnterCallbacks()) activeCount = active.Count;
-            reservation.CompleteStart();
+            int activeCount = reservation.CompleteStart();
             Log($"started: {activeCount} active, {refused.Count} refused.", information: true);
             return (int)GameOwnerStatus.Ok;
         }
@@ -79,6 +76,19 @@ public static unsafe partial class GameIngress
             LogError("cost binding failed", failure);
             return (int)GameOwnerStatus.InternalError;
         }
+    }
+
+    /// <summary>Prove once at startup that no plugin can become active on this installed host.</summary>
+    /// <remarks>Any unrecognized result means that the caller must keep its normal event route.</remarks>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static int TrySealEmptyRoster(nint eventToken)
+    {
+        try
+        {
+            return ManagedEventOwner.Lookup(eventToken, out var owner) == GameOwnerStatus.Ok && owner!.TrySealEmptyRoster()
+                ? WireProof.SealedEmptyRoster : 0;
+        }
+        catch (Exception) { return 0; }
     }
 
     /// <summary>Close admission, retire this host's actual generations, revoke native services, then release its token.</summary>

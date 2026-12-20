@@ -20,6 +20,7 @@ internal sealed class ManagedEventOwner
     private readonly GameHost? installedHost;
     private readonly NativePluginCost? costs;
     private bool starting;
+    private bool startedEmpty;
     private bool stopping;
 
     private ManagedEventOwner(GameNotifications notifications, GameHost? host, NativePluginCost? costs)
@@ -80,6 +81,9 @@ internal sealed class ManagedEventOwner
         return true;
     }
 
+    internal bool TrySealEmptyRoster() =>
+        startedEmpty && depth == 0 && installedHost is not null && ReadyForEvents && installedHost.Plugins.TrySealEmptyRoster();
+
     internal unsafe GameOwnerStatus BindCosts(nuint costToken, delegate* unmanaged[Cdecl]<nuint, byte*, int, byte*, int, ulong, void> sink)
     {
         if (costs is null) return GameOwnerStatus.UnknownOwner;
@@ -87,10 +91,16 @@ internal sealed class ManagedEventOwner
         return costs.Bind(costToken, sink);
     }
 
-    internal void CompleteStart()
+    internal int CompleteStart()
     {
-        if (!starting || closing) throw new InvalidOperationException("Host startup was interrupted.");
+        if (!starting || closing || installedHost is null) throw new InvalidOperationException("Host startup was interrupted.");
+        if (installedHost.Plugins.HasPendingRetirements)
+            throw new InvalidOperationException("An unsuccessful plugin activation still owns resources.");
+        using var active = installedHost.Plugins.EnterCallbacks();
+        int count = active.Count;
+        startedEmpty = count == 0;
         starting = false;
+        return count;
     }
 
     internal void AbortStart()

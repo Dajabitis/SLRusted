@@ -35,6 +35,11 @@ internal static unsafe partial class Program
             MixedPackageContracts.Run(args);
             return;
         }
+        if (args is ["--empty-roster", var scope])
+        {
+            EmptyRosterContracts.Run(scope);
+            return;
+        }
         if (args is ["--scoped-native-read-semantics"])
         {
             VerifyScopedNativeReadSemantics();
