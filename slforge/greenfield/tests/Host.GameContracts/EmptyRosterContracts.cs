@@ -15,6 +15,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyArrivalRetiredOffer();
         VerifyScp914RetiredOffer();
         VerifyItemLifecycleRetiredOffer();
+        VerifyPocketRetiredOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
     }
@@ -210,6 +211,57 @@ internal static unsafe class EmptyRosterContracts
             offer.ReloadCompleted(token, reload) == (int)status &&
             offer.ReloadCancelled(token, reload) == (int)status,
             $"Unexpected item lifecycle callback status, expected {status}");
+    }
+
+    private static void VerifyPocketRetiredOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_POCKET_POST";
+        const nint token = 8620;
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8621, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            Events shortOffer = default, offer = default;
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Check(get(token, &shortOffer, 255) == 0 && shortOffer.Bytes == 56 &&
+                shortOffer.PocketDimensionCaptured == null && shortOffer.PocketDimensionFailed == null,
+                "Partial Pocket offer advertised");
+            Check(get(token, &offer, (nuint)sizeof(Events)) == 0 && offer.Bytes == 256 &&
+                offer.PocketDimensionCaptured != null && offer.PocketDimensionEscaped != null &&
+                offer.PocketDimensionFailed != null && offer.ReloadStarted == null,
+                "Full isolated Pocket offer not live");
+            PlayerIdentityV1 subject = new() { ConnectionId = 3, NetId = 4, PlayerId = 5, Incarnation = 6 };
+            PocketCapturePostV1 capture = new() { Victim = subject, Attacker = new() { ConnectionId = -1, NetId = 1 } };
+            PlayerIdentityV1 malformed = subject;
+            malformed.Reserved = 1;
+            Check(offer.PocketDimensionCaptured(token, &capture) == (int)NotificationStatus.InvalidInput &&
+                offer.PocketDimensionEscaped(token, &malformed) == (int)NotificationStatus.InvalidInput &&
+                offer.PocketDimensionFailed(token, &malformed) == (int)NotificationStatus.InvalidInput,
+                "Malformed absent actor or subject accepted");
+            capture.Attacker = new() { ConnectionId = -1 };
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Pocket owner did not retire");
+            attached = false;
+            Check(offer.PocketDimensionCaptured(token, &capture) == (int)NotificationStatus.HostError &&
+                offer.PocketDimensionEscaped(token, &subject) == (int)NotificationStatus.HostError &&
+                offer.PocketDimensionFailed(token, &subject) == (int)NotificationStatus.HostError,
+                "A copied Pocket pointer accepted a valid row after owner retirement");
+            Console.WriteLine("PASS: retired Pocket post offer rejects all three copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
     }
 
     private static void VerifyRefusedPackages(string root)
