@@ -1,4 +1,10 @@
 // Derived from wire.json; projection and admission remain hand-written.
+owner_notification_group! { subscribe_facility_cohort;
+    DoorInteracted, door_interacted, publish_door_interacted, project_door_interacted;
+    ElevatorUsed, elevator_used, publish_elevator_used, project_elevator_used;
+    LockerToggled, locker_toggled, publish_locker_toggled, project_locker_toggled;
+}
+
 owner_notification_group! { subscribe_generator_cohort;
     GeneratorStarted, generator_started, publish_generator_started, project_generator_started;
     GeneratorEngaged, generator_engaged, publish_generator_engaged, project_generator_engaged;

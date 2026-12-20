@@ -84,6 +84,20 @@ public abstract partial class Plugin
     internal Action<GeneratorActivationStoppedEvent>? LegacyGeneratorActivationStopped { get; private set; }
 
     // Called only during opted-in Greenfield generation activation; no hot-path reflection.
+    internal Action<DoorInteractedEvent>? LegacyDoorInteracted { get; private set; }
+    internal Action<ElevatorUsedEvent>? LegacyElevatorUsed { get; private set; }
+    internal Action<LockerToggledEvent>? LegacyLockerToggled { get; private set; }
+
+    internal void BindFacilityLegacy()
+    {
+        Action<DoorInteractedEvent> handler0 = OnDoorInteracted;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyDoorInteracted = handler0;
+        Action<ElevatorUsedEvent> handler1 = OnElevatorUsed;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyElevatorUsed = handler1;
+        Action<LockerToggledEvent> handler2 = OnLockerToggled;
+        if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyLockerToggled = handler2;
+    }
+
     internal void BindGeneratorLegacy()
     {
         Action<GeneratorStartedEvent> handler0 = OnGeneratorStarted;
@@ -560,7 +574,7 @@ public abstract partial class Plugin
 
     /// <summary>
     /// Starts asynchronous work whose first segment runs on the owner thread.
-    /// Continuations after incomplete awaits run on the thread pool — post back
+    /// Continuations after incomplete awaits run on the thread pool вЂ” post back
     /// through this method (or <see cref="TryPostToOwner"/>) before touching live
     /// game state again. Prefer <c>ConfigureAwait(false)</c> inside such work.
     /// Never block on the returned task from the owner thread: it needs a later drain.

@@ -64,6 +64,29 @@ internal struct BeforeDamageProposal
     [FieldOffset(8)] internal int Cancelled;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct DoorInteracted
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint DoorNetId;
+    [FieldOffset(28)] internal int ColliderId;
+    [FieldOffset(32)] internal int Opened;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct ElevatorUsed
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint ElevatorNetId;
+    [FieldOffset(28)] internal int ColliderId;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 8)]
 internal struct EntityHandle
 {
@@ -167,6 +190,19 @@ internal struct ItemPickedUp
     [FieldOffset(56)] internal int Cause;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+internal struct LockerToggled
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint LockerNetId;
+    [FieldOffset(28)] internal uint Chamber;
+    [FieldOffset(32)] internal int ColliderId;
+    [FieldOffset(36)] internal int Opened;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct PlayerHealed
 {
@@ -210,6 +246,9 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, GeneratorUnlocked*, int> GeneratorUnlocked;
     internal delegate* unmanaged[Cdecl]<nint, GeneratorDoorToggled*, int> GeneratorDoorToggled;
     internal delegate* unmanaged[Cdecl]<nint, GeneratorActivationStopped*, int> GeneratorActivationStopped;
+    internal delegate* unmanaged[Cdecl]<nint, DoorInteracted*, int> DoorInteracted;
+    internal delegate* unmanaged[Cdecl]<nint, ElevatorUsed*, int> ElevatorUsed;
+    internal delegate* unmanaged[Cdecl]<nint, LockerToggled*, int> LockerToggled;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

@@ -212,6 +212,42 @@ fn project_generator_activation_stopped(event: &sl_plugin_api::GeneratorActivati
     }
 }
 
+fn project_door_interacted(event: &sl_plugin_api::DoorInteracted) -> wire::DoorInteracted {
+    wire::DoorInteracted {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        door_net_id: event.door_net_id,
+        collider_id: event.collider_id,
+        opened: i32::from(event.opened),
+    }
+}
+
+fn project_elevator_used(event: &sl_plugin_api::ElevatorUsed) -> wire::ElevatorUsed {
+    wire::ElevatorUsed {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        elevator_net_id: event.elevator_net_id,
+        collider_id: event.collider_id,
+    }
+}
+
+fn project_locker_toggled(event: &sl_plugin_api::LockerToggled) -> wire::LockerToggled {
+    wire::LockerToggled {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        locker_net_id: event.locker_net_id,
+        chamber: event.chamber,
+        collider_id: event.collider_id,
+        opened: i32::from(event.opened),
+    }
+}
+
 // Only the typed, mechanically identical shell is generated: native projectors
 // are written above, and startup owns capability, stage and lifetime policy.
 macro_rules! owner_notification_group {
@@ -223,7 +259,7 @@ macro_rules! owner_notification_group {
                 context: *mut c_void,
                 event: &sl_plugin_api::$ty,
             ) -> Result<(), String> {
-                let Some(notify) = events.$slot else { return Err("unsupported generator callback".into()) };
+                let Some(notify) = events.$slot else { return Err(concat!("unsupported notification callback: ", stringify!($slot)).into()) };
                 let value = $project(event);
                 // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
                 unsafe { forward_notification(callbacks, notify, context, &value, stringify!($slot)) }

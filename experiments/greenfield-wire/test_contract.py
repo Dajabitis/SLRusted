@@ -12,6 +12,34 @@ class ContractTest(unittest.TestCase):
     def setUp(self):
         self.spec = read(Path(__file__).with_name("wire.json"))
 
+    def prefix_before_facility(self):
+        old = copy.deepcopy(self.spec)
+        del old["owner_notification_groups"]["facility_cohort"]
+        for row in old["notifications"][11:]:
+            del old["records"][row["payload"]]
+        old["notifications"] = old["notifications"][:11]
+        return old
+
+    def test_facility_tail_keeps_order_layout_and_interest_unchanged(self):
+        old = self.prefix_before_facility()
+        check_extension(old, self.spec)
+        output = outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 120", output["wire.rs"])
+        self.assertEqual(self.spec["owner_notification_groups"]["facility_cohort"],
+                         ["DoorInteracted", "ElevatorUsed", "LockerToggled"])
+        for name, rust, slot, offsets, size in [
+            ("DoorInteracted", "door_interacted", 96, [0,4,8,16,24,28,32], 40),
+            ("ElevatorUsed", "elevator_used", 104, [0,4,8,16,24,28], 32),
+            ("LockerToggled", "locker_toggled", 112, [0,4,8,16,24,28,32,36], 40),
+        ]:
+            self.assertEqual(layout(self.spec["records"][name]), (offsets, size, 8))
+            self.assertIn(f"offset_of!(Events, {rust}) == {slot}".encode(), output["wire.rs"])
+            self.assertNotIn(f"{name} = ".encode(), output["Wire.cs"])
+        prefix = dict(self.spec, managed_prefix={"notifications": "GeneratorActivationStopped",
+                                                 "services": "SetEventInterestWord"})
+        for name in ("Wire.cs", "EventProvider.cs"):
+            self.assertEqual(outputs(prefix)[name], outputs(old)[name])
+
     def prefix_before_generators(self):
         old = copy.deepcopy(self.spec)
         del old["owner_notification_groups"]
@@ -22,8 +50,9 @@ class ContractTest(unittest.TestCase):
 
     def test_generator_group_is_typed_append_only_and_not_published_interest(self):
         old = self.prefix_before_generators()
+        historical = self.prefix_before_facility()
         check_extension(old, self.spec)
-        generated, previous = outputs(self.spec), outputs(old)
+        generated, previous = outputs(historical), outputs(old)
         prefix = dict(self.spec, managed_prefix={"notifications": "ItemDropped", "services": "SetEventInterestWord"})
         for name in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(prefix)[name], previous[name])
@@ -31,8 +60,8 @@ class ContractTest(unittest.TestCase):
         self.assertIn(b"size_of::<Events>() == 96", generated["wire.rs"])
         route_names = ("GeneratorStarted", "GeneratorEngaged", "GeneratorUnlocked",
                        "GeneratorDoorToggled", "GeneratorActivationStopped")
-        self.assertEqual(tuple(row["name"] for row in self.spec["notifications"][6:]), route_names)
-        for row, name, pos in zip(self.spec["notifications"][6:], route_names, range(56, 97, 8)):
+        self.assertEqual(tuple(row["name"] for row in historical["notifications"][6:]), route_names)
+        for row, name, pos in zip(historical["notifications"][6:], route_names, range(56, 97, 8)):
             self.assertEqual(row, {"name": name, "payload": name, "required": False, "publishes_interest": False})
             self.assertIn(f"*const {name}) -> i32".encode(), generated["wire.rs"])
             self.assertIn(f"== {pos});".encode(), generated["wire.rs"])
@@ -51,10 +80,11 @@ class ContractTest(unittest.TestCase):
             "Wire.cs": "fc3f7c58ca7b0cd048649f90913759238e124592f31feaafea747b7ea3469ae6",
             "EventProvider.cs": "59ada0682c78aa070fb2c03355d7300a12d4e87b665571991308b84333eb04db",
         }
-        original = copy.deepcopy(self.spec)
+        historical = self.prefix_before_facility()
+        original = copy.deepcopy(historical)
         del original["owner_notification_groups"]
         check_extension(original, self.spec)
-        with_glue, without_glue = outputs(self.spec), outputs(original)
+        with_glue, without_glue = outputs(historical), outputs(original)
         self.assertEqual(set(with_glue) - set(without_glue), {"notification_routes.rs"})
         for name, digest in frozen.items():
             self.assertEqual(with_glue[name], without_glue[name])
@@ -63,7 +93,7 @@ class ContractTest(unittest.TestCase):
         self.assertIn("owner_notification_group! { subscribe_generator_cohort;", lines)
         slots = self.spec["owner_notification_groups"]["generator_cohort"]
         self.assertEqual([line.split(",")[0].strip() for line in lines[2:-1]], slots)
-        self.assertEqual(with_glue, outputs(copy.deepcopy(self.spec)))
+        self.assertEqual(with_glue, outputs(copy.deepcopy(historical)))
 
     def test_owner_glue_fails_closed_before_generating_unreviewed_order_or_shape(self):
         def changed(names):
@@ -73,7 +103,7 @@ class ContractTest(unittest.TestCase):
 
         rows = self.spec["owner_notification_groups"]["generator_cohort"]
         for names, error in [
-            (["DoorInteracted"], "unknown or duplicate"),
+            (["NotAssigned"], "unknown or duplicate"),
             (["BeforeDamage"], "optional non-interest"),
             (["ItemPickedUp"], "optional non-interest"),
             (["ItemDropped"], "optional non-interest"),

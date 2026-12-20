@@ -130,6 +130,39 @@ public sealed class GameNotifications
             "generator_activation_stopped", eager: false);
     }
 
+    internal void DoorInteracted(PlayerIncarnationIdentity player, uint door_net_id, int collider_id, bool opened) =>
+        Deliver((player, door_net_id, collider_id, opened),
+            static s => new DoorInteractedEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation, s.door_net_id, s.collider_id, s.opened),
+            static plugin => plugin.LegacyDoorInteracted is not null || plugin.HasDoorInteractedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchDoorInteractedTyped(value);
+                plugin.LegacyDoorInteracted?.Invoke(value);
+            },
+            "door_interacted", eager: false);
+
+    internal void ElevatorUsed(PlayerIncarnationIdentity player, uint elevator_net_id, int collider_id) =>
+        Deliver((player, elevator_net_id, collider_id),
+            static s => new ElevatorUsedEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation, s.elevator_net_id, s.collider_id),
+            static plugin => plugin.LegacyElevatorUsed is not null || plugin.HasElevatorUsedSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchElevatorUsedTyped(value);
+                plugin.LegacyElevatorUsed?.Invoke(value);
+            },
+            "elevator_used", eager: false);
+
+    internal void LockerToggled(PlayerIncarnationIdentity player, uint locker_net_id, uint chamber, int collider_id, bool opened) =>
+        Deliver((player, locker_net_id, chamber, collider_id, opened),
+            static s => new LockerToggledEvent(s.player.ConnectionId, s.player.NetId, s.player.PlayerId, s.player.Incarnation, s.locker_net_id, s.chamber, s.collider_id, s.opened),
+            static plugin => plugin.LegacyLockerToggled is not null || plugin.HasLockerToggledSubscribers,
+            static (plugin, value) =>
+            {
+                plugin.DispatchLockerToggledTyped(value);
+                plugin.LegacyLockerToggled?.Invoke(value);
+            },
+            "locker_toggled", eager: false);
+
     private void Deliver<TState, TEvent>(TState state, Func<TState, TEvent> makePayload,
         Predicate<Plugin> interested, Action<Plugin, TEvent> publish, string operation, bool eager)
     {
