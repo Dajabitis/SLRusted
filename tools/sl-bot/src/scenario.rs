@@ -612,6 +612,7 @@ impl Runner {
                     Err("round restart did not complete".into())
                 }
             }
+            "arrival_repeat_add_player" => self.arrival_repeat_add_player(step),
             "reconnect" => {
                 let nick = step
                     .opt_str("nick")
@@ -855,6 +856,34 @@ impl Runner {
             Err(format!(
                 "door {net_id} did not open (permissions or distance?)"
             ))
+        }
+    }
+
+    // Arrival regression only: resend the stock handshake request on the same live peer.
+    fn arrival_repeat_add_player(&mut self, step: &Step) -> Result<(), String> {
+        let deadline = Instant::now() + self.capped(step.step_timeout(10.0));
+        let old_log = self.server.log_text();
+        let bot = self.bot(step.bot)?;
+        let net = bot.net_id;
+        if net == 0 || !bot.world.spawn_finished || bot.disconnected.is_some() {
+            return Err("duplicate AddPlayer needs a fully joined live bot".into());
+        }
+        bot.send_messages(&[mirror_proto::Message::AddPlayer.encode()]);
+        loop {
+            self.poll_bots()?;
+            let bot = self.bot(step.bot)?;
+            if bot.net_id != net || bot.disconnected.is_some() {
+                return Err("duplicate AddPlayer changed or disconnected the live bot".into());
+            }
+            let log = self.server.log_text();
+            let delta = log.strip_prefix(old_log.as_str()).ok_or("server log was replaced")?;
+            if delta.lines().any(|line| line.contains(" asked for a second player")) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("server did not reject the repeated AddPlayer".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 

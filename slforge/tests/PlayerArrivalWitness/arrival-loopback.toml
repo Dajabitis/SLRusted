@@ -13,6 +13,11 @@ bot = 0
 check = "connected"
 
 [[steps]]
+do = "arrival_repeat_add_player"
+bot = 0
+timeout = 10
+
+[[steps]]
 do = "reconnect"
 bot = 0
 nick = "ArrivalReconnect"
