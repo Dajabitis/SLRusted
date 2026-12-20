@@ -459,6 +459,7 @@
     "ItemSelectedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["u32","previous_serial"],["i32","previous_type"]],
     "ItemRemovedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","cause"],["u32","reserved_tail"]],
     "AttachmentChangedPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["u32","old_code"],["u32","new_code"]],
+    "CustomEffectPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u64","instance_generation"],["f32","intensity"],["f32","remaining"],["i32","cause"],["u32","type_bytes"]],
     "ItemUseCompletedV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["u64","instance_generation"],["u64","type_generation"],["u32","type_bytes"],["u32","state_bytes"]],
     "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
     "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
@@ -755,9 +756,12 @@
     {"name":"WarheadLeverToggled","payload":"WarheadLeverPostV1","required":false,"publishes_interest":false},
     {"name":"WarheadPanelUnlocked","payload":"WarheadUnlockPostV1","required":false,"publishes_interest":false},
     {"name":"IntercomUsageStarted","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
-    {"name":"IntercomUsageEnded","shape":"owner_notification","required":false}
+    {"name":"IntercomUsageEnded","shape":"owner_notification","required":false},
+    {"name":"CustomEffectApplied","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false},
+    {"name":"CustomEffectRemoved","shape":"borrowed_utf8","payload":"CustomEffectPostV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "custom_effect_post": ["CustomEffectApplied","CustomEffectRemoved"],
     "intercom_post": ["IntercomUsageStarted","IntercomUsageEnded"],
     "warhead_post": ["WarheadStarted","WarheadDetonated","WarheadCancelled","WarheadLeverToggled","WarheadPanelUnlocked"],
     "item_use_completed": ["ItemUseCompleted"],
@@ -781,6 +785,7 @@
     ]
   },
   "event_offers": {
+    "CustomEffectPost": ["CustomEffectApplied","CustomEffectRemoved"],
     "Generator": [
       "GeneratorStarted",
       "GeneratorEngaged",

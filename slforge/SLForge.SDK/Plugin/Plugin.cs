@@ -168,6 +168,17 @@ public abstract partial class Plugin
 
     internal Action<ItemUseCompletedEvent>? LegacyItemUseCompleted { get; private set; }
 
+    internal Action<CustomEffectAppliedEvent>? LegacyCustomEffectApplied { get; private set; }
+    internal Action<CustomEffectRemovedEvent>? LegacyCustomEffectRemoved { get; private set; }
+
+    internal void BindCustomEffectPostLegacy()
+    {
+        Action<CustomEffectAppliedEvent> handler0 = OnCustomEffectApplied;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyCustomEffectApplied = handler0;
+        Action<CustomEffectRemovedEvent> handler1 = OnCustomEffectRemoved;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyCustomEffectRemoved = handler1;
+    }
+
     internal void BindItemUseCompletedLegacy()
     {
         Action<ItemUseCompletedEvent> handler = OnItemUseCompleted;
@@ -736,7 +747,7 @@ public abstract partial class Plugin
 
     /// <summary>
     /// Starts asynchronous work whose first segment runs on the owner thread.
-    /// Continuations after incomplete awaits run on the thread pool Р Р†Р вЂљРІР‚Сњ post back
+    /// Continuations after incomplete awaits run on the thread pool Р В Р вЂ Р В РІР‚С™Р Р†Р вЂљРЎСљ post back
     /// through this method (or <see cref="TryPostToOwner"/>) before touching live
     /// game state again. Prefer <c>ConfigureAwait(false)</c> inside such work.
     /// Never block on the returned task from the owner thread: it needs a later drain.

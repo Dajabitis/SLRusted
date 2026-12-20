@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -56,6 +56,25 @@ class ContractTest(unittest.TestCase):
             malformed["event_offers"]["Scp914Post"] = replacement
             with self.assertRaises(ValueError):
                 outputs(malformed)
+
+    def test_custom_effect_post_preserves_360_and_borrows_one_utf8_span(self):
+        old = self.notification_prefix(44)
+        check_extension(old, self.spec)
+        prior, new = outputs(old), outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 360", prior["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 376", new["wire.rs"])
+        self.assertIn(b"offset_of!(Events, custom_effect_applied) == 360", new["wire.rs"])
+        self.assertIn(b"offset_of!(Events, custom_effect_removed) == 368", new["wire.rs"])
+        self.assertIn(b"CustomEffectPostV1, *const u8) -> i32", new["wire.rs"])
+        self.assertEqual(layout(self.spec["records"]["CustomEffectPostV1"]),
+                         ([0, 4, 8, 12, 16, 24, 32, 36, 40, 44], 48, 8))
+        for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
+            self.assertEqual(prior[filename], new[filename])
+        for member in ("CustomEffectApplied", "CustomEffectRemoved"):
+            cut = copy.deepcopy(self.spec)
+            cut["event_offers"]["CustomEffectPost"].remove(member)
+            with self.assertRaises(ValueError):
+                validate(cut)
 
     def test_before_custom_effect_preserves_296_and_is_reserved_by_default(self):
         old = self.notification_prefix(36)
@@ -90,7 +109,7 @@ class ContractTest(unittest.TestCase):
     def test_intercom_preserves_previous_wire_and_uses_no_payload_end(self):
         old = self.notification_prefix(42)
         check_extension(old, self.spec)
-        prior, new = outputs(old), outputs(self.spec)
+        prior, new = outputs(old), outputs(self.notification_prefix(44))
         self.assertIn(b"size_of::<Events>() == 344", prior["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 360", new["wire.rs"])
         self.assertIn(b"offset_of!(Events, intercom_usage_started) == 344", new["wire.rs"])

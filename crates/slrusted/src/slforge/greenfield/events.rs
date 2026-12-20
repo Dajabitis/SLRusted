@@ -362,6 +362,38 @@ fn project_item_use_completed(event: &sl_plugin_api::ItemUseCompleted)
        if state.is_empty() { std::ptr::null() } else { state.as_ptr() })
 }
 
+fn project_custom_effect_applied(event: &sl_plugin_api::CustomEffectApplied) -> (wire::CustomEffectPostV1, *const u8) {
+    let id = event.type_id.as_bytes();
+    (wire::CustomEffectPostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        instance_generation: event.instance_generation,
+        intensity: event.intensity,
+        remaining: event.duration,
+        cause: 0,
+        type_bytes: u32::try_from(id.len()).unwrap_or(u32::MAX),
+    }, id.as_ptr())
+}
+
+fn project_custom_effect_removed(event: &sl_plugin_api::CustomEffectRemoved) -> (wire::CustomEffectPostV1, *const u8) {
+    let id = event.type_id.as_bytes();
+    (wire::CustomEffectPostV1 {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        reserved: 0,
+        incarnation: event.player_incarnation,
+        instance_generation: event.instance_generation,
+        intensity: 0.0,
+        remaining: 0.0,
+        cause: event.cause,
+        type_bytes: u32::try_from(id.len()).unwrap_or(u32::MAX),
+    }, id.as_ptr())
+}
+
 fn project_item_use_started(event: &sl_plugin_api::ItemUseStarted) -> wire::ItemUsePostV1 {
     wire::ItemUsePostV1 {
         connection_id: event.connection_id,
@@ -504,6 +536,13 @@ fn project_round_ended(event: &sl_plugin_api::RoundEnded) -> wire::RoundEnded {
 }
 
 macro_rules! owner_notification_body {
+    ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident, borrowed_utf8) => {{
+        let (value, bytes) = $project($event);
+        // SAFETY: the live owner and the borrowed event/stack row cover this synchronous call.
+        let status = $callbacks.with_call(|| unsafe { $notify($context, &value, bytes) })?;
+        if status == wire::NotificationStatus::Ok as i32 { Ok(()) }
+        else { Err(format!("managed {} failed: {status}", stringify!($slot))) }
+    }};
     ($callbacks:ident, $notify:ident, $context:ident, $event:ident, $slot:ident, $project:ident, borrowed_utf8_pair) => {{
         let (value, first, second) = $project($event);
         // SAFETY: the live owner and the borrowed event/stack row cover this call.

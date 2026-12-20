@@ -45,6 +45,7 @@ internal sealed class ManagedEventOwner
     internal bool Scp914PostEnabled => installedHost?.Scp914PostEnabled == true;
     internal bool IntercomPostEnabled => installedHost?.IntercomPostEnabled == true;
     internal bool WarheadPostEnabled => installedHost?.WarheadPostEnabled == true;
+    internal bool CustomEffectPostEnabled => installedHost?.CustomEffectPostEnabled == true;
     internal bool ItemUseCompletedEnabled => installedHost?.ItemUseCompletedEnabled == true;
     internal bool InventoryStatePostEnabled => installedHost?.InventoryStatePostEnabled == true;
     internal bool ItemLifecyclePostEnabled => installedHost?.ItemLifecyclePostEnabled == true;

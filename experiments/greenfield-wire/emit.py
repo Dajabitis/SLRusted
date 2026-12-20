@@ -114,7 +114,7 @@ def validate(spec):
                 require("DecisionStatus" in statuses, "staged decision needs DecisionStatus")
                 require(row.get("required") is False, "staged decision must be optional")
                 require(row.get("input") != row.get("proposal"), "staged decision needs distinct input and proposal")
-            elif group == "notifications" and row.get("shape") == "borrowed_utf8_pair":
+            elif group == "notifications" and row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair"}:
                 parameters, keys = ("payload",), {"shape", "payload", "publishes_interest"}
                 require(row.get("required") is False and row.get("publishes_interest") is False,
                         "borrowed notification must be optional and non-publishing")
@@ -198,7 +198,7 @@ def owner_groups(spec):
 
 
 def render_owner_routes(groups, notifications):
-    borrowed = {row["name"] for row in notifications if row.get("shape") == "borrowed_utf8_pair"}
+    borrowed = {row["name"]: row["shape"] for row in notifications if row.get("shape") in {"borrowed_utf8", "borrowed_utf8_pair"}}
     owner_only = {row["name"] for row in notifications if row.get("shape") == "owner_notification"}
     lines = ["// Derived from wire.json; projection and admission remain hand-written."]
     for name, members in sorted(groups.items()):
@@ -207,7 +207,7 @@ def render_owner_routes(groups, notifications):
             rust = snake(slot)
             projector = "" if slot in owner_only else f", project_{rust}"
             if slot in borrowed:
-                projector += ", borrowed_utf8_pair"
+                projector += f", {borrowed[slot]}"
             lines.append(f"    {slot}, {rust}, publish_{rust}{projector};")
         lines.extend(["}", ""])
     return "\n".join(lines).encode("utf-8")
@@ -405,6 +405,9 @@ def render_tables(spec):
                 if row["shape"] == "staged_decision_utf8":
                     ra = f'*const {row["input"]}, *const u8, i32, *mut {row["proposal"]}'
                     ca = f'{row["input"]}*, byte*, int, {row["proposal"]}*'
+            elif row.get("shape") == "borrowed_utf8":
+                ra = f'*const {row["payload"]}, *const u8'
+                ca = f'{row["payload"]}*, byte*'
             elif row.get("shape") == "borrowed_utf8_pair":
                 ra = f'*const {row["payload"]}, *const u8, *const u8'
                 ca = f'{row["payload"]}*, byte*, byte*'

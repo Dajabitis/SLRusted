@@ -253,6 +253,32 @@ public sealed class GameNotifications
                 plugin.LegacyPocketDimensionFailed?.Invoke(payload);
             }, "pocket_dimension_failed", eager: false);
 
+    internal void CustomEffectApplied(CustomEffectPostV1 value, string type) =>
+        Deliver((value, type), static row =>
+        {
+            var v = row.value;
+            return new CustomEffectAppliedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation,
+                row.type, v.InstanceGeneration, v.Intensity, v.Remaining);
+        }, static plugin => plugin.LegacyCustomEffectApplied is not null || plugin.HasCustomEffectAppliedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchCustomEffectAppliedTyped(payload);
+                plugin.LegacyCustomEffectApplied?.Invoke(payload);
+            }, "custom_effect_applied", eager: false);
+
+    internal void CustomEffectRemoved(CustomEffectPostV1 value, string type) =>
+        Deliver((value, type), static row =>
+        {
+            var v = row.value;
+            return new CustomEffectRemovedEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation,
+                row.type, v.InstanceGeneration, (CustomEffectRemovedCause)v.Cause);
+        }, static plugin => plugin.LegacyCustomEffectRemoved is not null || plugin.HasCustomEffectRemovedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchCustomEffectRemovedTyped(payload);
+                plugin.LegacyCustomEffectRemoved?.Invoke(payload);
+            }, "custom_effect_removed", eager: false);
+
     internal void ItemUseCompleted(ItemUseCompletedV1 value, string? id, string? snapshot) =>
         Deliver((value, id, snapshot), static v => new ItemUseCompletedEvent(v.value.ConnectionId,
                 v.value.NetId, v.value.PlayerId, v.value.Incarnation, v.value.Serial,

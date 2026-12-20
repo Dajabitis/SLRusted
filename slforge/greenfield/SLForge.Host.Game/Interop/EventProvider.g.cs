@@ -53,7 +53,17 @@ internal static unsafe class EventProvider
         WarheadPanelUnlocked = &GameIngress.WarheadPanelUnlocked,
         IntercomUsageStarted = &GameIngress.IntercomUsageStarted,
         IntercomUsageEnded = &GameIngress.IntercomUsageEnded,
+        CustomEffectApplied = &GameIngress.CustomEffectApplied,
+        CustomEffectRemoved = &GameIngress.CustomEffectRemoved,
     };
+
+    internal static nuint OfferCustomEffectPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 376) return 376;
+        events.CustomEffectApplied = null;
+        events.CustomEffectRemoved = null;
+        return 0;
+    }
 
     internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)
     {

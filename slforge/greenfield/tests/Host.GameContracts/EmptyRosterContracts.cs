@@ -20,6 +20,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyWarheadOffer();
         VerifyIntercomOffer();
         VerifyItemCompletedOffer();
+        VerifyCustomEffectPostOffer();
         VerifyBeforeCustomEffectOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
@@ -538,6 +539,59 @@ internal static unsafe class EmptyRosterContracts
             Check(offer.ItemUseCompleted(token, &row, null, null) == (int)NotificationStatus.HostError,
                 "Retired completion pointer admitted a valid vanilla row");
             Console.WriteLine("PASS: completion short/full offer, bounded malformed data and retired scope");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyCustomEffectPostOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_CUSTOM_EFFECT_POST";
+        const nint token = 8650;
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8651, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 375) == 0 && offer.Bytes == 56 &&
+                offer.CustomEffectApplied == null && offer.CustomEffectRemoved == null,
+                "Partial custom effect post offer accepted");
+            Check(get(token, &offer, 376) == 0 && offer.Bytes == 376 &&
+                offer.CustomEffectApplied != null && offer.CustomEffectRemoved != null &&
+                offer.IntercomUsageEnded == null && offer.BeforeCustomEffectApplied == null,
+                "Full isolated custom effect post offer missing or enabling predecessors");
+            byte* bytes = stackalloc byte[129];
+            new Span<byte>(bytes, 129).Fill((byte)'a');
+            var row = new CustomEffectPostV1 { ConnectionId = 1, InstanceGeneration = 3, TypeBytes = 129 };
+            int bad = (int)NotificationStatus.InvalidInput;
+            Check(offer.CustomEffectApplied(token, &row, bytes) == bad, "Oversized effect id accepted");
+            row.TypeBytes = 1;
+            row.Cause = 6;
+            Check(offer.CustomEffectRemoved(token, &row, bytes) == bad, "Unknown removal reason accepted");
+            row.Cause = 0;
+            bytes[0] = 0xff;
+            Check(offer.CustomEffectApplied(token, &row, bytes) == bad, "Invalid UTF-8 accepted");
+            bytes[0] = (byte)'a';
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Custom effect post scope did not retire");
+            attached = false;
+            Check(offer.CustomEffectApplied(token, &row, bytes) == (int)NotificationStatus.HostError &&
+                offer.CustomEffectRemoved(token, &row, bytes) == (int)NotificationStatus.HostError,
+                "Retired owner accepted an otherwise valid post fact");
+            Console.WriteLine("PASS: custom effect post short/full offer, bounded input and copied retirement");
         }
         finally
         {

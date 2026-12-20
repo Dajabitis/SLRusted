@@ -154,6 +154,35 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct CustomEffectPostV1 {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) reserved: u32,
+    pub(crate) incarnation: u64,
+    pub(crate) instance_generation: u64,
+    pub(crate) intensity: f32,
+    pub(crate) remaining: f32,
+    pub(crate) cause: i32,
+    pub(crate) type_bytes: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<CustomEffectPostV1>() == 48);
+    assert!(core::mem::align_of::<CustomEffectPostV1>() == 8);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, connection_id) == 0);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, net_id) == 4);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, player_id) == 8);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, reserved) == 12);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, incarnation) == 16);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, instance_generation) == 24);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, intensity) == 32);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, remaining) == 36);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, cause) == 40);
+    assert!(core::mem::offset_of!(CustomEffectPostV1, type_bytes) == 44);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct CustomEffectProposal {
     pub(crate) intensity: f32,
     pub(crate) duration: f32,
@@ -928,9 +957,11 @@ pub(crate) struct Events {
     pub(crate) warhead_panel_unlocked: Option<unsafe extern "C" fn(*mut c_void, *const WarheadUnlockPostV1) -> i32>,
     pub(crate) intercom_usage_started: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
     pub(crate) intercom_usage_ended: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub(crate) custom_effect_applied: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
+    pub(crate) custom_effect_removed: Option<unsafe extern "C" fn(*mut c_void, *const CustomEffectPostV1, *const u8) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 360);
+    assert!(core::mem::size_of::<Events>() == 376);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -975,6 +1006,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, warhead_panel_unlocked) == 336);
     assert!(core::mem::offset_of!(Events, intercom_usage_started) == 344);
     assert!(core::mem::offset_of!(Events, intercom_usage_ended) == 352);
+    assert!(core::mem::offset_of!(Events, custom_effect_applied) == 360);
+    assert!(core::mem::offset_of!(Events, custom_effect_removed) == 368);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1012,6 +1045,11 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_custom_effect_post_offer(&self) -> bool {
+        self.bytes >= 376
+            && self.custom_effect_applied.is_some()
+            && self.custom_effect_removed.is_some()
+    }
     pub(crate) fn has_generator_offer(&self) -> bool {
         self.bytes >= 96
             && self.generator_started.is_some()

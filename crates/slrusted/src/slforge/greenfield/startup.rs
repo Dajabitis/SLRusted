@@ -148,6 +148,8 @@ impl ManagedRuntime {
             .is_some_and(|value| value == "1");
         let item_use_completed_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_USE_COMPLETED")
             .is_some_and(|value| value == "1");
+        let custom_effect_post_requested = std::env::var_os("SLFORGE_PRIVATE_CUSTOM_EFFECT_POST")
+            .is_some_and(|value| value == "1");
         let inventory_state_requested = std::env::var_os("SLFORGE_PRIVATE_INVENTORY_STATE_POST")
             .is_some_and(|value| value == "1");
         let item_lifecycle_requested = std::env::var_os("SLFORGE_PRIVATE_ITEM_LIFECYCLE_POST")
@@ -214,6 +216,9 @@ impl ManagedRuntime {
         }
         if item_use_completed_requested && !events.has_item_use_completed_offer() {
             return Err("private Greenfield item use completed requested but its full event prefix is unsupported".into());
+        }
+        if custom_effect_post_requested && !events.has_custom_effect_post_offer() {
+            return Err("private Greenfield custom effect post cohort requested but its full event prefix is unsupported".into());
         }
         if inventory_state_requested && !events.has_inventory_state_post_offer() {
             return Err("private Greenfield inventory state post cohort requested but its full event prefix is unsupported".into());
@@ -340,6 +345,11 @@ impl ManagedRuntime {
         if item_use_completed_requested {
             // SAFETY: verified complete table, exact owner and live routes scope.
             unsafe { events::subscribe_item_use_completed(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
+        }
+        if custom_effect_post_requested {
+            // SAFETY: verified full table and the exact installed owner scope.
+            unsafe { events::subscribe_custom_effect_post(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         if inventory_state_requested {

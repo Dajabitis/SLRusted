@@ -100,6 +100,21 @@ internal struct ConnectionOpeningProposal
     [FieldOffset(0)] internal int Cancelled;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 48)]
+internal struct CustomEffectPostV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal ulong InstanceGeneration;
+    [FieldOffset(32)] internal float Intensity;
+    [FieldOffset(36)] internal float Remaining;
+    [FieldOffset(40)] internal int Cause;
+    [FieldOffset(44)] internal uint TypeBytes;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 16)]
 internal struct CustomEffectProposal
 {
@@ -534,6 +549,8 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, WarheadUnlockPostV1*, int> WarheadPanelUnlocked;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> IntercomUsageStarted;
     internal delegate* unmanaged[Cdecl]<nint, int> IntercomUsageEnded;
+    internal delegate* unmanaged[Cdecl]<nint, CustomEffectPostV1*, byte*, int> CustomEffectApplied;
+    internal delegate* unmanaged[Cdecl]<nint, CustomEffectPostV1*, byte*, int> CustomEffectRemoved;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }
