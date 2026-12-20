@@ -88,6 +88,23 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct CommandSenderRow {
+    pub(crate) handle: EntityHandle,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+}
+const _: () = {
+    assert!(core::mem::size_of::<CommandSenderRow>() == 24);
+    assert!(core::mem::align_of::<CommandSenderRow>() == 8);
+    assert!(core::mem::offset_of!(CommandSenderRow, handle) == 0);
+    assert!(core::mem::offset_of!(CommandSenderRow, net_id) == 8);
+    assert!(core::mem::offset_of!(CommandSenderRow, player_id) == 12);
+    assert!(core::mem::offset_of!(CommandSenderRow, incarnation) == 16);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct DoorInteracted {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -553,15 +570,17 @@ pub(crate) struct Services {
     pub(crate) list_rooms: Option<unsafe extern "C" fn(*mut c_void, *mut RoomRow, i32, *mut i32) -> i32>,
     pub(crate) list_doors: Option<unsafe extern "C" fn(*mut c_void, *mut DoorRow, i32, *mut i32) -> i32>,
     pub(crate) list_pickups: Option<unsafe extern "C" fn(*mut c_void, *mut PickupRow, i32, *mut i32) -> i32>,
+    pub(crate) resolve_command_sender: Option<unsafe extern "C" fn(*mut c_void, i32, u64, *mut CommandSenderRow) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Services>() == 56);
+    assert!(core::mem::size_of::<Services>() == 64);
     assert!(core::mem::offset_of!(Services, try_get_effective_view_position) == 8);
     assert!(core::mem::offset_of!(Services, set_event_interest_word) == 16);
     assert!(core::mem::offset_of!(Services, list_player_roster) == 24);
     assert!(core::mem::offset_of!(Services, list_rooms) == 32);
     assert!(core::mem::offset_of!(Services, list_doors) == 40);
     assert!(core::mem::offset_of!(Services, list_pickups) == 48);
+    assert!(core::mem::offset_of!(Services, resolve_command_sender) == 56);
 };
 impl Services {
     pub(crate) fn has_required(&self) -> bool {

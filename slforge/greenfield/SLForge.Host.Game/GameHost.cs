@@ -29,6 +29,7 @@ public sealed class GameHost
             EventInterest = new GameEventInterest(Plugins, native, recordFailure);
         Notifications = new GameNotifications(Plugins, recordCost, recordFailure);
         OwnerWork = new OwnerWorkPump(Plugins, recordCost, recordFailure);
+        Commands = new(Plugins);
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
@@ -52,4 +53,5 @@ public sealed class GameHost
     internal bool GeneratorCohortEnabled { get; }
     internal bool FacilityCohortEnabled { get; }
     internal OwnerWorkPump OwnerWork { get; }
+    internal GameCommandDispatcher Commands { get; }
 }

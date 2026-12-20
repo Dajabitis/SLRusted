@@ -1,198 +1,845 @@
 {
   "major": 1,
   "statuses": {
-    "NotificationStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
-    "DecisionStatus": {"Ok": 0, "InvalidInput": 1, "HostError": 2},
-    "ReadStatus": {"Ok": 0, "ContextRejected": 1, "Unavailable": 2, "InvalidArgument": 3, "BufferTooSmall": 4, "HostError": 5},
-    "InterestStatus": {"Ok": 0, "UnknownOwner": 1, "InvalidArgument": 3}
+    "NotificationStatus": {
+      "Ok": 0,
+      "InvalidInput": 1,
+      "HostError": 2
+    },
+    "DecisionStatus": {
+      "Ok": 0,
+      "InvalidInput": 1,
+      "HostError": 2
+    },
+    "ReadStatus": {
+      "Ok": 0,
+      "ContextRejected": 1,
+      "Unavailable": 2,
+      "InvalidArgument": 3,
+      "BufferTooSmall": 4,
+      "HostError": 5
+    },
+    "InterestStatus": {
+      "Ok": 0,
+      "UnknownOwner": 1,
+      "InvalidArgument": 3
+    }
   },
   "records": {
     "ItemPickedUp": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "serial"],
-      ["i32", "item_type"],
-      ["u32", "pickup_net_id"],
-      ["u32", "previous_serial"],
-      ["i32", "previous_type"],
-      ["i32", "source"],
-      ["i32", "from_locker"],
-      ["i32", "reason"],
-      ["i32", "cause"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "serial"
+      ],
+      [
+        "i32",
+        "item_type"
+      ],
+      [
+        "u32",
+        "pickup_net_id"
+      ],
+      [
+        "u32",
+        "previous_serial"
+      ],
+      [
+        "i32",
+        "previous_type"
+      ],
+      [
+        "i32",
+        "source"
+      ],
+      [
+        "i32",
+        "from_locker"
+      ],
+      [
+        "i32",
+        "reason"
+      ],
+      [
+        "i32",
+        "cause"
+      ]
     ],
     "FirearmAdsChanged": [
-      ["u64", "incarnation"],
-      ["i32", "connection"],
-      ["u32", "net"],
-      ["i32", "player"],
-      ["i32", "item_type"],
-      ["u16", "serial"],
-      ["u8", "aimed"],
-      ["u8", "reserved"]
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "i32",
+        "connection"
+      ],
+      [
+        "u32",
+        "net"
+      ],
+      [
+        "i32",
+        "player"
+      ],
+      [
+        "i32",
+        "item_type"
+      ],
+      [
+        "u16",
+        "serial"
+      ],
+      [
+        "u8",
+        "aimed"
+      ],
+      [
+        "u8",
+        "reserved"
+      ]
     ],
     "PlayerHealed": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["f32", "amount"],
-      ["f32", "health_after"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "f32",
+        "amount"
+      ],
+      [
+        "f32",
+        "health_after"
+      ]
     ],
     "BeforeDamageInput": [
-      ["u64", "victim_incarnation"],
-      ["u64", "attacker_incarnation"],
-      ["i32", "victim"],
-      ["u32", "victim_net_id"],
-      ["i32", "victim_player_id"],
-      ["i32", "attacker"],
-      ["u32", "attacker_net_id"],
-      ["i32", "attacker_player_id"],
-      ["i32", "has_attacker"],
-      ["i32", "kind_tag"],
-      ["i32", "translation"],
-      ["i32", "victim_role"],
-      ["i32", "victim_is_scp"],
-      ["i32", "victim_god_mode"]
+      [
+        "u64",
+        "victim_incarnation"
+      ],
+      [
+        "u64",
+        "attacker_incarnation"
+      ],
+      [
+        "i32",
+        "victim"
+      ],
+      [
+        "u32",
+        "victim_net_id"
+      ],
+      [
+        "i32",
+        "victim_player_id"
+      ],
+      [
+        "i32",
+        "attacker"
+      ],
+      [
+        "u32",
+        "attacker_net_id"
+      ],
+      [
+        "i32",
+        "attacker_player_id"
+      ],
+      [
+        "i32",
+        "has_attacker"
+      ],
+      [
+        "i32",
+        "kind_tag"
+      ],
+      [
+        "i32",
+        "translation"
+      ],
+      [
+        "i32",
+        "victim_role"
+      ],
+      [
+        "i32",
+        "victim_is_scp"
+      ],
+      [
+        "i32",
+        "victim_god_mode"
+      ]
     ],
     "BeforeDamageProposal": [
-      ["f64", "damage"],
-      ["i32", "cancelled"]
+      [
+        "f64",
+        "damage"
+      ],
+      [
+        "i32",
+        "cancelled"
+      ]
     ],
     "ItemDropped": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "serial"],
-      ["i32", "item_type"],
-      ["u32", "pickup_net_id"],
-      ["i32", "reason"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "serial"
+      ],
+      [
+        "i32",
+        "item_type"
+      ],
+      [
+        "u32",
+        "pickup_net_id"
+      ],
+      [
+        "i32",
+        "reason"
+      ]
     ],
     "GeneratorStarted": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "generator_net_id"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ]
     ],
     "GeneratorEngaged": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "generator_net_id"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ]
     ],
     "GeneratorUnlocked": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "generator_net_id"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ]
     ],
     "GeneratorDoorToggled": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "generator_net_id"],
-      ["i32", "opened"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ],
+      [
+        "i32",
+        "opened"
+      ]
     ],
     "GeneratorActivationStopped": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "generator_net_id"],
-      ["i32", "via_cancel_button"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "generator_net_id"
+      ],
+      [
+        "i32",
+        "via_cancel_button"
+      ]
     ],
     "DoorInteracted": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "door_net_id"],
-      ["i32", "collider_id"],
-      ["i32", "opened"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "door_net_id"
+      ],
+      [
+        "i32",
+        "collider_id"
+      ],
+      [
+        "i32",
+        "opened"
+      ]
     ],
     "ElevatorUsed": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "elevator_net_id"],
-      ["i32", "collider_id"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "elevator_net_id"
+      ],
+      [
+        "i32",
+        "collider_id"
+      ]
     ],
     "LockerToggled": [
-      ["i32", "connection_id"],
-      ["u32", "net_id"],
-      ["i32", "player_id"],
-      ["u64", "incarnation"],
-      ["u32", "locker_net_id"],
-      ["u32", "chamber"],
-      ["i32", "collider_id"],
-      ["i32", "opened"]
+      [
+        "i32",
+        "connection_id"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ],
+      [
+        "u32",
+        "locker_net_id"
+      ],
+      [
+        "u32",
+        "chamber"
+      ],
+      [
+        "i32",
+        "collider_id"
+      ],
+      [
+        "i32",
+        "opened"
+      ]
     ],
     "EntityHandle": [
-      ["u32", "id"],
-      ["u32", "generation"]
+      [
+        "u32",
+        "id"
+      ],
+      [
+        "u32",
+        "generation"
+      ]
     ],
     "Vec3f": [
-      ["f32", "x"],
-      ["f32", "y"],
-      ["f32", "z"]
+      [
+        "f32",
+        "x"
+      ],
+      [
+        "f32",
+        "y"
+      ],
+      [
+        "f32",
+        "z"
+      ]
     ],
     "Vec4f": [
-      ["f32", "x"], ["f32", "y"], ["f32", "z"], ["f32", "w"]
+      [
+        "f32",
+        "x"
+      ],
+      [
+        "f32",
+        "y"
+      ],
+      [
+        "f32",
+        "z"
+      ],
+      [
+        "f32",
+        "w"
+      ]
     ],
     "RosterRow": [
-      ["EntityHandle", "handle"], ["u32", "net_id"], ["i32", "player_id"]
+      [
+        "EntityHandle",
+        "handle"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ]
     ],
     "RoomRow": [
-      ["u64", "world_id"], ["u32", "index"], ["i32", "name"], ["i32", "zone"],
-      ["i32", "has_light"], ["Vec3f", "position"], ["u32", "reserved"]
+      [
+        "u64",
+        "world_id"
+      ],
+      [
+        "u32",
+        "index"
+      ],
+      [
+        "i32",
+        "name"
+      ],
+      [
+        "i32",
+        "zone"
+      ],
+      [
+        "i32",
+        "has_light"
+      ],
+      [
+        "Vec3f",
+        "position"
+      ],
+      [
+        "u32",
+        "reserved"
+      ]
     ],
     "DoorRow": [
-      ["EntityHandle", "handle"], ["u32", "component"], ["i32", "room"],
-      ["i32", "target_open"], ["u32", "locks"], ["i32", "card_required"],
-      ["i32", "damageable"], ["Vec3f", "position"]
+      [
+        "EntityHandle",
+        "handle"
+      ],
+      [
+        "u32",
+        "component"
+      ],
+      [
+        "i32",
+        "room"
+      ],
+      [
+        "i32",
+        "target_open"
+      ],
+      [
+        "u32",
+        "locks"
+      ],
+      [
+        "i32",
+        "card_required"
+      ],
+      [
+        "i32",
+        "damageable"
+      ],
+      [
+        "Vec3f",
+        "position"
+      ]
     ],
     "PickupRow": [
-      ["EntityHandle", "handle"], ["i32", "item_type"], ["u32", "serial"],
-      ["Vec3f", "position"], ["Vec4f", "rotation"], ["i32", "locked"], ["i32", "saved_ammo"]
+      [
+        "EntityHandle",
+        "handle"
+      ],
+      [
+        "i32",
+        "item_type"
+      ],
+      [
+        "u32",
+        "serial"
+      ],
+      [
+        "Vec3f",
+        "position"
+      ],
+      [
+        "Vec4f",
+        "rotation"
+      ],
+      [
+        "i32",
+        "locked"
+      ],
+      [
+        "i32",
+        "saved_ammo"
+      ]
+    ],
+    "CommandSenderRow": [
+      [
+        "EntityHandle",
+        "handle"
+      ],
+      [
+        "u32",
+        "net_id"
+      ],
+      [
+        "i32",
+        "player_id"
+      ],
+      [
+        "u64",
+        "incarnation"
+      ]
     ]
   },
   "notifications": [
-    {"name": "ItemPickedUp", "payload": "ItemPickedUp", "required": true},
-    {"name": "FirearmAdsChanged", "payload": "FirearmAdsChanged", "required": false},
-    {"name": "PlayerHealed", "payload": "PlayerHealed", "required": false},
-    {"name": "TrySealEmptyRoster", "shape": "owner_proof", "proof": "SealedEmptyRoster", "marker": "0x53454D50", "required": false},
-    {"name": "BeforeDamage", "shape": "staged_decision", "input": "BeforeDamageInput", "proposal": "BeforeDamageProposal", "required": false},
-    {"name": "ItemDropped", "payload": "ItemDropped", "required": false},
-    {"name": "GeneratorStarted", "payload": "GeneratorStarted", "required": false, "publishes_interest": false},
-    {"name": "GeneratorEngaged", "payload": "GeneratorEngaged", "required": false, "publishes_interest": false},
-    {"name": "GeneratorUnlocked", "payload": "GeneratorUnlocked", "required": false, "publishes_interest": false},
-    {"name": "GeneratorDoorToggled", "payload": "GeneratorDoorToggled", "required": false, "publishes_interest": false},
-    {"name": "GeneratorActivationStopped", "payload": "GeneratorActivationStopped", "required": false, "publishes_interest": false}
-,
-    {"name": "DoorInteracted", "payload": "DoorInteracted", "required": false, "publishes_interest": false},
-    {"name": "ElevatorUsed", "payload": "ElevatorUsed", "required": false, "publishes_interest": false},
-    {"name": "LockerToggled", "payload": "LockerToggled", "required": false, "publishes_interest": false}
+    {
+      "name": "ItemPickedUp",
+      "payload": "ItemPickedUp",
+      "required": true
+    },
+    {
+      "name": "FirearmAdsChanged",
+      "payload": "FirearmAdsChanged",
+      "required": false
+    },
+    {
+      "name": "PlayerHealed",
+      "payload": "PlayerHealed",
+      "required": false
+    },
+    {
+      "name": "TrySealEmptyRoster",
+      "shape": "owner_proof",
+      "proof": "SealedEmptyRoster",
+      "marker": "0x53454D50",
+      "required": false
+    },
+    {
+      "name": "BeforeDamage",
+      "shape": "staged_decision",
+      "input": "BeforeDamageInput",
+      "proposal": "BeforeDamageProposal",
+      "required": false
+    },
+    {
+      "name": "ItemDropped",
+      "payload": "ItemDropped",
+      "required": false
+    },
+    {
+      "name": "GeneratorStarted",
+      "payload": "GeneratorStarted",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "GeneratorEngaged",
+      "payload": "GeneratorEngaged",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "GeneratorUnlocked",
+      "payload": "GeneratorUnlocked",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "GeneratorDoorToggled",
+      "payload": "GeneratorDoorToggled",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "GeneratorActivationStopped",
+      "payload": "GeneratorActivationStopped",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "DoorInteracted",
+      "payload": "DoorInteracted",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "ElevatorUsed",
+      "payload": "ElevatorUsed",
+      "required": false,
+      "publishes_interest": false
+    },
+    {
+      "name": "LockerToggled",
+      "payload": "LockerToggled",
+      "required": false,
+      "publishes_interest": false
+    }
   ],
   "owner_notification_groups": {
-    "facility_cohort": ["DoorInteracted", "ElevatorUsed", "LockerToggled"],
+    "facility_cohort": [
+      "DoorInteracted",
+      "ElevatorUsed",
+      "LockerToggled"
+    ],
     "generator_cohort": [
-      "GeneratorStarted", "GeneratorEngaged", "GeneratorUnlocked",
-      "GeneratorDoorToggled", "GeneratorActivationStopped"
+      "GeneratorStarted",
+      "GeneratorEngaged",
+      "GeneratorUnlocked",
+      "GeneratorDoorToggled",
+      "GeneratorActivationStopped"
     ]
   },
   "services": [
-    {"name": "TryGetEffectiveViewPosition", "shape": "read", "handle": "EntityHandle", "result": "Vec3f", "required": false},
-    {"name": "SetEventInterestWord", "shape": "interest_word", "required": false},
-    {"name": "ListPlayerRoster", "shape": "list_read", "result": "RosterRow", "required": false},
-    {"name": "ListRooms", "shape": "list_read", "result": "RoomRow", "required": false},
-    {"name": "ListDoors", "shape": "list_read", "result": "DoorRow", "required": false},
-    {"name": "ListPickups", "shape": "list_read", "result": "PickupRow", "required": false}
-  ]
+    {
+      "name": "TryGetEffectiveViewPosition",
+      "shape": "read",
+      "handle": "EntityHandle",
+      "result": "Vec3f",
+      "required": false
+    },
+    {
+      "name": "SetEventInterestWord",
+      "shape": "interest_word",
+      "required": false
+    },
+    {
+      "name": "ListPlayerRoster",
+      "shape": "list_read",
+      "result": "RosterRow",
+      "required": false
+    },
+    {
+      "name": "ListRooms",
+      "shape": "list_read",
+      "result": "RoomRow",
+      "required": false
+    },
+    {
+      "name": "ListDoors",
+      "shape": "list_read",
+      "result": "DoorRow",
+      "required": false
+    },
+    {
+      "name": "ListPickups",
+      "shape": "list_read",
+      "result": "PickupRow",
+      "required": false
+    },
+    {
+      "name": "ResolveCommandSender",
+      "shape": "identity_read",
+      "result": "CommandSenderRow",
+      "required": false
+    }
+  ],
+  "commands": {
+    "major": 1,
+    "records": {
+      "CommandRequest": [
+        [
+          "bytes",
+          "name"
+        ],
+        [
+          "bytes",
+          "argv"
+        ],
+        [
+          "u64",
+          "incarnation"
+        ],
+        [
+          "u64",
+          "permissions"
+        ],
+        [
+          "u32",
+          "name_bytes"
+        ],
+        [
+          "u32",
+          "argv_bytes"
+        ],
+        [
+          "i32",
+          "sender_kind"
+        ],
+        [
+          "i32",
+          "connection"
+        ]
+      ],
+      "CommandClaim": [
+        [
+          "u64",
+          "ticket"
+        ],
+        [
+          "u32",
+          "permission_bytes"
+        ],
+        [
+          "u32",
+          "policy"
+        ]
+      ]
+    },
+    "offsets": {
+      "CommandRequest": [
+        0,
+        8,
+        16,
+        24,
+        32,
+        36,
+        40,
+        44
+      ],
+      "CommandClaim": [
+        0,
+        8,
+        12
+      ]
+    },
+    "statuses": {
+      "Ok": 0,
+      "Unclaimed": 1,
+      "Unavailable": 2,
+      "Invalid": 3,
+      "Busy": 4,
+      "Denied": 5,
+      "Stale": 6,
+      "ReplyTooLarge": 7,
+      "Internal": 8
+    }
+  }
 }

@@ -22,7 +22,10 @@ internal sealed unsafe partial class NativeGameServices
             && services.ListDoors != null && services.ListPickups != null;
         var owner = new WeakReference<object>(generation);
         return new OwnerGameReads(roster ? () => ReadForGeneration(owner, () => ReadRoster(lifetime)) : null,
-            map ? () => ReadForGeneration(owner, () => CaptureMap(lifetime)) : null);
+            map ? () => ReadForGeneration(owner, () => CaptureMap(lifetime)) : null,
+            services.Bytes >= 64 && services.ResolveCommandSender != null
+                ? (connection, incarnation) => ReadForGeneration(owner, () => ResolveSender(lifetime, connection, incarnation))
+                : null);
     }
 
     private T ReadForGeneration<T>(WeakReference<object> owner, Func<T> read)
@@ -32,6 +35,25 @@ internal sealed unsafe partial class NativeGameServices
         if (!owner.TryGetTarget(out var generation) || !ReferenceEquals(generation, SlForgeNative.SubscriptionTag))
             throw new GameApiUnavailableException(GameApiUnavailableReason.ContextRejected);
         return read();
+    }
+
+    private SLForge.SDK.Features.Players.PlayerIdentity? ResolveSender(
+        CancellationToken lifetime, int connection, ulong incarnation)
+    {
+        if (lifetime.IsCancellationRequested)
+            throw new GameApiUnavailableException(GameApiUnavailableReason.ContextRejected);
+        EnterRead();
+        try
+        {
+            CommandSenderRow row = default;
+            if (!GameInterop.Accepted(services.ResolveCommandSender(gameToken, connection, incarnation, &row)))
+                return null;
+            if (connection < 0 || incarnation == 0 || row.Incarnation != incarnation ||
+                row.Handle.Id != (uint)connection || row.Handle.Generation == 0 || row.NetId == 0)
+                throw GameInterop.InvalidResult();
+            return new SLForge.SDK.Features.Players.PlayerIdentity(AsHandle(row.Handle), connection, row.NetId, row.PlayerId);
+        }
+        finally { inRead = false; }
     }
 
     private IReadOnlyList<PlayerRosterEntry> ReadRoster(CancellationToken lifetime)

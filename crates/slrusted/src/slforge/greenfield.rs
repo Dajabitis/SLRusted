@@ -2,6 +2,9 @@
 pub(super) mod domain_probe;
 #[cfg(test)]
 pub(super) mod healed_probe;
+#[allow(dead_code, reason = "command capability is not negotiated or installed yet")]
+mod commands;
+mod command_wire;
 mod events;
 #[cfg(test)]
 pub(super) use events::take_ads_crossings;

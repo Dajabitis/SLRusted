@@ -11,5 +11,6 @@ pub(crate) fn services() -> Services {
         list_rooms: Some(super::reads::list_rooms),
         list_doors: Some(super::reads::list_doors),
         list_pickups: Some(super::reads::list_pickups),
+        resolve_command_sender: Some(super::reads::resolve_command_sender),
     }
 }

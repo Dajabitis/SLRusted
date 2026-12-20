@@ -13,6 +13,8 @@ SCALARS = {
 
 # These are the files the game code compiles. The lab has no separate maintained mirror.
 CONSUMERS = {
+    "command_wire.rs": Path("crates/slrusted/src/slforge/greenfield/command_wire.rs"),
+    "Commands.g.cs": Path("slforge/greenfield/SLForge.Host.Game/Interop/Commands.g.cs"),
     "wire.rs": Path("crates/slrusted/src/slforge/greenfield/wire.rs"),
     "notification_routes.rs": Path("crates/slrusted/src/slforge/greenfield/notification_routes.rs"),
     "provider.rs": Path("crates/slrusted/src/slforge/greenfield/provider.rs"),
@@ -65,7 +67,7 @@ def service_rows(spec):
 
 def validate(spec):
     common = {"major", "records", "notifications", "statuses"}
-    require(set(spec) - {"managed_prefix", "owner_notification_groups"} in (common | {"reads"}, common | {"services"}), "contract keys")
+    require(set(spec) - {"managed_prefix", "owner_notification_groups", "commands"} in (common | {"reads"}, common | {"services"}), "contract keys")
     require(type(spec["major"]) is int and 0 < spec["major"] <= 0xffffffff, "major")
     statuses = spec["statuses"]
     required_families = {"NotificationStatus", "ReadStatus"}
@@ -117,7 +119,7 @@ def validate(spec):
                     keys.add("publishes_interest")
             elif row.get("shape") == "read":
                 parameters, keys = ("handle", "result"), {"shape", "handle", "result"}
-            elif row.get("shape") == "list_read":
+            elif row.get("shape") in {"list_read", "identity_read"}:
                 parameters, keys = ("result",), {"shape", "result"}
                 require(row.get("required") is False, "list read must be optional")
             else:
@@ -223,7 +225,7 @@ def managed_view(spec):
     for row in services:
         if row["shape"] == "read":
             records.update((row["handle"], row["result"]))
-        elif row["shape"] == "list_read":
+        elif row["shape"] in {"list_read", "identity_read"}:
             records.add(row["result"])
     for name in reversed(spec["records"]):
         if name in records:
@@ -243,6 +245,44 @@ def managed_view(spec):
     return view
 
 
+def command_outputs(spec):
+    require(spec["major"] == 1 and set(spec["records"]) == {"CommandRequest", "CommandClaim"}, "invalid standalone command v1 contract")
+    types = {"u32": ("u32","uint"), "i32": ("i32","int"), "u64": ("u64","ulong"),
+             "bytes": ("*const u8","byte*")}
+    rust = ["// Derived from wire.json; edit the contract, not this file."]
+    cs = [rust[0], "using System.Runtime.InteropServices;", "namespace SLForge.Greenfield.Wire;"]
+    for name, fields in spec["records"].items():
+        rust += ["#[repr(C)]", f"pub(crate) struct {name} {{"] + [
+            f"    pub(crate) {field}: {types[kind][0]}," for kind, field in fields] + ["}"]
+        cs += ["[StructLayout(LayoutKind.Sequential)]", f"public unsafe struct {name}", "{"] + [
+            f"    public {types[kind][1]} {pascal(field)};" for kind, field in fields] + ["}"]
+    rust += ["#[repr(C)]", "#[derive(Default)]", "pub(crate) struct Commands {",
+             "    pub(crate) bytes: u32,", "    pub(crate) major: u32,",
+             '    pub(crate) query: Option<unsafe extern "C" fn(isize, *const CommandRequest, *mut CommandClaim, *mut u8, u32) -> i32>,',
+             '    pub(crate) complete: Option<unsafe extern "C" fn(isize, u64, u32, *mut u8, u32, *mut u32) -> i32>,', "}"]
+    cs += ["[StructLayout(LayoutKind.Sequential)]", "internal unsafe struct Commands", "{",
+           "    internal uint Bytes, Major;",
+           "    internal delegate* unmanaged[Cdecl]<nint, CommandRequest*, CommandClaim*, byte*, uint, int> Query;",
+           "    internal delegate* unmanaged[Cdecl]<nint, ulong, uint, byte*, uint, uint*, int> Complete;", "}"]
+    rust += ["#[repr(i32)]", "pub(crate) enum CommandStatus {"]
+    cs += ["internal enum CommandStatus : int", "{"]
+    for name, code in spec["statuses"].items():
+        rust.append(f"    {name} = {code},")
+        cs.append(f"    {name} = {code},")
+    rust += ["}", "const _: () = {",
+             "    assert!(core::mem::size_of::<Commands>() == 24);",
+             "    assert!(core::mem::offset_of!(Commands, query) == 8);",
+             "    assert!(core::mem::offset_of!(Commands, complete) == 16);",
+             "    assert!(core::mem::size_of::<CommandRequest>() == 48);",
+             "    assert!(core::mem::size_of::<CommandClaim>() == 16);"]
+    for name, fields in spec["records"].items():
+        for (kind, field), offset in zip(fields, spec["offsets"][name]):
+            rust.append(f"    assert!(core::mem::offset_of!({name}, {field}) == {offset});")
+    rust += ["};"]
+    cs += ["}"]
+    return {"command_wire.rs": ("\n".join(rust)+"\n").encode(),
+            "Commands.g.cs": ("\n".join(cs)+"\n").encode()}
+
 def outputs(spec):
     validate(spec)
     files = render_tables(spec)
@@ -253,6 +293,8 @@ def outputs(spec):
         managed = render_tables(managed_view(spec))
         for name in ("Wire.cs", "EventProvider.cs"):
             files[name] = managed[name]
+    if "commands" in spec:
+        files.update(command_outputs(spec["commands"]))
     return files
 
 
@@ -319,6 +361,8 @@ def render_tables(spec):
                 ra, ca = f'*const {row["payload"]}', f'{row["payload"]}*'
             elif row["shape"] == "read":
                 ra, ca = f'{row["handle"]}, *mut {row["result"]}', f'{row["handle"]}, {row["result"]}*'
+            elif row["shape"] == "identity_read":
+                ra, ca = f'i32, u64, *mut {row["result"]}', f'int, ulong, {row["result"]}*'
             elif row["shape"] == "list_read":
                 ra, ca = f'*mut {row["result"]}, i32, *mut i32', f'{row["result"]}*, int, int*'
             else:

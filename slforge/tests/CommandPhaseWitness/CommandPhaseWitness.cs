@@ -15,7 +15,18 @@ public abstract class CommandPhaseWitness : Plugin
 
     protected void Observe(PluginCommandContext context)
     {
-        bool live = context.TryGetPlayer(out _);
+        bool scoped = Environment.GetEnvironmentVariable("SLFORGE_COMMAND_PHASE_SCOPED") == "1";
+        bool live;
+        if (scoped)
+        {
+            live = context.TryGetScopedSenderIdentity(out var identity);
+            if (live && (identity.ConnectionId != context.ConnectionId || !identity.Handle.IsAssigned || identity.NetId == 0))
+                throw new InvalidOperationException("Scoped command sender identity mismatched.");
+        }
+        else
+        {
+            live = context.TryGetPlayer(out _);
+        }
         Record(FormattableString.Invariant(
             $"{context.SenderKind}:{context.ConnectionId}:{context.PlayerIncarnation}:{live}:{context.Name}:{string.Join(",", context.Args)}"));
     }

@@ -477,11 +477,17 @@ public abstract partial class Plugin
     /// <summary>Custom effect types bound to this instance/generation. See <see cref="IPluginCustomEffects"/>.</summary>
     public IPluginCustomEffects CustomEffects => customEffects;
 
-    internal bool TryDispatchCommand(PluginCommandContext context, out string? response)
+    internal bool TryDispatchCommand(PluginCommandContext context, out string? response) =>
+        DispatchCommand(context, null, out response);
+
+    internal bool TryDispatchClaimedCommand(PluginCommandContext context, long claim, out string? response) =>
+        DispatchCommand(context, claim, out response);
+
+    private bool DispatchCommand(PluginCommandContext context, long? claim, out string? response)
     {
         try
         {
-            return commands.TryDispatch(context, out response);
+            return commands.TryDispatch(context, claim, out response);
         }
         catch (Exception error)
         {
@@ -493,6 +499,9 @@ public abstract partial class Plugin
 
     internal bool TryGetCommandPermission(string name, out string? permission) =>
         commands.TryGetPermission(name, out permission);
+
+    internal bool TryGetCommandClaim(string name, out long claim, out string? permission) =>
+        commands.TryGetClaim(name, out claim, out permission);
 
     internal string[] CommandNames => commands.PrimaryNames();
 

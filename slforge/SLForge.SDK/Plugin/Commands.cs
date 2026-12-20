@@ -48,6 +48,20 @@ public sealed class PluginCommandContext
     /// <summary>Effective permission mask of the sender (console = all bits).</summary>
     public ulong Permissions { get; }
 
+    internal Func<int, ulong, SLForge.SDK.Features.Players.PlayerIdentity?>? ScopedSenderResolver { private get; set; }
+
+    /// <summary>Copies the sender identity during its live scoped owner callback.
+    /// No global gameplay capability is implied by a returned identity.</summary>
+    public bool TryGetScopedSenderIdentity(out SLForge.SDK.Features.Players.PlayerIdentity identity)
+    {
+        identity = default;
+        if (ConnectionId is not int connection || PlayerIncarnation == 0 ||
+            ScopedSenderResolver?.Invoke(connection, PlayerIncarnation) is not { } current)
+            return false;
+        identity = current;
+        return true;
+    }
+
     /// <summary>
     /// Sender incarnation as a resolvable identity (NetId/PlayerId unknown here);
     /// null for console/query senders.
@@ -121,10 +135,11 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     readonly List<Entry> ordered = new();
     readonly Func<Action, bool> enqueue;
     bool stopped;
+    long nextClaim;
 
     internal PluginCommandRegistry(Func<Action, bool> enqueue) => this.enqueue = enqueue;
 
-    sealed record Entry(string Primary, string[] Names, Func<PluginCommandContext, string?> Handler, string? Permission);
+    sealed record Entry(long Claim, string Primary, string[] Names, Func<PluginCommandContext, string?> Handler, string? Permission);
 
     static string Normalize(string name)
     {
@@ -190,18 +205,18 @@ internal sealed class PluginCommandRegistry : IPluginCommands
                 if (byName.ContainsKey(key))
                     throw new InvalidOperationException(
                         $"Command '{name}' or one of its aliases is already registered by this plugin");
-            entry = new Entry(primary, nameArray, handler, normalizedPermission);
+            entry = new Entry(checked(++nextClaim), primary, nameArray, handler, normalizedPermission);
             foreach (var key in nameArray) byName.Add(key, entry);
             ordered.Add(entry);
         }
         return new Subscription(this, entry);
     }
 
-    internal bool TryDispatch(PluginCommandContext context, out string? response)
+    internal bool TryDispatch(PluginCommandContext context, long? requiredClaim, out string? response)
     {
         Entry? entry;
         lock (gate) byName.TryGetValue(context.Name.ToLowerInvariant(), out entry);
-        if (entry is null)
+        if (entry is null || (requiredClaim is long expected && entry.Claim != expected))
         {
             response = null;
             return false;
@@ -211,16 +226,21 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     }
 
     /// <summary>Permission query without invoking the handler. True when this registry claims the name.</summary>
-    internal bool TryGetPermission(string name, out string? permission)
+    internal bool TryGetPermission(string name, out string? permission) =>
+        TryGetClaim(name, out _, out permission);
+
+    internal bool TryGetClaim(string name, out long claim, out string? permission)
     {
         lock (gate)
         {
             if (byName.TryGetValue(name.ToLowerInvariant(), out var entry))
             {
+                claim = entry.Claim;
                 permission = entry.Permission;
                 return true;
             }
         }
+        claim = 0;
         permission = null;
         return false;
     }

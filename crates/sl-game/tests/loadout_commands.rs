@@ -4,6 +4,9 @@
 //! `forcerole` must apply `AssignInventory` and `UseSpawnpoint` independently. Needs the
 //! extracted data.
 
+#[path = "loadout_commands/sticky_commands.rs"]
+mod sticky_commands;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -50,6 +53,10 @@ struct Fixture {
 
 fn fixture(start_round: bool) -> Option<Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    fixture_at(start_round, &root)
+}
+
+fn fixture_at(start_round: bool, root: &Path) -> Option<Fixture> {
     let names = [
         "schema/schema.json",
         "world/identities.json",
@@ -448,7 +455,7 @@ fn spawn_flags_control_the_reset() {
     assert_eq!(f.items(1), vec![item::KEYCARD_SCIENTIST, item::MEDKIT]);
 }
 
-/// Repeated add-on-top grants (`giveloadout … 2`, no AssignInventory): existing
+/// Repeated add-on-top grants (`giveloadout тАж 2`, no AssignInventory): existing
 /// items keep their serials, new items get fresh unique serials, and grants stop
 /// adding once the inventory holds 8 items (vanilla `ServerAddItem` returns null
 /// at capacity, before generating a serial; extra loadout items are skipped).

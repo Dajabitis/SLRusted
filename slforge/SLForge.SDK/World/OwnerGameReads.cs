@@ -8,11 +8,14 @@ public readonly struct OwnerGameReads
 {
     private readonly Func<IReadOnlyList<PlayerRosterEntry>>? roster;
     private readonly Func<MapSnapshot>? map;
+    internal readonly Func<int, ulong, SLForge.SDK.Features.Players.PlayerIdentity?>? CommandSender;
 
-    internal OwnerGameReads(Func<IReadOnlyList<PlayerRosterEntry>>? roster, Func<MapSnapshot>? map)
+    internal OwnerGameReads(Func<IReadOnlyList<PlayerRosterEntry>>? roster, Func<MapSnapshot>? map,
+        Func<int, ulong, SLForge.SDK.Features.Players.PlayerIdentity?>? commandSender = null)
     {
         this.roster = roster;
         this.map = map;
+        CommandSender = commandSender;
     }
 
     /// <summary>Whether this host offers the optional roster read.</summary>

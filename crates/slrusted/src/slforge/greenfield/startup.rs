@@ -51,6 +51,7 @@ pub(in crate::slforge) struct ManagedRuntime {
     last_flush_error: Option<i32>,
     owner_work: Option<OwnerWorkControl>,
     state: ManagedState,
+    command_endpoint: Option<Arc<super::commands::WireCommandEndpoint>>,
 }
 
 impl ManagedRuntime {
@@ -100,7 +101,7 @@ impl ManagedRuntime {
             callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
             start, get, stop, bound: None, lifetime: None, routes: Vec::new(),
             loader, flush_interest: None, last_flush_error: None, sealed_empty_roster: false,
-            owner_work, state: ManagedState::NotStarted,
+            owner_work, state: ManagedState::NotStarted, command_endpoint: None,
         })
     }
 
@@ -185,6 +186,21 @@ impl ManagedRuntime {
         let lifetime = Arc::new(());
         let scope = Arc::downgrade(&lifetime);
         self.lifetime = Some(lifetime);
+        if std::env::var("SLFORGE_PRIVATE_GREENFIELD_COMMANDS").as_deref() == Ok("1") {
+            type GetCommands = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
+            let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
+            let get = self.loader.get_function_with_unmanaged_callers_only::<GetCommands>(
+                name, pdcstr!("GetGameCommands"))
+                .map_err(|why| format!("explicit Greenfield Commands unsupported: {why}"))?;
+            let mut table = super::command_wire::Commands::default();
+            // SAFETY: this exact owner successfully started and uses caller-owned table storage.
+            let status = unsafe { get(id, (&raw mut table).cast(), size_of_val(&table)) };
+            if status != 0 { return Err(format!("GetGameCommands refused: {status}")); }
+            let endpoint = Arc::new(super::commands::WireCommandEndpoint::bind(id, table)?);
+            self.routes.push(super::commands::subscribe_command_endpoint(
+                bus, self.callbacks.view(), &endpoint, scope.clone()).map_err(|why| why.to_string())?);
+            self.command_endpoint = Some(endpoint);
+        }
         // The exact managed owner has started and acknowledged its cost sink. Only a
         // positive proof that its roster is empty AND sealed can omit the managed route.
         // SAFETY: this optional cold entry belongs to the validated producer of this table.

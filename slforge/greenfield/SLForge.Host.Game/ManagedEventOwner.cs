@@ -104,6 +104,19 @@ internal sealed class ManagedEventOwner
         return GameOwnerStatus.Ok;
     }
 
+    internal static GameOwnerStatus EnterCommands(nint token, out ManagedEventOwner? owner,
+        out GameCommandDispatcher? commands)
+    {
+        commands = null;
+        GameOwnerStatus status = Lookup(token, out owner);
+        if (status != GameOwnerStatus.Ok) return status;
+        if (owner!.installedHost is not { } host) return GameOwnerStatus.UnknownOwner;
+        if (owner.depth != 0 || !owner.ReadyForEvents) return GameOwnerStatus.BusyRetiring;
+        owner.depth = 1;
+        commands = host.Commands;
+        return GameOwnerStatus.Ok;
+    }
+
     internal bool TrySealEmptyRoster() =>
         startedEmpty && depth == 0 && installedHost is not null && ReadyForEvents && installedHost.Plugins.TrySealEmptyRoster();
 
@@ -162,6 +175,7 @@ internal sealed class ManagedEventOwner
         {
             // Once closing, the normal poll cannot acknowledge a failed interest update.
             // Retry it here before releasing any generation still waiting for that acknowledgement.
+            host.Commands.Close();
             owner.EventInterest?.Flush();
             host.Plugins.StopAll();
             owner.EventInterest?.Detach();

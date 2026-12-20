@@ -65,6 +65,15 @@ internal struct BeforeDamageProposal
     [FieldOffset(8)] internal int Cancelled;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 24)]
+internal struct CommandSenderRow
+{
+    [FieldOffset(0)] internal EntityHandle Handle;
+    [FieldOffset(8)] internal uint NetId;
+    [FieldOffset(12)] internal int PlayerId;
+    [FieldOffset(16)] internal ulong Incarnation;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 40)]
 internal struct DoorInteracted
 {
@@ -319,6 +328,7 @@ internal unsafe struct Services
     internal delegate* unmanaged[Cdecl]<nint, RoomRow*, int, int*, int> ListRooms;
     internal delegate* unmanaged[Cdecl]<nint, DoorRow*, int, int*, int> ListDoors;
     internal delegate* unmanaged[Cdecl]<nint, PickupRow*, int, int*, int> ListPickups;
+    internal delegate* unmanaged[Cdecl]<nint, int, ulong, CommandSenderRow*, int> ResolveCommandSender;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => true;
 }

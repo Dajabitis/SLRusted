@@ -60,6 +60,11 @@ internal static unsafe partial class Program
             HealedInterestContracts.Run();
             return;
         }
+        if (args is ["--command-dispatch-core"])
+        {
+            CommandDispatchContracts.Run();
+            return;
+        }
         if (args is ["--pickup-wire"])
         {
             PickupContracts.Run();

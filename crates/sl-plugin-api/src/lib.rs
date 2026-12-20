@@ -7,11 +7,15 @@
 
 #![forbid(unsafe_code)]
 
+mod command_authorization;
 pub mod damage_patch;
 pub mod medkit_activation;
 pub mod medkit_start_admission;
 mod scp914_item_outcome;
 
+pub use command_authorization::{
+    PluginCommandQuery, StickyCommandClaim, StickyCommandError, StickyCommandOffer,
+};
 pub use scp914_item_outcome::{
     Scp914ItemOutcome, Scp914ItemOutput, Scp914ItemSetting, Scp914ItemSource,
 };
@@ -70,6 +74,7 @@ struct Subscription {
     priority: i32,
     lifetime: Option<Weak<()>>,
     callback: Callback,
+    sticky_command: Option<command_authorization::StickyOfferCallback>,
 }
 
 /// Type-directed event subscriptions. Removing a token preserves the order of the others.
@@ -156,6 +161,7 @@ impl EventBus {
                 group,
                 priority,
                 lifetime,
+                sticky_command: None,
                 callback: Box::new(move |value| {
                     if let Some(event) = value.downcast_mut::<E>() {
                         handler(event);
