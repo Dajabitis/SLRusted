@@ -11,12 +11,14 @@ internal static class Program
         if (args is ["--dependency-graph"]) { DependencyEdgesProtectProviders(); return; }
         if (args is ["--stop-acknowledgement-failure"]) { FailedAcknowledgementDoesNotBlockIndependentStops(); return; }
         if (args is ["--retirement-faults"]) { RetirementAndProbeErrorsAreBothRetained(); return; }
+        if (args is ["--qualification-boundary"]) { ReloadSeparatesQualificationFromRetirement(); return; }
         if (args.Length != 0) throw new ArgumentException("Unknown loader contract selector.");
         DeclaredIdentityIsCheckedBeforeOpening();
         ResolutionFailureReleasesTheOpenedContext();
         UnconfirmedRetirementNeverEnablesTheReplacement();
         FailedAcknowledgementDoesNotBlockIndependentStops();
         RetirementAndProbeErrorsAreBothRetained();
+        ReloadSeparatesQualificationFromRetirement();
         CollectibleContextIsReleasedOnlyWithoutOutsideReferences();
     }
 
@@ -185,6 +187,75 @@ internal static class Program
             try { action(); }
             catch (Exception failure) { return failure; }
             throw new InvalidOperationException("Missing expected retirement refusal.");
+        }
+    }
+
+    private static void ReloadSeparatesQualificationFromRetirement()
+    {
+        foreach (bool failAtBind in new[] { true, false })
+        {
+            var trace = new List<string>();
+            var failure = new InvalidDataException(failAtBind ? "fixture bind failure" : "fixture enable failure");
+            int oldOpened = 0;
+            PluginImageSource Image(string prefix) => new(
+                () =>
+                {
+                    string name = prefix == "old" ? $"old{++oldOpened}" : prefix;
+                    trace.Add($"{name}.open");
+                    return NewContext(name, () => trace.Add($"{name}.release"));
+                },
+                context =>
+                {
+                    trace.Add($"{context.Name}.resolve");
+                    return ResolveProbe(context);
+                });
+            var loader = new PluginManager<object>((_, entry) =>
+            {
+                string name = AssemblyLoadContext.GetLoadContext(entry.Assembly)!.Name!;
+                trace.Add($"{name}.bind");
+                if (name == "replacement" && failAtBind) throw failure;
+                return new LifecycleProbe(name, trace, name == "replacement" ? failure : null);
+            });
+
+            loader.Load("stable", Image("old"));
+            ActivePlugin<object> first;
+            using (var view = loader.EnterCallbacks()) first = view[0];
+            trace.Clear();
+
+            try { loader.Reload("stable", Image("replacement")); throw new Exception("Reload unexpectedly succeeded."); }
+            catch (InvalidOperationException rollback) when (ReferenceEquals(rollback.InnerException, failure))
+            {
+                Require(rollback.Message.Contains("fresh generation", StringComparison.Ordinal), "Rollback diagnostic changed.");
+            }
+            var expected = new List<string> { "replacement.open", "replacement.resolve", "old1.retire", "old1.release", "replacement.bind" };
+            if (!failAtBind) expected.AddRange(["replacement.enable", "replacement.retire"]);
+            expected.AddRange(["replacement.release", "old2.open", "old2.resolve", "old2.bind", "old2.enable"]);
+            Require(trace.SequenceEqual(expected), $"Incorrect qualification/retirement order: {string.Join(", ", trace)}");
+            using (var view = loader.EnterCallbacks())
+                Require(view.Count == 1 && view[0].Owner.Id == "stable" && view[0].Owner.Number > first.Owner.Number &&
+                    !ReferenceEquals(view[0].Instance, first.Instance), "Rollback re-used the old generation or its instance.");
+            Require(!loader.HasPendingRetirements, "Released replacement became a pending generation.");
+            loader.StopAll();
+            Require(trace.TakeLast(2).SequenceEqual(["old2.retire", "old2.release"]), "Restored generation did not retire once.");
+        }
+        Console.WriteLine("PASS: qualified-only reload failure discards image; bound failure retires session before rollback");
+    }
+
+    private sealed class LifecycleProbe(string name, List<string> trace, Exception? enableFailure) : IPluginSession<object>
+    {
+        public bool IsRetired { get; private set; }
+
+        public object Enable()
+        {
+            trace.Add($"{name}.enable");
+            if (enableFailure is not null) throw enableFailure;
+            return this;
+        }
+
+        public void Retire()
+        {
+            trace.Add($"{name}.retire");
+            IsRetired = true;
         }
     }
 

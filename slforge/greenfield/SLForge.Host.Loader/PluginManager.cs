@@ -47,8 +47,8 @@ public sealed class PluginManager<T> where T : class
 {
     private const string IdleOwnerRequired = "Lifecycle changes require the idle owner thread.";
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
-    private readonly SortedList<string, Prepared> active = new(StringComparer.Ordinal);
-    private readonly Dictionary<long, Prepared> pending = new();
+    private readonly SortedList<string, Generation> active = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, Generation> pending = new();
     private readonly Func<PluginGeneration, Type, IPluginSession<T>> bind;
     private bool sealedEmpty;
     private long nextGeneration;
@@ -103,7 +103,7 @@ public sealed class PluginManager<T> where T : class
     public void Unload(string id)
     {
         using var transition = EnterLifecycle();
-        Prepared previous = active[id];
+        Generation previous = active[id];
         RequireNoDependents(id);
         active.Remove(id);
         Retire(previous);
@@ -112,17 +112,17 @@ public sealed class PluginManager<T> where T : class
     public void Reload(string id, PluginImageSource replacementSource)
     {
         using var transition = EnterLifecycle();
-        Prepared previous = active[id];
+        Generation previous = active[id];
         RequireNoDependents(id);
         if (replacementSource.RequiredIds.IsDefault ||
             !previous.Source.RequiredIds.SequenceEqual(replacementSource.RequiredIds, StringComparer.Ordinal))
             throw new InvalidOperationException("Dependency changes require an explicit unload and load.");
-        Prepared replacement = Prepare(id, replacementSource);
+        QualifiedPackage replacement = Prepare(id, replacementSource);
         active.Remove(id);
         try { Retire(previous); }
         catch (Exception failure)
         {
-            Exception retired = RetireAfterFailure(replacement, failure);
+            Exception retired = DiscardUnboundAfterFailure(replacement.Generation.Context, failure);
             RestorePreviousAndThrow(id, previous.Source, retired);
             return;
         }
@@ -136,15 +136,15 @@ public sealed class PluginManager<T> where T : class
     {
         using var transition = EnterLifecycle();
         var errors = new List<Exception>();
-        foreach (Prepared item in pending.Values.OrderByDescending(item => item.Owner.Number).ToArray())
+        foreach (Generation item in pending.Values.OrderByDescending(item => item.Owner.Number).ToArray())
         {
             try
             {
-                if (item.Session?.IsRetired == true) ReleaseContext(item);
+                if (item.Session.IsRetired) ReleaseContext(item);
             }
             catch (Exception error) { errors.Add(error); }
         }
-        foreach (Prepared item in active.Values.OrderByDescending(item => item.Owner.Number).ToArray())
+        foreach (Generation item in active.Values.OrderByDescending(item => item.Owner.Number).ToArray())
         {
             try
             {
@@ -172,10 +172,10 @@ public sealed class PluginManager<T> where T : class
     public void CompleteRetirement(PluginGeneration generation)
     {
         using var transition = EnterLifecycle();
-        if (!pending.TryGetValue(generation.Number, out Prepared? prepared) ||
-            !ReferenceEquals(generation, prepared.Owner) || prepared.Session?.IsRetired != true)
+        if (!pending.TryGetValue(generation.Number, out Generation? retired) ||
+            !ReferenceEquals(generation, retired.Owner) || !retired.Session.IsRetired)
             throw new InvalidOperationException("Generation is not ready to release.");
-        ReleaseContext(prepared);
+        ReleaseContext(retired);
     }
 
     /// <summary>Owner-thread iteration in ordinal ID order. Do not retain a generation or its instance after the scope.</summary>
@@ -195,7 +195,7 @@ public sealed class PluginManager<T> where T : class
         return EnterCallbacks();
     }
 
-    private Prepared Prepare(string id, PluginImageSource source)
+    private QualifiedPackage Prepare(string id, PluginImageSource source)
     {
         if (source.DeclaredId is { } declared && !StringComparer.Ordinal.Equals(declared, id))
             throw new InvalidDataException($"Package declares '{declared}', not '{id}'.");
@@ -214,7 +214,7 @@ public sealed class PluginManager<T> where T : class
                     : $"Plugin '{id}' requires live plugin '{required}'.");
     }
 
-    private Prepared PrepareValidated(string id, PluginImageSource source)
+    private QualifiedPackage PrepareValidated(string id, PluginImageSource source)
     {
         AssemblyLoadContext context = source.CreateContext();
         if (context is not { IsCollectible: true } ||
@@ -226,39 +226,43 @@ public sealed class PluginManager<T> where T : class
             Type entryType = source.ResolveEntry(context);
             if (!ReferenceEquals(AssemblyLoadContext.GetLoadContext(entryType.Assembly), context))
                 throw new InvalidOperationException("Entry type does not belong to the supplied load context.");
-            return new Prepared(new PluginGeneration(id, checked(++nextGeneration), source.Storage), context, source, entryType);
+            return new QualifiedPackage(
+                new Generation(new PluginGeneration(id, checked(++nextGeneration), source.Storage), context, source), entryType);
         }
         catch (Exception failure)
         {
-            try { context.Unload(); }
-            catch (Exception cleanup) { throw new AggregateException(failure, cleanup); }
+            Exception cleanup = DiscardUnboundAfterFailure(context, failure);
+            if (!ReferenceEquals(cleanup, failure)) throw cleanup;
             throw;
         }
     }
 
-    private void Activate(Prepared prepared)
+    private void Activate(QualifiedPackage prepared)
     {
+        Generation generation = prepared.Generation;
         try
         {
-            prepared.Session = bind(prepared.Owner, prepared.EntryType) ?? throw new InvalidOperationException("Binding returned no session.");
-            prepared.Instance = prepared.Session.Enable() ?? throw new InvalidOperationException("Activation returned no plugin.");
-            active.Add(prepared.Owner.Id, prepared);
+            generation.Session = bind(generation.Owner, prepared.EntryType) ?? throw new InvalidOperationException("Binding returned no session.");
         }
         catch (Exception failure)
         {
-            ExceptionDispatchInfo.Capture(RetireAfterFailure(prepared, failure)).Throw();
+            ExceptionDispatchInfo.Capture(DiscardUnboundAfterFailure(generation.Context, failure)).Throw();
+        }
+
+        try
+        {
+            generation.Instance = generation.Session.Enable() ?? throw new InvalidOperationException("Activation returned no plugin.");
+            active.Add(generation.Owner.Id, generation);
+        }
+        catch (Exception failure)
+        {
+            ExceptionDispatchInfo.Capture(RetireAfterFailure(generation, failure)).Throw();
         }
     }
 
-    private void Retire(Prepared prepared)
+    // Only a bound session can become pending or hold a provider's dependency edge.
+    private void Retire(Generation prepared)
     {
-        if (prepared.Session is null)
-        {
-            // Qualification acquired the context, but no plugin lifecycle or native ownership began.
-            prepared.Context.Unload();
-            return;
-        }
-
         pending.Add(prepared.Owner.Number, prepared);
         Exception? shutdownFailure = null;
         try { prepared.Session.Retire(); }
@@ -274,13 +278,19 @@ public sealed class PluginManager<T> where T : class
         if (shutdownFailure is not null) ExceptionDispatchInfo.Capture(shutdownFailure).Throw();
     }
 
-    private void ReleaseContext(Prepared prepared)
+    private void ReleaseContext(Generation prepared)
     {
         prepared.Context.Unload();
         pending.Remove(prepared.Owner.Number);
     }
 
-    private Exception RetireAfterFailure(Prepared prepared, Exception failure)
+    private static Exception DiscardUnboundAfterFailure(AssemblyLoadContext context, Exception failure)
+    {
+        try { context.Unload(); return failure; }
+        catch (Exception cleanup) { return new AggregateException(failure, cleanup); }
+    }
+
+    private Exception RetireAfterFailure(Generation prepared, Exception failure)
     {
         try { Retire(prepared); return failure; }
         catch (Exception cleanup) { return new AggregateException(failure, cleanup); }
@@ -298,20 +308,22 @@ public sealed class PluginManager<T> where T : class
     private void RequireNoDependents(string provider)
     {
         // An unacknowledged retired consumer may still hold a callback or service from its provider.
-        foreach (Prepared candidate in active.Values.Concat(pending.Values))
+        foreach (Generation candidate in active.Values.Concat(pending.Values))
             if (candidate.Source.RequiredIds.Contains(provider, StringComparer.Ordinal))
                 throw new InvalidOperationException($"Plugin '{candidate.Owner.Id}' still requires '{provider}'.");
     }
 
     private bool HasPending(string id) => pending.Values.Any(item => StringComparer.Ordinal.Equals(item.Owner.Id, id));
 
-    private sealed class Prepared(PluginGeneration owner, AssemblyLoadContext context, PluginImageSource source, Type entryType)
+    private readonly record struct QualifiedPackage(Generation Generation, Type EntryType);
+
+    private sealed class Generation(PluginGeneration owner, AssemblyLoadContext context, PluginImageSource source)
     {
         internal PluginGeneration Owner { get; } = owner;
         internal AssemblyLoadContext Context { get; } = context;
         internal PluginImageSource Source { get; } = source;
-        internal Type EntryType { get; } = entryType;
-        internal IPluginSession<T>? Session { get; set; }
+        // Set at binding, before publication or any access through active/pending.
+        internal IPluginSession<T> Session { get; set; } = null!;
         internal T? Instance { get; set; }
     }
 
@@ -342,7 +354,7 @@ public sealed class PluginManager<T> where T : class
             get
             {
                 RequireCurrent();
-                Prepared entry = manager.active.Values[index];
+                Generation entry = manager.active.Values[index];
                 return new ActivePlugin<T>(entry.Owner, entry.Instance!);
             }
         }
