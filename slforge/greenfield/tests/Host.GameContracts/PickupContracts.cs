@@ -98,11 +98,27 @@ internal static unsafe class PickupContracts
 
 public abstract class PickupProbeBase : Plugin
 {
-    public override void OnEnabled() => Events.ItemPickedUp(value => Trace("typed", value));
+    private static readonly Func<object?> ReadTag = typeof(SlForgeNative)
+        .GetProperty("SubscriptionTag", BindingFlags.Static | BindingFlags.NonPublic)!.GetGetMethod(true)!.CreateDelegate<Func<object?>>();
+    private object? enabledOwner;
+    private int enabledThread;
+
+    public override void OnEnabled()
+    {
+        enabledOwner = ReadTag() ?? throw new InvalidOperationException("Missing activation owner.");
+        enabledThread = Environment.CurrentManagedThreadId;
+        Events.ItemPickedUp(value => Trace("typed", value));
+    }
+
     public override void OnItemPickedUp(ItemPickedUpEvent value) => Trace("virtual", value);
 
-    private void Trace(string channel, ItemPickedUpEvent value) => Console.WriteLine(FormattableString.Invariant(
-        $"{Id}:{channel}:{value.ConnectionId},{value.NetId},{value.PlayerId},{value.PlayerIncarnation},{value.Serial},{(int)value.ItemType},{value.PickupNetId},{(value.FromLocker ? 1 : 0)},{(int)value.Source}"));
+    private void Trace(string channel, ItemPickedUpEvent value)
+    {
+        if (!ReferenceEquals(enabledOwner, ReadTag()) || enabledThread != Environment.CurrentManagedThreadId)
+            throw new InvalidOperationException("Pickup changed generation or owner thread.");
+        Console.WriteLine(FormattableString.Invariant(
+            $"{Id}:{channel}:{value.ConnectionId},{value.NetId},{value.PlayerId},{value.PlayerIncarnation},{value.Serial},{(int)value.ItemType},{value.PickupNetId},{(value.FromLocker ? 1 : 0)},{(int)value.Source}"));
+    }
 }
 
 public sealed class InheritedPickupProbe : PickupProbeBase { }
