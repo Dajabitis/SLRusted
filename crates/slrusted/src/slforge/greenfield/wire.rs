@@ -4,6 +4,13 @@ use core::ffi::c_void;
 pub(crate) const MAJOR: u32 = 1;
 
 #[repr(i32)]
+pub(crate) enum InterestStatus {
+    Ok = 0,
+    UnknownOwner = 1,
+    InvalidArgument = 3,
+}
+
+#[repr(i32)]
 pub(crate) enum NotificationStatus {
     Ok = 0,
     InvalidInput = 1,
@@ -94,6 +101,27 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct PlayerHealed {
+    pub(crate) connection_id: i32,
+    pub(crate) net_id: u32,
+    pub(crate) player_id: i32,
+    pub(crate) incarnation: u64,
+    pub(crate) amount: f32,
+    pub(crate) health_after: f32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<PlayerHealed>() == 32);
+    assert!(core::mem::align_of::<PlayerHealed>() == 8);
+    assert!(core::mem::offset_of!(PlayerHealed, connection_id) == 0);
+    assert!(core::mem::offset_of!(PlayerHealed, net_id) == 4);
+    assert!(core::mem::offset_of!(PlayerHealed, player_id) == 8);
+    assert!(core::mem::offset_of!(PlayerHealed, incarnation) == 16);
+    assert!(core::mem::offset_of!(PlayerHealed, amount) == 24);
+    assert!(core::mem::offset_of!(PlayerHealed, health_after) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Vec3f {
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -107,6 +135,13 @@ const _: () = {
     assert!(core::mem::offset_of!(Vec3f, z) == 8);
 };
 
+#[repr(u32)]
+pub(crate) enum EventSlot {
+    ItemPickedUp = 0,
+    FirearmAdsChanged = 1,
+    PlayerHealed = 2,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Events {
@@ -114,11 +149,13 @@ pub(crate) struct Events {
     pub(crate) major: u32,
     pub(crate) item_picked_up: Option<unsafe extern "C" fn(*mut c_void, *const ItemPickedUp) -> i32>,
     pub(crate) firearm_ads_changed: Option<unsafe extern "C" fn(*mut c_void, *const FirearmAdsChanged) -> i32>,
+    pub(crate) player_healed: Option<unsafe extern "C" fn(*mut c_void, *const PlayerHealed) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 24);
+    assert!(core::mem::size_of::<Events>() == 32);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
+    assert!(core::mem::offset_of!(Events, player_healed) == 24);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -132,10 +169,12 @@ pub(crate) struct Services {
     pub(crate) bytes: u32,
     pub(crate) major: u32,
     pub(crate) try_get_effective_view_position: Option<unsafe extern "C" fn(*mut c_void, EntityHandle, *mut Vec3f) -> i32>,
+    pub(crate) set_event_interest_word: Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Services>() == 16);
+    assert!(core::mem::size_of::<Services>() == 24);
     assert!(core::mem::offset_of!(Services, try_get_effective_view_position) == 8);
+    assert!(core::mem::offset_of!(Services, set_event_interest_word) == 16);
 };
 impl Services {
     pub(crate) fn has_required(&self) -> bool {

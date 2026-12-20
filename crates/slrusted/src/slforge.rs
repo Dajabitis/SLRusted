@@ -184,12 +184,16 @@ fn enter_native_call(kind: NativeCallKind) -> Option<NativeCallGuard> {
 enum TokenKind {
     Service,
     Game,
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    EventInterest,
 }
 
 #[derive(Clone)]
 enum TokenContext {
     Service(Rc<RefCell<ServiceContext>>),
     Game(Rc<RefCell<GameApiContext>>),
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    EventInterest(std::sync::Weak<std::sync::atomic::AtomicU64>),
 }
 
 impl TokenContext {
@@ -197,6 +201,8 @@ impl TokenContext {
         match self {
             Self::Service(_) => TokenKind::Service,
             Self::Game(_) => TokenKind::Game,
+            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            Self::EventInterest(_) => TokenKind::EventInterest,
         }
     }
 }
@@ -249,7 +255,16 @@ fn resolve_token(token: *mut (), kind: TokenKind) -> Option<TokenContext> {
 }
 
 fn invalidate_tokens() {
-    TOKENS.with(|tokens| tokens.borrow_mut().clear());
+    TOKENS.with(|tokens| {
+        let mut tokens = tokens.borrow_mut();
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        for record in tokens.iter() {
+            if let TokenContext::EventInterest(word) = &record.context {
+                greenfield::interest::forget_publication(word);
+            }
+        }
+        tokens.clear();
+    });
 }
 
 // Never reuse an externally visible handle generation, including across runtime restarts.
@@ -420,7 +435,7 @@ impl GameApiContext {
 fn game_ctx(ctx: *mut ()) -> Option<Rc<RefCell<GameApiContext>>> {
     match resolve_token(ctx, TokenKind::Game)? {
         TokenContext::Game(context) => Some(context),
-        TokenContext::Service(_) => None,
+        _ => None,
     }
 }
 
@@ -964,7 +979,7 @@ const MANAGED_OUTPUT_MAX: usize = 1024 * 1024;
 fn service_ctx(token: *mut ()) -> Option<Rc<RefCell<ServiceContext>>> {
     match resolve_token(token, TokenKind::Service)? {
         TokenContext::Service(context) => Some(context),
-        TokenContext::Game(_) => None,
+        _ => None,
     }
 }
 

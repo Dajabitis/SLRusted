@@ -1,6 +1,9 @@
 #[cfg(test)]
 pub(super) mod domain_probe;
+#[cfg(test)]
+pub(super) mod healed_probe;
 mod events;
+pub(super) mod interest;
 mod prefix;
 mod provider;
 mod reads;

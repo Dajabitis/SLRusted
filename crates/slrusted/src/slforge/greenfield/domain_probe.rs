@@ -15,6 +15,7 @@ type End = unsafe extern "system" fn(isize) -> i32;
 
 pub(in crate::slforge) struct Pair {
     owner: isize,
+    _interest: super::interest::EventInterestOwner,
     get: GetEvents,
     read: Read,
     retire: End,
@@ -30,7 +31,8 @@ impl Pair {
         config: &Path,
         game: *mut (),
     ) -> Self {
-        let owner = super::super::fresh_context_token().unwrap().addr() as isize;
+        let interest = super::interest::EventInterestOwner::new().unwrap();
+        let owner = interest.token().addr() as isize;
         assert_ne!(owner, game.addr() as isize);
         // SAFETY: the outer profile pins this test component and its trusted providers.
         let loader =
@@ -67,6 +69,7 @@ impl Pair {
         );
         let mut pair = Self {
             owner,
+            _interest: interest,
             get,
             read,
             retire,

@@ -1,6 +1,8 @@
-use super::wire;
+use super::{interest, wire};
 use core::ffi::c_void;
-use sl_plugin_api::FirearmAdsChanged;
+use sl_plugin_api::{EventBus, FirearmAdsChanged, PlayerHealed, SubscriptionId};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use slforge_inprocess::production::Host;
 
 fn payload(event: &FirearmAdsChanged) -> Option<wire::FirearmAdsChanged> {
@@ -37,6 +39,62 @@ pub(super) unsafe fn publish_firearm_ads(
     } else {
         Err(format!("managed firearm ADS failed: {status}"))
     }
+}
+
+/// Register against this instance only; callers retain the table and owner until teardown.
+/// The word is published on subscription changes, not queried across the ABI on each event.
+///
+/// # Safety
+/// The callbacks in the table must belong to this exact managed instance and remain callable
+/// until this registration is removed. The managed owner is never a Rust allocation.
+pub(super) unsafe fn subscribe_healed(
+    bus: &mut EventBus,
+    host: &Arc<Host>,
+    table: &Arc<wire::Events>,
+    owner: &interest::EventInterestOwner,
+) -> Result<Option<SubscriptionId>, String> {
+    let mask = owner.snapshot().ok_or("managed event owner has not published its interest")?;
+    let Some(notify) = table.player_healed else {
+        return if mask & interest::HEALED == 0 {
+            Ok(None)
+        } else {
+            Err("PlayerHealed interest without a callback".into())
+        };
+    };
+    let table = Arc::downgrade(table);
+    let host = Arc::downgrade(host);
+    let word = owner.reader();
+    let token = owner.token().addr();
+    let subscription = bus.subscribe(move |event: &mut PlayerHealed| {
+        let Some(word) = word.upgrade() else { return };
+        if word.load(Ordering::Acquire) & interest::HEALED == 0 {
+            return;
+        }
+        let (Some(_provider), Some(host)) = (table.upgrade(), host.upgrade()) else { return };
+        let value = wire::PlayerHealed {
+            connection_id: event.connection_id,
+            net_id: event.net_id,
+            player_id: event.player_id,
+            incarnation: event.player_incarnation,
+            amount: event.amount,
+            health_after: event.health_after,
+        };
+        // SAFETY: the two strong borrows outlive the synchronous call and its owner guard.
+        let result = unsafe {
+            host.with_event_callback(|| {
+                let status = notify(std::ptr::without_provenance_mut(token), &value);
+                #[cfg(test)]
+                super::healed_probe::observe_crossing(&host, &value, status);
+                status
+            })
+        };
+        match result {
+            Ok(0) => {}
+            Ok(status) => crate::log(format!("SLForge PlayerHealed callback failed: {status}")),
+            Err(error) => crate::log(format!("SLForge PlayerHealed admission failed: {error}")),
+        }
+    }).map_err(|error| error.to_string())?;
+    Ok(Some(subscription))
 }
 
 #[cfg(test)]

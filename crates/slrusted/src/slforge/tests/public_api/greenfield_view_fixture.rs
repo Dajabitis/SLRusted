@@ -126,3 +126,14 @@ fn ready_view_real_native_owner_and_collectible_plugin() {
     assert!(harness.runtime.shutdown);
     println!("GREENFIELD_READY_VIEW_RETIRED checks={checked} outside_frame=1");
 }
+
+#[test]
+#[ignore = "one externally admitted fresh process per real managed Healed cohort"]
+fn greenfield_player_healed_real_event_bus() {
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let (mut harness, _) = Harness::with_map_options(false);
+    let host = Arc::clone(harness.runtime.host.as_ref().unwrap());
+    super::super::super::greenfield::healed_probe::run(&host, issued_game_token(&harness));
+    harness.runtime.shutdown();
+    assert!(harness.runtime.shutdown);
+}
