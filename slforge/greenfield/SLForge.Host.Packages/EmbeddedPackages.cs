@@ -33,6 +33,6 @@ public static class EmbeddedPackages
                 entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
                 throw new InvalidDataException("Embedded entry must be a concrete plugin with a public parameterless constructor.");
             return entryType;
-        });
+        }) { DeclaredId = selected.Manifest.Id };
     }
 }
