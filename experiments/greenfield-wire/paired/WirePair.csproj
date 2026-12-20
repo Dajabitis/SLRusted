@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../expected/Wire.cs" Link="Wire.cs" />
+    <Compile Include="../expected/EventProvider.cs" Link="EventProvider.cs" />
+    <Compile Include="../NativeServicesBinding.cs" Link="NativeServicesBinding.cs" />
+  </ItemGroup>
+</Project>
