@@ -3,7 +3,7 @@ use super::{events, prefix, provider, wire};
 use core::ffi::c_void;
 use netcorehost::{hostfxr::{AssemblyDelegateLoader, ManagedFunction}, pdcstr};
 use sl_config::slforge::ManagedScope;
-use sl_plugin_api::{EventBus, FirearmAdsChanged, SubscriptionId};
+use sl_plugin_api::{EventBus, SubscriptionId};
 use slforge_inprocess::cost::{self, CostRegistry, CostSnapshot};
 use slforge_inprocess::production::{CostSinkFn, OwnedCallbacks, OwnerCallbacks};
 use std::mem::size_of;
@@ -37,7 +37,7 @@ pub(in crate::slforge) struct ManagedRuntime {
     bound: Option<Arc<wire::Events>>,
     lifetime: Option<Arc<()>>,
     routes: Vec<SubscriptionId>,
-    sealed_empty_ads_roster: bool,
+    sealed_empty_roster: bool,
     loader: AssemblyDelegateLoader,
     flush_interest: Option<ManagedFunction<FlushInterest>>,
     last_flush_error: Option<i32>,
@@ -78,7 +78,7 @@ impl ManagedRuntime {
         Ok(Self {
             callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
             start, get, stop, bound: None, lifetime: None, routes: Vec::new(),
-            loader, flush_interest: None, last_flush_error: None, sealed_empty_ads_roster: false,
+            loader, flush_interest: None, last_flush_error: None, sealed_empty_roster: false,
             state: ManagedState::NotStarted,
         })
     }
@@ -157,11 +157,15 @@ impl ManagedRuntime {
         // The exact managed owner has started and acknowledged its cost sink. Only a
         // positive proof that its roster is empty AND sealed can omit the managed route.
         // SAFETY: this optional cold entry belongs to the validated producer of this table.
-        self.sealed_empty_ads_roster = unsafe { seal_empty_ads_roster(&events, self.events.token()) };
+        self.sealed_empty_roster = unsafe { seal_empty_roster(&events, self.events.token()) };
         // Keep each successful subscription immediately, including when a later registration fails.
-        if !self.sealed_empty_ads_roster {
+        if !self.sealed_empty_roster {
             self.routes.push(unsafe { subscribe_ads(bus, self.callbacks.view(), &events,
                 self.events.token(), scope.clone()) }?);
+            self.routes.push(unsafe {
+                events::subscribe_notification(bus, self.callbacks.view(), &events,
+                    self.events.token(), scope.clone(), "item pickup", events::publish_item_pickup)
+            }?);
         }
         if let Some(id) = unsafe {
             events::subscribe_healed(bus, self.callbacks.view(), &events, &self.events, scope)
@@ -173,9 +177,9 @@ impl ManagedRuntime {
     }
 
     pub(in crate::slforge) fn routes_label(&self) -> &'static str {
-        match (self.sealed_empty_ads_roster, self.flush_interest.is_some()) {
-            (false, true) => "ADS and PlayerHealed",
-            (false, false) => "ADS",
+        match (self.sealed_empty_roster, self.flush_interest.is_some()) {
+            (false, true) => "ADS, ItemPickedUp and PlayerHealed",
+            (false, false) => "ADS and ItemPickedUp",
             (true, true) => "PlayerHealed (ADS native-only: sealed empty roster)",
             (true, false) => "none (ADS native-only: sealed empty roster)",
         }
@@ -229,8 +233,8 @@ impl Drop for ManagedRuntime {
     }
 }
 
-/// The absence of proof, including any ordinary status value, must keep ADS enabled.
-unsafe fn seal_empty_ads_roster(table: &wire::Events, owner: *mut c_void) -> bool {
+/// Only a positive seal can omit committed notifications for an empty managed owner.
+unsafe fn seal_empty_roster(table: &wire::Events, owner: *mut c_void) -> bool {
     if owner.is_null() { return false; }
     let Some(seal) = table.try_seal_empty_roster else { return false; };
     // SAFETY: the caller holds this started producer's exact table and owner ID.
@@ -246,18 +250,11 @@ pub(super) unsafe fn subscribe_ads(
     owner: *mut c_void,
     lifetime: std::sync::Weak<()>,
 ) -> Result<SubscriptionId, String> {
-    let events = Arc::downgrade(table);
-    let callbacks = Arc::downgrade(callbacks);
-    let token = owner.addr();
-    bus.subscribe_scoped(None, 0, lifetime, move |event: &mut FirearmAdsChanged| {
-        let (Some(events), Some(callbacks)) = (events.upgrade(), callbacks.upgrade()) else { return };
-        // SAFETY: a scoped registration and local strong borrows survive this synchronous call.
-        if let Err(error) = unsafe {
-            events::publish_firearm_ads(&callbacks, &events, std::ptr::without_provenance_mut(token), event)
-        } {
-            crate::log(format!("SLForge greenfield ADS: {error}"));
-        }
-    }).map_err(|error| error.to_string())
+    // SAFETY: identical scoped-owner contract; shared committed notification admission.
+    unsafe {
+        events::subscribe_notification(bus, callbacks, table, owner, lifetime, "ADS",
+            events::publish_firearm_ads)
+    }
 }
 
 fn absolute_scope(path: &Path) -> Result<PathBuf, String> {
@@ -289,7 +286,7 @@ mod tests {
     #[test]
     fn only_a_positive_seal_disables_the_ads_subscription() {
         let owner = std::ptr::without_provenance_mut(101);
-        assert!(!unsafe { seal_empty_ads_roster(&wire::Events::default(), owner) });
+        assert!(!unsafe { seal_empty_roster(&wire::Events::default(), owner) });
         unsafe extern "C" fn proof_or_status(owner: *mut c_void) -> i32 {
             // Unit-only provider: the key selects the reply without reading an address.
             match owner.addr() {
@@ -306,7 +303,7 @@ mod tests {
         };
         for (key, sealed) in [(0, false), (1, false), (2, false), (3, false), (4, false), (5, true)] {
             let id = std::ptr::without_provenance_mut(key);
-            assert_eq!(unsafe { seal_empty_ads_roster(&table, id) }, sealed);
+            assert_eq!(unsafe { seal_empty_roster(&table, id) }, sealed);
         }
     }
 

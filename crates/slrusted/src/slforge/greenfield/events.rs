@@ -1,6 +1,6 @@
 use super::{interest, wire};
 use core::ffi::c_void;
-use sl_plugin_api::{EventBus, FirearmAdsChanged, PlayerHealed, SubscriptionId};
+use sl_plugin_api::{EventBus, FirearmAdsChanged, ItemPickedUp, PlayerHealed, SubscriptionId};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use slforge_inprocess::production::OwnerCallbacks;
@@ -52,6 +52,74 @@ pub(super) unsafe fn publish_firearm_ads(
         Ok(())
     } else {
         Err(format!("managed firearm ADS failed: {status}"))
+    }
+}
+
+type Notify<E> = unsafe fn(&OwnerCallbacks, &wire::Events, *mut c_void, &E) -> Result<(), String>;
+
+/// Register one committed notification; the EventBus and this callback share the owner scope.
+/// The publisher reads a payload snapshot and cannot write back to the gameplay event.
+///
+/// # Safety
+/// Keep the managed event owner alive until the scoped registration has expired and callbacks drain.
+pub(super) unsafe fn subscribe_notification<E: Send + 'static>(
+    bus: &mut EventBus,
+    callbacks: &Arc<OwnerCallbacks>,
+    table: &Arc<wire::Events>,
+    owner: *mut c_void,
+    lifetime: std::sync::Weak<()>,
+    name: &'static str,
+    notify: Notify<E>,
+) -> Result<SubscriptionId, String> {
+    let events = Arc::downgrade(table);
+    let callbacks = Arc::downgrade(callbacks);
+    let token = owner.addr();
+    bus.subscribe_scoped(None, 0, lifetime, move |event: &mut E| {
+        let (Some(events), Some(callbacks)) = (events.upgrade(), callbacks.upgrade()) else { return };
+        // SAFETY: the owner scope and our strong references outlive this synchronous call.
+        if let Err(error) =
+            unsafe { notify(&callbacks, &events, std::ptr::without_provenance_mut(token), event) }
+        {
+            crate::log(format!("SLForge greenfield {name}: {error}"));
+        }
+    }).map_err(|error| error.to_string())
+}
+
+fn item_pickup_payload(event: &ItemPickedUp) -> wire::ItemPickedUp {
+    wire::ItemPickedUp {
+        connection_id: event.connection_id,
+        net_id: event.net_id,
+        player_id: event.player_id,
+        incarnation: event.player_incarnation,
+        serial: event.serial,
+        item_type: event.item_type,
+        pickup_net_id: event.pickup_net_id,
+        // Unused fields match the existing named Host's pickup snapshot.
+        previous_serial: 0,
+        previous_type: 0,
+        source: event.source,
+        from_locker: i32::from(event.from_locker),
+        reason: 0,
+        cause: 0,
+    }
+}
+
+/// # Safety
+/// Table, callback guard and context must belong to this exact live managed owner.
+pub(super) unsafe fn publish_item_pickup(
+    callbacks: &OwnerCallbacks,
+    events: &wire::Events,
+    context: *mut c_void,
+    event: &ItemPickedUp,
+) -> Result<(), String> {
+    let Some(notify) = events.item_picked_up else { return Ok(()) };
+    let value = item_pickup_payload(event);
+    // SAFETY: managed code synchronously borrows the stack value under the callback guard.
+    let status = callbacks.with_call(|| unsafe { notify(context, &value) })?;
+    if status == wire::NotificationStatus::Ok as i32 {
+        Ok(())
+    } else {
+        Err(format!("managed item pickup failed: {status}"))
     }
 }
 
@@ -127,6 +195,73 @@ mod tests {
             (true, Some(interest::HEALED), true),
         ] {
             assert_eq!(validate_healed_interest(has_slot, published).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn pickup_subscription_delivers_once_and_leaves_native_observers_active_after_retirement() {
+        use slforge_inprocess::production::OwnedCallbacks;
+        use std::cell::Cell;
+        use std::sync::atomic::AtomicUsize;
+
+        thread_local! {
+            static SEEN: Cell<usize> = const { Cell::new(0) };
+        }
+
+        unsafe extern "C" fn observe(owner: *mut c_void, value: *const wire::ItemPickedUp) -> i32 {
+            if owner.addr() != 7 || value.is_null() {
+                return wire::NotificationStatus::InvalidInput as i32;
+            }
+            // SAFETY: this test callback borrows the live stack snapshot synchronously.
+            if unsafe { (*value).serial } != 10 {
+                return wire::NotificationStatus::InvalidInput as i32;
+            }
+            SEEN.with(|count| count.set(count.get() + 1));
+            wire::NotificationStatus::Ok as i32
+        }
+
+        let callbacks = OwnedCallbacks::on_current_thread();
+        let table = Arc::new(wire::Events { item_picked_up: Some(observe), ..Default::default() });
+        let owner_scope = Arc::new(());
+        let mut bus = EventBus::default();
+        let native = Arc::new(AtomicUsize::new(0));
+        let counter = native.clone();
+        let _native = bus.subscribe(move |_: &mut ItemPickedUp| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }).expect("native pickup observer");
+        // SAFETY: this test holds the stable owner, callback table and scope until dispatch completes.
+        let _managed = unsafe {
+            subscribe_notification(&mut bus, callbacks.view(), &table, std::ptr::without_provenance_mut(7),
+                Arc::downgrade(&owner_scope), "pickup fixture", publish_item_pickup)
+        }.expect("managed pickup observer");
+        let mut event = ItemPickedUp {
+            connection_id: 7, net_id: 18, player_id: 4, player_incarnation: 9,
+            serial: 10, item_type: 13, pickup_net_id: 3, from_locker: false, source: 0,
+        };
+        let original = event;
+        assert_eq!(bus.dispatch(&mut event), 2);
+        assert_eq!(event, original);
+        assert_eq!(SEEN.with(Cell::get), 1);
+
+        callbacks.retire_if_idle().expect("idle owner");
+        drop(owner_scope);
+        assert_eq!(bus.dispatch(&mut event), 1);
+        assert_eq!(SEEN.with(Cell::get), 1);
+        assert_eq!(native.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn pickup_projection_matches_named_snapshot_for_every_source() {
+        for source in 0..=3 {
+            let item = ItemPickedUp {
+                connection_id: 7, net_id: 18, player_id: -4, player_incarnation: 9,
+                serial: 65535, item_type: 13, pickup_net_id: 0, from_locker: source == 1, source,
+            };
+            let value = item_pickup_payload(&item);
+            assert_eq!((value.connection_id, value.net_id, value.player_id, value.incarnation), (7, 18, -4, 9));
+            assert_eq!((value.serial, value.item_type, value.pickup_net_id), (65535, 13, 0));
+            assert_eq!((value.source, value.from_locker), (source, i32::from(source == 1)));
+            assert_eq!((value.previous_serial, value.previous_type, value.reason, value.cause), (0, 0, 0, 0));
         }
     }
 
