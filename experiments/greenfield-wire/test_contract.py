@@ -1,5 +1,6 @@
 """Source fixtures for the scalar-only wire casebook. No compiler or system SDK required."""
 import copy
+import hashlib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ class ContractTest(unittest.TestCase):
 
     def prefix_before_generators(self):
         old = copy.deepcopy(self.spec)
+        del old["owner_notification_groups"]
         for row in old["notifications"][6:]:
             del old["records"][row["payload"]]
         old["notifications"] = old["notifications"][:6]
@@ -40,6 +42,57 @@ class ContractTest(unittest.TestCase):
             changed["notifications"][-1]["publishes_interest"] = invalid
             with self.assertRaisesRegex(ValueError, "non-publishing notification"):
                 validate(changed)
+
+    def test_generated_owner_glue_keeps_frozen_abi_and_managed_producer_bytes(self):
+        # Exact byte digests from b6c4776 before introducing the Rust-only shell generator.
+        frozen = {
+            "wire.rs": "e67ef7a5d03c9baf7dd5f37d013602c6b82927722cef373c41ca2ce836f5ff76",
+            "provider.rs": "2a429a83fc88aa7d4d7be6a512b5dc07322238ace26cb118d7058f58c5dd6f3f",
+            "Wire.cs": "fc3f7c58ca7b0cd048649f90913759238e124592f31feaafea747b7ea3469ae6",
+            "EventProvider.cs": "59ada0682c78aa070fb2c03355d7300a12d4e87b665571991308b84333eb04db",
+        }
+        original = copy.deepcopy(self.spec)
+        del original["owner_notification_groups"]
+        check_extension(original, self.spec)
+        with_glue, without_glue = outputs(self.spec), outputs(original)
+        self.assertEqual(set(with_glue) - set(without_glue), {"notification_routes.rs"})
+        for name, digest in frozen.items():
+            self.assertEqual(with_glue[name], without_glue[name])
+            self.assertEqual(hashlib.sha256(with_glue[name]).hexdigest(), digest)
+        lines = with_glue["notification_routes.rs"].decode().splitlines()
+        self.assertIn("owner_notification_group! { subscribe_generator_cohort;", lines)
+        slots = self.spec["owner_notification_groups"]["generator_cohort"]
+        self.assertEqual([line.split(",")[0].strip() for line in lines[2:-1]], slots)
+        self.assertEqual(with_glue, outputs(copy.deepcopy(self.spec)))
+
+    def test_owner_glue_fails_closed_before_generating_unreviewed_order_or_shape(self):
+        def changed(names):
+            spec = copy.deepcopy(self.spec)
+            spec["owner_notification_groups"]["generator_cohort"] = names
+            return spec
+
+        rows = self.spec["owner_notification_groups"]["generator_cohort"]
+        for names, error in [
+            (["DoorInteracted"], "unknown or duplicate"),
+            (["BeforeDamage"], "optional non-interest"),
+            (["ItemPickedUp"], "optional non-interest"),
+            (["ItemDropped"], "optional non-interest"),
+            ([rows[0], rows[0]], "unknown or duplicate"),
+            ([rows[0], rows[2]], "contiguous wire order"),
+            (list(reversed(rows)), "contiguous wire order"),
+            (["GeneratorStarted();"], "unknown or duplicate"),
+            ([], "group members"),
+        ]:
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, error):
+                outputs(changed(names))
+        duplicate = copy.deepcopy(self.spec)
+        duplicate["owner_notification_groups"]["other_group"] = rows[:1]
+        with self.assertRaisesRegex(ValueError, "unknown or duplicate"):
+            outputs(duplicate)
+        invalid_group = copy.deepcopy(self.spec)
+        invalid_group["owner_notification_groups"] = {"../start": rows}
+        with self.assertRaisesRegex(ValueError, "group name"):
+            outputs(invalid_group)
 
     def test_existing_payload_cannot_change_even_at_same_width(self):
         edit = copy.deepcopy(self.spec)
@@ -139,7 +192,7 @@ class ContractTest(unittest.TestCase):
                     target.write_bytes(original)
 
     def test_published_read_prefix_survives_the_new_owner_control(self):
-        old = copy.deepcopy(self.spec)
+        old = self.prefix_before_generators()
         read = old.pop("services")[0]
         self.assertEqual(read.pop("shape"), "read")
         old["reads"] = [read]
@@ -179,7 +232,7 @@ class ContractTest(unittest.TestCase):
             outputs(bad)
 
     def test_cold_proof_is_optional_immutable_and_not_an_event_interest_bit(self):
-        published = copy.deepcopy(self.spec)
+        published = self.prefix_before_generators()
         published["notifications"] = published["notifications"][:4]
         before = copy.deepcopy(published)
         proof = before["notifications"].pop()

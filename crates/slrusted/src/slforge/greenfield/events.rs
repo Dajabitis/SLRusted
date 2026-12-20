@@ -160,107 +160,98 @@ pub(super) unsafe fn publish_item_drop(
     unsafe { forward_notification(callbacks, notify, context, &value, "item drop") }
 }
 
-/// # Safety
-/// Table, callback guard and context belong to this exact live managed owner.
-pub(super) unsafe fn publish_generator_started(
-    callbacks: &OwnerCallbacks,
-    events: &wire::Events,
-    context: *mut c_void,
-    event: &sl_plugin_api::GeneratorStarted,
-) -> Result<(), String> {
-    let Some(notify) = events.generator_started else { return Err("unsupported generator callback".into()) };
-    let value = wire::GeneratorStarted {
+fn project_generator_started(event: &sl_plugin_api::GeneratorStarted) -> wire::GeneratorStarted {
+    wire::GeneratorStarted {
         connection_id: event.connection_id,
         net_id: event.net_id,
         player_id: event.player_id,
         incarnation: event.player_incarnation,
         generator_net_id: event.generator_net_id,
-    };
-    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
-    unsafe { forward_notification(callbacks, notify, context, &value, "generator_started") }
+    }
 }
 
-/// # Safety
-/// Table, callback guard and context belong to this exact live managed owner.
-pub(super) unsafe fn publish_generator_engaged(
-    callbacks: &OwnerCallbacks,
-    events: &wire::Events,
-    context: *mut c_void,
-    event: &sl_plugin_api::GeneratorEngaged,
-) -> Result<(), String> {
-    let Some(notify) = events.generator_engaged else { return Err("unsupported generator callback".into()) };
-    let value = wire::GeneratorEngaged {
+fn project_generator_engaged(event: &sl_plugin_api::GeneratorEngaged) -> wire::GeneratorEngaged {
+    wire::GeneratorEngaged {
         connection_id: event.connection_id,
         net_id: event.net_id,
         player_id: event.player_id,
         incarnation: event.player_incarnation,
         generator_net_id: event.generator_net_id,
-    };
-    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
-    unsafe { forward_notification(callbacks, notify, context, &value, "generator_engaged") }
+    }
 }
 
-/// # Safety
-/// Table, callback guard and context belong to this exact live managed owner.
-pub(super) unsafe fn publish_generator_unlocked(
-    callbacks: &OwnerCallbacks,
-    events: &wire::Events,
-    context: *mut c_void,
-    event: &sl_plugin_api::GeneratorUnlocked,
-) -> Result<(), String> {
-    let Some(notify) = events.generator_unlocked else { return Err("unsupported generator callback".into()) };
-    let value = wire::GeneratorUnlocked {
+fn project_generator_unlocked(event: &sl_plugin_api::GeneratorUnlocked) -> wire::GeneratorUnlocked {
+    wire::GeneratorUnlocked {
         connection_id: event.connection_id,
         net_id: event.net_id,
         player_id: event.player_id,
         incarnation: event.player_incarnation,
         generator_net_id: event.generator_net_id,
-    };
-    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
-    unsafe { forward_notification(callbacks, notify, context, &value, "generator_unlocked") }
+    }
 }
 
-/// # Safety
-/// Table, callback guard and context belong to this exact live managed owner.
-pub(super) unsafe fn publish_generator_door_toggled(
-    callbacks: &OwnerCallbacks,
-    events: &wire::Events,
-    context: *mut c_void,
-    event: &sl_plugin_api::GeneratorDoorToggled,
-) -> Result<(), String> {
-    let Some(notify) = events.generator_door_toggled else { return Err("unsupported generator callback".into()) };
-    let value = wire::GeneratorDoorToggled {
+fn project_generator_door_toggled(event: &sl_plugin_api::GeneratorDoorToggled) -> wire::GeneratorDoorToggled {
+    wire::GeneratorDoorToggled {
         connection_id: event.connection_id,
         net_id: event.net_id,
         player_id: event.player_id,
         incarnation: event.player_incarnation,
         generator_net_id: event.generator_net_id,
         opened: i32::from(event.opened),
-    };
-    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
-    unsafe { forward_notification(callbacks, notify, context, &value, "generator_door_toggled") }
+    }
 }
 
-/// # Safety
-/// Table, callback guard and context belong to this exact live managed owner.
-pub(super) unsafe fn publish_generator_activation_stopped(
-    callbacks: &OwnerCallbacks,
-    events: &wire::Events,
-    context: *mut c_void,
-    event: &sl_plugin_api::GeneratorActivationStopped,
-) -> Result<(), String> {
-    let Some(notify) = events.generator_activation_stopped else { return Err("unsupported generator callback".into()) };
-    let value = wire::GeneratorActivationStopped {
+fn project_generator_activation_stopped(event: &sl_plugin_api::GeneratorActivationStopped) -> wire::GeneratorActivationStopped {
+    wire::GeneratorActivationStopped {
         connection_id: event.connection_id,
         net_id: event.net_id,
         player_id: event.player_id,
         incarnation: event.player_incarnation,
         generator_net_id: event.generator_net_id,
         via_cancel_button: i32::from(event.via_cancel_button),
-    };
-    // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
-    unsafe { forward_notification(callbacks, notify, context, &value, "generator_activation_stopped") }
+    }
 }
+
+// Only the typed, mechanically identical shell is generated: native projectors
+// are written above, and startup owns capability, stage and lifetime policy.
+macro_rules! owner_notification_group {
+    ($subscribe:ident; $($ty:ident, $slot:ident, $publish:ident, $project:ident;)+) => {
+        $(
+            unsafe fn $publish(
+                callbacks: &OwnerCallbacks,
+                events: &wire::Events,
+                context: *mut c_void,
+                event: &sl_plugin_api::$ty,
+            ) -> Result<(), String> {
+                let Some(notify) = events.$slot else { return Err("unsupported generator callback".into()) };
+                let value = $project(event);
+                // SAFETY: the owner guard covers the synchronous borrow of the snapshot.
+                unsafe { forward_notification(callbacks, notify, context, &value, stringify!($slot)) }
+            }
+        )+
+
+        /// # Safety
+        /// Keep this exact managed owner and table live until subscriptions are removed and callbacks drain.
+        pub(super) unsafe fn $subscribe(
+            routes: &mut Vec<SubscriptionId>,
+            bus: &mut EventBus,
+            callbacks: &Arc<OwnerCallbacks>,
+            table: &Arc<wire::Events>,
+            owner: *mut c_void,
+            scope: &std::sync::Weak<()>,
+        ) -> Result<(), String> {
+            // Preserve each successful ID immediately, even if a later registration fails.
+            $(
+                routes.push(unsafe {
+                    subscribe_notification(bus, callbacks, table, owner, scope.clone(), stringify!($slot), $publish)
+                }?);
+            )+
+            Ok(())
+        }
+    };
+}
+
+include!("notification_routes.rs");
 
 fn validate_healed_interest(has_slot: bool, published: Option<u64>) -> Result<(), &'static str> {
     match (has_slot, published) {

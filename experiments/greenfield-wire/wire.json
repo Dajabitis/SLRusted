@@ -130,6 +130,12 @@
     {"name": "GeneratorDoorToggled", "payload": "GeneratorDoorToggled", "required": false, "publishes_interest": false},
     {"name": "GeneratorActivationStopped", "payload": "GeneratorActivationStopped", "required": false, "publishes_interest": false}
   ],
+  "owner_notification_groups": {
+    "generator_cohort": [
+      "GeneratorStarted", "GeneratorEngaged", "GeneratorUnlocked",
+      "GeneratorDoorToggled", "GeneratorActivationStopped"
+    ]
+  },
   "services": [
     {"name": "TryGetEffectiveViewPosition", "shape": "read", "handle": "EntityHandle", "result": "Vec3f", "required": false},
     {"name": "SetEventInterestWord", "shape": "interest_word", "required": false}

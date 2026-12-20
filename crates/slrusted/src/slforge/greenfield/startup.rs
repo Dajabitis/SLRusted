@@ -205,26 +205,9 @@ impl ManagedRuntime {
             self.routes.push(id);
         }
         if generator_requested {
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_started", events::publish_generator_started)
-            }?);
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_engaged", events::publish_generator_engaged)
-            }?);
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_unlocked", events::publish_generator_unlocked)
-            }?);
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_door_toggled", events::publish_generator_door_toggled)
-            }?);
-            self.routes.push(unsafe {
-                events::subscribe_notification(bus, self.callbacks.view(), &events, self.events.token(),
-                    scope.clone(), "generator_activation_stopped", events::publish_generator_activation_stopped)
-            }?);
+            // SAFETY: verified complete table, exact owner and live routes scope.
+            unsafe { events::subscribe_generator_cohort(&mut self.routes, bus,
+                self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
         self.bound = Some(events);
         Ok(())
