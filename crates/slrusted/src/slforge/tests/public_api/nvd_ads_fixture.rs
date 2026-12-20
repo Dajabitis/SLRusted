@@ -113,19 +113,23 @@ fn assign(f: &mut Harness, role: i8) {
     f.tick(0.01);
 }
 
+fn pb1_com18_ads_module() -> u8 {
+    let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 fixtures"));
+    let items = std::fs::read_to_string(data.join("world/items.json")).expect("PB1 items");
+    let firearms = FirearmTemplates::parse(&items).unwrap();
+    firearms
+        .get(item::GUN_COM18)
+        .and_then(|template| template.ads_sync_id())
+        .expect("PB1 COM18 ADS module")
+}
+
 #[test]
 #[ignore = "run slforge/tests/run-nvd-ads-pilot.ps1 with the local .NET 8 nethost"]
 fn csharp_nvd_ads_pilot_observes_committed_edges_and_retires() {
     let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
     let (mut f, _) = Harness::with_map();
     assert!(f.runtime.host.as_ref().is_some_and(|host| host.is_active()));
-    let data = PathBuf::from(std::env::var_os("SLRUSTED_TEST_DATA").expect("pinned PB1 fixtures"));
-    let items = std::fs::read_to_string(data.join("world/items.json")).expect("PB1 items");
-    let firearms = FirearmTemplates::parse(&items).unwrap();
-    let ads_module = firearms
-        .get(item::GUN_COM18)
-        .and_then(|template| template.ads_sync_id())
-        .expect("PB1 COM18 ADS module");
+    let ads_module = pb1_com18_ads_module();
     f.connect();
     assign(&mut f, role::SCIENTIST);
 
@@ -210,4 +214,55 @@ fn csharp_nvd_ads_pilot_observes_committed_edges_and_retires() {
     f.runtime.shutdown_with_bus(f.server.plugin_events());
     assert!(f.runtime.shutdown);
     println!("SLFORGE_NVD_ADS_PILOT_VERIFIED=1");
+}
+
+#[cfg(feature = "greenfield-game-interop")]
+#[test]
+#[ignore = "requires pinned no-socket game inputs and a single assembled Host.GameContracts component"]
+fn greenfield_committed_ads_reaches_collectible_subscriber() {
+    use sl_plugin_api::FirearmAdsChanged;
+
+    let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+    let (mut f, _) = Harness::with_map_options(false);
+    let joined = f.connect();
+    assign(&mut f, role::SCIENTIST);
+    let gun = Com18::equip(&mut f, pb1_com18_ads_module());
+    let owner = super::greenfield_view_fixture::attach_real_probe(&f);
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observations = Arc::clone(&captured);
+    let observer = f.server.plugin_events().subscribe(move |event: &mut FirearmAdsChanged| {
+        let mut entries = observations.lock().unwrap();
+        entries.push(*event);
+        println!(
+            "GREENFIELD_ADS_NATIVE conn={} net={} player={} inc={} item_type={} serial={} aimed={} count={}",
+            event.connection_id, event.net_id, event.player_id, event.player_incarnation,
+            event.item_type, event.serial, u8::from(event.aimed), entries.len()
+        );
+    }).unwrap();
+    let route = owner.subscribe_ads(f.server.plugin_events(), f.runtime.host.as_ref().unwrap());
+    gun.request(&mut f, true);
+    assert!(captured.lock().unwrap().is_empty(), "raw input is not a committed ADS edge");
+    f.tick(0.1);
+    assert!(gun.aimed(&f));
+    gun.commit(&mut f, true);
+    assert_eq!(captured.lock().unwrap().len(), 1, "duplicate input repeated a native edge");
+    gun.commit(&mut f, false);
+    let expected = FirearmAdsChanged {
+        connection_id: PLAYER,
+        net_id: joined.net_id,
+        player_id: joined.player_id,
+        player_incarnation: f.session.plugin_player_incarnation(PLAYER),
+        serial: gun.serial,
+        item_type: item::GUN_COM18,
+        aimed: true,
+    };
+    assert_eq!(&*captured.lock().unwrap(), &[expected, FirearmAdsChanged { aimed: false, ..expected }]);
+    owner.finish();
+    gun.commit(&mut f, true);
+    assert_eq!(captured.lock().unwrap()[2..], [expected], "native state must still advance after retire");
+    assert!(f.server.plugin_events().unsubscribe(route));
+    assert!(f.server.plugin_events().unsubscribe(observer));
+    f.runtime.shutdown_with_bus(f.server.plugin_events());
+    assert!(f.runtime.shutdown);
+    println!("GREENFIELD_ADS_RETIRED expected_managed=2 native=3");
 }

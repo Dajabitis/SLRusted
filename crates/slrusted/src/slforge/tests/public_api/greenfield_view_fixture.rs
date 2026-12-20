@@ -43,6 +43,23 @@ fn issued_game_token(f: &Harness) -> *mut () {
     })
 }
 
+pub(super) fn attach_real_probe(f: &Harness) -> Pair {
+    fn path(var: &str) -> PathBuf {
+        let path = PathBuf::from(std::env::var_os(var).expect(var));
+        assert!(path.is_absolute() && path.is_file(), "{var}");
+        path
+    }
+    // SAFETY: the owner profile pins every managed input and this actual native context outlives the pair.
+    unsafe {
+        Pair::attach(
+            &path("SLFORGE_NETHOST"),
+            &path("SLFORGE_GREENFIELD_GAME_CONTRACTS"),
+            &path("SLFORGE_GREENFIELD_RUNTIMECONFIG"),
+            issued_game_token(f),
+        )
+    }
+}
+
 #[test]
 #[ignore = "requires pinned no-socket game inputs and a single assembled Host.GameContracts component"]
 fn ready_view_real_native_owner_and_collectible_plugin() {
@@ -55,21 +72,8 @@ fn ready_view_real_native_owner_and_collectible_plugin() {
     super::player_view_fixture::exercise_preselected_view(
         &mut harness,
         non_player,
-        |_| {
-            let path = |var| {
-                let path = PathBuf::from(std::env::var_os(var).expect(var));
-                assert!(path.is_absolute() && path.is_file(), "{var}");
-                path
-            };
-            let host = path("SLFORGE_GREENFIELD_GAME_CONTRACTS");
-            let probe = unsafe {
-                Pair::attach(
-                    &path("SLFORGE_NETHOST"),
-                    &host,
-                    &path("SLFORGE_GREENFIELD_RUNTIMECONFIG"),
-                    game,
-                )
-            };
+        |f| {
+            let probe = attach_real_probe(f);
             let mut stale = [-17.0, -18.0, -19.0];
             assert_eq!(
                 probe.read_position(1, 1, &mut stale),
