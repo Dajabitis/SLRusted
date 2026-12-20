@@ -1,0 +1,1 @@
+{"id": "witness.local.tesla-shocked", "apiVersion": 1, "dependencies": [], "entryAssembly": "TeslaShockedNamedWitness.dll", "entryType": "TeslaShockedNamedIdleWitness"}
