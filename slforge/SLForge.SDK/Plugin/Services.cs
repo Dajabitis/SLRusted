@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SLForge.SDK.Features.Players;
 
 [assembly: InternalsVisibleTo("SLForge.InProcess")]
 [assembly: InternalsVisibleTo("SLForge.Host.Game")]
@@ -11,6 +12,8 @@ namespace SLForge.SDK.Plugin;
 public interface IModuleContext
 {
     IServiceAccess Services { get; }
+    /// <summary>Player-view reads scoped to this game and generation. An older host offers no reads.</summary>
+    PlayerViews PlayerViews => default;
     /// <summary>Typed subscriptions bound to the owning plugin instance/generation.</summary>
     IPluginEvents Events { get; }
     /// <summary>Plugin commands bound to the owning plugin instance/generation.</summary>

@@ -15,6 +15,11 @@ internal static unsafe partial class Program
 {
     private static void Main(string[] args)
     {
+        if (args is ["--scoped-native-read-semantics"])
+        {
+            VerifyScopedNativeReadSemantics();
+            return;
+        }
         if (args.Length != 0)
         {
             if (args.Length != 3 || args[0] != "--aim-counter-reload" || !Path.IsPathFullyQualified(args[1]))
@@ -39,15 +44,18 @@ internal static unsafe partial class Program
         }
     }
 
-    private static PluginImageSource CreateObserverSource()
+    private static PluginImageSource CreateObserverSource() => CreateProbeSource(typeof(AdsProbe));
+
+    internal static PluginImageSource CreateProbeSource(Type type)
     {
-        byte[] image = File.ReadAllBytes(typeof(AdsProbe).Assembly.Location);
+        byte[] image = File.ReadAllBytes(type.Assembly.Location);
+        string name = type.FullName!;
         return new PluginImageSource(
             () => new ProbeContext(),
             context =>
             {
                 using var stream = new MemoryStream(image, writable: false);
-                return context.LoadFromStream(stream).GetType(typeof(AdsProbe).FullName!, throwOnError: true)!;
+                return context.LoadFromStream(stream).GetType(name, throwOnError: true)!;
             });
     }
 

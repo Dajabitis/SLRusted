@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using SLForge.Host.Loader;
 using SLForge.SDK.Events;
+using SLForge.SDK.Features.Players;
 using SLForge.SDK.Native;
 using SLForge.SDK.Plugin;
 
@@ -11,26 +12,30 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
 {
     private readonly PluginGeneration owner;
     private readonly Type entryType;
+    private readonly NativeGameServices? nativeServices;
     private Plugin? plugin;
     private bool enteredEnable;
     private bool enabled;
 
-    private ManagedNotificationSession(PluginGeneration owner, Type entryType)
+    private ManagedNotificationSession(PluginGeneration owner, Type entryType, NativeGameServices? nativeServices)
     {
         this.owner = owner;
         this.entryType = entryType;
+        this.nativeServices = nativeServices;
     }
 
     public bool IsRetired { get; private set; }
 
-    public static unsafe IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType)
+    public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) => Bind(generation, entryType, null);
+
+    internal static unsafe IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType, NativeGameServices? nativeServices)
     {
         if (Volatile.Read(ref SlForgeGame.ApiReady) != 0 || SlForgeNative.Call != null || SlForgeNative.Drain != null)
             throw new InvalidOperationException("This session cannot own native game or service registrations.");
         if (!typeof(Plugin).IsAssignableFrom(entryType) || entryType.IsAbstract ||
             entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidDataException("A concrete SDK plugin with a public parameterless constructor is required.");
-        return new ManagedNotificationSession(generation, entryType);
+        return new ManagedNotificationSession(generation, entryType, nativeServices);
     }
 
     public Plugin Enable()
@@ -41,7 +46,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             SlForgeNative.SubscriptionTag = owner;
             plugin = (Plugin)(Activator.CreateInstance(entryType) ?? throw new InvalidOperationException("No plugin instance."));
             plugin.Id = owner.Id;
-            plugin.Attach(new ManagedContext(plugin));
+            plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default));
             enteredEnable = true;
             plugin.OnEnabled();
             enabled = true;
@@ -94,8 +99,9 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         if (shutdownFailure is not null) ExceptionDispatchInfo.Capture(shutdownFailure).Throw();
     }
 
-    private sealed class ManagedContext(Plugin plugin) : IModuleContext
+    private sealed class ManagedContext(Plugin plugin, PlayerViews views) : IModuleContext
     {
+        public PlayerViews PlayerViews => views;
         public IPluginEvents Events => plugin.Events;
         public IPluginCommands Commands => plugin.Commands;
         public IServiceAccess Services => throw new NotSupportedException("Service publication is not available in a notification-only host.");
