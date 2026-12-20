@@ -1692,9 +1692,25 @@ impl Runtime {
     }
 
     pub fn has_pending_work(&self) -> bool {
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        if let Some(owner) = &self.greenfield {
+            return owner.has_pending_work();
+        }
         self.host
             .as_ref()
             .is_some_and(|host| host.has_pending_work())
+    }
+
+    /// Called only inside the command phase. True means Greenfield owns the drain.
+    pub(crate) fn try_drain_greenfield_owner_work(&self) -> bool {
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        if let Some(owner) = &self.greenfield {
+            if let Err(error) = owner.drain_owner_work() {
+                crate::log(format!("SLForge: {error}"));
+            }
+            return true;
+        }
+        false
     }
 
     fn report_costs(&self) {

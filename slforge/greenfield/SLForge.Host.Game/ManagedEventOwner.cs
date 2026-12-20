@@ -81,6 +81,18 @@ internal sealed class ManagedEventOwner
         return true;
     }
 
+    internal static GameOwnerStatus EnterOwnerWork(nint token, out ManagedEventOwner? owner, out OwnerWorkPump? pump)
+    {
+        pump = null;
+        GameOwnerStatus status = Lookup(token, out owner);
+        if (status != GameOwnerStatus.Ok) return status;
+        if (owner!.installedHost is not { } host) return GameOwnerStatus.UnknownOwner;
+        if (owner.depth != 0 || !owner.ReadyForEvents) return GameOwnerStatus.BusyRetiring;
+        owner.depth = 1;
+        pump = host.OwnerWork;
+        return GameOwnerStatus.Ok;
+    }
+
     internal bool TrySealEmptyRoster() =>
         startedEmpty && depth == 0 && installedHost is not null && ReadyForEvents && installedHost.Plugins.TrySealEmptyRoster();
 

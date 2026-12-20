@@ -24,6 +24,7 @@ public sealed class GameHost
         if (native?.HasEventInterestPublisher == true)
             eventInterest = new GameEventInterest(Plugins, native, recordFailure);
         Notifications = new GameNotifications(Plugins, recordCost, recordFailure, eventInterest);
+        OwnerWork = new OwnerWorkPump(Plugins, recordCost, recordFailure);
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
@@ -43,4 +44,5 @@ public sealed class GameHost
 
     public PluginManager<Plugin> Plugins { get; }
     public GameNotifications Notifications { get; }
+    internal OwnerWorkPump OwnerWork { get; }
 }

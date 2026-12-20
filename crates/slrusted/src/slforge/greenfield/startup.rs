@@ -1,7 +1,7 @@
 use super::interest::EventInterestOwner;
 use super::{events, prefix, provider, wire};
 use core::ffi::c_void;
-use netcorehost::{hostfxr::{AssemblyDelegateLoader, ManagedFunction}, pdcstr};
+use netcorehost::{hostfxr::{AssemblyDelegateLoader, GetManagedFunctionError, ManagedFunction}, pdcstr};
 use sl_config::slforge::ManagedScope;
 use sl_plugin_api::{EventBus, SubscriptionId};
 use slforge_inprocess::cost::{self, CostRegistry, CostSnapshot};
@@ -15,6 +15,14 @@ type Get = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
 type SetCost = unsafe extern "system" fn(isize, usize, CostSinkFn) -> i32;
 type Stop = unsafe extern "system" fn(isize) -> i32;
 type FlushInterest = unsafe extern "system" fn(isize) -> i32;
+type PollOwnerWork = unsafe extern "system" fn(isize, *mut i32) -> i32;
+type DrainOwnerWork = unsafe extern "system" fn(isize) -> i32;
+
+struct OwnerWorkControl {
+    poll: ManagedFunction<PollOwnerWork>,
+    drain: ManagedFunction<DrainOwnerWork>,
+    poll_failed: std::cell::Cell<bool>,
+}
 
 // Only InternalError can leave this attempt partly created. AlreadyBound belongs to somebody else.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +49,7 @@ pub(in crate::slforge) struct ManagedRuntime {
     loader: AssemblyDelegateLoader,
     flush_interest: Option<ManagedFunction<FlushInterest>>,
     last_flush_error: Option<i32>,
+    owner_work: Option<OwnerWorkControl>,
     state: ManagedState,
 }
 
@@ -72,6 +81,18 @@ impl ManagedRuntime {
             .map_err(|error| format!("StopGameHost: {error}"))?;
         let set_cost = loader.get_function_with_unmanaged_callers_only::<SetCost>(name, pdcstr!("SetGameCostSink"))
             .map_err(|error| format!("SetGameCostSink: {error}"))?;
+        let owner_work = match (
+            loader.get_function_with_unmanaged_callers_only::<PollOwnerWork>(name, pdcstr!("GameOwnerHasPendingWork")),
+            loader.get_function_with_unmanaged_callers_only::<DrainOwnerWork>(name, pdcstr!("DrainGameOwnerWork")),
+        ) {
+            (Ok(poll), Ok(drain)) => Some(OwnerWorkControl {
+                poll, drain, poll_failed: std::cell::Cell::new(false),
+            }),
+            (Err(GetManagedFunctionError::TypeOrMethodNotFound),
+             Err(GetManagedFunctionError::TypeOrMethodNotFound)) => None,
+            (poll, drain) => return Err(format!("invalid Greenfield owner-work controls: poll={:?}, drain={:?}",
+                poll.err(), drain.err())),
+        };
         let events = EventInterestOwner::new()?;
         let costs = Arc::new(CostRegistry::default());
         let cost_token = cost::issue_sink(Arc::clone(&costs))?;
@@ -79,7 +100,7 @@ impl ManagedRuntime {
             callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
             start, get, stop, bound: None, lifetime: None, routes: Vec::new(),
             loader, flush_interest: None, last_flush_error: None, sealed_empty_roster: false,
-            state: ManagedState::NotStarted,
+            owner_work, state: ManagedState::NotStarted,
         })
     }
 
@@ -209,6 +230,36 @@ impl ManagedRuntime {
             }
             self.last_flush_error = error;
         }
+    }
+
+    fn active_owner_work(&self) -> Option<&OwnerWorkControl> {
+        (self.state == ManagedState::Started && self.bound.is_some() && !self.sealed_empty_roster)
+            .then(|| self.owner_work.as_ref()).flatten()
+    }
+
+    pub(in crate::slforge) fn has_pending_work(&self) -> bool {
+        let Some(control) = self.active_owner_work() else { return false; };
+        let mut pending = -1;
+        let token = self.events.token().addr() as isize;
+        // SAFETY: this delegate and token belong to the started owner; the output is a local i32.
+        let result = self.callbacks.view().with_call(|| unsafe { (control.poll)(token, &mut pending) });
+        let failed = !matches!(&result, Ok(0)) || !matches!(pending, 0 | 1);
+        let previous_failure = control.poll_failed.replace(failed);
+        if failed && !previous_failure {
+            crate::log(format!("SLForge: Greenfield owner-work poll refused: {result:?}"));
+        }
+        !failed && pending == 1
+    }
+
+    pub(in crate::slforge) fn drain_owner_work(&self) -> Result<(), String> {
+        let Some(control) = self.active_owner_work() else { return Ok(()); };
+        let token = self.events.token().addr() as isize;
+        // SAFETY: the owner holds this delegate and the command-phase scope; no game API is published.
+        let status = self.callbacks.view().with_call(|| unsafe { (control.drain)(token) })?;
+        if status != 0 {
+            return Err(format!("Greenfield owner-work drain refused: {status}"));
+        }
+        Ok(())
     }
 
     pub(in crate::slforge) fn stop(&mut self, bus: Option<&mut EventBus>) -> Result<bool, String> {
