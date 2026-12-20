@@ -44,6 +44,7 @@ internal static unsafe class EventProvider
         ItemSelected = &GameIngress.ItemSelected,
         ItemRemoved = &GameIngress.ItemRemoved,
         AttachmentChanged = &GameIngress.AttachmentChanged,
+        ItemUseCompleted = &GameIngress.ItemUseCompleted,
     };
 
     internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)
@@ -80,6 +81,13 @@ internal static unsafe class EventProvider
         if (enabled && capacity >= 160) return 160;
         events.PlayerAdded = null;
         events.PlayerJoined = null;
+        return 0;
+    }
+
+    internal static nuint OfferItemUseCompleted(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 296) return 296;
+        events.ItemUseCompleted = null;
         return 0;
     }
 

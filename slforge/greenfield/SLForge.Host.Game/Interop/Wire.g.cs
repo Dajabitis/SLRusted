@@ -267,6 +267,22 @@ internal struct ItemSelectedPostV1
     [FieldOffset(36)] internal int PreviousType;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 56)]
+internal struct ItemUseCompletedV1
+{
+    [FieldOffset(0)] internal int ConnectionId;
+    [FieldOffset(4)] internal uint NetId;
+    [FieldOffset(8)] internal int PlayerId;
+    [FieldOffset(12)] internal uint Reserved;
+    [FieldOffset(16)] internal ulong Incarnation;
+    [FieldOffset(24)] internal uint Serial;
+    [FieldOffset(28)] internal int ItemType;
+    [FieldOffset(32)] internal ulong InstanceGeneration;
+    [FieldOffset(40)] internal ulong TypeGeneration;
+    [FieldOffset(48)] internal uint TypeBytes;
+    [FieldOffset(52)] internal uint StateBytes;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct ItemUsePostV1
 {
@@ -478,6 +494,7 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, ItemSelectedPostV1*, int> ItemSelected;
     internal delegate* unmanaged[Cdecl]<nint, ItemRemovedPostV1*, int> ItemRemoved;
     internal delegate* unmanaged[Cdecl]<nint, AttachmentChangedPostV1*, int> AttachmentChanged;
+    internal delegate* unmanaged[Cdecl]<nint, ItemUseCompletedV1*, byte*, byte*, int> ItemUseCompleted;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

@@ -158,6 +158,14 @@ public abstract partial class Plugin
     internal Action<ItemRemovedEvent>? LegacyItemRemoved { get; private set; }
     internal Action<AttachmentChangedEvent>? LegacyAttachmentChanged { get; private set; }
 
+    internal Action<ItemUseCompletedEvent>? LegacyItemUseCompleted { get; private set; }
+
+    internal void BindItemUseCompletedLegacy()
+    {
+        Action<ItemUseCompletedEvent> handler = OnItemUseCompleted;
+        if (handler.Method.DeclaringType != typeof(Plugin)) LegacyItemUseCompleted = handler;
+    }
+
     internal void BindInventoryStatePostLegacy()
     {
         Action<ItemSelectedEvent> handler0 = OnItemSelected;
