@@ -11,21 +11,22 @@ using AdsInput = SLForge.Greenfield.Wire.FirearmAdsChanged;
 
 namespace SLForge.Greenfield.GameContracts;
 
-internal static unsafe class Program
+internal static unsafe partial class Program
 {
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length != 0)
+        {
+            if (args.Length != 3 || args[0] != "--aim-counter-reload" || !Path.IsPathFullyQualified(args[1]))
+                throw new ArgumentException("Expected --aim-counter-reload <absolute package scope> <SHA-256>.");
+            VerifyAimCounterPackage(args[1], args[2]);
+            return;
+        }
+
         var failures = new List<Exception>();
         var attempts = new List<string>();
         var host = new GameHost((_, type) => new OwnedProbe(type), (id, _, _) => attempts.Add(id), (_, _, error) => failures.Add(error));
-        byte[] image = File.ReadAllBytes(typeof(AdsProbe).Assembly.Location);
-        var source = new PluginImageSource(
-            () => new ProbeContext(),
-            context =>
-            {
-                using var stream = new MemoryStream(image, writable: false);
-                return context.LoadFromStream(stream).GetType(typeof(AdsProbe).FullName!, throwOnError: true)!;
-            });
+        var source = CreateObserverSource();
         host.Plugins.Load("z-probe", source);
         host.Plugins.Load("a-probe", source);
         var handle = GCHandle.Alloc(host.Notifications);
@@ -36,6 +37,18 @@ internal static unsafe class Program
             host.Plugins.Unload("a-probe");
             host.Plugins.Unload("z-probe");
         }
+    }
+
+    private static PluginImageSource CreateObserverSource()
+    {
+        byte[] image = File.ReadAllBytes(typeof(AdsProbe).Assembly.Location);
+        return new PluginImageSource(
+            () => new ProbeContext(),
+            context =>
+            {
+                using var stream = new MemoryStream(image, writable: false);
+                return context.LoadFromStream(stream).GetType(typeof(AdsProbe).FullName!, throwOnError: true)!;
+            });
     }
 
     private static void VerifyAds(GameHost host, nint context, List<string> attempts, List<Exception> failures)

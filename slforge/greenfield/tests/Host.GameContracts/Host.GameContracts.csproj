@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../SLForge.Host.Game/SLForge.Host.Game.csproj" />
+    <ProjectReference Include="../../SLForge.Host.Packages/SLForge.Host.Packages.csproj" />
   </ItemGroup>
 </Project>
