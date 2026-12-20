@@ -64,7 +64,7 @@ internal static unsafe partial class Program
         var group = eventsType.GetProperty(groupName);
         if (group?.PropertyType != typeof(TGroup) || group.CanWrite || group.GetIndexParameters().Length != 0
             || group.GetMethod is not { IsPublic: true, IsStatic: false }
-            || eventsType.GetMethod(kind.ToString()) is not null)
+            || !HasSubscriptionSignature(eventsType, kind.ToString(), typeof(TEvent)))
             return false;
 
         return HasSubscriptionSignature(typeof(TGroup), memberName, typeof(TEvent));

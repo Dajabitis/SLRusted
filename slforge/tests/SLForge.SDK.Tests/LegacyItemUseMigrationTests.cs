@@ -9,11 +9,11 @@ internal static unsafe partial class Program
         var scope = new PluginEventSubscriptions(static _ => throw new InvalidOperationException("Unexpected owner work"));
         IPluginEvents events = scope;
         var seen = new List<string>();
-        var legacyStart = events.ItemUseStarted(_ => seen.Add("old-start"), priority: 1);
+        var legacyStart = ItemUseLegacyExtensions.ItemUseStarted(events, _ => seen.Add("old-start"), priority: 1);
         using var modernStart = events.ItemUse.Started(_ => seen.Add("new-start"), priority: 2);
-        using var legacyActivated = events.ItemUseActivated(_ => seen.Add("old-activate"));
-        using var legacyCompleted = events.ItemUseCompleted(_ => seen.Add("old-complete"));
-        using var legacyCancelled = events.ItemUseCancelled(_ => seen.Add("old-cancel"));
+        using var legacyActivated = ItemUseLegacyExtensions.ItemUseActivated(events, _ => seen.Add("old-activate"));
+        using var legacyCompleted = ItemUseLegacyExtensions.ItemUseCompleted(events, _ => seen.Add("old-complete"));
+        using var legacyCancelled = ItemUseLegacyExtensions.ItemUseCancelled(events, _ => seen.Add("old-cancel"));
 
         scope.ItemUse.StartedChannel.Dispatch(new ItemUseStartedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
         scope.ItemUse.ActivatedChannel.Dispatch(new ItemUseActivatedEvent(1, 2, 3, 4, 5, default(ItemTypeId)), static error => throw error);
@@ -30,7 +30,7 @@ internal static unsafe partial class Program
         Check(seen.Count == 6 && !scope.ItemUse.HasSubscribers, "adapter registration retires with the same generation");
 
         var rejected = false;
-        try { events.ItemUseCompleted(static _ => { }); }
+        try { ItemUseLegacyExtensions.ItemUseCompleted(events, static _ => { }); }
         catch (ObjectDisposedException) { rejected = true; }
         Check(rejected, "migration helper cannot bypass generation retirement");
     }

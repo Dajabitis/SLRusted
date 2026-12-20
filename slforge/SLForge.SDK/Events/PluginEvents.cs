@@ -77,7 +77,19 @@ public interface IPluginEvents
     IDisposable ItemRemoved(Action<ItemRemovedEvent> handler, int priority = 0);
 
     /// <summary>Typed item-use subscriptions owned by this plugin generation.</summary>
-    ItemUseSubscriptions ItemUse { get; }
+    ItemUseSubscriptions ItemUse => throw new NotSupportedException("This event source does not offer grouped item-use subscriptions.");
+
+    /// <inheritdoc cref="ItemUseSubscriptions.Started"/>
+    IDisposable ItemUseStarted(Action<ItemUseStartedEvent> handler, int priority = 0) => ItemUse.Started(handler, priority);
+
+    /// <inheritdoc cref="ItemUseSubscriptions.Activated"/>
+    IDisposable ItemUseActivated(Action<ItemUseActivatedEvent> handler, int priority = 0) => ItemUse.Activated(handler, priority);
+
+    /// <inheritdoc cref="ItemUseSubscriptions.Completed"/>
+    IDisposable ItemUseCompleted(Action<ItemUseCompletedEvent> handler, int priority = 0) => ItemUse.Completed(handler, priority);
+
+    /// <inheritdoc cref="ItemUseSubscriptions.Cancelled"/>
+    IDisposable ItemUseCancelled(Action<ItemUseCancelledEvent> handler, int priority = 0) => ItemUse.Cancelled(handler, priority);
 
     /// <summary>Subscribes after a firearm shot commits. Informational only.</summary>
     IDisposable ShotFired(Action<ShotFiredEvent> handler, int priority = 0);
@@ -86,7 +98,16 @@ public interface IPluginEvents
     IDisposable AttachmentChanged(Action<AttachmentChangedEvent> handler, int priority = 0);
 
     /// <summary>Typed firearm reload/unload subscriptions owned by this plugin generation.</summary>
-    ReloadSubscriptions Reload { get; }
+    ReloadSubscriptions Reload => throw new NotSupportedException("This event source does not offer grouped reload subscriptions.");
+
+    /// <inheritdoc cref="ReloadSubscriptions.Started"/>
+    IDisposable ReloadStarted(Action<ReloadStartedEvent> handler, int priority = 0) => Reload.Started(handler, priority);
+
+    /// <inheritdoc cref="ReloadSubscriptions.Completed"/>
+    IDisposable ReloadCompleted(Action<ReloadCompletedEvent> handler, int priority = 0) => Reload.Completed(handler, priority);
+
+    /// <inheritdoc cref="ReloadSubscriptions.Cancelled"/>
+    IDisposable ReloadCancelled(Action<ReloadCancelledEvent> handler, int priority = 0) => Reload.Cancelled(handler, priority);
 
     /// <summary>Subscribes after a door interaction toggles the door. Informational only.</summary>
     IDisposable DoorInteracted(Action<DoorInteractedEvent> handler, int priority = 0);
