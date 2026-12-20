@@ -270,6 +270,12 @@ public sealed class PluginManager<T> where T : class
         Exception? shutdownFailure = null;
         try { prepared.Session.Retire(); }
         catch (Exception failure) { shutdownFailure = failure; }
+        finally
+        {
+            // This generation is already unpublished. Only its session owns any
+            // remaining retirement work; pending still retains the context and edges.
+            prepared.Instance = null;
+        }
 
         bool acknowledged;
         try { acknowledged = prepared.Session.IsRetired; }
