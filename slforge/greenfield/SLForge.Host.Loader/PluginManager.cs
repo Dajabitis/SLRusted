@@ -71,10 +71,28 @@ public sealed class PluginManager<T> where T : class
     public void Load(string id, PluginImageSource source)
     {
         using var transition = EnterLifecycle();
+        RequireLoadableId(id);
+        Activate(Prepare(id, source));
+    }
+
+    internal void LoadDiscovered(string id, ImmutableArray<string> dependencies, Func<PluginImageSource> open)
+    {
+        using var transition = EnterLifecycle();
+        // Keep dependency refusal before pinned I/O; no other lifecycle may change the roster during Open.
+        RequireLiveDependencies(id, dependencies, discovered: true);
+        PluginImageSource source = open();
+        RequireLoadableId(id);
+        if (!StringComparer.Ordinal.Equals(source.DeclaredId, id) || source.RequiredIds.IsDefault ||
+            !source.RequiredIds.SequenceEqual(dependencies, StringComparer.Ordinal))
+            throw new InvalidDataException("Opened package differs from the declared identity or dependencies.");
+        Activate(PrepareValidated(id, source));
+    }
+
+    private void RequireLoadableId(string id)
+    {
         if (sealedEmpty) throw new InvalidOperationException("This empty plugin roster is sealed.");
         if (string.IsNullOrWhiteSpace(id) || active.ContainsKey(id) || HasPending(id))
             throw new InvalidOperationException("Missing, active, or retiring plugin ID.");
-        Activate(Prepare(id, source));
     }
 
     public void Unload(string id)
@@ -176,11 +194,23 @@ public sealed class PluginManager<T> where T : class
     {
         if (source.DeclaredId is { } declared && !StringComparer.Ordinal.Equals(declared, id))
             throw new InvalidDataException($"Package declares '{declared}', not '{id}'.");
-        if (source.RequiredIds.IsDefault || source.RequiredIds.Distinct(StringComparer.Ordinal).Count() != source.RequiredIds.Length)
+        RequireLiveDependencies(id, source.RequiredIds, discovered: false);
+        return PrepareValidated(id, source);
+    }
+
+    private void RequireLiveDependencies(string id, ImmutableArray<string> dependencies, bool discovered)
+    {
+        if (dependencies.IsDefault || dependencies.Distinct(StringComparer.Ordinal).Count() != dependencies.Length)
             throw new InvalidDataException("A package supplied missing or duplicate dependency metadata.");
-        foreach (string required in source.RequiredIds)
+        foreach (string required in dependencies)
             if (string.IsNullOrWhiteSpace(required) || StringComparer.Ordinal.Equals(required, id) || !active.ContainsKey(required))
-                throw new InvalidOperationException($"Plugin '{id}' requires live plugin '{required}'.");
+                throw new InvalidOperationException(discovered
+                    ? $"Required plugin '{required}' was not activated."
+                    : $"Plugin '{id}' requires live plugin '{required}'.");
+    }
+
+    private Prepared PrepareValidated(string id, PluginImageSource source)
+    {
         AssemblyLoadContext context = source.CreateContext();
         if (context is not { IsCollectible: true } ||
             active.Values.Any(item => ReferenceEquals(item.Context, context)) ||

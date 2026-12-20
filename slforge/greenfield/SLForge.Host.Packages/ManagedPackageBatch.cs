@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using SLForge.Host.Loader;
@@ -133,11 +134,11 @@ public sealed class ManagedPackageBatch
     public IReadOnlyList<Refusal> LoadAvailable<T>(PluginManager<T> host) where T : class
     {
         ArgumentNullException.ThrowIfNull(host);
-        var live = new HashSet<string>(StringComparer.Ordinal);
+        var initiallyActive = new HashSet<string>(StringComparer.Ordinal);
         using (var view = host.EnterCallbacks())
-            for (int i = 0; i < view.Count; i++) live.Add(view[i].Owner.Id);
+            for (int i = 0; i < view.Count; i++) initiallyActive.Add(view[i].Owner.Id);
         var byClaim = sources.ToDictionary(source => source.Claim);
-        var plan = PluginDiscoveryPlan.Create(byClaim.Keys.ToArray(), live);
+        var plan = PluginDiscoveryPlan.Create(byClaim.Keys.ToArray(), initiallyActive);
         var rejected = new List<Refusal>(scanIssues);
         foreach (var refusal in plan.Rejected)
             foreach (string origin in refusal.Origins) rejected.Add(new(refusal.Id, origin, refusal.Reason));
@@ -145,10 +146,8 @@ public sealed class ManagedPackageBatch
         {
             try
             {
-                foreach (string id in claim.Manifest.Dependencies ?? [])
-                    if (!live.Contains(id)) throw new InvalidOperationException($"Required plugin '{id}' was not activated.");
-                host.Load(claim.Manifest.Id, byClaim[claim].Open());
-                live.Add(claim.Manifest.Id);
+                host.LoadDiscovered(claim.Manifest.Id, ImmutableArray.CreateRange(claim.Manifest.Dependencies ?? []),
+                    byClaim[claim].Open);
             }
             catch (Exception e) when (e is not (OutOfMemoryException or OperationCanceledException))
             {

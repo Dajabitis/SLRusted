@@ -27,7 +27,7 @@ internal static class MixedPackageContracts
         Sidecar(on, "consumer", "external.consumer", AdsLeaf, "AdsIdleProbe", ads, AimId);
         Sidecar(on, "neighbor", "external.neighbor", AdsLeaf, "AdsIdleProbe", ads);
         Sidecar(on, "bad", "external.missing-type", AdsLeaf, "NoSuchEntry", ads);
-        Sidecar(on, "late", "external.needs-failed", AdsLeaf, "AdsIdleProbe", ads, "external.missing-type");
+        string blocked = Sidecar(on, "late", "external.needs-failed", AdsLeaf, "AdsIdleProbe", ads, "external.missing-type");
         Sidecar(on, "cycle", "external.cycle", AdsLeaf, "AdsIdleProbe", ads, "external.cycle");
         Sidecar(on, "absent", "external.missing-edge", AdsLeaf, "AdsIdleProbe", ads, "never.declared");
         string changing = Sidecar(on, "changed", "external.changed", AdsLeaf, "AdsIdleProbe", ads);
@@ -41,6 +41,10 @@ internal static class MixedPackageContracts
                 string staged = Path.Combine(changing, AdsLeaf);
                 Require(File.ReadAllBytes(staged).AsSpan().SequenceEqual(ads), "Only the private staged DLL may be replaced.");
                 File.WriteAllBytes(staged, aim);
+                // Failed provider must refuse this dependent before the pinned Open would detect changed bytes.
+                string dependent = Path.Combine(blocked, AdsLeaf);
+                Require(File.ReadAllBytes(dependent).AsSpan().SequenceEqual(ads), "Only the private staged dependent may be replaced.");
+                File.WriteAllBytes(dependent, aim);
             });
 
         string dup = Scope("duplicate");
