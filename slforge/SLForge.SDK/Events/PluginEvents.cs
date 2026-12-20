@@ -308,11 +308,14 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
         while (Volatile.Read(ref entry.InFlight) > 0) Thread.Yield();
     }
 
-    public void Dispatch(T value, Action<Exception> onError)
+    public void Dispatch(T value, Action<Exception> onError) =>
+        Dispatch(value, onError, static (handler, error) => handler(error));
+
+    internal void Dispatch<TErrorState>(T value, TErrorState errorState, Action<TErrorState, Exception> reportError)
     {
         if (dispatchDepth != 0)
         {
-            onError(new InvalidOperationException("Nested dispatch of the same event is not allowed"));
+            reportError(errorState, new InvalidOperationException("Nested dispatch of the same event is not allowed"));
             return;
         }
         dispatchDepth++;
@@ -322,7 +325,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null) : IGenerationEve
             {
                 if (!TryEnter(entry)) continue;
                 try { entry.Handler(value); }
-                catch (Exception error) { onError(error); }
+                catch (Exception error) { reportError(errorState, error); }
                 finally { Exit(entry); }
             }
         }

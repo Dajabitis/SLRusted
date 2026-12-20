@@ -60,6 +60,12 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} event-kind contract assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_SUBSCRIBER_DIAGNOSTICS_ONLY") == "1")
+            {
+                SubscriberDiagnosticsTests();
+                Console.WriteLine($"PASS: {assertions} subscriber diagnostics assertions");
+                return 0;
+            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_DECLARED_NOTIFICATION_ONLY") == "1")
             {
                 DeclaredNotificationTests();
@@ -149,6 +155,7 @@ internal static unsafe partial class Program
             }
             EventChannelCleanupTests();
             DeclaredNotificationTests();
+            SubscriberDiagnosticsTests();
             RoomKnownZoneTests();
             Scp049EventTests();
             FirearmAdsEventTests();

@@ -117,3 +117,11 @@ stale registrations and preserves a neighboring generation. The full harness
 also distinguishes opened/closed delivery and independent interest for the
 shared ConnectionEvent payload. These are prepared sources, **not executed
 tests**. The staged InFlight change and optional Host test overlay are separate.
+
+## Shared subscriber diagnostics (source-only)
+
+On `ff06fad4`, `Plugin` allocated and retained 77 error-reporting delegates per instance. Three further routes constructed a capturing delegate at each managed dispatch. The ordinary route now passes an explicit `(Plugin, eventName)` value to one noncapturing SDK reporter. The name is diagnostic text, never an event lookup key. Route selection remains statically typed, so two events using the same payload cannot collide through this change. Logger lookup and formatting still occur only when reporting an error, using the current plugin ID.
+
+A static comparison matched all 75 affected SDK call sites by entry method, payload parameter, channel and exact log label. The loop retains the old snapshot, order, reentrancy, catch and finally; the four staged operations and the player-kind router retain their existing specialized reporters. There are now five per-instance reporter fields, with no change to public registration, ownership or the Host-facing Has/Dispatch entries. The two production files lose 140 physical lines relative to the prior commit. No throughput or allocation result follows from these counts.
+
+`SLFORGE_SUBSCRIBER_DIAGNOSTICS_ONLY=1` selects four prepared assertions: continued delivery around throwing/nested handlers, exact per-owner/per-event errors, and warm allocation checks with zero and one subscriber for the three formerly allocating paths. The controlled allocation scope excludes event construction, registration and logging. The fixture has not been compiled or run; the standalone InFlight fix remains separate.

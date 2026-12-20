@@ -30,85 +30,14 @@ public abstract partial class Plugin
     readonly PluginCustomItemRegistry customItems;
     readonly PluginCustomEffectRegistry customEffects;
 
-    // Cached error reporters: allocating one delegate per dispatch would put a
-    // closure allocation on every event of every plugin.
-    readonly Action<Exception> roleChangedError;
-    readonly Action<Exception> playerError;
-    readonly Action<Exception> damageError;
-    readonly Action<Exception> beforeRoleError;
-    readonly Action<Exception> diedError;
-    readonly Action<Exception> healedError;
-    readonly Action<Exception> effectError;
-    readonly Action<Exception> connectionOpeningError;
-    readonly Action<Exception> connectionOpenedError;
-    readonly Action<Exception> connectionClosedError;
-    readonly Action<Exception> itemPickedUpError;
-    readonly Action<Exception> itemDroppedError;
-    readonly Action<Exception> itemSelectedError;
-    readonly Action<Exception> itemRemovedError;
-    readonly Action<Exception> itemUseStartedError;
-    readonly Action<Exception> itemUseActivatedError;
-    readonly Action<Exception> itemUseCompletedError;
-    readonly Action<Exception> itemUseCancelledError;
-    readonly Action<Exception> shotFiredError;
-    readonly Action<Exception> attachmentChangedError;
-    readonly Action<Exception> reloadStartedError;
-    readonly Action<Exception> reloadCompletedError;
-    readonly Action<Exception> reloadCancelledError;
-    readonly Action<Exception> doorInteractedError;
-    readonly Action<Exception> elevatorUsedError;
-    readonly Action<Exception> lockerToggledError;
-    readonly Action<Exception> roundStartedError;
-    readonly Action<Exception> waitingForPlayersEnteredError;
-    readonly Action<Exception> roundEndedError;
-    readonly Action<Exception> waveSpawnedError;
-    readonly Action<Exception> warheadStartedError;
-    readonly Action<Exception> warheadDetonatedError;
-    readonly Action<Exception> abilityUsedError;
-    readonly Action<Exception> generatorStartedError;
-    readonly Action<Exception> generatorEngagedError;
-    readonly Action<Exception> teslaShockedError;
-    readonly Action<Exception> decontaminationPhaseChangedError;
-    readonly Action<Exception> playerEscapedError;
-    readonly Action<Exception> playerTeleportedError;
-    readonly Action<Exception> adminToyInteractedError;
-    readonly Action<Exception> audioLogPlaybackError;
-    readonly Action<Exception> landlineUsedError;
-    readonly Action<Exception> pocketDimensionCapturedError;
-    readonly Action<Exception> pocketDimensionEscapedError;
-    readonly Action<Exception> pocketDimensionFailedError;
-    readonly Action<Exception> intercomUsageStartedError;
-    readonly Action<Exception> intercomUsageEndedError;
-    readonly Action<Exception> scp914ActivatedError;
-    readonly Action<Exception> throwableThrownError;
-    readonly Action<Exception> warheadCancelledError;
-    readonly Action<Exception> playerHandcuffedError;
-    readonly Action<Exception> playerHandcuffsRemovedError;
-    readonly Action<Exception> cassieAnnouncementQueuedError;
-    readonly Action<Exception> spectatingTargetChangedError;
-    readonly Action<Exception> radioToggledError;
-    readonly Action<Exception> warheadLeverToggledError;
-    readonly Action<Exception> generatorUnlockedError;
-    readonly Action<Exception> generatorDoorToggledError;
-    readonly Action<Exception> generatorActivationStoppedError;
-    readonly Action<Exception> voiceChannelChangedError;
-    readonly Action<Exception> muteFlagsChangedError;
-    readonly Action<Exception> roundRestartRequestedError;
-    readonly Action<Exception> roundRestartedError;
-    readonly Action<Exception> scp914KnobChangedError;
-    readonly Action<Exception> grenadeExplodedError;
-    readonly Action<Exception> jailbirdAttackedError;
-    readonly Action<Exception> jailbirdExplodedError;
-    readonly Action<Exception> scp914CycleCompletedError;
-    readonly Action<Exception> warheadPanelUnlockedError;
-    readonly Action<Exception> voiceStartedTransmittingError;
-    readonly Action<Exception> dryFiredError;
-    readonly Action<Exception> microHidExplodedError;
-    readonly Action<Exception> microHidWindDownError;
-    readonly Action<Exception> beforeCustomEffectAppliedError;
-    readonly Action<Exception> customEffectAppliedError;
-    readonly Action<Exception> customEffectRemovedError;
-    readonly Action<Exception> customEffectTickedError;
+    private static readonly Action<(Plugin Owner, string EventName), Exception> reportSubscriberError =
+        static (context, error) => context.Owner.Log.Error($"{context.EventName} handler failed: {error}");
+
+    private readonly Action<Exception> playerError;
+    private readonly Action<Exception> damageError;
+    private readonly Action<Exception> beforeRoleError;
+    private readonly Action<Exception> connectionOpeningError;
+    private readonly Action<Exception> beforeCustomEffectAppliedError;
 
     protected Plugin()
     {
@@ -116,83 +45,11 @@ public abstract partial class Plugin
         customItems = new(() => Id);
         customEffects = new(() => Id);
         subscriptions.DamageInterestChanged = () => DamageInterestChanged?.Invoke();
-        roleChangedError = error => Log.Error($"RoleChanged handler failed: {error}");
         playerError = error => Log.Error($"Player event handler failed: {error}");
         damageError = error => Log.Error($"BeforeDamage handler failed: {error}");
         beforeRoleError = error => Log.Error($"BeforeRoleChange handler failed: {error}");
-        diedError = error => Log.Error($"PlayerDied handler failed: {error}");
-        healedError = error => Log.Error($"PlayerHealed handler failed: {error}");
-        effectError = error => Log.Error($"EffectStateChanged handler failed: {error}");
         connectionOpeningError = error => Log.Error($"ConnectionOpening handler failed: {error}");
-        connectionOpenedError = error => Log.Error($"ConnectionOpened handler failed: {error}");
-        connectionClosedError = error => Log.Error($"ConnectionClosed handler failed: {error}");
-        itemPickedUpError = error => Log.Error($"ItemPickedUp handler failed: {error}");
-        itemDroppedError = error => Log.Error($"ItemDropped handler failed: {error}");
-        itemSelectedError = error => Log.Error($"ItemSelected handler failed: {error}");
-        itemRemovedError = error => Log.Error($"ItemRemoved handler failed: {error}");
-        itemUseStartedError = error => Log.Error($"ItemUseStarted handler failed: {error}");
-        itemUseActivatedError = error => Log.Error($"ItemUseActivated handler failed: {error}");
-        itemUseCompletedError = error => Log.Error($"ItemUseCompleted handler failed: {error}");
-        itemUseCancelledError = error => Log.Error($"ItemUseCancelled handler failed: {error}");
-        shotFiredError = error => Log.Error($"ShotFired handler failed: {error}");
-        attachmentChangedError = error => Log.Error($"AttachmentChanged handler failed: {error}");
-        reloadStartedError = error => Log.Error($"ReloadStarted handler failed: {error}");
-        reloadCompletedError = error => Log.Error($"ReloadCompleted handler failed: {error}");
-        reloadCancelledError = error => Log.Error($"ReloadCancelled handler failed: {error}");
-        doorInteractedError = error => Log.Error($"DoorInteracted handler failed: {error}");
-        elevatorUsedError = error => Log.Error($"ElevatorUsed handler failed: {error}");
-        lockerToggledError = error => Log.Error($"LockerToggled handler failed: {error}");
-        roundStartedError = error => Log.Error($"RoundStarted handler failed: {error}");
-        waitingForPlayersEnteredError = error => Log.Error($"WaitingForPlayersEntered handler failed: {error}");
-        roundEndedError = error => Log.Error($"RoundEnded handler failed: {error}");
-        waveSpawnedError = error => Log.Error($"WaveSpawned handler failed: {error}");
-        warheadStartedError = error => Log.Error($"WarheadStarted handler failed: {error}");
-        warheadDetonatedError = error => Log.Error($"WarheadDetonated handler failed: {error}");
-        abilityUsedError = error => Log.Error($"AbilityUsed handler failed: {error}");
-        generatorStartedError = error => Log.Error($"GeneratorStarted handler failed: {error}");
-        generatorEngagedError = error => Log.Error($"GeneratorEngaged handler failed: {error}");
-        teslaShockedError = error => Log.Error($"TeslaShocked handler failed: {error}");
-        decontaminationPhaseChangedError = error => Log.Error($"DecontaminationPhaseChanged handler failed: {error}");
-        playerEscapedError = error => Log.Error($"PlayerEscaped handler failed: {error}");
-        playerTeleportedError = error => Log.Error($"PlayerTeleported handler failed: {error}");
-        adminToyInteractedError = error => Log.Error($"AdminToyInteracted handler failed: {error}");
-        audioLogPlaybackError = error => Log.Error($"AudioLogPlaybackStarted handler failed: {error}");
-        landlineUsedError = error => Log.Error($"LandlineUsed handler failed: {error}");
-        pocketDimensionCapturedError = error => Log.Error($"PocketDimensionCaptured handler failed: {error}");
-        pocketDimensionEscapedError = error => Log.Error($"PocketDimensionEscaped handler failed: {error}");
-        pocketDimensionFailedError = error => Log.Error($"PocketDimensionFailed handler failed: {error}");
-        intercomUsageStartedError = error => Log.Error($"IntercomUsageStarted handler failed: {error}");
-        intercomUsageEndedError = error => Log.Error($"IntercomUsageEnded handler failed: {error}");
-        scp914ActivatedError = error => Log.Error($"Scp914Activated handler failed: {error}");
-        throwableThrownError = error => Log.Error($"ThrowableThrown handler failed: {error}");
-        warheadCancelledError = error => Log.Error($"WarheadCancelled handler failed: {error}");
-        playerHandcuffedError = error => Log.Error($"PlayerHandcuffed handler failed: {error}");
-        playerHandcuffsRemovedError = error => Log.Error($"PlayerHandcuffsRemoved handler failed: {error}");
-        cassieAnnouncementQueuedError = error => Log.Error($"CassieAnnouncementQueued handler failed: {error}");
-        spectatingTargetChangedError = error => Log.Error($"SpectatingTargetChanged handler failed: {error}");
-        radioToggledError = error => Log.Error($"RadioToggled handler failed: {error}");
-        warheadLeverToggledError = error => Log.Error($"WarheadLeverToggled handler failed: {error}");
-        generatorUnlockedError = error => Log.Error($"GeneratorUnlocked handler failed: {error}");
-        generatorDoorToggledError = error => Log.Error($"GeneratorDoorToggled handler failed: {error}");
-        generatorActivationStoppedError = error => Log.Error($"GeneratorActivationStopped handler failed: {error}");
-        voiceChannelChangedError = error => Log.Error($"VoiceChannelChanged handler failed: {error}");
-        muteFlagsChangedError = error => Log.Error($"MuteFlagsChanged handler failed: {error}");
-        roundRestartRequestedError = error => Log.Error($"RoundRestartRequested handler failed: {error}");
-        roundRestartedError = error => Log.Error($"RoundRestarted handler failed: {error}");
-        scp914KnobChangedError = error => Log.Error($"Scp914KnobChanged handler failed: {error}");
-        grenadeExplodedError = error => Log.Error($"GrenadeExploded handler failed: {error}");
-        jailbirdAttackedError = error => Log.Error($"JailbirdAttacked handler failed: {error}");
-        jailbirdExplodedError = error => Log.Error($"JailbirdExploded handler failed: {error}");
-        scp914CycleCompletedError = error => Log.Error($"Scp914CycleCompleted handler failed: {error}");
-        warheadPanelUnlockedError = error => Log.Error($"WarheadPanelUnlocked handler failed: {error}");
-        voiceStartedTransmittingError = error => Log.Error($"VoiceStartedTransmitting handler failed: {error}");
-        dryFiredError = error => Log.Error($"DryFired handler failed: {error}");
-        microHidExplodedError = error => Log.Error($"MicroHidExploded handler failed: {error}");
-        microHidWindDownError = error => Log.Error($"MicroHidWindDown handler failed: {error}");
         beforeCustomEffectAppliedError = error => Log.Error($"BeforeCustomEffectApplied handler failed: {error}");
-        customEffectAppliedError = error => Log.Error($"CustomEffectApplied handler failed: {error}");
-        customEffectRemovedError = error => Log.Error($"CustomEffectRemoved handler failed: {error}");
-        customEffectTickedError = error => Log.Error($"CustomEffectTicked handler failed: {error}");
         InitializePublicContent();
     }
 
@@ -280,14 +137,17 @@ public abstract partial class Plugin
     internal bool HasCustomEffectRemovedSubscribers => subscriptions.CustomEffectRemovedChannel.HasSubscribers;
     internal bool HasCustomEffectTickedSubscribers => subscriptions.CustomEffectTickedChannel.HasSubscribers;
 
+    private void DispatchSubscribers<T>(EventChannel<T> channel, T value, string eventName) =>
+        channel.Dispatch(value, (this, eventName), reportSubscriberError);
+
     internal void DispatchDiedTyped(PlayerDiedEvent value) =>
-        subscriptions.PlayerDiedChannel.Dispatch(value, diedError);
+        DispatchSubscribers(subscriptions.PlayerDiedChannel, value, "PlayerDied");
 
     internal void DispatchHealedTyped(PlayerHealedEvent value) =>
-        subscriptions.PlayerHealedChannel.Dispatch(value, healedError);
+        DispatchSubscribers(subscriptions.PlayerHealedChannel, value, "PlayerHealed");
 
     internal void DispatchEffectTyped(EffectStateChangedEvent value) =>
-        subscriptions.EffectStateChangedChannel.Dispatch(value, effectError);
+        DispatchSubscribers(subscriptions.EffectStateChangedChannel, value, "EffectStateChanged");
 
     internal void DispatchBeforeRoleChangeTyped(BeforeRoleChangeEvent value) =>
         subscriptions.DispatchBeforeRoleChange(value, beforeRoleError);
@@ -299,195 +159,192 @@ public abstract partial class Plugin
         subscriptions.DispatchConnectionOpening(value, connectionOpeningError);
 
     internal void DispatchConnectionOpenedTyped(ConnectionEvent value) =>
-        subscriptions.ConnectionOpenedChannel.Dispatch(value, connectionOpenedError);
+        DispatchSubscribers(subscriptions.ConnectionOpenedChannel, value, "ConnectionOpened");
 
     internal void DispatchConnectionClosedTyped(ConnectionEvent value) =>
-        subscriptions.ConnectionClosedChannel.Dispatch(value, connectionClosedError);
+        DispatchSubscribers(subscriptions.ConnectionClosedChannel, value, "ConnectionClosed");
 
     internal void DispatchItemPickedUpTyped(ItemPickedUpEvent value) =>
-        subscriptions.ItemPickedUpChannel.Dispatch(value, itemPickedUpError);
+        DispatchSubscribers(subscriptions.ItemPickedUpChannel, value, "ItemPickedUp");
 
     internal void DispatchItemDroppedTyped(ItemDroppedEvent value) =>
-        subscriptions.ItemDroppedChannel.Dispatch(value, itemDroppedError);
+        DispatchSubscribers(subscriptions.ItemDroppedChannel, value, "ItemDropped");
 
     internal void DispatchItemSelectedTyped(ItemSelectedEvent value) =>
-        subscriptions.ItemSelectedChannel.Dispatch(value, itemSelectedError);
+        DispatchSubscribers(subscriptions.ItemSelectedChannel, value, "ItemSelected");
 
     internal void DispatchItemRemovedTyped(ItemRemovedEvent value) =>
-        subscriptions.ItemRemovedChannel.Dispatch(value, itemRemovedError);
+        DispatchSubscribers(subscriptions.ItemRemovedChannel, value, "ItemRemoved");
 
     internal void DispatchItemUseStartedTyped(ItemUseStartedEvent value) =>
-        subscriptions.ItemUse.StartedChannel.Dispatch(value, itemUseStartedError);
+        DispatchSubscribers(subscriptions.ItemUse.StartedChannel, value, "ItemUseStarted");
 
     internal void DispatchItemUseActivatedTyped(ItemUseActivatedEvent value) =>
-        subscriptions.ItemUse.ActivatedChannel.Dispatch(value, itemUseActivatedError);
+        DispatchSubscribers(subscriptions.ItemUse.ActivatedChannel, value, "ItemUseActivated");
 
     internal void DispatchItemUseCompletedTyped(ItemUseCompletedEvent value) =>
-        subscriptions.ItemUse.CompletedChannel.Dispatch(value, itemUseCompletedError);
+        DispatchSubscribers(subscriptions.ItemUse.CompletedChannel, value, "ItemUseCompleted");
 
     internal void DispatchItemUseCancelledTyped(ItemUseCancelledEvent value) =>
-        subscriptions.ItemUse.CancelledChannel.Dispatch(value, itemUseCancelledError);
+        DispatchSubscribers(subscriptions.ItemUse.CancelledChannel, value, "ItemUseCancelled");
 
     internal void DispatchShotFiredTyped(ShotFiredEvent value) =>
-        subscriptions.ShotFiredChannel.Dispatch(value, shotFiredError);
+        DispatchSubscribers(subscriptions.ShotFiredChannel, value, "ShotFired");
 
     internal void DispatchAttachmentChangedTyped(AttachmentChangedEvent value) =>
-        subscriptions.AttachmentChangedChannel.Dispatch(value, attachmentChangedError);
+        DispatchSubscribers(subscriptions.AttachmentChangedChannel, value, "AttachmentChanged");
 
     internal void DispatchReloadStartedTyped(ReloadStartedEvent value) =>
-        subscriptions.Reload.StartedChannel.Dispatch(value, reloadStartedError);
+        DispatchSubscribers(subscriptions.Reload.StartedChannel, value, "ReloadStarted");
 
     internal void DispatchReloadCompletedTyped(ReloadCompletedEvent value) =>
-        subscriptions.Reload.CompletedChannel.Dispatch(value, reloadCompletedError);
+        DispatchSubscribers(subscriptions.Reload.CompletedChannel, value, "ReloadCompleted");
 
     internal void DispatchReloadCancelledTyped(ReloadCancelledEvent value) =>
-        subscriptions.Reload.CancelledChannel.Dispatch(value, reloadCancelledError);
+        DispatchSubscribers(subscriptions.Reload.CancelledChannel, value, "ReloadCancelled");
 
     internal void DispatchDoorInteractedTyped(DoorInteractedEvent value) =>
-        subscriptions.DoorInteractedChannel.Dispatch(value, doorInteractedError);
+        DispatchSubscribers(subscriptions.DoorInteractedChannel, value, "DoorInteracted");
 
     internal void DispatchElevatorUsedTyped(ElevatorUsedEvent value) =>
-        subscriptions.ElevatorUsedChannel.Dispatch(value, elevatorUsedError);
+        DispatchSubscribers(subscriptions.ElevatorUsedChannel, value, "ElevatorUsed");
 
     internal void DispatchLockerToggledTyped(LockerToggledEvent value) =>
-        subscriptions.LockerToggledChannel.Dispatch(value, lockerToggledError);
+        DispatchSubscribers(subscriptions.LockerToggledChannel, value, "LockerToggled");
 
     internal void DispatchRoundStartedTyped(RoundStartedEvent value) =>
-        subscriptions.RoundStartedChannel.Dispatch(value, roundStartedError);
+        DispatchSubscribers(subscriptions.RoundStartedChannel, value, "RoundStarted");
     internal void DispatchWaitingForPlayersEnteredTyped(WaitingForPlayersEnteredEvent value) =>
-        subscriptions.WaitingForPlayersEnteredChannel.Dispatch(value, waitingForPlayersEnteredError);
+        DispatchSubscribers(subscriptions.WaitingForPlayersEnteredChannel, value, "WaitingForPlayersEntered");
 
     internal void DispatchRoundEndedTyped(RoundEndedEvent value) =>
-        subscriptions.RoundEndedChannel.Dispatch(value, roundEndedError);
+        DispatchSubscribers(subscriptions.RoundEndedChannel, value, "RoundEnded");
 
     internal void DispatchWaveSpawnedTyped(WaveSpawnedEvent value) =>
-        subscriptions.WaveSpawnedChannel.Dispatch(value, waveSpawnedError);
+        DispatchSubscribers(subscriptions.WaveSpawnedChannel, value, "WaveSpawned");
 
     internal void DispatchWarheadStartedTyped(WarheadStartedEvent value) =>
-        subscriptions.WarheadStartedChannel.Dispatch(value, warheadStartedError);
+        DispatchSubscribers(subscriptions.WarheadStartedChannel, value, "WarheadStarted");
 
     internal void DispatchWarheadDetonatedTyped(WarheadDetonatedEvent value) =>
-        subscriptions.WarheadDetonatedChannel.Dispatch(value, warheadDetonatedError);
+        DispatchSubscribers(subscriptions.WarheadDetonatedChannel, value, "WarheadDetonated");
 
     internal void DispatchAbilityUsedTyped(AbilityUsedEvent value) =>
-        subscriptions.AbilityUsedChannel.Dispatch(value, abilityUsedError);
+        DispatchSubscribers(subscriptions.AbilityUsedChannel, value, "AbilityUsed");
 
     internal void DispatchGeneratorStartedTyped(GeneratorStartedEvent value) =>
-        subscriptions.GeneratorStartedChannel.Dispatch(value, generatorStartedError);
+        DispatchSubscribers(subscriptions.GeneratorStartedChannel, value, "GeneratorStarted");
 
     internal void DispatchGeneratorEngagedTyped(GeneratorEngagedEvent value) =>
-        subscriptions.GeneratorEngagedChannel.Dispatch(value, generatorEngagedError);
+        DispatchSubscribers(subscriptions.GeneratorEngagedChannel, value, "GeneratorEngaged");
 
     internal void DispatchTeslaShockedTyped(TeslaShockedEvent value) =>
-        subscriptions.TeslaShockedChannel.Dispatch(value, teslaShockedError);
+        DispatchSubscribers(subscriptions.TeslaShockedChannel, value, "TeslaShocked");
 
     internal void DispatchDecontaminationPhaseChangedTyped(DecontaminationPhaseChangedEvent value) =>
-        subscriptions.DecontaminationPhaseChangedChannel.Dispatch(value, decontaminationPhaseChangedError);
+        DispatchSubscribers(subscriptions.DecontaminationPhaseChangedChannel, value, "DecontaminationPhaseChanged");
 
     internal void DispatchPlayerEscapedTyped(PlayerEscapedEvent value) =>
-        subscriptions.PlayerEscapedChannel.Dispatch(value, playerEscapedError);
+        DispatchSubscribers(subscriptions.PlayerEscapedChannel, value, "PlayerEscaped");
     internal void DispatchPlayerTeleportedTyped(PlayerTeleportedEvent value) =>
-        subscriptions.PlayerTeleportedChannel.Dispatch(value, playerTeleportedError);
+        DispatchSubscribers(subscriptions.PlayerTeleportedChannel, value, "PlayerTeleported");
     internal void DispatchAdminToyInteractedTyped(AdminToyInteractedEvent value) =>
-        subscriptions.AdminToyInteractedChannel.Dispatch(value, adminToyInteractedError);
+        DispatchSubscribers(subscriptions.AdminToyInteractedChannel, value, "AdminToyInteracted");
     internal void DispatchAudioLogPlaybackStartedTyped(AudioLogPlaybackStartedEvent value) =>
-        subscriptions.AudioLogPlaybackStartedChannel.Dispatch(value, audioLogPlaybackError);
+        DispatchSubscribers(subscriptions.AudioLogPlaybackStartedChannel, value, "AudioLogPlaybackStarted");
 
     internal void DispatchLandlineUsedTyped(LandlineUsedEvent value) =>
-        subscriptions.LandlineUsedChannel.Dispatch(value, landlineUsedError);
+        DispatchSubscribers(subscriptions.LandlineUsedChannel, value, "LandlineUsed");
     internal void DispatchPocketDimensionCapturedTyped(PocketDimensionCapturedEvent value) =>
-        subscriptions.PocketDimensionCapturedChannel.Dispatch(value, pocketDimensionCapturedError);
+        DispatchSubscribers(subscriptions.PocketDimensionCapturedChannel, value, "PocketDimensionCaptured");
     internal void DispatchPocketDimensionEscapedTyped(PocketDimensionEscapedEvent value) =>
-        subscriptions.PocketDimensionEscapedChannel.Dispatch(value, pocketDimensionEscapedError);
+        DispatchSubscribers(subscriptions.PocketDimensionEscapedChannel, value, "PocketDimensionEscaped");
     internal void DispatchPocketDimensionFailedTyped(PocketDimensionFailedEvent value) =>
-        subscriptions.PocketDimensionFailedChannel.Dispatch(value, pocketDimensionFailedError);
+        DispatchSubscribers(subscriptions.PocketDimensionFailedChannel, value, "PocketDimensionFailed");
     internal void DispatchIntercomUsageStartedTyped(IntercomUsageStartedEvent value) =>
-        subscriptions.IntercomUsageStartedChannel.Dispatch(value, intercomUsageStartedError);
+        DispatchSubscribers(subscriptions.IntercomUsageStartedChannel, value, "IntercomUsageStarted");
     internal void DispatchIntercomUsageEndedTyped(IntercomUsageEndedEvent value) =>
-        subscriptions.IntercomUsageEndedChannel.Dispatch(value, intercomUsageEndedError);
+        DispatchSubscribers(subscriptions.IntercomUsageEndedChannel, value, "IntercomUsageEnded");
     internal void DispatchScp914ActivatedTyped(Scp914ActivatedEvent value) =>
-        subscriptions.Scp914ActivatedChannel.Dispatch(value, scp914ActivatedError);
+        DispatchSubscribers(subscriptions.Scp914ActivatedChannel, value, "Scp914Activated");
     internal void DispatchThrowableThrownTyped(ThrowableThrownEvent value) =>
-        subscriptions.ThrowableThrownChannel.Dispatch(value, throwableThrownError);
+        DispatchSubscribers(subscriptions.ThrowableThrownChannel, value, "ThrowableThrown");
     internal void DispatchWarheadCancelledTyped(WarheadCancelledEvent value) =>
-        subscriptions.WarheadCancelledChannel.Dispatch(value, warheadCancelledError);
+        DispatchSubscribers(subscriptions.WarheadCancelledChannel, value, "WarheadCancelled");
 
     internal void DispatchPlayerHandcuffedTyped(PlayerHandcuffedEvent value) =>
-        subscriptions.PlayerHandcuffedChannel.Dispatch(value, playerHandcuffedError);
+        DispatchSubscribers(subscriptions.PlayerHandcuffedChannel, value, "PlayerHandcuffed");
     internal void DispatchPlayerHandcuffsRemovedTyped(PlayerHandcuffsRemovedEvent value) =>
-        subscriptions.PlayerHandcuffsRemovedChannel.Dispatch(value, playerHandcuffsRemovedError);
+        DispatchSubscribers(subscriptions.PlayerHandcuffsRemovedChannel, value, "PlayerHandcuffsRemoved");
     internal void DispatchCassieAnnouncementQueuedTyped(CassieAnnouncementQueuedEvent value) =>
-        subscriptions.CassieAnnouncementQueuedChannel.Dispatch(value, cassieAnnouncementQueuedError);
+        DispatchSubscribers(subscriptions.CassieAnnouncementQueuedChannel, value, "CassieAnnouncementQueued");
     internal void DispatchSpectatingTargetChangedTyped(SpectatingTargetChangedEvent value) =>
-        subscriptions.SpectatingTargetChangedChannel.Dispatch(value, spectatingTargetChangedError);
+        DispatchSubscribers(subscriptions.SpectatingTargetChangedChannel, value, "SpectatingTargetChanged");
     internal void DispatchRadioToggledTyped(RadioToggledEvent value) =>
-        subscriptions.RadioToggledChannel.Dispatch(value, radioToggledError);
+        DispatchSubscribers(subscriptions.RadioToggledChannel, value, "RadioToggled");
     internal void DispatchWarheadLeverToggledTyped(WarheadLeverToggledEvent value) =>
-        subscriptions.WarheadLeverToggledChannel.Dispatch(value, warheadLeverToggledError);
+        DispatchSubscribers(subscriptions.WarheadLeverToggledChannel, value, "WarheadLeverToggled");
     internal void DispatchGeneratorUnlockedTyped(GeneratorUnlockedEvent value) =>
-        subscriptions.GeneratorUnlockedChannel.Dispatch(value, generatorUnlockedError);
+        DispatchSubscribers(subscriptions.GeneratorUnlockedChannel, value, "GeneratorUnlocked");
     internal void DispatchGeneratorDoorToggledTyped(GeneratorDoorToggledEvent value) =>
-        subscriptions.GeneratorDoorToggledChannel.Dispatch(value, generatorDoorToggledError);
+        DispatchSubscribers(subscriptions.GeneratorDoorToggledChannel, value, "GeneratorDoorToggled");
     internal void DispatchGeneratorActivationStoppedTyped(GeneratorActivationStoppedEvent value) =>
-        subscriptions.GeneratorActivationStoppedChannel.Dispatch(value, generatorActivationStoppedError);
+        DispatchSubscribers(subscriptions.GeneratorActivationStoppedChannel, value, "GeneratorActivationStopped");
 
     internal void DispatchVoiceChannelChangedTyped(VoiceChannelChangedEvent value) =>
-        subscriptions.VoiceChannelChangedChannel.Dispatch(value, voiceChannelChangedError);
+        DispatchSubscribers(subscriptions.VoiceChannelChangedChannel, value, "VoiceChannelChanged");
     internal void DispatchMuteFlagsChangedTyped(MuteFlagsChangedEvent value) =>
-        subscriptions.MuteFlagsChangedChannel.Dispatch(value, muteFlagsChangedError);
+        DispatchSubscribers(subscriptions.MuteFlagsChangedChannel, value, "MuteFlagsChanged");
     internal void DispatchRoundRestartRequestedTyped(RoundRestartRequestedEvent value) =>
-        subscriptions.RoundRestartRequestedChannel.Dispatch(value, roundRestartRequestedError);
+        DispatchSubscribers(subscriptions.RoundRestartRequestedChannel, value, "RoundRestartRequested");
     internal void DispatchRoundRestartedTyped(RoundRestartedEvent value) =>
-        subscriptions.RoundRestartedChannel.Dispatch(value, roundRestartedError);
+        DispatchSubscribers(subscriptions.RoundRestartedChannel, value, "RoundRestarted");
     internal void DispatchScp914KnobChangedTyped(Scp914KnobChangedEvent value) =>
-        subscriptions.Scp914KnobChangedChannel.Dispatch(value, scp914KnobChangedError);
+        DispatchSubscribers(subscriptions.Scp914KnobChangedChannel, value, "Scp914KnobChanged");
     internal void DispatchGrenadeExplodedTyped(GrenadeExplodedEvent value) =>
-        subscriptions.GrenadeExplodedChannel.Dispatch(value, grenadeExplodedError);
+        DispatchSubscribers(subscriptions.GrenadeExplodedChannel, value, "GrenadeExploded");
 
     internal void DispatchJailbirdAttackedTyped(JailbirdAttackedEvent value) =>
-        subscriptions.JailbirdAttackedChannel.Dispatch(value, jailbirdAttackedError);
+        DispatchSubscribers(subscriptions.JailbirdAttackedChannel, value, "JailbirdAttacked");
     internal void DispatchJailbirdExplodedTyped(JailbirdExplodedEvent value) =>
-        subscriptions.JailbirdExplodedChannel.Dispatch(value, jailbirdExplodedError);
+        DispatchSubscribers(subscriptions.JailbirdExplodedChannel, value, "JailbirdExploded");
     internal void DispatchScp914CycleCompletedTyped(Scp914CycleCompletedEvent value) =>
-        subscriptions.Scp914CycleCompletedChannel.Dispatch(value, scp914CycleCompletedError);
+        DispatchSubscribers(subscriptions.Scp914CycleCompletedChannel, value, "Scp914CycleCompleted");
     internal void DispatchWarheadPanelUnlockedTyped(WarheadPanelUnlockedEvent value) =>
-        subscriptions.WarheadPanelUnlockedChannel.Dispatch(value, warheadPanelUnlockedError);
+        DispatchSubscribers(subscriptions.WarheadPanelUnlockedChannel, value, "WarheadPanelUnlocked");
     internal void DispatchVoiceStartedTransmittingTyped(VoiceStartedTransmittingEvent value) =>
-        subscriptions.VoiceStartedTransmittingChannel.Dispatch(value, voiceStartedTransmittingError);
+        DispatchSubscribers(subscriptions.VoiceStartedTransmittingChannel, value, "VoiceStartedTransmitting");
 
     internal void DispatchDryFiredTyped(DryFiredEvent value) =>
-        subscriptions.DryFiredChannel.Dispatch(value, dryFiredError);
+        DispatchSubscribers(subscriptions.DryFiredChannel, value, "DryFired");
     internal void DispatchMicroHidExplodedTyped(MicroHidExplodedEvent value) =>
-        subscriptions.MicroHidExplodedChannel.Dispatch(value, microHidExplodedError);
+        DispatchSubscribers(subscriptions.MicroHidExplodedChannel, value, "MicroHidExploded");
     internal void DispatchMicroHidWindDownTyped(MicroHidWindDownEvent value) =>
-        subscriptions.MicroHidWindDownChannel.Dispatch(value, microHidWindDownError);
+        DispatchSubscribers(subscriptions.MicroHidWindDownChannel, value, "MicroHidWindDown");
 
     internal void DispatchBeforeCustomEffectAppliedTyped(BeforeCustomEffectAppliedEvent value) =>
         subscriptions.DispatchBeforeCustomEffectApplied(value, beforeCustomEffectAppliedError);
     internal void DispatchCustomEffectAppliedTyped(CustomEffectAppliedEvent value) =>
-        subscriptions.CustomEffectAppliedChannel.Dispatch(value, customEffectAppliedError);
+        DispatchSubscribers(subscriptions.CustomEffectAppliedChannel, value, "CustomEffectApplied");
     internal void DispatchCustomEffectRemovedTyped(CustomEffectRemovedEvent value) =>
-        subscriptions.CustomEffectRemovedChannel.Dispatch(value, customEffectRemovedError);
+        DispatchSubscribers(subscriptions.CustomEffectRemovedChannel, value, "CustomEffectRemoved");
     internal bool HasScp914OutcomeSubscribers => subscriptions.Scp914ItemOutcomeChannel.HasSubscribers;
 
     internal void DispatchScp914OutcomeTyped(Scp914ItemOutcomeEvent value) =>
-        subscriptions.Scp914ItemOutcomeChannel.Dispatch(value,
-            error => Log.Error($"Scp914ItemOutcome handler failed: {error}"));
+        DispatchSubscribers(subscriptions.Scp914ItemOutcomeChannel, value, "Scp914ItemOutcome");
 
     internal bool HasFirearmAdsSubscribers => subscriptions.FirearmAdsChangedChannel.HasSubscribers;
 
     internal void DispatchFirearmAdsChangedTyped(FirearmAdsChangedEvent value) =>
-        subscriptions.FirearmAdsChangedChannel.Dispatch(value,
-            error => Log.Error($"FirearmAdsChanged handler failed: {error}"));
+        DispatchSubscribers(subscriptions.FirearmAdsChangedChannel, value, "FirearmAdsChanged");
 
     internal bool HasScp049ResurrectionSubscribers => subscriptions.Scp049ResurrectionCompletedChannel.HasSubscribers;
 
     internal void DispatchScp049ResurrectionTyped(Scp049ResurrectionCompletedEvent value) =>
-        subscriptions.Scp049ResurrectionCompletedChannel.Dispatch(value,
-            error => Log.Error($"Scp049ResurrectionCompleted handler failed: {error}"));
+        DispatchSubscribers(subscriptions.Scp049ResurrectionCompletedChannel, value, "Scp049ResurrectionCompleted");
 
     internal void DispatchCustomEffectTickedTyped(CustomEffectTickedEvent value) =>
-        subscriptions.CustomEffectTickedChannel.Dispatch(value, customEffectTickedError);
+        DispatchSubscribers(subscriptions.CustomEffectTickedChannel, value, "CustomEffectTicked");
 
     IModuleContext? context;
 
@@ -584,7 +441,7 @@ public abstract partial class Plugin
         subscriptions.DispatchPlayer(kind, value, playerError);
 
     internal void DispatchRoleChangedTyped(RoleChangedEvent value) =>
-        subscriptions.RoleChangedChannel.Dispatch(value, roleChangedError);
+        DispatchSubscribers(subscriptions.RoleChangedChannel, value, "RoleChanged");
 
     partial void InitializePublicContent();
     partial void ClearPublicContent();
