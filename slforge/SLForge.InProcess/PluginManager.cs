@@ -569,7 +569,7 @@ sealed unsafe partial class PluginManager : IDisposable
         {
             using var image = File.OpenRead(path);
             var embedded = EmbeddedManifestReader.Read(image,manifest.EntryAssembly);
-            if (embedded is not null && !SameManifest(manifest,embedded))
+            if (embedded is not null && !PackageManifest.Matches(manifest,embedded))
                 throw new InvalidDataException("Legacy and embedded manifest disagree.");
         }
         // Shared contracts are deliberately process-lifetime and cannot be hot replaced.
@@ -795,7 +795,7 @@ sealed unsafe partial class PluginManager : IDisposable
         try
         {
             var manifest=ReadManifest(shadow);
-            if (discovered is not null && !SameManifest(discovered,manifest))
+            if (discovered is not null && !PackageManifest.Matches(discovered,manifest))
                 throw new InvalidDataException("Legacy manifest changed between discovery and the staged copy.");
             // Dependency graph and process-lifetime shared contracts are fixed during a reload.
             if(!(manifest.Dependencies??[]).SequenceEqual(old.Manifest.Dependencies??[],StringComparer.Ordinal)

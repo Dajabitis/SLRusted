@@ -90,11 +90,6 @@ sealed unsafe partial class PluginManager
         }
     }
 
-    static bool SameManifest(Manifest left,Manifest right) =>
-        left.Id == right.Id && left.EntryAssembly == right.EntryAssembly &&
-        left.EntryType == right.EntryType && left.ApiVersion == right.ApiVersion &&
-        (left.Dependencies ?? []).SequenceEqual(right.Dependencies ?? [],StringComparer.Ordinal) &&
-        (left.SharedAssemblies ?? []).SequenceEqual(right.SharedAssemblies ?? [],StringComparer.Ordinal);
 
     void LoadPinnedLegacy(string directory, Manifest discovered)
     {
@@ -102,7 +97,7 @@ sealed unsafe partial class PluginManager
         try
         {
             var staged = ReadManifest(shadow);
-            if (!SameManifest(discovered,staged) || !PackageManifest.IsDllName(staged.EntryAssembly))
+            if (!PackageManifest.Matches(discovered,staged) || !PackageManifest.IsDllName(staged.EntryAssembly))
                 throw new InvalidDataException("Legacy manifest changed between discovery and the staged copy.");
             Activate(Prepare(directory,shadow,null));
         }
@@ -154,7 +149,7 @@ sealed unsafe partial class PluginManager
             using (var staged = new MemoryStream(stagedBytes,writable:false))
             {
                 var embedded = EmbeddedManifestReader.Read(staged,manifest.EntryAssembly);
-                if (embedded is null || !SameManifest(manifest,embedded))
+                if (embedded is null || !PackageManifest.Matches(manifest,embedded))
                     throw new InvalidDataException("Embedded manifest changed between discovery and staging.");
             }
             var plan = EmbeddedAssemblyPlan.Create(new MemoryStream(stagedBytes,writable:false),

@@ -14,24 +14,35 @@ public static class LegacyPackages
         if (!Path.IsPathFullyQualified(directory)) throw new ArgumentException("Expected an absolute package directory.", nameof(directory));
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         byte[] manifestBytes = ReadPinnedLeaf(root, "plugin.json", 64 * 1024, manifestSha256);
-        using var manifestStream = new MemoryStream(manifestBytes, writable: false);
-        using var reader = new StreamReader(manifestStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        Manifest manifest = PackageManifest.ParseLegacy(reader.ReadToEnd());
+        Manifest manifest = Parse(manifestBytes);
         if (manifest.ApiVersion != 1 || !PackageManifest.IsDllName(manifest.EntryAssembly) ||
             manifest.Dependencies is { Length: > 0 } || manifest.SharedAssemblies is { Length: > 0 })
             throw new InvalidDataException("Expected a standalone external manifest with one entry DLL.");
 
         byte[] image = ReadPinnedLeaf(root, manifest.EntryAssembly, EmbeddedManifestReader.MaxImageBytes, entrySha256);
+        return Bind(manifest, image, EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly), pluginContract, allowDual: false);
+    }
+
+    internal static Manifest Parse(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return PackageManifest.ParseLegacy(reader.ReadToEnd());
+    }
+
+    internal static PluginImageSource Bind(Manifest manifest, byte[] image, IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts,
+        Type pluginContract, bool allowDual)
+    {
         using var view = new MemoryStream(image, writable: false);
-        if (EmbeddedManifestReader.Read(view, manifest.EntryAssembly) is not null)
-            throw new InvalidDataException("Dual manifests must use mixed-format admission, not the standalone legacy path.");
+        var embedded = EmbeddedManifestReader.Read(view, manifest.EntryAssembly);
+        if (embedded is not null && (!allowDual || !PackageManifest.Matches(manifest, embedded)))
+            throw new InvalidDataException("Unexpected or conflicting embedded manifest in a legacy package.");
         view.Position = 0;
-        var contracts = EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly);
         var plan = EmbeddedAssemblyPlan.Create(view, new EmbeddedDependencyCatalog(), contracts);
         return PinnedPluginImage.Bind(plan, manifest, pluginContract);
     }
 
-    private static byte[] ReadPinnedLeaf(string root, string leaf, int limit, string expectedSha256)
+    internal static byte[] ReadPinnedLeaf(string root, string leaf, int limit, string expectedSha256)
     {
         if (expectedSha256 is not { Length: 64 } || !expectedSha256.All(Uri.IsHexDigit))
             throw new ArgumentException("Expected a complete SHA-256 digest.", nameof(expectedSha256));

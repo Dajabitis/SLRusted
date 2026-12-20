@@ -115,7 +115,7 @@ internal sealed class EmbeddedScopeSnapshot
         return paths.Order(StringComparer.Ordinal).ToArray();
     }
 
-    static void CheckDirectory(string directory)
+    internal static void CheckDirectory(string directory)
     {
         for (DirectoryInfo? path = new(directory); path is not null; path = path.Parent)
             if (!path.Exists || (path.Attributes & FileAttributes.ReparsePoint) != 0)

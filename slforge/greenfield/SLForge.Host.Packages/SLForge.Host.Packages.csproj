@@ -7,6 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../SLForge.Host.Loader/SLForge.Host.Loader.csproj" />
     <Compile Include="../../ManifestFormat/BoundedManifestResource.cs" Link="Manifest/BoundedManifestResource.cs" />
+    <Compile Include="../../SLForge.InProcess/PluginDiscoveryPlan.cs" Link="Manifest/PluginDiscoveryPlan.cs" />
     <Compile Include="../../SLForge.InProcess/PackageManifest.cs" Link="Manifest/PackageManifest.cs" />
     <Compile Include="../../SLForge.InProcess/EmbeddedManifestReader.cs" Link="Manifest/EmbeddedManifestReader.cs" />
     <Compile Include="../../SLForge.InProcess/EmbeddedScopeSnapshot.cs" Link="EmbeddedScopeSnapshot.cs" />

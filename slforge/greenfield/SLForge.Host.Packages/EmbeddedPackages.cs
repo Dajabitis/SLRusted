@@ -21,9 +21,14 @@ public static class EmbeddedPackages
         if (selected.Manifest.Dependencies is { Length: > 0 })
             throw new InvalidDataException("This single-plugin admission cannot satisfy cross-plugin dependencies.");
 
-        var contracts = EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly);
+        return Bind(scope, selected, snapshot.Dependencies, EmbeddedAssemblyPlan.ReadTrustedContracts(pluginContract.Assembly), pluginContract);
+    }
+
+    internal static PluginImageSource Bind(string scope, EmbeddedScopeSnapshot.Entry selected, EmbeddedDependencyCatalog dependencies,
+        IReadOnlyDictionary<string, EmbeddedAssemblyPlan.Trusted> contracts, Type pluginContract)
+    {
         using var entryImage = selected.OpenImage();
-        var plan = EmbeddedAssemblyPlan.Create(entryImage, snapshot.Dependencies, contracts);
+        var plan = EmbeddedAssemblyPlan.Create(entryImage, dependencies, contracts);
         EmbeddedScopeSnapshot.VerifyUnchangedEntry(scope, selected);
         return PinnedPluginImage.Bind(plan, selected.Manifest, pluginContract);
     }

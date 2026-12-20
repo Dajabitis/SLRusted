@@ -9,6 +9,11 @@ internal static class PackageManifest
 {
     private static readonly JsonSerializerOptions LegacyJson = new() { PropertyNameCaseInsensitive = true };
 
+    internal static bool Matches(Manifest left, Manifest right) =>
+        left.Id == right.Id && left.EntryAssembly == right.EntryAssembly && left.EntryType == right.EntryType &&
+        left.ApiVersion == right.ApiVersion && (left.Dependencies ?? []).SequenceEqual(right.Dependencies ?? [], StringComparer.Ordinal) &&
+        (left.SharedAssemblies ?? []).SequenceEqual(right.SharedAssemblies ?? [], StringComparer.Ordinal);
+
     internal static Manifest ParseLegacy(string json) => Validate(JsonSerializer.Deserialize<Manifest>(json, LegacyJson));
 
     internal static bool IsDllName(string file) =>
