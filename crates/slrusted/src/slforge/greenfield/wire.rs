@@ -830,6 +830,47 @@ const _: () = {
     assert!(core::mem::offset_of!(Vec4f, w) == 12);
 };
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct WarheadLeverPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) panel: u32,
+    pub(crate) enabled: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<WarheadLeverPostV1>() == 32);
+    assert!(core::mem::align_of::<WarheadLeverPostV1>() == 8);
+    assert!(core::mem::offset_of!(WarheadLeverPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(WarheadLeverPostV1, panel) == 24);
+    assert!(core::mem::offset_of!(WarheadLeverPostV1, enabled) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct WarheadStartedPostV1 {
+    pub(crate) automatic: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<WarheadStartedPostV1>() == 4);
+    assert!(core::mem::align_of::<WarheadStartedPostV1>() == 4);
+    assert!(core::mem::offset_of!(WarheadStartedPostV1, automatic) == 0);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct WarheadUnlockPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) panel: u32,
+    pub(crate) reserved_tail: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<WarheadUnlockPostV1>() == 32);
+    assert!(core::mem::align_of::<WarheadUnlockPostV1>() == 8);
+    assert!(core::mem::offset_of!(WarheadUnlockPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(WarheadUnlockPostV1, panel) == 24);
+    assert!(core::mem::offset_of!(WarheadUnlockPostV1, reserved_tail) == 28);
+};
+
 #[repr(u32)]
 pub(crate) enum EventSlot {
     ItemPickedUp = 0,
@@ -880,9 +921,14 @@ pub(crate) struct Events {
     pub(crate) attachment_changed: Option<unsafe extern "C" fn(*mut c_void, *const AttachmentChangedPostV1) -> i32>,
     pub(crate) item_use_completed: Option<unsafe extern "C" fn(*mut c_void, *const ItemUseCompletedV1, *const u8, *const u8) -> i32>,
     pub(crate) before_custom_effect_applied: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1, *const u8, i32, *mut CustomEffectProposal) -> i32>,
+    pub(crate) warhead_started: Option<unsafe extern "C" fn(*mut c_void, *const WarheadStartedPostV1) -> i32>,
+    pub(crate) warhead_detonated: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub(crate) warhead_cancelled: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) warhead_lever_toggled: Option<unsafe extern "C" fn(*mut c_void, *const WarheadLeverPostV1) -> i32>,
+    pub(crate) warhead_panel_unlocked: Option<unsafe extern "C" fn(*mut c_void, *const WarheadUnlockPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 304);
+    assert!(core::mem::size_of::<Events>() == 344);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -920,6 +966,11 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, attachment_changed) == 280);
     assert!(core::mem::offset_of!(Events, item_use_completed) == 288);
     assert!(core::mem::offset_of!(Events, before_custom_effect_applied) == 296);
+    assert!(core::mem::offset_of!(Events, warhead_started) == 304);
+    assert!(core::mem::offset_of!(Events, warhead_detonated) == 312);
+    assert!(core::mem::offset_of!(Events, warhead_cancelled) == 320);
+    assert!(core::mem::offset_of!(Events, warhead_lever_toggled) == 328);
+    assert!(core::mem::offset_of!(Events, warhead_panel_unlocked) == 336);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -981,6 +1032,14 @@ impl Events {
         self.bytes >= 160
             && self.player_added.is_some()
             && self.player_joined.is_some()
+    }
+    pub(crate) fn has_warhead_post_offer(&self) -> bool {
+        self.bytes >= 344
+            && self.warhead_started.is_some()
+            && self.warhead_detonated.is_some()
+            && self.warhead_cancelled.is_some()
+            && self.warhead_lever_toggled.is_some()
+            && self.warhead_panel_unlocked.is_some()
     }
     pub(crate) fn has_item_use_completed_offer(&self) -> bool {
         self.bytes >= 296

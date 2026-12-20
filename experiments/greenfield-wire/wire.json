@@ -463,6 +463,9 @@
     "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
     "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
+    "WarheadStartedPostV1": [["i32","automatic"]],
+    "WarheadLeverPostV1": [["PlayerIdentityV1","actor"],["u32","panel"],["i32","enabled"]],
+    "WarheadUnlockPostV1": [["PlayerIdentityV1","actor"],["u32","panel"],["u32","reserved_tail"]],
     "PocketCapturePostV1": [["PlayerIdentityV1","victim"],["PlayerIdentityV1","attacker"]],
     "RoundStarted": [
       ["i32", "players_spawned"]
@@ -745,9 +748,15 @@
     {"name":"ItemRemoved","payload":"ItemRemovedPostV1","required":false,"publishes_interest":false},
     {"name":"AttachmentChanged","payload":"AttachmentChangedPostV1","required":false,"publishes_interest":false},
     {"name":"ItemUseCompleted","shape":"borrowed_utf8_pair","payload":"ItemUseCompletedV1","required":false,"publishes_interest":false},
-    {"name":"BeforeCustomEffectApplied","shape":"staged_decision_utf8","input":"PlayerIdentityV1","proposal":"CustomEffectProposal","required":false}
+    {"name":"BeforeCustomEffectApplied","shape":"staged_decision_utf8","input":"PlayerIdentityV1","proposal":"CustomEffectProposal","required":false},
+    {"name":"WarheadStarted","payload":"WarheadStartedPostV1","required":false,"publishes_interest":false},
+    {"name":"WarheadDetonated","shape":"owner_notification","required":false},
+    {"name":"WarheadCancelled","payload":"PlayerIdentityV1","required":false,"publishes_interest":false},
+    {"name":"WarheadLeverToggled","payload":"WarheadLeverPostV1","required":false,"publishes_interest":false},
+    {"name":"WarheadPanelUnlocked","payload":"WarheadUnlockPostV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "warhead_post": ["WarheadStarted","WarheadDetonated","WarheadCancelled","WarheadLeverToggled","WarheadPanelUnlocked"],
     "item_use_completed": ["ItemUseCompleted"],
     "inventory_state_post": ["ItemSelected","ItemRemoved","AttachmentChanged"],
     "pocket_post": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],
@@ -790,6 +799,7 @@
       "PlayerAdded",
       "PlayerJoined"
     ],
+    "WarheadPost": ["WarheadStarted","WarheadDetonated","WarheadCancelled","WarheadLeverToggled","WarheadPanelUnlocked"],
     "ItemUseCompleted": ["ItemUseCompleted"],
     "InventoryStatePost": ["ItemSelected","ItemRemoved","AttachmentChanged"],
     "PocketPost": ["PocketDimensionCaptured","PocketDimensionEscaped","PocketDimensionFailed"],

@@ -17,6 +17,7 @@ internal static unsafe class EmptyRosterContracts
         VerifyItemLifecycleRetiredOffer();
         VerifyPocketRetiredOffer();
         VerifyInventoryStateOffer();
+        VerifyWarheadOffer();
         VerifyItemCompletedOffer();
         VerifyRefusedPackages(scope);
         Console.WriteLine("PASS: confirmed empty installed owner only; late load refused, mutable/active owners still dispatch, refused inventory preserved");
@@ -258,6 +259,65 @@ internal static unsafe class EmptyRosterContracts
                 offer.PocketDimensionFailed(token, &subject) == (int)NotificationStatus.HostError,
                 "A copied Pocket pointer accepted a valid row after owner retirement");
             Console.WriteLine("PASS: retired Pocket post offer rejects all three copied callbacks");
+        }
+        finally
+        {
+            if (attached) ManagedEventOwner.StopHost(token);
+            Environment.SetEnvironmentVariable(flag, previous);
+        }
+    }
+
+    private static void VerifyWarheadOffer()
+    {
+        const string flag = "SLFORGE_PRIVATE_WARHEAD_POST";
+        string? previous = Environment.GetEnvironmentVariable(flag);
+        const nint token = 8651;
+        bool attached = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(flag, "1");
+            uint* services = stackalloc uint[2] { 8, Services.ContractMajor };
+            var host = GameHost.WithNativeReads(8652, services, 8,
+                static (_, _, _) => { }, static (_, _, _) => { });
+            var owner = ManagedEventOwner.BeginStart(token, host, new NativePluginCost());
+            attached = true;
+            owner.CompleteStart();
+            BindCosts(token);
+            delegate* unmanaged[Cdecl]<nint, void*, nuint, int> get = &GameIngress.GetGameEvents;
+            Events offer = default;
+            Check(get(token, &offer, 343) == 0 && offer.Bytes < 344 &&
+                offer.WarheadStarted == null && offer.WarheadDetonated == null &&
+                offer.WarheadCancelled == null && offer.WarheadLeverToggled == null && offer.WarheadPanelUnlocked == null,
+                "Partial Warhead offer became visible");
+            Check(get(token, &offer, 344) == 0 && offer.Bytes == 344 &&
+                offer.BeforeCustomEffectApplied == null && offer.ItemUseCompleted == null &&
+                offer.WarheadStarted != null && offer.WarheadDetonated != null &&
+                offer.WarheadCancelled != null && offer.WarheadLeverToggled != null && offer.WarheadPanelUnlocked != null,
+                "Full Warhead offer missing or implicitly enabled an earlier route");
+            var start = new WarheadStartedPostV1 { Automatic = 2 };
+            var actor = new PlayerIdentityV1 { ConnectionId = -1, NetId = 1 };
+            var lever = new WarheadLeverPostV1 { Actor = new PlayerIdentityV1 { ConnectionId = 1 }, Enabled = 2 };
+            var panel = new WarheadUnlockPostV1 { Actor = new PlayerIdentityV1 { ConnectionId = 1 }, ReservedTail = 1 };
+            Check(offer.WarheadStarted(token, &start) == (int)NotificationStatus.InvalidInput &&
+                offer.WarheadCancelled(token, &actor) == (int)NotificationStatus.InvalidInput &&
+                offer.WarheadLeverToggled(token, &lever) == (int)NotificationStatus.InvalidInput &&
+                offer.WarheadPanelUnlocked(token, &panel) == (int)NotificationStatus.InvalidInput,
+                "Malformed Warhead rows accepted by a live owner");
+            Check(ManagedEventOwner.StopHost(token) == GameOwnerStatus.Ok &&
+                ManagedEventOwner.Lookup(token, out _) == GameOwnerStatus.UnknownOwner,
+                "Warhead owner did not retire");
+            attached = false;
+            start.Automatic = 0;
+            actor.NetId = 0;
+            lever.Enabled = 1;
+            panel.ReservedTail = 0;
+            Check(offer.WarheadStarted(token, &start) == (int)NotificationStatus.HostError &&
+                offer.WarheadDetonated(token) == (int)NotificationStatus.HostError &&
+                offer.WarheadCancelled(token, &actor) == (int)NotificationStatus.HostError &&
+                offer.WarheadLeverToggled(token, &lever) == (int)NotificationStatus.HostError &&
+                offer.WarheadPanelUnlocked(token, &panel) == (int)NotificationStatus.HostError,
+                "Retired owner accepted one of its copied callbacks");
+            Console.WriteLine("PASS: Warhead short/full offers, malformed payloads and five retired callbacks");
         }
         finally
         {

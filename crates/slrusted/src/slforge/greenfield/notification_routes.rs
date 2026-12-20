@@ -54,3 +54,11 @@ owner_notification_group! { subscribe_scp914_post;
     Scp914KnobChanged, scp914_knob_changed, publish_scp914_knob_changed, project_scp914_knob_changed;
     Scp914CycleCompleted, scp914_cycle_completed, publish_scp914_cycle_completed, project_scp914_cycle_completed;
 }
+
+owner_notification_group! { subscribe_warhead_post;
+    WarheadStarted, warhead_started, publish_warhead_started, project_warhead_started;
+    WarheadDetonated, warhead_detonated, publish_warhead_detonated;
+    WarheadCancelled, warhead_cancelled, publish_warhead_cancelled, project_warhead_cancelled;
+    WarheadLeverToggled, warhead_lever_toggled, publish_warhead_lever_toggled, project_warhead_lever_toggled;
+    WarheadPanelUnlocked, warhead_panel_unlocked, publish_warhead_panel_unlocked, project_warhead_panel_unlocked;
+}

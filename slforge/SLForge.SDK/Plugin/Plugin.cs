@@ -174,6 +174,26 @@ public abstract partial class Plugin
         if (handler.Method.DeclaringType != typeof(Plugin)) LegacyItemUseCompleted = handler;
     }
 
+    internal Action<WarheadStartedEvent>? LegacyWarheadStarted { get; private set; }
+    internal Action<WarheadDetonatedEvent>? LegacyWarheadDetonated { get; private set; }
+    internal Action<WarheadCancelledEvent>? LegacyWarheadCancelled { get; private set; }
+    internal Action<WarheadLeverToggledEvent>? LegacyWarheadLeverToggled { get; private set; }
+    internal Action<WarheadPanelUnlockedEvent>? LegacyWarheadPanelUnlocked { get; private set; }
+
+    internal void BindWarheadPostLegacy()
+    {
+        Action<WarheadStartedEvent> handler0 = OnWarheadStarted;
+        if (handler0.Method.DeclaringType != typeof(Plugin)) LegacyWarheadStarted = handler0;
+        Action<WarheadDetonatedEvent> handler1 = OnWarheadDetonated;
+        if (handler1.Method.DeclaringType != typeof(Plugin)) LegacyWarheadDetonated = handler1;
+        Action<WarheadCancelledEvent> handler2 = OnWarheadCancelled;
+        if (handler2.Method.DeclaringType != typeof(Plugin)) LegacyWarheadCancelled = handler2;
+        Action<WarheadLeverToggledEvent> handler3 = OnWarheadLeverToggled;
+        if (handler3.Method.DeclaringType != typeof(Plugin)) LegacyWarheadLeverToggled = handler3;
+        Action<WarheadPanelUnlockedEvent> handler4 = OnWarheadPanelUnlocked;
+        if (handler4.Method.DeclaringType != typeof(Plugin)) LegacyWarheadPanelUnlocked = handler4;
+    }
+
     internal void BindInventoryStatePostLegacy()
     {
         Action<ItemSelectedEvent> handler0 = OnItemSelected;

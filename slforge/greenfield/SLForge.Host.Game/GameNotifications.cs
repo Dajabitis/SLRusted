@@ -265,6 +265,51 @@ public sealed class GameNotifications
                 plugin.LegacyItemUseCompleted?.Invoke(payload);
             }, "item_use_completed", eager: false);
 
+    internal void WarheadStarted(bool automatic) =>
+        Deliver(automatic, static v => new WarheadStartedEvent(v),
+            static plugin => plugin.LegacyWarheadStarted is not null || plugin.HasWarheadStartedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchWarheadStartedTyped(payload);
+                plugin.LegacyWarheadStarted?.Invoke(payload);
+            }, "warhead_started", eager: false);
+
+    internal void WarheadDetonated() =>
+        Deliver(0, static _ => new WarheadDetonatedEvent(),
+            static plugin => plugin.LegacyWarheadDetonated is not null || plugin.HasWarheadDetonatedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchWarheadDetonatedTyped(payload);
+                plugin.LegacyWarheadDetonated?.Invoke(payload);
+            }, "warhead_detonated", eager: false);
+
+    internal void WarheadCancelled(PlayerIdentityV1 value) =>
+        Deliver(value, static v => new WarheadCancelledEvent(v.ConnectionId < 0 ? null : new PlayerIncarnationIdentity(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation)),
+            static plugin => plugin.LegacyWarheadCancelled is not null || plugin.HasWarheadCancelledSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchWarheadCancelledTyped(payload);
+                plugin.LegacyWarheadCancelled?.Invoke(payload);
+            }, "warhead_cancelled", eager: false);
+
+    internal void WarheadLeverToggled(WarheadLeverPostV1 value) =>
+        Deliver(value, static v => new WarheadLeverToggledEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId, v.Actor.Incarnation, v.Panel, v.Enabled != 0),
+            static plugin => plugin.LegacyWarheadLeverToggled is not null || plugin.HasWarheadLeverToggledSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchWarheadLeverToggledTyped(payload);
+                plugin.LegacyWarheadLeverToggled?.Invoke(payload);
+            }, "warhead_lever_toggled", eager: false);
+
+    internal void WarheadPanelUnlocked(WarheadUnlockPostV1 value) =>
+        Deliver(value, static v => new WarheadPanelUnlockedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId, v.Actor.Incarnation, v.Panel),
+            static plugin => plugin.LegacyWarheadPanelUnlocked is not null || plugin.HasWarheadPanelUnlockedSubscribers,
+            static (plugin, payload) =>
+            {
+                plugin.DispatchWarheadPanelUnlockedTyped(payload);
+                plugin.LegacyWarheadPanelUnlocked?.Invoke(payload);
+            }, "warhead_panel_unlocked", eager: false);
+
     internal void ItemSelected(ItemSelectedPostV1 value) =>
         Deliver(value, static v => new ItemSelectedEvent(v.ConnectionId, v.NetId, v.PlayerId,
                 v.Incarnation, v.PreviousSerial, (SLForge.SDK.Features.Items.ItemTypeId)v.PreviousType, v.Serial, (SLForge.SDK.Features.Items.ItemTypeId)v.ItemType),

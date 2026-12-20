@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -60,7 +60,7 @@ class ContractTest(unittest.TestCase):
     def test_before_custom_effect_preserves_296_and_is_reserved_by_default(self):
         old = self.notification_prefix(36)
         check_extension(old, self.spec)
-        prior, new = outputs(old), outputs(self.spec)
+        prior, new = outputs(old), outputs(self.notification_prefix(37))
         self.assertIn(b"size_of::<Events>() == 296", prior["wire.rs"])
         self.assertIn(b"size_of::<Events>() == 304", new["wire.rs"])
         self.assertIn(b"offset_of!(Events, before_custom_effect_applied) == 296", new["wire.rs"])
@@ -70,6 +70,22 @@ class ContractTest(unittest.TestCase):
         cut = {"notifications": "ItemUseCompleted", "services": "ResolveCommandSender"}
         for name in ("Wire.cs", "EventProvider.cs"):
             self.assertEqual(outputs(dict(self.spec, managed_prefix=cut))[name], prior[name])
+
+    def test_warhead_is_independent_and_preserves_every_previous_projection(self):
+        old = self.notification_prefix(37)
+        check_extension(old, self.spec)
+        prior, new = outputs(old), outputs(self.spec)
+        self.assertIn(b"size_of::<Events>() == 304", prior["wire.rs"])
+        self.assertIn(b"size_of::<Events>() == 344", new["wire.rs"])
+        for name, offset in zip(("started", "detonated", "cancelled", "lever_toggled", "panel_unlocked"), range(304, 344, 8)):
+            self.assertIn(f"offset_of!(Events, warhead_{name}) == {offset}".encode(), new["wire.rs"])
+        for last in ("ItemDropped", "GeneratorActivationStopped", "LockerToggled", "RoundRestarted",
+                     "PlayerJoined", "Scp914CycleCompleted", "ReloadCancelled", "PocketDimensionFailed",
+                     "ConnectionOpening", "AttachmentChanged", "ItemUseCompleted", "BeforeCustomEffectApplied"):
+            cut = {"notifications": last, "services": "ResolveCommandSender"}
+            for product in ("Wire.cs", "EventProvider.cs"):
+                self.assertEqual(outputs(dict(self.spec, managed_prefix=cut))[product],
+                                 outputs(dict(old, managed_prefix=cut))[product], last)
 
     def prefix_before_round(self):
         return self.notification_prefix(14)

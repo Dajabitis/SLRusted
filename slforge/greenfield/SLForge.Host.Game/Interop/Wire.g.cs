@@ -455,6 +455,28 @@ internal struct Vec4f
     [FieldOffset(12)] internal float W;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct WarheadLeverPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Panel;
+    [FieldOffset(28)] internal int Enabled;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 4)]
+internal struct WarheadStartedPostV1
+{
+    [FieldOffset(0)] internal int Automatic;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 32)]
+internal struct WarheadUnlockPostV1
+{
+    [FieldOffset(0)] internal PlayerIdentityV1 Actor;
+    [FieldOffset(24)] internal uint Panel;
+    [FieldOffset(28)] internal uint ReservedTail;
+}
+
 internal enum EventSlot : uint
 {
     ItemPickedUp = 0,
@@ -505,6 +527,11 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, AttachmentChangedPostV1*, int> AttachmentChanged;
     internal delegate* unmanaged[Cdecl]<nint, ItemUseCompletedV1*, byte*, byte*, int> ItemUseCompleted;
     internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, byte*, int, CustomEffectProposal*, int> BeforeCustomEffectApplied;
+    internal delegate* unmanaged[Cdecl]<nint, WarheadStartedPostV1*, int> WarheadStarted;
+    internal delegate* unmanaged[Cdecl]<nint, int> WarheadDetonated;
+    internal delegate* unmanaged[Cdecl]<nint, PlayerIdentityV1*, int> WarheadCancelled;
+    internal delegate* unmanaged[Cdecl]<nint, WarheadLeverPostV1*, int> WarheadLeverToggled;
+    internal delegate* unmanaged[Cdecl]<nint, WarheadUnlockPostV1*, int> WarheadPanelUnlocked;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }

@@ -248,25 +248,47 @@ fn project_locker_toggled(event: &sl_plugin_api::LockerToggled) -> wire::LockerT
     }
 }
 
-fn pocket_identity(connection_id: i32, net_id: u32, player_id: i32, incarnation: u64) -> wire::PlayerIdentityV1 {
+fn post_player_identity(connection_id: i32, net_id: u32, player_id: i32, incarnation: u64) -> wire::PlayerIdentityV1 {
     wire::PlayerIdentityV1 { connection_id, net_id, player_id, reserved: 0, incarnation }
 }
 
 fn project_pocket_dimension_captured(event: &sl_plugin_api::PocketDimensionCaptured) -> wire::PocketCapturePostV1 {
     wire::PocketCapturePostV1 {
-        victim: pocket_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
-        attacker: pocket_identity(event.attacker_connection_id, event.attacker_net_id,
+        victim: post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        attacker: post_player_identity(event.attacker_connection_id, event.attacker_net_id,
             event.attacker_player_id, event.attacker_incarnation),
     }
 }
 
 fn project_pocket_dimension_escaped(event: &sl_plugin_api::PocketDimensionEscaped) -> wire::PlayerIdentityV1 {
-    pocket_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
+    post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
 }
 
 fn project_pocket_dimension_failed(event: &sl_plugin_api::PocketDimensionFailed) -> wire::PlayerIdentityV1 {
     // Native captured this incarnation before death changed the role.
-    pocket_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
+    post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
+}
+
+fn project_warhead_started(event: &sl_plugin_api::WarheadStarted) -> wire::WarheadStartedPostV1 {
+    wire::WarheadStartedPostV1 { automatic: i32::from(event.automatic) }
+}
+
+fn project_warhead_cancelled(event: &sl_plugin_api::WarheadCancelled) -> wire::PlayerIdentityV1 {
+    post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation)
+}
+
+fn project_warhead_lever_toggled(event: &sl_plugin_api::WarheadLeverToggled) -> wire::WarheadLeverPostV1 {
+    wire::WarheadLeverPostV1 {
+        actor: post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        panel: event.panel_net_id, enabled: i32::from(event.enabled),
+    }
+}
+
+fn project_warhead_panel_unlocked(event: &sl_plugin_api::WarheadPanelUnlocked) -> wire::WarheadUnlockPostV1 {
+    wire::WarheadUnlockPostV1 {
+        actor: post_player_identity(event.connection_id, event.net_id, event.player_id, event.player_incarnation),
+        panel: event.panel_net_id, reserved_tail: 0,
+    }
 }
 
 fn project_item_selected(event: &sl_plugin_api::ItemSelected) -> wire::ItemSelectedPostV1 {

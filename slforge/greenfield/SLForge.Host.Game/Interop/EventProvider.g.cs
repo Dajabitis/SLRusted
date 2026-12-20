@@ -46,6 +46,11 @@ internal static unsafe class EventProvider
         AttachmentChanged = &GameIngress.AttachmentChanged,
         ItemUseCompleted = &GameIngress.ItemUseCompleted,
         BeforeCustomEffectApplied = null,
+        WarheadStarted = &GameIngress.WarheadStarted,
+        WarheadDetonated = &GameIngress.WarheadDetonated,
+        WarheadCancelled = &GameIngress.WarheadCancelled,
+        WarheadLeverToggled = &GameIngress.WarheadLeverToggled,
+        WarheadPanelUnlocked = &GameIngress.WarheadPanelUnlocked,
     };
 
     internal static nuint OfferGenerator(ref Events events, bool enabled, nuint capacity)
@@ -82,6 +87,17 @@ internal static unsafe class EventProvider
         if (enabled && capacity >= 160) return 160;
         events.PlayerAdded = null;
         events.PlayerJoined = null;
+        return 0;
+    }
+
+    internal static nuint OfferWarheadPost(ref Events events, bool enabled, nuint capacity)
+    {
+        if (enabled && capacity >= 344) return 344;
+        events.WarheadStarted = null;
+        events.WarheadDetonated = null;
+        events.WarheadCancelled = null;
+        events.WarheadLeverToggled = null;
+        events.WarheadPanelUnlocked = null;
         return 0;
     }
 
