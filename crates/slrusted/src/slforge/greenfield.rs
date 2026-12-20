@@ -7,6 +7,10 @@ mod commands;
 mod command_wire;
 mod events;
 #[cfg(test)]
+mod before_damage_probe;
+#[cfg(test)]
+pub(super) use before_damage_probe::take_before_damage_crossings;
+#[cfg(test)]
 pub(super) use events::take_ads_crossings;
 pub(super) mod interest;
 mod prefix;

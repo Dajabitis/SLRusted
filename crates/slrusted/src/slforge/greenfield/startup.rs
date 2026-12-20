@@ -220,6 +220,8 @@ impl ManagedRuntime {
                 }?);
             }
         }
+        #[cfg(test)]
+        let damage_probe_scope = scope.clone();
         if let Some(id) = unsafe {
             events::subscribe_healed(bus, self.callbacks.view(), &events, &self.events, scope.clone())
         }? {
@@ -235,8 +237,22 @@ impl ManagedRuntime {
             unsafe { events::subscribe_facility_cohort(&mut self.routes, bus,
                 self.callbacks.view(), &events, self.events.token(), &scope) }?;
         }
+        #[cfg(test)]
+        if let Some(inject_fault) = super::before_damage_probe::requested_fault()
+            && let Some(id) = unsafe {
+                super::before_damage_probe::subscribe(
+                    bus, self.callbacks.view(), &events, self.events.token(), damage_probe_scope, inject_fault)
+            }?
+        {
+            self.routes.push(id);
+        }
         self.bound = Some(events);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::slforge) fn before_damage_probe_offer(&self) -> Option<(u32, bool, bool)> {
+        self.bound.as_ref().map(|table| (table.bytes, table.before_damage.is_some(), table.item_dropped.is_some()))
     }
 
     pub(in crate::slforge) fn routes_label(&self) -> &'static str {
