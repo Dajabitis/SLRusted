@@ -39,6 +39,8 @@ mod nvd_ads_fixture;
 mod outcome_event_fixture;
 #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
 mod pickup_boot;
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod drop_boot;
 mod player_view_fixture;
 #[cfg(feature = "greenfield-game-interop")]
 mod greenfield_view_fixture;

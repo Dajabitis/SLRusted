@@ -31,6 +31,22 @@ Discard all draft binaries if any were built elsewhere. Separate isolated
 worktrees are not endorsing arbitrary sibling binary combinations. Keep
 the compatibility check pinned to the canonical BeforeDamage prefix.
 
+## Prepared normal command fixture (not executed)
+
+The ignored Rust selector in drop_boot.rs uses the real Session on_drop
+command with a stock Medkit and an ordinary owner Session update, not the
+SDK wrapper or a synthetic event. It independently checks inventory, pickup
+world state and native bus rows; phase-local cost snapshots and stdout
+markers bind both managed callbacks to the first drain. It repeats the stale
+command and checks a new native drop after managed stop.
+
+verify_item_drop_boot.py hashes the exact pinned native test product,
+separate Named and Greenfield products, shared pickup harness data, and
+one FixturePlugin.dll used by both subscribed arms. It reuses the same
+boot_provenance.py verifier; the sealed-empty arm uses the pinned
+Greenfield product without the plugin. SCP-914 remains a separate future
+gate, not covered by this fixture.
+
 ## Required evidence before retiring the Named route
 
 - Pin the candidate revision, binary provenance, owner choice, config and one
