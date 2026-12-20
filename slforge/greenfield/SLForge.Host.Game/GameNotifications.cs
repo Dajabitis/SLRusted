@@ -11,7 +11,7 @@ public sealed class GameNotifications
     private readonly Action<string, string, long> recordCost;
     private readonly Action<string, string, Exception> recordFailure;
 
-    public GameNotifications(PluginManager<Plugin> plugins, Action<string, string, long> recordCost,
+    internal GameNotifications(PluginManager<Plugin> plugins, Action<string, string, long> recordCost,
         Action<string, string, Exception> recordFailure)
     {
         this.plugins = plugins;
@@ -21,7 +21,7 @@ public sealed class GameNotifications
 
     public void FirearmAdsChanged(PlayerIncarnationIdentity player, ushort serial, int itemType, bool aimed)
     {
-        if (!player.IsComplete) throw new ArgumentException("Firearm ADS requires a live player identity.", nameof(player));
+        if (player.ConnectionId < 0 || !player.IsComplete) throw new ArgumentException("Firearm ADS requires a live player identity.", nameof(player));
         Deliver(PluginNotifications.FirearmAdsChanged, (player, serial, itemType, aimed),
             static state => new FirearmAdsChangedEvent(state.player, state.serial, state.itemType, state.aimed),
             "firearm_ads_changed");
