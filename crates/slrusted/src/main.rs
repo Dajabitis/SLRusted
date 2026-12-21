@@ -83,6 +83,15 @@ const REDIRECT_RESTART: u8 = 2;
 const FULL_RESTART_REJOIN_TIME: f32 = 25.0;
 
 /// `RoundRestartMessage.WriteSelf`: reconnect delay as one ceiling byte in [0, 255].
+/// `LiteNetLib4MirrorTransport.ServerStop`: deliver what is queued (the `RoundRestart` message),
+/// then send every client a Disconnect packet, so a stopping server does not leave players
+/// waiting for the transport timeout.
+fn disconnect_players(driver: &mut NetDriver) {
+    let _ = driver.flush();
+    driver.mirror.disconnect_all();
+    let _ = driver.flush();
+}
+
 fn restart_delay_byte(delay: f32) -> u8 {
     delay.clamp(0.0, 255.0).ceil() as u8
 }
@@ -4882,7 +4891,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 driver.mirror.send_packed(conn, &msg, RELIABLE, now);
             }
             #[cfg(not(feature = "network-thread-experiment"))]
-            let _ = driver.flush();
+            disconnect_players(&mut driver);
             #[cfg(feature = "network-thread-experiment")]
             match driver.shutdown(Duration::from_secs(2)) {
                 Ok(report) => log(format!(
@@ -4968,7 +4977,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 for conn in connections {
                     driver.mirror.send_packed(conn, &msg, RELIABLE, now);
                 }
-                let _ = driver.flush();
+                disconnect_players(&mut driver);
                 if let Ok(lines) = admin_data.logs.flush() {
                     forward_query_logs(query_server.as_ref(), &lines);
                 }

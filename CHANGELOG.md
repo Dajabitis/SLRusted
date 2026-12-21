@@ -1,5 +1,9 @@
 # Changelog
 
+## Graceful shutdown · unpublished, 2026-12-22
+
+- `quit`, SIGINT/SIGTERM and `StopNextRound` now send every client a transport Disconnect after the `RoundRestart` message, like `LiteNetLib4MirrorTransport.ServerStop` (`LiteNetManager.Stop(sendDisconnectMessages: true)`). Clients no longer see their ping climb and time out when the server stops. Covered by a unit test of `MirrorServer::disconnect_all`; original-client confirmation is pending.
+
 ## Custom World infrastructure · unpublished, 2026-12-14
 
 - Opt-in `generation = "disabled"`: sends the verified `SeedSynchronizer` generation-disabled seed (−1), builds no vanilla facility, and requires operator `custom-spawnpoints.json`. Vanilla mode unchanged.
