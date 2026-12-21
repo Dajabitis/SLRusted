@@ -10,20 +10,61 @@ The pinned Embedded candidate `17fb1ea4` and previous releases are not changed.
 See the [current route matrix](slforge-event-current.csv), independently audited
 at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
-58, of which 28 have scoped runtime proof with the typed-only contract and 29
-have historical-only proof. Exact `e7795e1b` provides paired Windows and Linux
-evidence for seventeen routes, including three independently rechecked
-inventory-state routes. Six further ItemLifecycle routes were independently
-rechecked on Windows (SCP-914 flag co-admission only). Its Named and Greenfield hosts both restarted and
-terminated cleanly on each operating system. Five more routes (#34, #37, #38,
-#39, #40) passed 25 cases and three controls per operating system. The Linux
+61: 28 have scoped typed-only runtime proof on both Windows and Linux, three
+more have a current Windows-only result, 29 have historical-only evidence, and
+one (ADS) has no accepted parity result. Twenty-one remain unported; zero have
+switched by default or been removed from Named. Exact e7795e1b accounts for 23 of the paired routes, including
+the three independent inventory-state routes and six ItemLifecycle routes
+(SCP-914 flag co-admission only). Its Named and Greenfield hosts both restarted
+and terminated cleanly on each operating system. Five more routes (#34, #37,
+#38, #39, #40) passed 25 cases and three controls per operating system. The Linux
 libtest is exact `83f67d94`; Windows used equivalent production sources
 `e32ef5bb` and `83f67d94`, with two test fixtures corrected. This does not
-qualify the original game client. ADS
-remains unaccepted. No route has switched
-by default or been removed from Named. The
+qualify the original game client. The
 [pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
 source map, not current evidence. Stable IDs are never reassigned.
+
+### Round observations 504: exact Windows, Linux pending
+
+Windows f9e06e2c raw cohort summary SHA-256
+3FCCECED40C49EF2DACED44C0FA8A4B0E6ADE42C56E0C856BC440F7615ABB0D2:
+19/19, comprising 17 gameplay cases (including seven local offline loopback
+cases), one explicit refusal by the checked e32 provider, and one managed
+boundary. Native is exact f9e06e2c; the exact matched managed product is 787fae26.
+Their source difference is only the Rust Lobby test assertion. This verifies
+#31 WaveSpawned, #62 RoundRestartRequested and the existing, unnumbered
+WaitingForPlayersEntered optional Lobby route on Windows only. It does not
+reverify earlier paired routes at this source. #63 RoundRestarted remains its
+separate existing route; a supportive ordering observation is not a new
+matrix admission for #63.
+
+The immutable earlier 787fae26 Windows wrapper summary remains FAIL, SHA-256
+0E348D94FB53A1BD000D2D76FFF7374A58EC476D5388FFA771638385B7C1A0EC.
+Its five red Lobby scopes saw a real replacement #63 before the new Lobby
+preconditions were met, not an early new Lobby callback. f9e06e2c distinguishes
+these edges and the repaired receipts retain strict absence of new-scene Lobby
+before both prerequisites. No original-client, Linux 504, cutover or retirement
+claim is made here.
+
+### ItemLifecycle evidence custody
+
+- Exact e7795e1b, IDs 17/18/20/23/24/25: Windows five-case summary SHA-256
+  CD4DA26994478C38C3A4F4396F5EC9CE8740D5F6023934301BDE8FCB1CF8EA01.
+- Linux physical run-id6: all five isolated gameplay libtests produced their
+  one-test PASS with the same typed SDK2 witness. The frozen original wrapper
+  summary remains FAIL, SHA-256
+  0419CB08F4EE29527777F867D46234D105B47F76D1E3A5A3B83DAD9DD9554A7D.
+  The scorer call omitted the environment argument: work expects
+  (q, tag, mode, exe, tail, e, timeout), but received (..., tail, 35), so Python
+  treated 35 as e and raised a missing-timeout TypeError before any scorer ran.
+- A separate, offline Windows custody pass rehashed the original Linux logs
+  and used the exact tracked scorer and catalogs, with no Linux gameplay rerun
+  and no build. Independent five-case PASS receipt SHA-256
+  CA47F25FDDB4E9813E2D4FC955A789D1BA54E92D93C4586A500B9545335408A5.
+  Active cases each matched 12 ordered typed callbacks and their scoped cost;
+  idle/off kept 12 native facts with no managed callback or charge. All five
+  also showed a real native-only #17 after managed stop. This is neither a
+  zero-FFI claim nor a retirement/default-switch result.
 
 For a new event or a route status change, update its row in the same source
 commit. Keep the last actually executed result distinct from inspected source,
