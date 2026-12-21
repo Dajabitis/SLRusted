@@ -10,10 +10,11 @@ The pinned Embedded candidate `17fb1ea4` and previous releases are not changed.
 See the [current route matrix](slforge-event-current.csv), independently audited
 at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
-58, of which 22 have scoped runtime proof with the typed-only contract and 35
+58, of which 28 have scoped runtime proof with the typed-only contract and 29
 have historical-only proof. Exact `e7795e1b` provides paired Windows and Linux
 evidence for seventeen routes, including three independently rechecked
-inventory-state routes. Its Named and Greenfield hosts both restarted and
+inventory-state routes. Six further ItemLifecycle routes were independently
+rechecked on Windows (SCP-914 flag co-admission only). Its Named and Greenfield hosts both restarted and
 terminated cleanly on each operating system. Five more routes (#34, #37, #38,
 #39, #40) passed 25 cases and three controls per operating system. The Linux
 libtest is exact `83f67d94`; Windows used equivalent production sources
