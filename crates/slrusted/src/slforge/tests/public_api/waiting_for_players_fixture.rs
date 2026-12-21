@@ -229,7 +229,20 @@ fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
             managed.push("disable".into());
             assert_eq!(f.read(REPORT), format!("{}\n", managed.join("\n")));
         }
-        let managed_before = std::fs::read_to_string(&report).ok();
+        let assert_before_lobby = |f: &mut Harness, expected: &mut Vec<String>, managed: &mut Vec<String>| {
+            // The replacement is already committed. Its legacy restart edge
+            // can drain while either prerequisite for the separate Lobby edge is missing.
+            if index != 0 { expected.push("restart".into()); }
+            if index == 1 { managed.push("restart".into()); }
+            assert_eq!(&*native.lock().unwrap(), expected);
+            assert_eq!(f.read(REPORT), format!("{}\n", managed.join("\n")));
+            let charges = f.runtime.take_cost_snapshot();
+            let scoped = charges.iter().filter(|r| r.plugin_id == PLUGIN)
+                .map(|r| (r.operation.as_str(), r.calls, r.rejections, r.dropped_records))
+                .collect::<Vec<_>>();
+            let wanted = if index == 1 { vec![("round_restarted", 1, 0, 0)] } else { Vec::new() };
+            assert_eq!(scoped, wanted, "only the already committed restart can charge before Lobby");
+        };
         // This is the stock scene-building entry point, not Harness::with_map's
         // small bootstrap scene, an event dispatch or an empty physics world.
         f.now += 1.0;
@@ -264,8 +277,7 @@ fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
         if index == 1 {
             start_host(&mut f);
             tick(&mut f);
-            assert_eq!(&*native.lock().unwrap(), &expected);
-            assert_eq!(std::fs::read_to_string(&report).ok(), managed_before);
+            assert_before_lobby(&mut f, &mut expected, &mut managed);
         }
         for pending in next.pending_pocket_teleports {
             if let Some(radius) = crate::pocket_teleport_radius(
@@ -289,25 +301,20 @@ fn waiting_for_players_stock_named_synchronous_start_and_replacement() {
         f.session.register_fog_doors(&f.doors);
         if index != 1 {
             tick(&mut f);
-            assert_eq!(&*native.lock().unwrap(), &expected);
-            assert_eq!(std::fs::read_to_string(&report).ok(), managed_before);
+            assert_before_lobby(&mut f, &mut expected, &mut managed);
             start_host(&mut f);
         }
 
-        assert!(f.runtime.take_cost_snapshot().iter().all(|r| r.plugin_id != PLUGIN));
-        if index != 0 { expected.push("restart".into()); }
         expected.push(format!("lobby\t{id}"));
         tick(&mut f);
         assert_eq!(&*native.lock().unwrap(), &expected);
         // No managed owner-post/drain runs before either equality assertion.
-        if index == 1 { managed.push("restart".into()); }
         if index != 2 && delivers { managed.push(format!("lobby\t{id}")); }
         assert_eq!(f.read(REPORT), format!("{}\n", managed.join("\n")));
         let charges = f.runtime.take_cost_snapshot();
         let mut scoped = charges.iter().filter(|r| r.plugin_id == PLUGIN)
             .map(|r| (r.operation.as_str(), r.calls, r.rejections, r.dropped_records)).collect::<Vec<_>>();
         let mut wanted = Vec::new();
-        if index == 1 { wanted.push(("round_restarted", 1, 0, 0)); }
         if index != 2 && delivers { wanted.push(("waiting_for_players_entered", 1, 0, 0)); }
         scoped.sort_unstable();
         assert_eq!(scoped, wanted);
