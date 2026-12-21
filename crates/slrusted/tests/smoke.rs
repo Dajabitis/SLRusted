@@ -315,7 +315,7 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
 
 #[test]
 fn client_reloads_the_facility_three_times_on_the_same_connection() {
-    exercise_round_reloads(None, None, false);
+    exercise_round_reloads(None, None, false, false);
 }
 
 #[test]
@@ -330,10 +330,15 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
         "green-request-off" | "named-request-idle" => Some(false),
         _ => None,
     };
+    let round_restart_subscribed = match case.as_str() {
+        "green-restart-active" => Some(true),
+        "green-restart-idle" => Some(false),
+        _ => None,
+    };
     let (backend, delivers) = match case.as_str() {
         "named" | "named-request-auto" | "named-request-admin" | "named-request-idle" => ("named", true),
         "green" | "green-request-auto" | "green-request-admin" | "green-request-idle" |
-        "green-request-off" => ("greenfield", true),
+        "green-request-off" | "green-restart-active" | "green-restart-idle" => ("greenfield", true),
         "green-off" => ("greenfield", false),
         _ => panic!("unknown round witness case"),
     };
@@ -357,7 +362,12 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
         "enabled = true\nmode = \"managed-only\"\nmanaged_backend = \"{backend}\"\nhost = {}\nnethost = {}\nplugins = {}\n",
         quoted("SLFORGE_ROUND_POST_HOST"), quoted("SLFORGE_NETHOST"), quoted("SLFORGE_ROUND_POST_PLUGINS"),
     );
-    exercise_round_reloads(Some((&config, &server_log)), request_automatic, request_delivers);
+    exercise_round_reloads(
+        Some((&config, &server_log)),
+        request_automatic,
+        request_delivers,
+        round_restart_subscribed.is_some(),
+    );
     let rows = std::fs::read_to_string(&log).unwrap();
     let expected = if let Some(automatic) = request_automatic {
         let native = std::fs::read_to_string(&server_log).unwrap();
@@ -375,11 +385,50 @@ fn installed_round_post_events_keep_successful_rebuild_order() {
             if request_delivers { "enable\ntyped;62;0\ntyped;63;-\ndisable\n" }
             else { "enable\ntyped;63;-\ndisable\n" }
         }
+    } else if round_restart_subscribed == Some(false) {
+        "enable\ntyped;29;1\ntyped;30;1\ntyped;29;1\ndisable\n"
     } else if delivers {
         "enable\ntyped;29;1\ntyped;30;1\ntyped;63;-\ntyped;29;1\ndisable\n"
     } else { "enable\ndisable\n" };
     assert_eq!(rows, expected, "exact managed order, payload and closed generation");
-    println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={}", match request_automatic { Some(true) => 4, Some(false) => 1 + usize::from(request_delivers), None if delivers => 4, None => 0 });
+    if let Some(subscribed) = round_restart_subscribed {
+        let native = std::fs::read_to_string(&server_log).unwrap();
+        assert_round_post_costs(&native, subscribed);
+        println!(
+            "ROUND_RESTARTED_SUBSCRIBER_PROOF subscribed={subscribed} committed=1 charged={}",
+            usize::from(subscribed),
+        );
+    }
+    let callback_rows = match request_automatic {
+        Some(true) => 4,
+        Some(false) => 1 + usize::from(request_delivers),
+        None if round_restart_subscribed == Some(false) => 3,
+        None if delivers => 4,
+        None => 0,
+    };
+    println!("ROUND_POST_RESULT case={case} scenes=2 committed_restarts=1 callback_rows={callback_rows}");
+}
+
+fn assert_round_post_costs(native: &str, restart_subscribed: bool) {
+    for (operation, calls) in [
+        ("round_started", 2),
+        ("round_ended", 1),
+        ("round_restarted", usize::from(restart_subscribed)),
+    ] {
+        let prefix = format!("SLForge cost witness.local.round-post/{operation}:");
+        let costs: Vec<_> = native
+            .lines()
+            .filter_map(|line| line.split_once(prefix.as_str()).map(|(_, cost)| cost))
+            .collect();
+        assert_eq!(costs.len(), usize::from(calls != 0), "{operation}: {native}");
+        if let Some(cost) = costs.first() {
+            assert!(
+                cost.starts_with(format!(" calls={calls} ").as_str())
+                    && cost.ends_with("rejected=0 dropped=0"),
+                "{operation}: {native}",
+            );
+        }
+    }
 }
 
 #[path = "support/player_leaving_witness.rs"]
@@ -389,6 +438,7 @@ fn exercise_round_reloads(
     witness: Option<(&str, &Path)>,
     request_automatic: Option<bool>,
     request_delivers: bool,
+    capture_round_restart_costs: bool,
 ) {
     use std::io::Write;
 
@@ -557,31 +607,38 @@ fn exercise_round_reloads(
     assert_eq!((scenes, seeds, players.len(), class_ds), (slots, slots, slots, need_class_ds));
     assert_eq!(reloads, slots - 1);
     assert_eq!(completed_scenes, slots, "every scene needs its own completion");
-    if request_automatic.is_some() {
+    if request_automatic.is_some() || capture_round_restart_costs {
         let managed_log = std::path::PathBuf::from(
             std::env::var_os("SLFORGE_ROUND_POST_LOG").expect("managed log"),
         );
-        let server_log = witness.expect("request witness").1;
-        let mut wait_for_row = |path: &Path, marker: &str| {
+        let server_log = witness.expect("round post witness").1;
+        let mut wait_for_rows = |path: &Path, marker: &str, count: usize| {
             let until = Instant::now() + Duration::from_secs(30);
             while Instant::now() < until {
-                if std::fs::read_to_string(path)
-                    .is_ok_and(|text| text.lines().any(|line| line.contains(marker)))
-                {
+                if std::fs::read_to_string(path).is_ok_and(|text| {
+                    text.lines().filter(|line| line.contains(marker)).count() >= count
+                }) {
                     return;
                 }
                 client.poll().unwrap();
                 client.flush().unwrap();
                 std::thread::sleep(Duration::from_millis(5));
             }
-            panic!("missing {marker} in {}", path.display());
+            panic!("missing {count} rows for {marker} in {}", path.display());
         };
-        wait_for_row(&managed_log, "typed;63;-");
+        let operation = if capture_round_restart_costs {
+            // Both active and idle subscribe to #29. Wait for the second
+            // scene's callback so the cost snapshot does not race its dispatch.
+            wait_for_rows(&managed_log, "typed;29;1", 2);
+            "round_started"
+        } else {
+            wait_for_rows(&managed_log, "typed;63;-", 1);
+            if request_delivers { "round_restart_requested" } else { "round_restarted" }
+        };
         let stdin = server.0.stdin.as_mut().unwrap();
         writeln!(stdin, "slforge costs").unwrap();
         stdin.flush().unwrap();
-        let operation = if request_delivers { "round_restart_requested" } else { "round_restarted" };
-        wait_for_row(server_log, &format!("SLForge cost witness.local.round-post/{operation}:"));
+        wait_for_rows(server_log, &format!("SLForge cost witness.local.round-post/{operation}:"), 1);
     }
     let stdin = server.0.stdin.as_mut().unwrap();
     writeln!(stdin, "quit").unwrap();

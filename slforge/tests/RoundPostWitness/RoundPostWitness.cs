@@ -8,6 +8,8 @@ public class RoundPostWitness : Plugin
     private string? file;
     private int owner;
 
+    protected virtual bool ObserveRoundRestarted => true;
+
     public override void OnEnabled()
     {
         file = Environment.GetEnvironmentVariable("SLFORGE_ROUND_POST_LOG")
@@ -15,7 +17,10 @@ public class RoundPostWitness : Plugin
         owner = Environment.CurrentManagedThreadId;
         Events.RoundStarted(v => Append($"typed;29;{v.PlayersSpawned}"));
         Events.RoundEnded(v => Append($"typed;30;{(int)v.Winner}"));
-        Events.RoundRestarted(_ => Append("typed;63;-"));
+        if (ObserveRoundRestarted)
+        {
+            Events.RoundRestarted(_ => Append("typed;63;-"));
+        }
         Append("enable");
     }
 
@@ -26,6 +31,11 @@ public class RoundPostWitness : Plugin
         if (Environment.CurrentManagedThreadId != owner) throw new InvalidOperationException("Wrong owner thread.");
         File.AppendAllText(file!, record + "\n");
     }
+}
+
+public sealed class RoundRestartIdleWitness : RoundPostWitness
+{
+    protected override bool ObserveRoundRestarted => false;
 }
 
 public sealed class RoundRequestWitness : RoundPostWitness

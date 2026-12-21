@@ -39,3 +39,27 @@ local player NetIds, one request (automatic `1` or admin `0`), one subsequent
 request cost. Setup/offline control is the same as the standard round suite.
 These cases do not assert failed-build silence, Greenfield support, or original
 client verification.
+
+## Dedicated #63 enabled active/idle pair
+
+Reuse the same installed smoke selector and exact baked ordinary server
+on a new pinned candidate. Run two separately isolated cases,
+`SLFORGE_ROUND_POST_CASE=green-restart-active` with `plugin.json`
+and `green-restart-idle` with `round-restarted-idle.json` renamed to
+`plugin.json`. Both build the same current SDK2 witness binary and
+enable only `SLFORGE_PRIVATE_ROUND_COHORT=1`; leave the separate Round
+Observations flag and other cohorts off. No old package or SDK substitution.
+
+Both cases exercise the normal same-peer round restart with two actual
+completed scenes, one round end, and live #29 and #30 callback controls.
+The idle manifest alone disables the #63 subscription. After the second
+typed #29, the fixture requests `slforge costs` and requires two #29 and
+one #30 charges for the witness. It checks exactly one active #63 callback
+and charge, or no idle #63 callback or charge row. These are witness
+charges, not a process-wide or FFI call counter. The separate `green-off`
+arm does not sample costs, and `green-request-idle` is idle for #62, not #63.
+Neither is a substitute for this pair.
+
+Preserve raw scoped logs, pinned native/managed artifacts, case flags and
+normal exit. Windows and Linux execution require separate coordinator
+admission; this test-only change carries no runtime or route-count claim.
