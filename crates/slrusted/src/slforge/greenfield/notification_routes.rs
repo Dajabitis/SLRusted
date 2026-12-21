@@ -66,6 +66,11 @@ owner_notification_group! { subscribe_player_outcome_post;
     PlayerDied, player_died, publish_player_died, project_player_died;
 }
 
+owner_notification_group! { subscribe_player_transitions;
+    PlayerEscaped, player_escaped, publish_player_escaped, project_player_escaped;
+    PlayerTeleported, player_teleported, publish_player_teleported, project_player_teleported;
+}
+
 owner_notification_group! { subscribe_pocket_post;
     PocketDimensionCaptured, pocket_dimension_captured, publish_pocket_dimension_captured, project_pocket_dimension_captured;
     PocketDimensionEscaped, pocket_dimension_escaped, publish_pocket_dimension_escaped, project_pocket_dimension_escaped;
@@ -82,6 +87,12 @@ owner_notification_group! { subscribe_scp914_post;
     Scp914Activated, scp914_activated, publish_scp914_activated, project_scp914_activated;
     Scp914KnobChanged, scp914_knob_changed, publish_scp914_knob_changed, project_scp914_knob_changed;
     Scp914CycleCompleted, scp914_cycle_completed, publish_scp914_cycle_completed, project_scp914_cycle_completed;
+}
+
+owner_notification_group! { subscribe_session_observations;
+    AbilityUsed, ability_used, publish_ability_used, project_ability_used;
+    TeslaShocked, tesla_shocked, publish_tesla_shocked, project_tesla_shocked;
+    DecontaminationPhaseChanged, decontamination_phase_changed, publish_decontamination_phase_changed, project_decontamination_phase_changed;
 }
 
 owner_notification_group! { subscribe_stock_effect_state;

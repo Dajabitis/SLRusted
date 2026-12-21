@@ -686,6 +686,21 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct PlayerEscapedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) scenario: i32,
+    pub(crate) new_role: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<PlayerEscapedPostV1>() == 32);
+    assert!(core::mem::align_of::<PlayerEscapedPostV1>() == 8);
+    assert!(core::mem::offset_of!(PlayerEscapedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(PlayerEscapedPostV1, scenario) == 24);
+    assert!(core::mem::offset_of!(PlayerEscapedPostV1, new_role) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct PlayerHealed {
     pub(crate) connection_id: i32,
     pub(crate) net_id: u32,
@@ -722,6 +737,29 @@ const _: () = {
     assert!(core::mem::offset_of!(PlayerIdentityV1, player_id) == 8);
     assert!(core::mem::offset_of!(PlayerIdentityV1, reserved) == 12);
     assert!(core::mem::offset_of!(PlayerIdentityV1, incarnation) == 16);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct PlayerTeleportedPostV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) from_x: f32,
+    pub(crate) from_y: f32,
+    pub(crate) from_z: f32,
+    pub(crate) to_x: f32,
+    pub(crate) to_y: f32,
+    pub(crate) to_z: f32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<PlayerTeleportedPostV1>() == 48);
+    assert!(core::mem::align_of::<PlayerTeleportedPostV1>() == 8);
+    assert!(core::mem::offset_of!(PlayerTeleportedPostV1, actor) == 0);
+    assert!(core::mem::offset_of!(PlayerTeleportedPostV1, from_x) == 24);
+    assert!(core::mem::offset_of!(PlayerTeleportedPostV1, from_y) == 28);
+    assert!(core::mem::offset_of!(PlayerTeleportedPostV1, from_z) == 32);
+    assert!(core::mem::offset_of!(PlayerTeleportedPostV1, to_x) == 36);
+    assert!(core::mem::offset_of!(PlayerTeleportedPostV1, to_y) == 40);
+    assert!(core::mem::offset_of!(PlayerTeleportedPostV1, to_z) == 44);
 };
 
 #[repr(C)]
@@ -912,6 +950,49 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct SessionAbilityUsedV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) role: i32,
+    pub(crate) ability_index: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<SessionAbilityUsedV1>() == 32);
+    assert!(core::mem::align_of::<SessionAbilityUsedV1>() == 8);
+    assert!(core::mem::offset_of!(SessionAbilityUsedV1, actor) == 0);
+    assert!(core::mem::offset_of!(SessionAbilityUsedV1, role) == 24);
+    assert!(core::mem::offset_of!(SessionAbilityUsedV1, ability_index) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct SessionDecontaminationPhaseV1 {
+    pub(crate) phase_index: i32,
+    pub(crate) elapsed: f32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<SessionDecontaminationPhaseV1>() == 8);
+    assert!(core::mem::align_of::<SessionDecontaminationPhaseV1>() == 4);
+    assert!(core::mem::offset_of!(SessionDecontaminationPhaseV1, phase_index) == 0);
+    assert!(core::mem::offset_of!(SessionDecontaminationPhaseV1, elapsed) == 4);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct SessionTeslaShockedV1 {
+    pub(crate) actor: PlayerIdentityV1,
+    pub(crate) gate_net_id: u32,
+    pub(crate) reserved: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<SessionTeslaShockedV1>() == 32);
+    assert!(core::mem::align_of::<SessionTeslaShockedV1>() == 8);
+    assert!(core::mem::offset_of!(SessionTeslaShockedV1, actor) == 0);
+    assert!(core::mem::offset_of!(SessionTeslaShockedV1, gate_net_id) == 24);
+    assert!(core::mem::offset_of!(SessionTeslaShockedV1, reserved) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct StockEffectStateV1 {
     pub(crate) actor: PlayerIdentityV1,
     pub(crate) intensity: i32,
@@ -1069,9 +1150,14 @@ pub(crate) struct Events {
     pub(crate) connection_opened: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
     pub(crate) connection_closed: Option<unsafe extern "C" fn(*mut c_void, *const ConnectionStateV1) -> i32>,
     pub(crate) player_leaving: Option<unsafe extern "C" fn(*mut c_void, *const PlayerIdentityV1) -> i32>,
+    pub(crate) ability_used: Option<unsafe extern "C" fn(*mut c_void, *const SessionAbilityUsedV1) -> i32>,
+    pub(crate) tesla_shocked: Option<unsafe extern "C" fn(*mut c_void, *const SessionTeslaShockedV1) -> i32>,
+    pub(crate) decontamination_phase_changed: Option<unsafe extern "C" fn(*mut c_void, *const SessionDecontaminationPhaseV1) -> i32>,
+    pub(crate) player_escaped: Option<unsafe extern "C" fn(*mut c_void, *const PlayerEscapedPostV1) -> i32>,
+    pub(crate) player_teleported: Option<unsafe extern "C" fn(*mut c_void, *const PlayerTeleportedPostV1) -> i32>,
 }
 const _: () = {
-    assert!(core::mem::size_of::<Events>() == 440);
+    assert!(core::mem::size_of::<Events>() == 480);
     assert!(core::mem::offset_of!(Events, item_picked_up) == 8);
     assert!(core::mem::offset_of!(Events, firearm_ads_changed) == 16);
     assert!(core::mem::offset_of!(Events, player_healed) == 24);
@@ -1126,6 +1212,11 @@ const _: () = {
     assert!(core::mem::offset_of!(Events, connection_opened) == 416);
     assert!(core::mem::offset_of!(Events, connection_closed) == 424);
     assert!(core::mem::offset_of!(Events, player_leaving) == 432);
+    assert!(core::mem::offset_of!(Events, ability_used) == 440);
+    assert!(core::mem::offset_of!(Events, tesla_shocked) == 448);
+    assert!(core::mem::offset_of!(Events, decontamination_phase_changed) == 456);
+    assert!(core::mem::offset_of!(Events, player_escaped) == 464);
+    assert!(core::mem::offset_of!(Events, player_teleported) == 472);
 };
 impl Events {
     pub(crate) fn has_required(&self) -> bool {
@@ -1163,6 +1254,17 @@ impl Services {
 }
 
 impl Events {
+    pub(crate) fn has_player_transitions_offer(&self) -> bool {
+        self.bytes >= 480
+            && self.player_escaped.is_some()
+            && self.player_teleported.is_some()
+    }
+    pub(crate) fn has_session_observations_offer(&self) -> bool {
+        self.bytes >= 464
+            && self.ability_used.is_some()
+            && self.tesla_shocked.is_some()
+            && self.decontamination_phase_changed.is_some()
+    }
     pub(crate) fn has_player_leaving_offer(&self) -> bool {
         self.bytes >= 440
             && self.player_leaving.is_some()

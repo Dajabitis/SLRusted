@@ -3,6 +3,7 @@ using SLForge.Host.Loader;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Items;
 using SLForge.SDK.Features.Players;
+using SLForge.SDK.Features.Roles;
 using SLForge.SDK.Plugin;
 using SLForge.SDK.Native;
 using SLForge.Greenfield.Wire;
@@ -365,6 +366,41 @@ public sealed class GameNotifications
             static plugin => plugin.HasPlayerSubscribers(2),
             static (plugin, player) => plugin.DispatchPlayerTyped(2, player),
             "player_joined", eager: false);
+
+    internal void PlayerEscaped(PlayerEscapedPostV1 value) =>
+        Deliver(value, static v => new PlayerEscapedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
+                v.Actor.Incarnation, (EscapeScenario)v.Scenario, (RoleTypeId)v.NewRole),
+            static plugin => plugin.HasPlayerEscapedSubscribers,
+            static (plugin, payload) => plugin.DispatchPlayerEscapedTyped(payload),
+            "player_escaped", eager: false);
+
+    internal void PlayerTeleported(PlayerTeleportedPostV1 value) =>
+        Deliver(value, static v => new PlayerTeleportedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
+                v.Actor.Incarnation, new System.Numerics.Vector3(v.FromX, v.FromY, v.FromZ),
+                new System.Numerics.Vector3(v.ToX, v.ToY, v.ToZ)),
+            static plugin => plugin.HasPlayerTeleportedSubscribers,
+            static (plugin, payload) => plugin.DispatchPlayerTeleportedTyped(payload),
+            "player_teleported", eager: false);
+
+    internal void AbilityUsed(SessionAbilityUsedV1 value) =>
+        Deliver(value, static v => new AbilityUsedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
+                v.Actor.Incarnation, (RoleTypeId)v.Role, v.AbilityIndex),
+            static plugin => plugin.HasAbilityUsedSubscribers,
+            static (plugin, payload) => plugin.DispatchAbilityUsedTyped(payload),
+            "ability_used", eager: false);
+
+    internal void TeslaShocked(SessionTeslaShockedV1 value) =>
+        Deliver(value, static v => new TeslaShockedEvent(v.Actor.ConnectionId, v.Actor.NetId, v.Actor.PlayerId,
+                v.Actor.Incarnation, v.GateNetId),
+            static plugin => plugin.HasTeslaShockedSubscribers,
+            static (plugin, payload) => plugin.DispatchTeslaShockedTyped(payload),
+            "tesla_shocked", eager: false);
+
+    internal void DecontaminationPhaseChanged(SessionDecontaminationPhaseV1 value) =>
+        Deliver(value, static v => new DecontaminationPhaseChangedEvent(v.PhaseIndex, v.Elapsed),
+            static plugin => plugin.HasDecontaminationPhaseChangedSubscribers,
+            static (plugin, payload) => plugin.DispatchDecontaminationPhaseChangedTyped(payload),
+            "decontamination_phase_changed", eager: false);
 
     internal void PlayerLeaving(PlayerIdentityV1 value) =>
         Deliver(value, static v => new PlayerEvent(v.ConnectionId, v.NetId, v.PlayerId, v.Incarnation),

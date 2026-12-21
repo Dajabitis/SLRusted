@@ -352,3 +352,5 @@ fn escape_reclaims_the_same_coin_after_drop_once_at_commit_and_after_stop() {
     });
     println!("SLFORGE_ESCAPE_RECLAIM_BOOT={receipt}");
 }
+
+mod player_escaped_named_fixture;
