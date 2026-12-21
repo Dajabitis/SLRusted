@@ -34,10 +34,10 @@ internal static unsafe partial class Program
         }, (owner, _, _) => attempts.Add(owner), (_, _, error) => diagnostics.Add(error));
 
         // Inspect the SDK's real channel without opening a new public test hook.
-        var subscribed = typeof(Plugin).GetMethod("HasSubscribers", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .MakeGenericMethod(typeof(FirearmAdsChangedEvent))
-            .CreateDelegate<Func<Plugin, PluginNotification<FirearmAdsChangedEvent>, bool>>();
-        bool HasAds(Plugin plugin) => subscribed(plugin, PluginNotifications.FirearmAdsChanged);
+        var subscribed = typeof(Plugin).GetProperty("HasFirearmAdsSubscribers", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetGetMethod(true)!
+            .CreateDelegate<Func<Plugin, bool>>();
+        bool HasAds(Plugin plugin) => subscribed(plugin);
 
         byte[] fixture = File.ReadAllBytes(typeof(PartialEnableProbe).Assembly.Location);
         PluginImageSource Source(Type type, Action<Type>? qualify = null) =>
@@ -139,7 +139,7 @@ public sealed class PartialEnableProbe : Plugin
 
     public override void OnEnabled()
     {
-        Events.Subscribe(PluginNotifications.FirearmAdsChanged, static _ =>
+        Events.FirearmAdsChanged(static _ =>
             throw new InvalidOperationException("The failing generation received a published event."));
         Action<Plugin> observer = AfterSubscription ?? throw new InvalidOperationException("Missing partial activation observer.");
         AfterSubscription = null;

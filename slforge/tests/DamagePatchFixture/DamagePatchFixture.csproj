@@ -11,6 +11,6 @@
     <MakeDir Directories="$(TargetDir)cases/%(PatchCase.Identity)" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(TargetDir)cases/%(PatchCase.Identity)" />
     <WriteLinesToFile File="$(TargetDir)cases/%(PatchCase.Identity)/plugin.json" Overwrite="true"
-      Lines='{ "id":"%(PatchCase.Identity)", "entryAssembly":"$(TargetFileName)", "entryType":"PatchFixture", "apiVersion":1 }' />
+      Lines='{ "id":"%(PatchCase.Identity)", "entryAssembly":"$(TargetFileName)", "entryType":"PatchFixture", "apiVersion":2 }' />
   </Target>
 </Project>

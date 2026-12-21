@@ -236,7 +236,7 @@ public sealed class AdsProbe : Plugin
 
     public override void OnEnabled()
     {
-        subscription = Events.Subscribe(PluginNotifications.FirearmAdsChanged, value =>
+        subscription = Events.FirearmAdsChanged(value =>
         {
             var player = value.Player;
             Receipt = FormattableString.Invariant($"{player.ConnectionId}/{player.NetId}/{player.PlayerId}/{player.Incarnation:x16}/{value.Serial}/{value.ItemType}/{value.Aimed}");

@@ -10,8 +10,6 @@
   <ItemGroup>
     <Compile Include="../../examples/AimCounterPlugin/AimCounterPlugin.cs" Link="Examples/AimCounterPlugin.cs" />
     <Compile Include="../FixturePlugin/DamageCostProbe.cs" Link="DamageCostProbe.cs" />
-    <Compile Include="../../compatibility/legacy-item-use/ItemUseLegacyExtensions.cs"
-             Link="Compatibility/ItemUseLegacyExtensions.cs" />
     <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
   </ItemGroup>
 </Project>

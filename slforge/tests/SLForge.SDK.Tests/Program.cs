@@ -48,12 +48,6 @@ internal static unsafe partial class Program
         }
         try
         {
-            if (System.Environment.GetEnvironmentVariable("SLFORGE_LEGACY_ITEM_USE_ADAPTER_ONLY") == "1")
-            {
-                LegacyItemUseMigrationTests();
-                Console.WriteLine($"PASS: {assertions} legacy item-use source migration assertions");
-                return 0;
-            }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_EVENT_KIND_CONTRACT_ONLY") == "1")
             {
                 EventKindSubscriptionContractTests();
@@ -64,12 +58,6 @@ internal static unsafe partial class Program
             {
                 SubscriberDiagnosticsTests();
                 Console.WriteLine($"PASS: {assertions} subscriber diagnostics assertions");
-                return 0;
-            }
-            if (System.Environment.GetEnvironmentVariable("SLFORGE_DECLARED_NOTIFICATION_ONLY") == "1")
-            {
-                DeclaredNotificationTests();
-                Console.WriteLine($"PASS: {assertions} declared notification assertions");
                 return 0;
             }
             if (System.Environment.GetEnvironmentVariable("SLFORGE_INTEREST_WIRING_ONLY") == "1")
@@ -159,7 +147,6 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} SCP-914 outcome assertions");
                 return 0;
             }
-            DeclaredNotificationTests();
             EventChannelCleanupTests();
             SubscriberDiagnosticsTests();
             RoomKnownZoneTests();

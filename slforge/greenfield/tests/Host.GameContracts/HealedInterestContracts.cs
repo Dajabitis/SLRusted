@@ -102,7 +102,7 @@ internal static unsafe class HealedInterestContracts
             "Retired owner still accepted work.");
         Expect();
         VerifyInstalledRetirement();
-        Console.WriteLine("PASS: optional Healed offer, typed/virtual subscribers, owner-thread poll, activation rollback, retained neighbor, acknowledged stop and stale retirement");
+        Console.WriteLine("PASS: optional Healed offer, typed subscribers, owner-thread poll, activation rollback, retained neighbor, acknowledged stop and stale retirement");
     }
 
     private static void VerifyInstalledRetirement()
@@ -237,8 +237,7 @@ public sealed class ToggleHealedProbe : Plugin
 public abstract class VirtualHealedProbe : Plugin
 {
     public int Count { get; private set; }
-    public override void OnEnabled() { }
-    public override void OnPlayerHealed(PlayerHealedEvent value) => Count++;
+    public override void OnEnabled() => Events.PlayerHealed(_ => Count++);
 }
 
 public sealed class InheritedHealedProbe : VirtualHealedProbe { }
@@ -252,7 +251,7 @@ public sealed class FailedHealedSubscription : Plugin
     }
 }
 
-public sealed class UnadmittedHealedOverride : VirtualHealedProbe
+public sealed class UnadmittedHealedOverride : Plugin
 {
     public override void OnEnabled()
     {
