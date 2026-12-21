@@ -12,7 +12,7 @@ at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
 58, of which 22 have scoped runtime proof with the typed-only contract and 35
 have historical-only proof. Exact `e7795e1b` provides paired Windows and Linux
-evidence for fourteen routes, and separate Windows evidence covers three
+evidence for seventeen routes, including three independently rechecked
 inventory-state routes. Its Named and Greenfield hosts both restarted and
 terminated cleanly on each operating system. Five more routes (#34, #37, #38,
 #39, #40) passed 25 Windows cases and three controls on equivalent production
