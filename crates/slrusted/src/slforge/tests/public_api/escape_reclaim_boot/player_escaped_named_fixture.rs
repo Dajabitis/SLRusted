@@ -42,11 +42,14 @@ fn installed_named_escape_follows_real_role_commit() {
 
     let facts = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&facts);
+    let (actor_net, actor_player) = (actor.net_id, actor.player_id);
     let role_event = game
         .server
         .plugin_events()
         .subscribe(move |e: &mut RoleChangeCompleted| {
-            if e.change_reason == "escape" {
+            if e.change_reason == "scenario"
+                && (e.connection_id, e.net_id, e.player_id) == (PLAYER, actor_net, actor_player)
+            {
                 sink.lock().unwrap().push(Fact::Role(
                     e.connection_id,
                     e.net_id,
