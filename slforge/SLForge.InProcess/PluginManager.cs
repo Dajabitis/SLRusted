@@ -388,8 +388,16 @@ sealed unsafe partial class PluginManager : IDisposable
     static byte[] Utf8Cached(string value) =>
         MeasureBytes.GetOrAdd(value, static v => System.Text.Encoding.UTF8.GetBytes(v));
 
-    private static ulong ElapsedNanoseconds(long elapsedTicks, long frequency) =>
-        elapsedTicks <= 0 ? 0 : (ulong)((elapsedTicks * 1_000_000_000L) / frequency);
+    private static ulong ElapsedNanoseconds(long elapsedTicks, long frequency)
+    {
+        if (elapsedTicks <= 0) return 0;
+        const uint nanosecondsPerSecond = 1_000_000_000;
+        if (elapsedTicks <= long.MaxValue / nanosecondsPerSecond)
+            return (ulong)(elapsedTicks * nanosecondsPerSecond / frequency);
+
+        UInt128 nanos = (UInt128)(ulong)elapsedTicks * nanosecondsPerSecond / (ulong)frequency;
+        return nanos > ulong.MaxValue ? ulong.MaxValue : (ulong)nanos;
+    }
 
     void Measure(string id, string operation, long started)
     {
