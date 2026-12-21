@@ -30,8 +30,9 @@ gameplay API.
 | Named host native ABI | 22 (reference host, unchanged) |
 | Greenfield native contract | Services v1 + generated `Events`/`Commands` wire tables (experimental, per-cohort offers) |
 
-- Host.Game, Host.Loader, Host.Packages, ManifestTool and the Named InProcess host accept only
-  `apiVersion: 2`, for both sidecar `plugin.json` packages and embedded manifests.
+- Host.Game, Host.Packages (feeding Host.Loader), ManifestTool and the Named InProcess host accept
+  only `apiVersion: 2`, for both sidecar `plugin.json` packages and embedded manifests. Direct
+  callers of `Host.Loader.PluginManager.Load(id, PluginImageSource)` supply their own manifest gate.
 - A non-2 manifest is refused at discovery/load with:
 
   ```text
@@ -281,10 +282,12 @@ reference host (for example `BeforeRoleChange`, `PlayerLeaving`, `WaveSpawned`, 
 
 ## 6. Verification evidence levels
 
-This section separates evidence kinds rather than treating a compile as runtime proof. The
-production commit described here is `122b49ea37cee57908831a6cbc039c40c131d4b0` (tree
-`4f9e8c17d8e8a1790ef385aa5d06d41fb28b1f47`), which also addresses the two major findings from the
-independent review of the previous `191595f1` candidate.
+This section separates evidence kinds rather than treating a compile as runtime proof. Production
+code was fixed at `122b49ea37cee57908831a6cbc039c40c131d4b0` (tree
+`4f9e8c17d8e8a1790ef385aa5d06d41fb28b1f47`), which addresses the two major findings from the
+independent review of `191595f1`; the tree compiled and exercised for every receipt below is the
+final verified commit `d7546cf5072a7282c13d665771cb89fc990484e4` (tree
+`bf6ac62d237cfd9b6c23d6d8af49197ede4e9c44`), whose delta from `122b49ea` is documentation only.
 
 | Level | Scope | Status on the cleaned candidate |
 |---|---|---|
@@ -292,8 +295,8 @@ independent review of the previous `191595f1` candidate.
 | Managed compile (Windows x64, .NET SDK 8.0.419, offline/isolated artifacts) | SDK, InProcess, Host.Game, Host.GameContracts, SDK.Tests, Host.LoaderContracts, converted witnesses | **Passed** with 0 warnings/0 errors for InProcess, Host.Game, Host.GameContracts, Host.LoaderContracts, SDK.Tests and the installed witnesses. Converted example/fixture sources compile; project-reference fixtures needing generated assets were not rebuilt. |
 | Managed runtime smoke (simulated ABI, no Cargo/game assets) | `SLForge.SDK.Tests` and `Host.GameContracts`/`Host.LoaderContracts` checks | **Passed**: SDK.Tests `1002 managed assertions`; Host.GameContracts `--empty-roster` PASS; Host.LoaderContracts `15 PASS` including explicit `apiVersion: 1` refusal diagnostic. |
 | Native Rust compile/tests | `cargo +1.99.1 test --locked --offline --no-run -p slrusted --bin slrusted --features greenfield-game-interop` (fresh target) | **Passed** on Windows and Linux. Exact libtest/server hashes are recorded in the native build receipts under the evidence paths below. Full workspace test suite not run. |
-| Installed Windows functional cohort | Named + Greenfield active/idle/flag-off and native-only-after-stop/retirement for #9/#11/#12, plus typed-only regressions #51/#52 Handcuff and #1/#7 Outcome | **Passed** on `122b49ea`: `D:\SLRusted-DeepSeek-Evidence\win-final-05\summary.json` PASS (12/12 arms + 1/1 managed boundary, `input_rehash=true`); Handcuff 4/4 typed-only PASS (active: 14 native / 12 typed / 6+6 costs; idle/off: 0 typed, 0 costs); Outcome named/green PASS (`PLAYER_OUTCOME_POST_PASS case=... native=8`). |
-| Linux build and functional cohort | Exact candidate ELF/libtest, same 20 current-contract cases, ordinary Greenfield/Named restart and exit 0 | **Passed** on `122b49ea`: `D:\SLRusted-DeepSeek-Coordination\linux-runner\runs\candidate-122b49ea37ce\linux-paired-runs\summary.json` PASS 20/20; ordinary Greenfield and Named restart receipts PASS. |
+| Installed Windows functional cohort | Named + Greenfield active/idle/flag-off and native-only-after-stop/retirement for #9/#11/#12, plus typed-only regressions #51/#52 Handcuff and #1/#7 Outcome | **Passed** on `d7546cf5`: `D:\SLRusted-DeepSeek-Evidence\win-final-05\summary.json` PASS (12/12 arms + 1/1 managed boundary, `input_rehash=true`); Handcuff 4/4 typed-only PASS (active: 14 native / 12 typed / 6+6 costs; idle/off: 0 typed, 0 costs); Outcome named/green PASS (`PLAYER_OUTCOME_POST_PASS case=... native=8`). |
+| Linux build and functional cohort | Exact candidate ELF/libtest, same 20 current-contract cases, ordinary Greenfield/Named restart and exit 0 | **Passed** on `d7546cf5`: `D:\SLRusted-DeepSeek-Coordination\linux-runner\runs\candidate-d7546cf5072a\linux-paired-runs\summary.json` PASS 20/20 (SHA-256 `22D8B89B…B5B32`); ordinary Greenfield and Named restart receipts PASS. |
 | Cutover/parity acceptance | Named functional/performance parity and default switch | **Pending**. Named remains the default host; no route was switched or removed; no full ADS/whole-server performance parity claim is made. |
 
 ## 7. Remaining roadmap
