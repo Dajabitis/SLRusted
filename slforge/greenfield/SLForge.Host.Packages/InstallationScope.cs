@@ -24,10 +24,11 @@ internal sealed record InstallationScope(string Plugins, string Configs, string 
             foreach (var field in row.EnumerateObject())
                 if (field.Name is not ("plugins" or "configs" or "data" or "dependencies" or "embeddedRoot") || !keys.Add(field.Name))
                     throw new InvalidDataException($"Unknown or repeated scope field: {field.Name}.");
-            string plugins = ReadPath(row.GetProperty("plugins"), paths, false);
-            string configs = ReadPath(row.GetProperty("configs"), paths, false);
-            string data = ReadPath(row.GetProperty("data"), paths, false);
-            JsonElement deps = row.GetProperty("dependencies");
+            string plugins = RequirePath(row, "plugins", paths, false);
+            string configs = RequirePath(row, "configs", paths, false);
+            string data = RequirePath(row, "data", paths, false);
+            if (!row.TryGetProperty("dependencies", out JsonElement deps))
+                throw new InvalidDataException("Scope is missing required field 'dependencies'.");
             if (deps.ValueKind != JsonValueKind.Array || deps.GetArrayLength() > 16)
                 throw new InvalidDataException("Expected an explicit bounded array of dependency paths.");
             foreach (JsonElement dependency in deps.EnumerateArray()) ReadPath(dependency, paths, true);
@@ -37,8 +38,16 @@ internal sealed record InstallationScope(string Plugins, string Configs, string 
         return scopes;
     }
 
+    private static string RequirePath(JsonElement row, string name, List<(string Path, bool IsDependency)> others, bool isDependency)
+    {
+        if (!row.TryGetProperty(name, out JsonElement value))
+            throw new InvalidDataException($"Scope is missing required field '{name}'.");
+        return ReadPath(value, others, isDependency);
+    }
+
     private static string ReadPath(JsonElement value, List<(string Path, bool IsDependency)> others, bool isDependency)
     {
+        if (value.ValueKind != JsonValueKind.String) throw new InvalidDataException("Scope paths must be strings.");
         string? text = value.GetString();
         if (string.IsNullOrWhiteSpace(text) || !Path.IsPathFullyQualified(text) ||
             text.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part is "." or "..") ||
