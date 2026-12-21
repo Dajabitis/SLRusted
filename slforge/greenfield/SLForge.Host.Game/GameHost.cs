@@ -17,7 +17,6 @@ public sealed class GameHost
     private GameHost(Func<PluginGeneration, Type, IPluginSession<Plugin>>? bind, NativeGameServices? native,
         Action<string, string, long> recordCost, Action<string, string, Exception> recordFailure)
     {
-        PluginNotifications.SealAndGetCount();
         nativeServices = native;
         // Capture configuration before plugin construction and keep it for this owner only.
         GeneratorCohortEnabled = native is not null &&
@@ -55,7 +54,7 @@ public sealed class GameHost
     }
 
     private IPluginSession<Plugin> BindNativeSession(PluginGeneration generation, Type type) =>
-        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest, GeneratorCohortEnabled, FacilityCohortEnabled, BeforeDamageEnabled, RoundCohortEnabled, ArrivalEnabled, Scp914PostEnabled, ItemLifecyclePostEnabled, PocketPostEnabled, ConnectionOpeningEnabled, InventoryStatePostEnabled, ItemUseCompletedEnabled, BeforeCustomEffectEnabled, WarheadPostEnabled, IntercomPostEnabled, CustomEffectPostEnabled, PlayerOutcomePostEnabled, HandcuffPostEnabled, StockEffectStateEnabled, ConnectionStatePostEnabled);
+        ManagedNotificationSession.Bind(generation, type, nativeServices, EventInterest);
 
     /// <summary>Bind the trusted provider's immutable table and opaque game token on its owner thread.</summary>
     /// <remarks>Reads end at RevokeNativeReads. An event-interest publisher lives until its event owner retires. Only this call needs the table bytes.</remarks>

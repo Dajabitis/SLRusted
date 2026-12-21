@@ -12,7 +12,6 @@ internal sealed unsafe class GameEventInterest(PluginManager<Plugin> plugins, Na
     private delegate* unmanaged[Cdecl]<nint, uint, ulong, int> publisher;
     private nint token;
     private Plugin? enabling;
-    private bool includeOverrides;
     private bool? lastPublished;
     private int dirty;
 
@@ -45,9 +44,8 @@ internal sealed unsafe class GameEventInterest(PluginManager<Plugin> plugins, Na
     internal void FinishEnable(Plugin plugin)
     {
         if (!ReferenceEquals(plugin, enabling)) throw new InvalidOperationException("Unexpected enabling generation.");
-        includeOverrides = true;
         try { Changed(); }
-        finally { enabling = null; includeOverrides = false; }
+        finally { enabling = null; }
     }
 
     internal void Forget(Plugin plugin)
@@ -83,14 +81,13 @@ internal sealed unsafe class GameEventInterest(PluginManager<Plugin> plugins, Na
         if (token == 0 || Interlocked.Exchange(ref dirty, 0) == 0) return;
         try
         {
-            bool interested = enabling is not null && (enabling.HasHealedSubscribers ||
-                (includeOverrides && enabling.LegacyPlayerHealed is not null));
+            bool interested = enabling is not null && enabling.HasHealedSubscribers;
             using (var active = plugins.EnterCallbacks())
             {
                 for (int i = 0, count = active.Count; !interested && i < count; i++)
                 {
                     Plugin plugin = active[i].Instance;
-                    interested = plugin.HasHealedSubscribers || plugin.LegacyPlayerHealed is not null;
+                    interested = plugin.HasHealedSubscribers;
                 }
             }
             if (lastPublished == interested) return;
