@@ -660,7 +660,7 @@ class ContractTest(unittest.TestCase):
         # Match the production gates structurally; these are not installed-host tests.
         root = Path(__file__).resolve().parents[2]
         host = root / "slforge/greenfield/SLForge.Host.Game"
-        advertisement = (host / "GetGameEvents.cs").read_text()
+        advertisement = (host / "Startup/GetGameEvents.cs").read_text()
         self.assertIn("EventProvider.OfferArrival(ref advertised, owner.ArrivalEnabled, capacity)", advertisement)
         self.assertIn("nuint bound = 56;", advertisement)
         self.assertIn('ArrivalEnabled = native is not null && Environment.GetEnvironmentVariable('
@@ -707,11 +707,11 @@ class ContractTest(unittest.TestCase):
         for filename in ("provider.rs", "command_wire.rs", "Commands.g.cs"):
             self.assertEqual(rendered[filename], prior[filename])
         host = Path(__file__).resolve().parents[2] / "slforge/greenfield/SLForge.Host.Game"
-        advert = (host / "GetGameEvents.cs").read_text()
+        advert = (host / "Startup/GetGameEvents.cs").read_text()
         self.assertIn("EventProvider.OfferScp914Post(ref advertised, owner.Scp914PostEnabled, capacity)", advert)
         for name in names:
             self.assertIn(f"events.{name} = null;".encode(), rendered["EventProvider.cs"])
-        ingress = (host / "Scp914PostIngress.cs").read_text()
+        ingress = (host / "Events/Scp/Scp914PostIngress.cs").read_text()
         self.assertEqual(ingress.count("nullable: false"), 2)
         self.assertEqual(ingress.count("nullable: true"), 1)
         self.assertIn("connection == -1 && net == 0 && player == 0 && incarnation == 0", ingress)
