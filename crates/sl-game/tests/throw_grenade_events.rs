@@ -411,8 +411,9 @@ fn primed_drop_releases_a_non_full_non_cooked_projectile() {
         f.session
             .inventories()
             .unwrap()
-            .item_by_serial(1, serial)
-            .is_none(),
+            .items(1)
+            .into_iter()
+            .all(|(held_serial, _)| held_serial != serial),
         "forced release consumed the primed inventory serial"
     );
     f.drain();

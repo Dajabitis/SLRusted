@@ -518,8 +518,9 @@ fn installed_throw_and_grenade_deliver_stock_facts() {
         f.session
             .inventories()
             .unwrap()
-            .item_by_serial(PLAYER, serial)
-            .is_none(),
+            .items(PLAYER)
+            .into_iter()
+            .all(|(held_serial, _)| held_serial != serial),
         "forced release consumed the primed inventory serial"
     );
     step(&mut f, 0.0);
