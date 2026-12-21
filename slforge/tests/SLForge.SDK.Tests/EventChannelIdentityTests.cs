@@ -19,13 +19,13 @@ internal static unsafe partial class Program
             // must diagnose true recursion, not start a second open.
             owner.DispatchConnectionOpenedTyped(value);
         });
-        using var remoteClose = neighbor.Events.ConnectionClosed(value =>
+        using var remoteOpen = neighbor.Events.ConnectionOpened(value =>
             delivered.Add($"other-owner;{value.ConnectionId}"));
         using var open = owner.Events.ConnectionOpened(value =>
         {
             delivered.Add($"opened;{value.ConnectionId}");
             owner.DispatchConnectionClosedTyped(value);
-            neighbor.DispatchConnectionClosedTyped(value);
+            neighbor.DispatchConnectionOpenedTyped(value);
             delivered.Add("after nested");
         });
         using var capture = new StringWriter();
