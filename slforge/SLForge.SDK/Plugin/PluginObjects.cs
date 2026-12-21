@@ -44,14 +44,19 @@ internal static partial class PluginObjectTracker
     {
         try
         {
-            switch (kind)
-            {
-                case OwnedKind.Pickup: SlForgeGame.DestroyPickup(handle); break;
-                case OwnedKind.PrimitiveToy: SlForgeGame.DestroyToy(handle); break;
-                case OwnedKind.PrivateVisual: SlForgeGame.DestroyPrivatePrimitive(visual); break;
-            }
+            Destroy(kind, handle, visual);
         }
         catch (Exception) { }
+    }
+
+    private static void Destroy(OwnedKind kind, EntityHandle handle, PrivateVisualNative visual)
+    {
+        switch (kind)
+        {
+            case OwnedKind.Pickup: SlForgeGame.DestroyPickup(handle); break;
+            case OwnedKind.PrimitiveToy: SlForgeGame.DestroyToy(handle); break;
+            case OwnedKind.PrivateVisual: SlForgeGame.DestroyPrivatePrimitive(visual); break;
+        }
     }
 
     internal static void UntrackPickup(EntityHandle handle) => Untrack(OwnedKind.Pickup, handle, default);
@@ -93,6 +98,22 @@ internal static partial class PluginObjectTracker
         foreach (var entry in mine)
             DestroyOne(entry.Kind, entry.Handle, entry.Visual);
         return mine.Length;
+    }
+
+    internal static void RetireTagged(object tag)
+    {
+        Entry[] mine;
+        lock (Gate)
+        {
+            if (!IsRetiredLocked(tag)) RetiredTags.Add(new WeakReference<object>(tag));
+            mine = Entries.Where(e => ReferenceEquals(e.Tag, tag)).ToArray();
+        }
+        foreach (Entry entry in mine)
+        {
+            // Stale identities are gone already. Context rejection throws and retains the entry.
+            Destroy(entry.Kind, entry.Handle, entry.Visual);
+            lock (Gate) Entries.Remove(entry);
+        }
     }
 
     internal static int CountForTests

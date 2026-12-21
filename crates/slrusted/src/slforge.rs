@@ -22,7 +22,7 @@ use sl_game::session::Session;
 use sl_net::MirrorServer;
 use sl_net::world::World;
 use slforge_inprocess::production::{
-    AmmoEntryV1, GameApi, Handle, Host, InventoryEntryV1, PLAYER_API_MAX_ENTRIES,
+    AmmoEntryV1, GameApi, Handle, Host, InventoryEntryV1, ManagedServiceCallArgs, PLAYER_API_MAX_ENTRIES,
     PLAYER_API_MAX_TEXT, PlayerApiV1, PlayerInfo, PlayerStateV1, ServiceCallFn, ServiceDrainFn,
     attach,
 };
@@ -982,6 +982,11 @@ struct ServiceContext {
     app: GameApp,
     negotiated: NegotiatedServices,
     host: Option<Arc<Host>>,
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    greenfield: Option<(
+        Arc<slforge_inprocess::production::OwnerCallbacks>,
+        greenfield::startup::ManagedServiceEndpoint,
+    )>,
     /// One response awaiting retry; a new operation cannot displace it.
     pending: Option<(u64, Vec<u8>, i32, Vec<u8>)>,
     /// Consecutive mismatched attempts against a drain pending entry. After a
@@ -989,6 +994,28 @@ struct ServiceContext {
     /// so a caller that never retries cannot wedge draining forever.
     pending_rejections: u32,
     last_request_id: u64,
+}
+
+impl ServiceContext {
+    fn allows_dispatch(&self) -> bool {
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        if let Some((owner, _)) = &self.greenfield {
+            return owner.check().is_ok();
+        }
+        self.host.as_ref().is_some_and(|host| host.service_dispatch_allowed())
+    }
+
+    unsafe fn call_managed(&self, args: &mut ManagedServiceCallArgs) -> i32 {
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        if let Some((owner, endpoint)) = &self.greenfield {
+            return owner.with_call(|| unsafe { endpoint.call(args) }).unwrap_or(2);
+        }
+        let Some(host) = &self.host else { return 2; };
+        host.call_managed_service(
+            args.service_ptr, args.service_len, args.version, args.method_ptr, args.method_len,
+            args.args_ptr, args.args_len, args.out_ptr, args.out_len, args.out_written,
+        )
+    }
 }
 
 const MAX_INPUT: usize = 1024 * 1024;
@@ -1130,12 +1157,7 @@ unsafe extern "C" fn service_call(
             return 2;
         };
         let ctx = &mut *borrowed;
-        if ctx
-            .host
-            .as_ref()
-            .map(|host| !host.service_dispatch_allowed())
-            .unwrap_or(true)
-        {
+        if !ctx.allows_dispatch() {
             return 2;
         }
         // Empty service/method names and null non-empty spans are rejected before any mutation.
@@ -1188,13 +1210,10 @@ unsafe extern "C" fn service_call(
                 0,
             ),
             Err(error) if error.code == "not_found" => {
-                let Some(host) = ctx.host.as_ref() else {
-                    return 2;
-                };
                 let mut buffer = vec![0u8; MANAGED_OUTPUT_MAX];
                 let mut written = 0i32;
                 // SAFETY: the managed host validates its inputs and catches exceptions.
-                let status = host.call_managed_service(
+                let status = ctx.call_managed(&mut ManagedServiceCallArgs {
                     service_ptr,
                     service_len,
                     version,
@@ -1202,10 +1221,10 @@ unsafe extern "C" fn service_call(
                     method_len,
                     args_ptr,
                     args_len,
-                    buffer.as_mut_ptr(),
-                    buffer.len() as i32,
-                    &mut written,
-                );
+                    out_ptr: buffer.as_mut_ptr(),
+                    out_len: buffer.len() as i32,
+                    out_written: &mut written,
+                });
                 let len = (written.max(0) as usize).min(buffer.len());
                 if status == 0 || status == 1 {
                     finish_service(
@@ -1274,11 +1293,7 @@ unsafe extern "C" fn negotiated_service(
         let Ok(mut ctx) = context.try_borrow_mut() else {
             return 2;
         };
-        if !ctx
-            .host
-            .as_ref()
-            .is_some_and(|host| host.service_dispatch_allowed())
-        {
+        if !ctx.allows_dispatch() {
             return 2;
         }
         let Some(input) = input_bytes(input_ptr, input_len) else {
@@ -1364,12 +1379,7 @@ unsafe extern "C" fn service_drain(
             return 2;
         };
         let ctx = &mut *borrowed;
-        if ctx
-            .host
-            .as_ref()
-            .map(|host| !host.service_dispatch_allowed())
-            .unwrap_or(true)
-        {
+        if !ctx.allows_dispatch() {
             return 2;
         }
         drain_service_events(ctx, request_id, out_ptr, out_len, out_written)
@@ -1476,11 +1486,7 @@ impl Runtime {
         }
         let service_ctx = Rc::new(RefCell::new(ServiceContext {
             app: GameApp::default(),
-            negotiated: NegotiatedServices::default(),
-            host: None,
-            pending: None,
-            pending_rejections: 0,
-            last_request_id: 0,
+            ..ServiceContext::default()
         }));
         // Release the claim only when managed shutdown is confirmed.
         let mut runtime = Self {
@@ -1531,9 +1537,11 @@ impl Runtime {
                 let owner = greenfield::startup::ManagedRuntime::bind(&settings.nethost, &settings.host)?;
                 let api = Rc::new(RefCell::new(GameApiContext::new(owner.callback_view())));
                 let game = issue_token(TokenContext::Game(Rc::clone(&api)))?;
+                let service = issue_token(TokenContext::Service(Rc::clone(&service_ctx)))?;
+                service_ctx.borrow_mut().greenfield = Some((owner.callback_view(), owner.service_endpoint()));
                 self.game_api = Some(api);
                 let live = self.greenfield.insert(owner);
-                live.start(game, scopes, server.plugin_events())?;
+                live.start(game, service, scopes, server.plugin_events())?;
                 crate::log(format!("SLForge: greenfield startup complete; managed routes: {}", live.routes_label()));
                 return Ok(());
             }
@@ -1643,6 +1651,48 @@ impl Runtime {
         self.stop(Some(bus));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn shutdown_with_game_api(
+        &mut self,
+        session: &mut Session,
+        world: &mut World,
+        doors: &mut Doors,
+        server: &mut MirrorServer,
+        players: &Players,
+        now: f64,
+    ) {
+        #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+        if let Some(owner) = self.greenfield.as_mut() {
+            if let Err(error) = owner.callback_view().ensure_idle() {
+                crate::log(format!("SLForge Greenfield shutdown incomplete: {error}"));
+                return;
+            }
+            owner.close_event_admission(Some(server.plugin_events()));
+            let result = Self::with_published_command_api(
+                self.game_api.as_ref(), session, world, doors, server, players, now,
+                |published| {
+                    if !published {
+                        return Err("scoped game state was not published".into());
+                    }
+                    owner.stop(None)
+                },
+            );
+            match result {
+                Ok(_) => {
+                    crate::log("SLForge: Greenfield shutdown acknowledged");
+                    self.greenfield = None;
+                }
+                Err(error) => {
+                    crate::log(format!("SLForge Greenfield shutdown incomplete: {error}"));
+                    return;
+                }
+            }
+        }
+        #[cfg(not(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little")))]
+        let _ = (session, world, doors, players, now);
+        self.shutdown_with_bus(server.plugin_events());
+    }
+
     pub fn shutdown(&mut self) {
         self.stop(None);
     }
@@ -1733,8 +1783,8 @@ impl Runtime {
     ) {
         #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
         if let Some(owner) = &self.greenfield {
-            self.with_published_command_api(
-                session, world, doors, server, players, now, |published| {
+            Self::with_published_command_api(
+                self.game_api.as_ref(), session, world, doors, server, players, now, |published| {
                     if !published {
                         static DEFERRED_DRAINS: std::sync::atomic::AtomicU64 =
                             std::sync::atomic::AtomicU64::new(0);
@@ -1903,8 +1953,9 @@ impl Runtime {
     /// Publish game state only in the command phase, never while the event bus
     /// or a gameplay system is borrowed for event dispatch.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn with_published_command_api<R>(
-        &self,
+        api: Option<&Rc<RefCell<GameApiContext>>>,
         session: &mut Session,
         world: &mut World,
         doors: &mut Doors,
@@ -1914,7 +1965,7 @@ impl Runtime {
         call: impl FnOnce(bool) -> R,
     ) -> R {
         let mut published = false;
-        if let Some(game_api) = self.game_api.as_ref()
+        if let Some(game_api) = api
             && let Ok(mut game_api) = game_api.try_borrow_mut()
         {
             published = game_api.set(session, world, server, players, now).is_ok();
@@ -1926,7 +1977,7 @@ impl Runtime {
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(published)));
         if published
-            && let Some(game_api) = self.game_api.as_ref()
+            && let Some(game_api) = api
             && let Ok(mut game_api) = game_api.try_borrow_mut()
             && let Err(()) = game_api.clear()
         {
@@ -1949,7 +2000,26 @@ impl Runtime {
         players: &Players,
         now: f64,
     ) -> bool {
-        self.with_published_command_api(session, world, doors, server, players, now, |published| {
+        Self::with_published_command_api(self.game_api.as_ref(), session, world, doors, server, players, now, |published| {
+            #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+            if let Some(owner) = &self.greenfield
+                && let Some(request) = greenfield_local_change(command)
+            {
+                let result = request.and_then(|(op, id)| {
+                    if !published {
+                        return Err(format!("{} refused: scoped game state was not published", op.verb()));
+                    }
+                    owner.change_local_plugin(op, id)?;
+                    let action = match op { LocalPluginChange::Unload => "retired", LocalPluginChange::Reload => "reloaded" };
+                    crate::log(format!("SLForge: Greenfield plugin '{id}' {action}"));
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    crate::log(format!("SLForge: {error}"));
+                }
+                // This flag means consumed by the trusted local console, not success.
+                return true;
+            }
             let is_drain = {
                 let mut parts = command.split_whitespace();
                 parts
@@ -2024,6 +2094,34 @@ impl Drop for Runtime {
             release_runtime();
         }
     }
+}
+
+// Deliberately separate from Runtime::command and the registered plugin command provider.
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalPluginChange { Unload, Reload }
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+impl LocalPluginChange {
+    fn verb(self) -> &'static str {
+        match self { Self::Unload => "unload", Self::Reload => "reload" }
+    }
+}
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+fn greenfield_local_change(command: &str) -> Option<Result<(LocalPluginChange, &str), String>> {
+    let mut parts = command.split_whitespace();
+    if !parts.next()?.eq_ignore_ascii_case("slforge") { return None; }
+    let verb = parts.next()?;
+    let op = if verb.eq_ignore_ascii_case("unload") {
+        LocalPluginChange::Unload
+    } else if verb.eq_ignore_ascii_case("reload") {
+        LocalPluginChange::Reload
+    } else { return None; };
+    Some(match (parts.next(), parts.next()) {
+        (Some(id), None) => module_id(id).map(|id| (op, id)),
+        _ => Err(format!("usage: slforge {} <id>", op.verb())),
+    })
 }
 
 fn module_id(id: &str) -> Result<&str, String> {
@@ -2266,6 +2364,8 @@ mod tests {
     #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
     mod facility_paired;
     mod glow_palette;
+    #[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+    mod greenfield_operator_unload;
     mod managed_terminal_stop;
     mod native_runtime;
     mod public_api;
@@ -3383,12 +3483,8 @@ mod tests {
     #[test]
     fn insufficient_response_is_cached_instead_of_reapplying_the_mutation() {
         let mut ctx = ServiceContext {
-            app: GameApp::default(),
-            negotiated: NegotiatedServices::default(),
-            host: None,
-            pending: None,
-            pending_rejections: 0,
             last_request_id: 1,
+            ..ServiceContext::default()
         };
         let key = service_key("s", 1, "m", &[]);
         let mut written = 0i32;

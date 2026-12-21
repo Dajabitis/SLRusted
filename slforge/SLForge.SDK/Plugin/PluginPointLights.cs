@@ -56,17 +56,22 @@ internal static partial class PluginObjectTracker
 
     internal static void EndPointLightScope(object tag)
     {
+        try { RetirePointLightScope(tag); }
+        catch (Exception error) { Console.Error.WriteLine($"SLForge point light retirement: {error.Message}"); }
+    }
+
+    internal static void RetirePointLightScope(object tag)
+    {
         PrivatePointLightNative[] owned;
         lock (Gate)
         {
-            if (!PointLightScopes.Remove(tag)) return;
+            PointLightScopes.Remove(tag);
             owned = PointLights.Where(pair => ReferenceEquals(pair.Value, tag)).Select(pair => pair.Key).ToArray();
-            foreach (var id in owned) PointLights.Remove(id);
         }
         foreach (var id in owned)
         {
-            try { SlForgeGame.RetireTrackedPointLight(id); }
-            catch (Exception error) { Console.Error.WriteLine($"SLForge point light retirement: {error.Message}"); }
+            SlForgeGame.RetireTrackedPointLight(id);
+            UntrackPointLight(id);
         }
     }
 }

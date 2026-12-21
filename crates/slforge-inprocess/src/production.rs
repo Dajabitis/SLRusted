@@ -825,7 +825,7 @@ impl OwnerCallbacks {
         Ok(())
     }
 
-    fn ensure_idle(&self) -> Result<(), String> {
+    pub fn ensure_idle(&self) -> Result<(), String> {
         if self.owner != std::thread::current().id() {
             return Err("managed host called from the wrong thread".into());
         }

@@ -3235,7 +3235,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                 query.stop();
             }
             if let Some(sf) = slforge.as_mut() {
-                sf.shutdown_with_bus(driver.mirror.plugin_events());
+                let now = driver.now();
+                sf.shutdown_with_game_api(
+                    &mut session,
+                    &mut world,
+                    &mut doors,
+                    &mut driver.mirror,
+                    &players,
+                    now,
+                );
             }
             return Ok(());
         }
@@ -4943,7 +4951,15 @@ fn run() -> Result<(), Box<dyn Error>> {
             log("Shutting down the server...");
             session.note_shutdown();
             if let Some(sf) = slforge.as_mut() {
-                sf.shutdown_with_bus(driver.mirror.plugin_events());
+                let now = driver.now();
+                sf.shutdown_with_game_api(
+                    &mut session,
+                    &mut world,
+                    &mut doors,
+                    &mut driver.mirror,
+                    &players,
+                    now,
+                );
             }
             return Ok(());
         }
@@ -5017,7 +5033,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                     query.stop();
                 }
                 if let Some(sf) = slforge.as_mut() {
-                    sf.shutdown_with_bus(driver.mirror.plugin_events());
+                    let now = driver.now();
+                    sf.shutdown_with_game_api(
+                        &mut session,
+                        &mut world,
+                        &mut doors,
+                        &mut driver.mirror,
+                        &players,
+                        now,
+                    );
                 }
                 return Ok(());
             }

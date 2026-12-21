@@ -47,10 +47,17 @@ public sealed unsafe class NegotiatedService : IDisposable
 
     internal static void EndScope(object scope)
     {
-        if (call == null || owner != System.Environment.CurrentManagedThreadId ||
-            !Scopes.Remove(scope, out var epoch) || epoch == 0) return;
-        try { _ = Exchange(1, epoch, 0, 0, [], 4096); }
+        try { RetireScope(scope); }
         catch (Exception e) { Console.Error.WriteLine($"SLForge negotiated epoch retirement: {e.Message}"); }
+    }
+
+    internal static void RetireScope(object scope)
+    {
+        if (call == null) return;
+        CheckOwner();
+        if (!Scopes.TryGetValue(scope, out var epoch)) return;
+        if (epoch != 0) _ = Exchange(1, epoch, 0, 0, [], 4096);
+        Scopes.Remove(scope);
     }
 
     static void CheckOwner()

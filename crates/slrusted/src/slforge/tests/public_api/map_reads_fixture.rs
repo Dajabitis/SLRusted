@@ -99,7 +99,8 @@ fn native_map_readers_use_real_greenfield_owner_scope() {
         .expect("fixture pickup");
     let (pickup_serial, pickup_position) = (u32::from(pickup.serial), pickup.position);
 
-    game.runtime.with_published_command_api(
+    Runtime::with_published_command_api(
+        game.runtime.game_api.as_ref(),
         &mut game.session, &mut game.world, &mut game.doors, &mut game.server, &game.players, game.now,
         |published| {
             assert!(published, "real owner-command graph must publish its read context");

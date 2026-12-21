@@ -1,6 +1,9 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
+using System.Numerics;
 using SLForge.SDK.Events;
+using SLForge.SDK.Features.Items;
 using SLForge.SDK.Plugin;
 
 public class RoundPostWitness : Plugin
@@ -44,5 +47,47 @@ public sealed class RoundRequestWitness : RoundPostWitness
     {
         base.OnEnabled();
         Events.Server.RoundRestartRequested(v => Append($"typed;62;{(v.Automatic ? 1 : 0)}"));
+    }
+}
+
+public sealed class CapabilityRetirementWitness : RoundPostWitness
+{
+    public override void OnEnabled()
+    {
+        base.OnEnabled();
+        byte[] counter = SlForgeNative.Invoke("slforge.example.counter", 1, "get", []);
+        Append($"native-service;{BinaryPrimitives.ReadInt64LittleEndian(counter)}");
+        Context.Services.Register(new WitnessService());
+        OnServerReady(ExerciseCapabilities);
+    }
+
+    private void ExerciseCapabilities()
+    {
+        byte[] response = SlForgeNative.Invoke("witness.local.service", 1, "invoke", []);
+        if (response.Length != 5000 || response[0] != 1)
+            throw new InvalidOperationException("The response retry repeated the managed service call.");
+        try { SlForgeNative.Invoke("witness.local.service", 1, "reject", []); }
+        catch (ServiceCallException error) when (error.Code == "witness_error")
+        {
+            Append("managed-service");
+        }
+        Pickup pickup = Pickups.Spawn(ItemTypeId.Medkit, Vector3.Zero, Quaternion.Identity);
+        if (!pickup.Exists) throw new InvalidOperationException("The spawned pickup is not live.");
+        Append($"pickup;{pickup.NetId}");
+    }
+
+    private sealed class WitnessService : ISlForgeAbiService
+    {
+        private byte calls;
+        public string ServiceId => "witness.local.service";
+        public uint Version => 1;
+
+        public byte[] Call(string method, ReadOnlySpan<byte> args)
+        {
+            if (method != "invoke") throw new ServiceCallException("witness_error", "Typed failure.");
+            var result = new byte[5000];
+            result[0] = ++calls;
+            return result;
+        }
     }
 }

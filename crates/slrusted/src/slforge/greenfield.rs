@@ -5,6 +5,7 @@ pub(super) mod healed_probe;
 #[allow(dead_code, reason = "command capability is not negotiated or installed yet")]
 mod commands;
 mod command_wire;
+mod capabilities;
 mod events;
 mod local_observation_payload;
 mod item_post_payload;

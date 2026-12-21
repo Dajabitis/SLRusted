@@ -870,14 +870,18 @@ internal static unsafe partial class EmptyRosterContracts
         byte[] inventory = JsonSerializer.SerializeToUtf8Bytes(new[] { new { plugins, dependencies = Array.Empty<string>(), configs, data } });
         const nint token = 8614;
         Services services = new() { Bytes = (uint)sizeof(Services), Major = Services.ContractMajor };
-        delegate* unmanaged[Cdecl]<nint, nint, void*, nuint, byte*, nuint, int> start = &GameIngress.StartGameHost;
+        delegate* unmanaged[Cdecl]<nint, nint, void*, nuint, void*, nuint, int> start = &GameIngress.StartGameHostV2;
         using var errors = new StringWriter();
         TextWriter previous = Console.Error;
         try
         {
             Console.SetError(errors);
             fixed (byte* bytes = inventory)
-                Check(start(token, 8615, &services, services.Bytes, bytes, (nuint)inventory.Length) == 0, "Configured startup failed.");
+            {
+                GameIngress.StartupInputs inputs = new() { Scopes = bytes, ScopeBytes = (nuint)inventory.Length };
+                Check(start(token, 8615, &services, services.Bytes, &inputs, (nuint)sizeof(GameIngress.StartupInputs)) == 0,
+                    "Configured startup failed.");
+            }
         }
         finally { Console.SetError(previous); previous.Write(errors.ToString()); }
         string[] refusals = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);

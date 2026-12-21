@@ -89,4 +89,5 @@ public sealed class GameHost
     internal GameRouteOptions Routes { get; }
     internal OwnerWorkPump OwnerWork { get; }
     internal GameCommandDispatcher Commands { get; }
+    internal ManagedServiceRegistry ManagedServices => managedServices;
 }

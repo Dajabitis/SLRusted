@@ -815,3 +815,6 @@ fn managed_public_api_round_trip() {
     f.runtime.shutdown();
     println!("SLFORGE_DX_MANAGED_VERIFIED=6");
 }
+
+#[cfg(all(feature = "greenfield-game-interop", target_arch = "x86_64", target_endian = "little"))]
+mod operator_unload_boot;

@@ -8,7 +8,7 @@ using SLForge.SDK.World;
 
 namespace SLForge.Host.Game;
 
-/// <summary>Concrete session for SDK notifications when native service/game tables are not installed.</summary>
+/// <summary>Owns the SDK state and subscriptions of one loaded plugin generation.</summary>
 public sealed class ManagedNotificationSession : IPluginSession<Plugin>
 {
     private readonly PluginGeneration owner;
@@ -19,7 +19,8 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
     private Plugin? plugin;
     private bool retirementStarted;
     private bool managedCleanupFinished;
-    private bool nativeResourcesUnconfirmed;
+    private bool pendingCustomItems;
+    private bool pendingCustomEffects;
     private bool interestNeedsRetry;
     private bool enteredEnable;
     private bool enabled;
@@ -34,16 +35,14 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         services = registry.Bind(owner);
     }
 
-    public bool IsRetired => managedCleanupFinished && !nativeResourcesUnconfirmed && (!interestNeedsRetry || interest!.IsSynchronized);
+    public bool IsRetired => managedCleanupFinished && (!interestNeedsRetry || interest!.IsSynchronized);
 
     public static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType) =>
         Bind(generation, entryType, null, null, new ManagedServiceRegistry());
 
-    internal static unsafe IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType,
+    internal static IPluginSession<Plugin> Bind(PluginGeneration generation, Type entryType,
         NativeGameServices? nativeServices, GameEventInterest? interest, ManagedServiceRegistry registry)
     {
-        if (Volatile.Read(ref SlForgeGame.ApiReady) != 0 || SlForgeNative.Call != null || SlForgeNative.Drain != null)
-            throw new InvalidOperationException("This session cannot own native game or service registrations.");
         if (!typeof(Plugin).IsAssignableFrom(entryType) || entryType.IsAbstract ||
             entryType.ContainsGenericParameters || entryType.GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidDataException("A concrete SDK plugin with a public parameterless constructor is required.");
@@ -56,6 +55,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
         try
         {
             SlForgeNative.SubscriptionTag = owner;
+            NegotiatedService.BeginScope(owner);
             plugin = (Plugin)(Activator.CreateInstance(entryType) ?? throw new InvalidOperationException("No plugin instance."));
             plugin.Id = owner.Id;
             if (owner.Storage is { } storage)
@@ -65,12 +65,15 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             }
             plugin.Attach(new ManagedContext(plugin, nativeServices?.ForGeneration(plugin.LifetimeToken) ?? default,
                 nativeServices?.ForGenerationReads(plugin.LifetimeToken, owner) ?? default, services));
+            PluginObjectTracker.BeginPointLightScope(owner);
+            SceneObject.BindPlugin(owner, plugin.Events);
             interest?.BeginEnable(plugin);
             enteredEnable = true;
             services.Registering = true;
             try { plugin.OnEnabled(); }
             finally { services.Registering = false; }
             interest?.FinishEnable(plugin);
+            services.Active = true;
             enabled = true;
             return plugin;
         }
@@ -85,6 +88,7 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
             return;
         }
         retirementStarted = true;
+        services.Retire();
         Exception? interestFailure = null;
         Exception? shutdownFailure = null;
         if (plugin is not null && interest is not null)
@@ -135,21 +139,36 @@ public sealed class ManagedNotificationSession : IPluginSession<Plugin>
 
     private void CleanOwnedResources()
     {
-        services.Retire();
-        SlForgeNative.RemoveHandlersTagged(owner);
-        // A sweep may remove tracking without proving a native unregister. Keep that refusal across retries.
-        nativeResourcesUnconfirmed |= PluginObjectTracker.DestroyTagged(owner) != 0;
-        if (plugin is not null)
+        object? previous = SlForgeNative.SubscriptionTag;
+        try
         {
-            plugin.ClearEventSubscriptions();
-            plugin.ClearCommandRegistrations();
-            nativeResourcesUnconfirmed |= plugin.ClearCustomItemRegistrations() != 0;
-            nativeResourcesUnconfirmed |= plugin.ClearCustomEffectRegistrations() != 0;
+            SlForgeNative.SubscriptionTag = owner;
+            SceneObject.Retire(owner);
+            NegotiatedService.RetireScope(owner);
+            SlForgeNative.RemoveHandlersTagged(owner);
+            if (plugin is not null)
+            {
+                plugin.ClearEventSubscriptions();
+                plugin.ClearCommandRegistrations();
+                pendingCustomItems |= plugin.ClearCustomItemRegistrations() != 0;
+                pendingCustomEffects |= plugin.ClearCustomEffectRegistrations() != 0;
+                plugin = null;
+            }
+            if (pendingCustomItems)
+            {
+                SlForgeGame.CustomItemUnregisterOwner(owner.Id);
+                pendingCustomItems = false;
+            }
+            if (pendingCustomEffects)
+            {
+                SlForgeGame.CustomEffectUnregisterOwner(owner.Id);
+                pendingCustomEffects = false;
+            }
+            PluginObjectTracker.RetirePointLightScope(owner);
+            PluginObjectTracker.RetireTagged(owner);
+            managedCleanupFinished = true;
         }
-        managedCleanupFinished = true;
-        if (nativeResourcesUnconfirmed)
-            throw new InvalidOperationException("Native resources were found in a managed-only generation; retirement is not confirmed.");
-        plugin = null;
+        finally { SlForgeNative.SubscriptionTag = previous; }
     }
 
     private sealed class ManagedContext(Plugin plugin, PlayerViews views, OwnerGameReads reads, IServiceAccess services) : IModuleContext

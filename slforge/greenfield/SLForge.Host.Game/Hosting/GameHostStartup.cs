@@ -9,17 +9,29 @@ namespace SLForge.Greenfield.Game;
 
 public static unsafe partial class GameIngress
 {
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct StartupInputs
+    {
+        public byte* Scopes;
+        public nuint ScopeBytes;
+        public void* Capabilities;
+        public nuint CapabilityBytes;
+    }
+
     /// <summary>Start a distinct managed host from the native installation's bounded UTF-8 scope inventory.</summary>
     /// <remarks>Both tokens are non-reused identities, not addresses. AlreadyBound does not transfer ownership:
     /// the rejected caller must not stop that token. After a failed fresh start check StopGameHost before releasing
     /// native resources. Invalid arguments acquire nothing. Busy or InternalError during Stop requires retaining
     /// the owner; an unacknowledged retirement is never converted into success by simply calling Stop again.</remarks>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int StartGameHost(nint eventToken, nint gameToken, void* services, nuint serviceBytes,
-        byte* scopesUtf8, nuint scopeBytes)
+    public static int StartGameHostV2(nint eventToken, nint gameToken, void* services, nuint serviceBytes,
+        void* inputAddress, nuint inputBytes)
     {
         if (eventToken == 0 || gameToken == 0 || eventToken == gameToken || services == null ||
-            scopesUtf8 == null || scopeBytes is 0 or > ManagedPackageBatch.MaxScopeBytes)
+            inputAddress == null || inputBytes != (nuint)sizeof(StartupInputs))
+            return (int)GameOwnerStatus.InvalidOutput;
+        var inputs = *(StartupInputs*)inputAddress;
+        if (inputs.Scopes == null || inputs.ScopeBytes is 0 or > ManagedPackageBatch.MaxScopeBytes)
             return (int)GameOwnerStatus.InvalidOutput;
         // A replay of Start must never clean up the already-live owner with that token.
         if (ManagedEventOwner.Lookup(eventToken, out _) != GameOwnerStatus.UnknownOwner)
@@ -27,14 +39,17 @@ public static unsafe partial class GameIngress
 
         GameHost? host = null;
         ManagedEventOwner? reservation = null;
+        InstalledCapabilities? lease = null;
         try
         {
-            byte[] scopes = new ReadOnlySpan<byte>(scopesUtf8, (int)scopeBytes).ToArray();
+            byte[] scopes = new ReadOnlySpan<byte>(inputs.Scopes, (int)inputs.ScopeBytes).ToArray();
             var batch = ManagedPackageBatch.CaptureConfiguredForReload(scopes, typeof(Plugin));
             var costs = new NativePluginCost();
             host = GameHost.WithNativeReads(gameToken, services, serviceBytes, costs.Record,
                 static (id, operation, error) => LogError($"plugin '{id}', {operation}", error));
-            reservation = ManagedEventOwner.BeginStart(eventToken, host, costs);
+            if (inputs.Capabilities != null || inputs.CapabilityBytes != 0)
+                lease = InstalledCapabilities.Bind(gameToken, inputs.Capabilities, inputs.CapabilityBytes);
+            reservation = ManagedEventOwner.BeginStart(eventToken, host, costs, lease);
             var (refused, recapture) = batch.Activate(host.Plugins);
             foreach (var item in refused)
                 Log($"refused '{item.Id ?? "<unknown>"}' in '{item.Origin}': {item.Reason}");
@@ -46,7 +61,11 @@ public static unsafe partial class GameIngress
         {
             try
             {
-                if (reservation is null) host?.RevokeNativeReads();
+                if (reservation is null)
+                {
+                    lease?.Revoke();
+                    host?.RevokeNativeReads();
+                }
                 else
                 {
                     reservation.AbortStart();

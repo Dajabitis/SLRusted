@@ -1,22 +1,58 @@
 use super::interest::EventInterestOwner;
-use super::{events, prefix, provider, wire};
+use super::{capabilities::Capabilities, events, prefix, provider, wire};
 use core::ffi::c_void;
 use netcorehost::{hostfxr::{AssemblyDelegateLoader, GetManagedFunctionError, ManagedFunction}, pdcstr};
 use sl_config::slforge::ManagedScope;
 use sl_plugin_api::{EventBus, SubscriptionId};
 use slforge_inprocess::cost::{self, CostRegistry, CostSnapshot};
-use slforge_inprocess::production::{CostSinkFn, OwnedCallbacks, OwnerCallbacks};
+use slforge_inprocess::production::{CostSinkFn, ManagedServiceCallArgs, OwnedCallbacks, OwnerCallbacks};
 use std::mem::size_of;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-type Start = unsafe extern "system" fn(isize, isize, *const c_void, usize, *const u8, usize) -> i32;
+type Start = unsafe extern "system" fn(isize, isize, *const c_void, usize, *const StartupInputs, usize) -> i32;
 type Get = unsafe extern "system" fn(isize, *mut c_void, usize) -> i32;
 type SetCost = unsafe extern "system" fn(isize, usize, CostSinkFn) -> i32;
 type Stop = unsafe extern "system" fn(isize) -> i32;
+type ChangePlugin = unsafe extern "system" fn(isize, *const u8, usize) -> i32;
+type CallService = unsafe extern "system" fn(isize, *mut ManagedServiceCallArgs) -> i32;
 type FlushInterest = unsafe extern "system" fn(isize) -> i32;
 type PollOwnerWork = unsafe extern "system" fn(isize, *mut i32) -> i32;
 type DrainOwnerWork = unsafe extern "system" fn(isize) -> i32;
+
+#[repr(C)]
+struct StartupInputs {
+    scopes: *const u8,
+    scope_bytes: usize,
+    capabilities: *const Capabilities,
+    capability_bytes: usize,
+}
+
+// Matches PluginLifecycleResult in the managed lifecycle ingress.
+#[repr(i32)]
+enum LifecycleStatus {
+    Ok = 0,
+    UnknownOwner = 1,
+    InvalidPluginId = 2,
+    Busy = 3,
+    FailedOrIncomplete = 4,
+    NotActive = 5,
+    Unchanged = 6,
+    Restored = 7,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::slforge) struct ManagedServiceEndpoint {
+    token: isize,
+    call: CallService,
+}
+
+impl ManagedServiceEndpoint {
+    pub(in crate::slforge) unsafe fn call(self, args: &mut ManagedServiceCallArgs) -> i32 {
+        // SAFETY: the owner checks token admission and the caller retains the spans.
+        unsafe { (self.call)(self.token, args) }
+    }
+}
 
 struct OwnerWorkControl {
     poll: ManagedFunction<PollOwnerWork>,
@@ -39,6 +75,9 @@ pub(in crate::slforge) struct ManagedRuntime {
     start: ManagedFunction<Start>,
     get: ManagedFunction<Get>,
     stop: ManagedFunction<Stop>,
+    unload_plugin: ManagedFunction<ChangePlugin>,
+    reload_plugin: ManagedFunction<ChangePlugin>,
+    call_service: ManagedFunction<CallService>,
     set_cost: ManagedFunction<SetCost>,
     costs: Arc<CostRegistry>,
     cost_token: usize,
@@ -74,8 +113,8 @@ impl ManagedRuntime {
             slforge_inprocess::load_trusted_component(nethost, assembly, &config)
         }?;
         let name = pdcstr!("SLForge.Greenfield.Game.GameIngress, SLForge.Host.Game");
-        let start = loader.get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartGameHost"))
-            .map_err(|error| format!("StartGameHost: {error}"))?;
+        let start = loader.get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartGameHostV2"))
+            .map_err(|error| format!("StartGameHostV2: {error}"))?;
         let get = loader.get_function_with_unmanaged_callers_only::<Get>(name, pdcstr!("GetGameEvents"))
             .map_err(|error| format!("GetGameEvents: {error}"))?;
         let stop = loader.get_function_with_unmanaged_callers_only::<Stop>(name, pdcstr!("StopGameHost"))
@@ -94,12 +133,20 @@ impl ManagedRuntime {
             (poll, drain) => return Err(format!("invalid Greenfield owner-work controls: poll={:?}, drain={:?}",
                 poll.err(), drain.err())),
         };
+        let bind_change = |method| {
+            loader.get_function_with_unmanaged_callers_only::<ChangePlugin>(name, method)
+                .map_err(|error| format!("invalid Greenfield lifecycle method: {error}"))
+        };
+        let unload_plugin = bind_change(pdcstr!("UnloadGamePlugin"))?;
+        let reload_plugin = bind_change(pdcstr!("ReloadGamePlugin"))?;
+        let call_service = loader.get_function_with_unmanaged_callers_only::<CallService>(name, pdcstr!("CallGameService"))
+            .map_err(|error| format!("CallGameService: {error}"))?;
         let events = EventInterestOwner::new()?;
         let costs = Arc::new(CostRegistry::default());
         let cost_token = cost::issue_sink(Arc::clone(&costs))?;
         Ok(Self {
             callbacks: OwnedCallbacks::on_current_thread(), events, costs, cost_token, set_cost,
-            start, get, stop, bound: None, lifetime: None, routes: Vec::new(),
+            start, get, stop, unload_plugin, reload_plugin, call_service, bound: None, lifetime: None, routes: Vec::new(),
             loader, flush_interest: None, last_flush_error: None, sealed_empty_roster: false,
             owner_work, state: ManagedState::NotStarted, command_endpoint: None,
         })
@@ -113,9 +160,17 @@ impl ManagedRuntime {
         Arc::clone(self.callbacks.view())
     }
 
+    pub(in crate::slforge) fn service_endpoint(&self) -> ManagedServiceEndpoint {
+        ManagedServiceEndpoint {
+            token: self.events.token().addr() as isize,
+            call: *self.call_service,
+        }
+    }
+
     pub(in crate::slforge) fn start(
         &mut self,
         game: *mut (),
+        service: *mut (),
         mut scopes: Vec<ManagedScope>,
         bus: &mut EventBus,
     ) -> Result<(), String> {
@@ -204,9 +259,16 @@ impl ManagedRuntime {
         }
         let id = self.events.token().addr() as isize;
         let services = provider::services();
+        let capabilities = Capabilities::new(game, service);
+        let inputs = StartupInputs {
+            scopes: inventory.as_ptr(),
+            scope_bytes: inventory.len(),
+            capabilities: &capabilities,
+            capability_bytes: size_of::<Capabilities>(),
+        };
         // SAFETY: the managed entry copies the bounded tables/scopes; opaque IDs are never dereferenced.
         let status = unsafe { (self.start)(id, game.addr() as isize, (&raw const services).cast(),
-            size_of::<wire::Services>(), inventory.as_ptr(), inventory.len()) };
+            size_of::<wire::Services>(), &inputs, size_of::<StartupInputs>()) };
         self.state = match status {
             0 => ManagedState::Started,
             2 | 5 => ManagedState::NotStarted,
@@ -214,7 +276,7 @@ impl ManagedRuntime {
             other => ManagedState::Unrecognized(other),
         };
         if status != 0 {
-            return Err(format!("StartGameHost refused: {status}"));
+            return Err(format!("StartGameHostV2 refused: {status}"));
         }
 
         // The managed instance is live but no native event has been admitted yet.
@@ -662,8 +724,33 @@ impl ManagedRuntime {
         Ok(())
     }
 
-    pub(in crate::slforge) fn stop(&mut self, bus: Option<&mut EventBus>) -> Result<bool, String> {
-        self.callbacks.retire_if_idle()?;
+    pub(in crate::slforge) fn change_local_plugin(&self, op: super::super::LocalPluginChange, id: &str) -> Result<(), String> {
+        use super::super::LocalPluginChange::{Reload, Unload};
+        use LifecycleStatus as Status;
+
+        let verb = op.verb();
+        if self.state != ManagedState::Started || self.bound.is_none() {
+            return Err(format!("{verb} refused: Greenfield owner is not ready"));
+        }
+        let change = match op { Unload => &self.unload_plugin, Reload => &self.reload_plugin };
+        let token = self.events.token().addr() as isize;
+        // SAFETY: this delegate belongs to the started owner; the borrowed ID remains live for the call.
+        let status = self.callbacks.view().with_call(|| unsafe { change(token, id.as_ptr(), id.len()) })?;
+        let detail = match status {
+            n if n == Status::Ok as i32 => return Ok(()),
+            n if n == Status::UnknownOwner as i32 => "refused: unknown Greenfield owner",
+            n if n == Status::InvalidPluginId as i32 => "refused: invalid plugin ID",
+            n if n == Status::Busy as i32 => "refused: Greenfield lifecycle owner is busy",
+            n if n == Status::FailedOrIncomplete as i32 => "failed or retirement is incomplete; the plugin may already be inactive",
+            n if n == Status::NotActive as i32 => "refused: plugin is not active (no retirement acknowledgment)",
+            n if op == Reload && n == Status::Unchanged as i32 => "refused: original generation is still active",
+            n if op == Reload && n == Status::Restored as i32 => "failed: previous code reactivated as a fresh generation; internal state is not restored",
+            _ => return Err(format!("{verb} refused: unknown Greenfield lifecycle status {status}")),
+        };
+        Err(format!("{verb} {detail}"))
+    }
+
+    pub(in crate::slforge) fn close_event_admission(&mut self, bus: Option<&mut EventBus>) {
         self.lifetime = None;
         self.flush_interest = None;
         if let Some(bus) = bus {
@@ -673,14 +760,25 @@ impl ManagedRuntime {
             self.routes.clear();
         }
         self.bound = None;
+    }
+
+    pub(in crate::slforge) fn stop(&mut self, bus: Option<&mut EventBus>) -> Result<bool, String> {
+        self.callbacks.view().ensure_idle()?;
+        self.close_event_admission(bus);
         match self.state {
-            ManagedState::NotStarted => return Ok(false),
+            ManagedState::NotStarted => {
+                self.callbacks.retire_if_idle()?;
+                return Ok(false);
+            }
             ManagedState::Unrecognized(code) => return Err(format!("unrecognized startup code {code}; ownership uncertain")),
             ManagedState::Partial | ManagedState::Started => {}
         }
         // SAFETY: admission is closed, no callback is live, and this ID belongs to this startup attempt.
-        let result = unsafe { (self.stop)(self.events.token().addr() as isize) };
+        let result = self.callbacks.view().with_call(|| unsafe {
+            (self.stop)(self.events.token().addr() as isize)
+        })?;
         if result == 0 || (result == 1 && self.state == ManagedState::Partial) {
+            self.callbacks.retire_if_idle()?;
             self.state = ManagedState::NotStarted;
             Ok(result == 0)
         } else {

@@ -22,6 +22,7 @@ internal sealed class ManagedEventOwner
     private readonly GameHost? installedHost;
     private readonly NativePluginCost? costs;
     private readonly GameRouteOptions routes;
+    private InstalledCapabilities? capabilities;
     private Func<string, PluginImageSource>? configuredPackageRecapture;
     private bool starting;
     private bool startedEmpty;
@@ -40,6 +41,7 @@ internal sealed class ManagedEventOwner
 
     internal GameNotifications Notifications { get; }
     internal GameEventInterest? EventInterest { get; }
+    internal ManagedServiceRegistry? ManagedServices => installedHost?.ManagedServices;
     internal bool ReadyForEvents => costs is null || costs.IsBound;
     private int depth;
     private bool closing;
@@ -55,8 +57,13 @@ internal sealed class ManagedEventOwner
         Attach(token, host.Notifications, host.EventInterest, installed: null, costs: null);
     }
 
-    internal static ManagedEventOwner BeginStart(nint token, GameHost host, NativePluginCost costs) =>
-        Attach(token, host.Notifications, host.EventInterest, host, costs);
+    internal static ManagedEventOwner BeginStart(nint token, GameHost host, NativePluginCost costs,
+        InstalledCapabilities? capabilities = null)
+    {
+        var owner = Attach(token, host.Notifications, host.EventInterest, host, costs);
+        owner.capabilities = capabilities;
+        return owner;
+    }
 
     private static ManagedEventOwner Attach(nint token, GameNotifications notifications, GameEventInterest? eventInterest,
         GameHost? installed, NativePluginCost? costs)
@@ -222,6 +229,7 @@ internal sealed class ManagedEventOwner
             if (interestFailure is not null) ExceptionDispatchInfo.Capture(interestFailure).Throw();
             owner.EventInterest?.Detach();
             host.RevokeNativeReads();
+            owner.capabilities?.Revoke();
             owner.costs!.Revoke();
             owner.configuredPackageRecapture = null;
             Remove(token);

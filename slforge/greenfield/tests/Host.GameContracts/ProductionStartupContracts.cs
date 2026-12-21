@@ -250,8 +250,12 @@ internal static unsafe class ProductionStartupContracts
     private static int Start(byte[] scopes)
     {
         Services services = new() {Bytes=(uint)sizeof(Services), Major=Services.ContractMajor};
-        delegate* unmanaged[Cdecl]<nint,nint,void*,nuint,byte*,nuint,int> start=&GameIngress.StartGameHost;
-        fixed (byte* bytes=scopes) return start(Token, 8122, &services, services.Bytes, bytes, (nuint)scopes.Length);
+        delegate* unmanaged[Cdecl]<nint,nint,void*,nuint,void*,nuint,int> start=&GameIngress.StartGameHostV2;
+        fixed (byte* bytes=scopes)
+        {
+            GameIngress.StartupInputs inputs = new() { Scopes = bytes, ScopeBytes = (nuint)scopes.Length };
+            return start(Token, 8122, &services, services.Bytes, &inputs, (nuint)sizeof(GameIngress.StartupInputs));
+        }
     }
 
     private static int SetCosts(nint ownerToken, nuint costToken,
