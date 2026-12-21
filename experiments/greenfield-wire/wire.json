@@ -464,6 +464,9 @@
     "ItemUsePostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"]],
     "ReloadPostV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"],["u32","serial"],["i32","item_type"],["i32","unloading"],["u32","reserved_tail"]],
     "PlayerIdentityV1": [["i32","connection_id"],["u32","net_id"],["i32","player_id"],["u32","reserved"],["u64","incarnation"]],
+    "WaveSpawnedPostV1": [["i32","wave"],["i32","spawned"]],
+    "RoundRestartRequestedPostV1": [["i32","automatic"],["u32","reserved"]],
+    "WaitingForPlayersEnteredV1": [["u64","scene_id"]],
     "PlayerEscapedPostV1": [["PlayerIdentityV1","actor"],["i32","scenario"],["i32","new_role"]],
     "PlayerTeleportedPostV1": [["PlayerIdentityV1","actor"],["f32","from_x"],["f32","from_y"],["f32","from_z"],["f32","to_x"],["f32","to_y"],["f32","to_z"]],
     "SessionAbilityUsedV1": [["PlayerIdentityV1","actor"],["i32","role"],["i32","ability_index"]],
@@ -782,9 +785,13 @@
     {"name":"TeslaShocked","payload":"SessionTeslaShockedV1","required":false,"publishes_interest":false},
     {"name":"DecontaminationPhaseChanged","payload":"SessionDecontaminationPhaseV1","required":false,"publishes_interest":false},
     {"name":"PlayerEscaped","payload":"PlayerEscapedPostV1","required":false,"publishes_interest":false},
-    {"name":"PlayerTeleported","payload":"PlayerTeleportedPostV1","required":false,"publishes_interest":false}
+    {"name":"PlayerTeleported","payload":"PlayerTeleportedPostV1","required":false,"publishes_interest":false},
+    {"name":"WaveSpawned","payload":"WaveSpawnedPostV1","required":false,"publishes_interest":false},
+    {"name":"RoundRestartRequested","payload":"RoundRestartRequestedPostV1","required":false,"publishes_interest":false},
+    {"name":"WaitingForPlayersEntered","payload":"WaitingForPlayersEnteredV1","required":false,"publishes_interest":false}
   ],
   "owner_notification_groups": {
+    "round_observations": ["WaveSpawned","RoundRestartRequested","WaitingForPlayersEntered"],
     "player_transitions": ["PlayerEscaped","PlayerTeleported"],
     "session_observations": ["AbilityUsed","TeslaShocked","DecontaminationPhaseChanged"],
     "player_leaving": ["PlayerLeaving"],
@@ -816,6 +823,7 @@
     ]
   },
   "event_offers": {
+    "RoundObservations": ["WaveSpawned","RoundRestartRequested","WaitingForPlayersEntered"],
     "PlayerTransitions": ["PlayerEscaped","PlayerTeleported"],
     "SessionObservations": ["AbilityUsed","TeslaShocked","DecontaminationPhaseChanged"],
     "PlayerLeaving": ["PlayerLeaving"],

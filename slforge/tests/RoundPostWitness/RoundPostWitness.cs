@@ -3,7 +3,7 @@ using System.IO;
 using SLForge.SDK.Events;
 using SLForge.SDK.Plugin;
 
-public sealed class RoundPostWitness : Plugin
+public class RoundPostWitness : Plugin
 {
     private string? file;
     private int owner;
@@ -21,9 +21,18 @@ public sealed class RoundPostWitness : Plugin
 
     public override void OnDisabled() => Append("disable");
 
-    private void Append(string record)
+    protected void Append(string record)
     {
         if (Environment.CurrentManagedThreadId != owner) throw new InvalidOperationException("Wrong owner thread.");
         File.AppendAllText(file!, record + "\n");
+    }
+}
+
+public sealed class RoundRequestWitness : RoundPostWitness
+{
+    public override void OnEnabled()
+    {
+        base.OnEnabled();
+        Events.RoundRestartRequested(v => Append($"typed;62;{(v.Automatic ? 1 : 0)}"));
     }
 }

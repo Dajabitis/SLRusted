@@ -43,7 +43,7 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(plain[file], generated[file], file)
         offers = event_offers(self.spec)
         self.assertEqual({name: end for name, (end, _) in offers.items()},
-                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480})
+                         {"Generator": 96, "Facility": 120, "Round": 144, "Arrival": 160, "Scp914Post": 184, "ItemLifecyclePost": 232, "PocketPost": 256, "InventoryStatePost": 288, "ItemUseCompleted": 296, "WarheadPost": 344, "IntercomPost": 360, "CustomEffectPost": 376, "PlayerOutcomePost": 392, "HandcuffPost": 408, "StockEffectState": 416, "ConnectionStatePost": 432, "PlayerLeaving": 440, "SessionObservations": 464, "PlayerTransitions": 480, "RoundObservations": 504})
         for name, (end, members) in offers.items():
             body = generated["EventProvider.cs"].decode().split(f"nuint Offer{name}(", 1)[1].split("    }", 1)[0]
             self.assertIn(f"if (enabled && capacity >= {end}) return {end};", body)
@@ -133,8 +133,9 @@ class ContractTest(unittest.TestCase):
 
     def test_player_transitions_extend_464_as_one_complete_offer(self):
         old = self.notification_prefix(57)
-        check_extension(old, self.spec)
-        prior, new = outputs(old), outputs(self.spec)
+        current = self.notification_prefix(59)
+        check_extension(old, current)
+        prior, new = outputs(old), outputs(current)
         self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
             "wire.rs": "98f83b6f08c6af23857222ebf8f801fffe85269c1034470429d0b70e65cc6b77",
             "Wire.cs": "251c3fa1e708c1c65bbe8608687227e8bcd01ece4a57d57dd474ac77c12e5e27",
@@ -151,6 +152,29 @@ class ContractTest(unittest.TestCase):
         for name, position in (("player_escaped", 464), ("player_teleported", 472)):
             self.assertIn(f"offset_of!(Events, {name}) == {position}".encode(), new["wire.rs"])
             self.assertIn(f"self.{name}.is_some()".encode(), new["wire.rs"])
+
+    def test_round_observations_extends_480_as_one_complete_offer(self):
+        old = self.notification_prefix(59)
+        check_extension(old, self.spec)
+        prior, current = outputs(old), outputs(self.spec)
+        self.assertEqual({name: hashlib.sha256(value).hexdigest() for name, value in prior.items()}, {
+            "wire.rs": "007224920a56d479b1f1854720f71c58709a9b652840c3f53497aec46ce65bb3",
+            "Wire.cs": "08f0bb89b6c09569b2ba152bdd827afb6a9336f46cae632e5c2729a70a7a2251",
+            "provider.rs": "0d152c8163d82131317e73442531851586785524eeba0f699b0d6d9ae0d18b5d",
+            "EventProvider.cs": "c9d61d62163b3dc8045090e95e5fa600b87c0e15b4f2542d586ac3ac0d86bf6b",
+            "notification_routes.rs": "336e44e1d5a8f9905c385a9d4751b7f2e278b1ee87f034658741c17d76576df3",
+            "command_wire.rs": "c8a3833dd2d6703f5564aa2a7e35418b9f3b55be001f39cb9620841bcb7c7d78",
+            "Commands.g.cs": "4093671bc7fe17c062bab00fb0cf6f97d3185d0d43651913aeb5133843e979e9",
+        })
+        records = self.spec["records"]
+        for name in ("WaveSpawnedPostV1", "RoundRestartRequestedPostV1"):
+            self.assertEqual(layout(records[name], records), ([0, 4], 8, 4))
+        self.assertEqual(layout(records["WaitingForPlayersEnteredV1"], records), ([0], 8, 8))
+        self.assertIn(b"size_of::<Events>() == 504", current["wire.rs"])
+        for name, offset in (("wave_spawned", 480), ("round_restart_requested", 488),
+                             ("waiting_for_players_entered", 496)):
+            self.assertIn(f"offset_of!(Events, {name}) == {offset}".encode(), current["wire.rs"])
+            self.assertIn(f"self.{name}.is_some()".encode(), current["wire.rs"])
 
     def test_session_observations_extends_440_as_one_complete_offer(self):
         old = self.notification_prefix(54)

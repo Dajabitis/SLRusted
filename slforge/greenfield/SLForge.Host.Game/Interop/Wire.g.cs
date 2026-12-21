@@ -476,6 +476,13 @@ internal struct RoundEnded
     [FieldOffset(0)] internal int Winner;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 8)]
+internal struct RoundRestartRequestedPostV1
+{
+    [FieldOffset(0)] internal int Automatic;
+    [FieldOffset(4)] internal uint Reserved;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 4)]
 internal struct RoundStarted
 {
@@ -567,6 +574,12 @@ internal struct Vec4f
     [FieldOffset(12)] internal float W;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 8)]
+internal struct WaitingForPlayersEnteredV1
+{
+    [FieldOffset(0)] internal ulong SceneId;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 internal struct WarheadLeverPostV1
 {
@@ -587,6 +600,13 @@ internal struct WarheadUnlockPostV1
     [FieldOffset(0)] internal PlayerIdentityV1 Actor;
     [FieldOffset(24)] internal uint Panel;
     [FieldOffset(28)] internal uint ReservedTail;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 8)]
+internal struct WaveSpawnedPostV1
+{
+    [FieldOffset(0)] internal int Wave;
+    [FieldOffset(4)] internal int Spawned;
 }
 
 internal enum EventSlot : uint
@@ -661,6 +681,9 @@ internal unsafe struct Events
     internal delegate* unmanaged[Cdecl]<nint, SessionDecontaminationPhaseV1*, int> DecontaminationPhaseChanged;
     internal delegate* unmanaged[Cdecl]<nint, PlayerEscapedPostV1*, int> PlayerEscaped;
     internal delegate* unmanaged[Cdecl]<nint, PlayerTeleportedPostV1*, int> PlayerTeleported;
+    internal delegate* unmanaged[Cdecl]<nint, WaveSpawnedPostV1*, int> WaveSpawned;
+    internal delegate* unmanaged[Cdecl]<nint, RoundRestartRequestedPostV1*, int> RoundRestartRequested;
+    internal delegate* unmanaged[Cdecl]<nint, WaitingForPlayersEnteredV1*, int> WaitingForPlayersEntered;
     internal const uint ContractMajor = 1;
     internal readonly bool HasRequired => ItemPickedUp != null;
 }
